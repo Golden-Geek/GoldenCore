@@ -1,0 +1,3 @@
+[target.'cfg(all(windows, target_env = "msvc"))']
+# Match the CRT used to build the sandboxed CEF C++ wrapper.
+rustflags = ["-C", "target-feature=+crt-static"]

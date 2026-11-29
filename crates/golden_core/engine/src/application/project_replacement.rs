@@ -186,6 +186,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .fetch_max(generation.get(), Ordering::AcqRel);
 
         let prepare_started = Instant::now();
+        request
+            .engine
+            .set_project_file_path(request.project_file.current_path.as_deref().map(std::path::Path::new));
         let detached_result = (|| -> Result<ProjectLoadRecoveryReport, String> {
             self.inner
                 .project_replacement_fault_hook

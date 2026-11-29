@@ -27,6 +27,7 @@ pub mod scheduling;
 #[cfg(all(windows, feature = "d3d11"))]
 pub mod native;
 pub mod shader;
+pub mod web;
 #[cfg(feature = "wgpu-backend")]
 pub mod wgpu_backend;
 

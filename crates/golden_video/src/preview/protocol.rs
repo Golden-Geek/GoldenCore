@@ -178,6 +178,7 @@ pub fn export_typescript(directory: impl AsRef<std::path::Path>) -> Result<(), B
         .with_large_int("number");
     PreviewRequest::export_all(&config)?;
     PreviewResponse::export_all(&config)?;
+    crate::web::Input::export_all(&config)?;
     std::fs::write(
         directory.join("constants.ts"),
         format!(

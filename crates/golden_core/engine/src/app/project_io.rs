@@ -88,7 +88,7 @@ pub fn from_sparse_project_json_with_ui_state<T>(
 where
     T: ProjectLifecycle,
 {
-    from_sparse_project_json_with_ui_state_inner(json, false).map(|(engine, ui_state, _)| (engine, ui_state))
+    from_sparse_project_json_with_ui_state_inner(json, false, None).map(|(engine, ui_state, _)| (engine, ui_state))
 }
 
 /// Loads one sparse project JSON document, skipping user-approved recoverable rebuild problems.
@@ -98,12 +98,13 @@ pub fn from_sparse_project_json_with_ui_state_recovering<T>(
 where
     T: ProjectLifecycle,
 {
-    from_sparse_project_json_with_ui_state_inner(json, true)
+    from_sparse_project_json_with_ui_state_inner(json, true, None)
 }
 
 fn from_sparse_project_json_with_ui_state_inner<T>(
     json: &str,
     recover: bool,
+    path: Option<&Path>,
 ) -> Result<(Engine<T>, Option<serde_json::Value>, ProjectLoadRecoveryReport), ProjectPersistenceError>
 where
     T: ProjectLifecycle,
@@ -121,13 +122,14 @@ where
     let expanded = expand_sparse_project_file::<T>(project, limits)?;
     let expand_elapsed = expand_started.elapsed();
     let build_started = std::time::Instant::now();
-    let engine = Engine::<T>::from_project_file_with_options(
+    let engine = Engine::<T>::from_project_file_with_options_at(
         expanded,
         T::project_decode_node,
         crate::engine::ProjectLoadOptions {
             recover,
             lifecycle_limits: limits,
         },
+        path,
     );
     eprintln!(
         "[project-load] parse_ms={} expand_ms={} engine_build_ms={}",
@@ -158,9 +160,9 @@ where
 {
     let path = path.as_ref();
     let json = fs::read_to_string(path)?;
-    let loaded = from_sparse_project_json_with_ui_state(&json)?;
+    let (engine, ui_state, _) = from_sparse_project_json_with_ui_state_inner(&json, false, Some(path))?;
     let _ = golden_persistence::clear_recovery_journal(path);
-    Ok(loaded)
+    Ok((engine, ui_state))
 }
 
 /// Loads one sparse project file, skipping user-approved recoverable rebuild problems.
@@ -177,7 +179,7 @@ where
 
     if let Some(primary) = candidates.primary.as_deref() {
         match std::str::from_utf8(primary) {
-            Ok(json) => match from_sparse_project_json_with_ui_state_recovering(json) {
+            Ok(json) => match from_sparse_project_json_with_ui_state_inner(json, true, Some(path)) {
                 Ok(loaded) => {
                     let _ = golden_persistence::clear_recovery_journal(path);
                     return Ok(loaded);
@@ -214,14 +216,12 @@ where
             primary_failure.as_deref().unwrap_or("unknown error")
         ),
     })?;
-    let (engine, ui_state, mut recovery) =
-        from_sparse_project_json_with_ui_state_recovering(backup_json).map_err(|backup_error| {
-            ProjectPersistenceError::Recovery {
-                message: format!(
-                    "primary failed ({}); backup failed ({backup_error})",
-                    primary_failure.as_deref().unwrap_or("unknown error")
-                ),
-            }
+    let (engine, ui_state, mut recovery) = from_sparse_project_json_with_ui_state_inner(backup_json, true, Some(path))
+        .map_err(|backup_error| ProjectPersistenceError::Recovery {
+            message: format!(
+                "primary failed ({}); backup failed ({backup_error})",
+                primary_failure.as_deref().unwrap_or("unknown error")
+            ),
         })?;
     golden_persistence::restore_primary_from_backup(&candidates.paths, backup)?;
     let journal_diagnostic = candidates

@@ -1616,6 +1616,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2372,25 +2382,37 @@ dependencies = [
 name = "golden_video"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bindgen 0.72.1",
  "cc",
  "concurrent-queue",
  "ffmpeg-next",
+ "flate2",
  "font8x8",
  "fontdue",
+ "glow",
  "golden_assets",
  "golden_io",
  "golden_time",
  "image",
+ "khronos-egl",
  "libloading 0.8.9",
+ "mach2 0.6.0",
  "naga",
  "ndi-sdk",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+ "objc2-metal",
  "pollster",
  "pp-rs",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "snap",
  "spout2-sys",
+ "tar",
  "tempfile",
  "thiserror 2.0.18",
  "ts-rs",
@@ -3708,6 +3730,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.0",
+ "libc",
  "objc2",
  "objc2-core-foundation",
 ]
@@ -3722,6 +3745,7 @@ dependencies = [
  "block2",
  "objc2",
  "objc2-foundation",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -5485,6 +5509,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]

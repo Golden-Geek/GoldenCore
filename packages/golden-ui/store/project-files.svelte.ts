@@ -6,6 +6,7 @@ import type {
 } from './workbench.svelte';
 import type { UiProjectFileLoadResult, UiProjectLoadRecovery } from '../types';
 import { hasDesktopHost, openDesktopFileDialog, saveDesktopFileDialog } from '../host/desktop';
+import type { DesktopFileDialogOptions } from '../host/desktop';
 import { requestConfirmation } from './confirmation-dialog.svelte';
 import { captureProjectUiState, restoreProjectUiState } from './project-ui-state';
 import { loadPersistedLastProjectPath, savePersistedLastProjectPath } from './ui-persistence';
@@ -25,6 +26,23 @@ export const browserProjectDirectoryLabel = (): string => {
 };
 export const UNTITLED_PROJECT_LABEL = 'Untitled';
 const PROJECT_FILE_LOG_TAG = 'project-file';
+
+/** Choose an authored asset, retaining the absolute location when it is outside the project. */
+export async function openProjectAssetDialog(options: DesktopFileDialogOptions) {
+	const session = appState.session;
+	const generation = session?.projectGeneration;
+	const project = projectFileState.currentPath;
+	const path = await openDesktopFileDialog({ ...options, relativeToProject: project });
+	if (
+		!path ||
+		appState.session !== session ||
+		session?.projectGeneration !== generation ||
+		projectFileState.currentPath !== project
+	)
+		return null;
+	const kind = /^(?:[a-z]:[\\/]|[\\/])/i.test(path) ? 'absolute' : 'project_relative';
+	return { kind, path } as const;
+}
 
 const PROJECT_LOAD_STEP_DEFINITIONS: readonly WorkbenchLoadingStepDefinition[] = [
 	{ id: 'file', label: 'Read project' },

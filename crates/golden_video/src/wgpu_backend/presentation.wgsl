@@ -12,9 +12,11 @@ struct Layer {
     inverse_w: vec4f,
     crop: vec4f,
     opacity: f32,
+    blend_mode: u32,
 }
 
 @group(1) @binding(0) var<uniform> layer: Layer;
+@group(2) @binding(0) var backdrop: texture_2d<f32>;
 
 @vertex
 fn fullscreen(@builtin(vertex_index) index: u32) -> Vertex {
@@ -34,7 +36,13 @@ fn premultiply(vertex: Vertex) -> @location(0) vec4f {
 }
 
 @fragment
-fn composite(vertex: Vertex) -> @location(0) vec4f {
+fn browser(vertex: Vertex) -> @location(0) vec4f {
+    let encoded = textureSample(source, source_sampler, vertex.uv).rgb;
+    let linear = select(pow((encoded + 0.055) / 1.055, vec3f(2.4)), encoded / 12.92, encoded <= vec3f(0.04045));
+    return vec4f(linear, 1.0);
+}
+
+fn layer_color(vertex: Vertex) -> vec4f {
     let point = vec3f(vertex.uv, 1.0);
     let w = dot(layer.inverse_w.xyz, point);
     if w <= 0.0 {
@@ -45,6 +53,33 @@ fn composite(vertex: Vertex) -> @location(0) vec4f {
         return vec4f(0.0);
     }
     return textureSampleLevel(source, source_sampler, layer.crop.xy + local * layer.crop.zw, 0.0) * layer.opacity;
+}
+
+@fragment
+fn composite(vertex: Vertex) -> @location(0) vec4f {
+    return layer_color(vertex);
+}
+
+@fragment
+fn blend(vertex: Vertex) -> @location(0) vec4f {
+    let color = layer_color(vertex);
+    let dest = textureLoad(backdrop, vec2i(vertex.position.xy), 0);
+    if layer.blend_mode == 1u {
+        return clamp(color + dest, vec4f(0.0), vec4f(1.0));
+    }
+    let coverage = color.a + dest.a * (1.0 - color.a);
+    switch layer.blend_mode {
+        case 2u: {
+            let rgb = color.rgb * (1.0 - dest.a) + dest.rgb * (1.0 - color.a) + color.rgb * dest.rgb;
+            return vec4f(rgb, coverage);
+        }
+        case 3u: {
+            return vec4f(color.rgb + dest.rgb - color.rgb * dest.rgb, coverage);
+        }
+        default: {
+            return vec4f(color.rgb + dest.rgb * (1.0 - color.a), coverage);
+        }
+    }
 }
 
 @fragment

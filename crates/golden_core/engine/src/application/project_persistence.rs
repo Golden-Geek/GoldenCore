@@ -182,6 +182,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         let metadata_applied =
                             state.publish_saved_document(project_generation, request_id, document_revision);
                         if metadata_applied {
+                            state
+                                .engine
+                                .set_project_file_path(project_file.current_path.as_deref().map(std::path::Path::new));
                             read_model.set_project_file(project_file);
                         }
                         let persistence = state.project_persistence_snapshot();

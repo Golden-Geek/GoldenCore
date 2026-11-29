@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use golden_io::WorkerNotifier;
 use golden_time::TimeSnapshot;
@@ -82,7 +82,7 @@ pub(crate) struct D3d11Backend {
 pub(crate) struct D3d11Resources {
     render_cache: RefCell<cache::Cache>,
     presentation: RefCell<presentation::Presentation>,
-    content_time: Cell<Option<TimeSnapshot>>,
+    content_time: Cell<Option<(TimeSnapshot, Instant)>>,
     generation: GenerationInfo,
     textures: BTreeMap<TextureId, Rc<Texture>>,
     scratch: BTreeMap<PassId, Rc<Texture>>,
@@ -564,8 +564,9 @@ impl D3d11Backend {
         presentation_only: bool,
     ) -> Result<(), BackendError> {
         let output_time = time;
+        let prior_content = resources.content_time.get();
         let time = if presentation_only {
-            resources.content_time.get().ok_or(BackendError::UnsupportedPlan)?
+            prior_content.ok_or(BackendError::UnsupportedPlan)?.0
         } else {
             time
         };
@@ -575,9 +576,6 @@ impl D3d11Backend {
         }
         if !native.completion.can_submit() {
             return Err(BackendError::SubmissionFailed);
-        }
-        if !presentation_only {
-            resources.content_time.set(Some(time));
         }
         let recorder = self.diagnostics.as_ref();
         let cpu = recorder.map(CpuScope::new);
@@ -589,13 +587,16 @@ impl D3d11Backend {
         let inputs_begin = recorder.and_then(Recorder::stamp);
         let pipeline = &native.pipeline;
         pipeline.begin_frame(time);
-        let input_instant = std::time::Instant::now();
+        let input_instant = Instant::now();
         let sources = if presentation_only {
             &[][..]
         } else {
+            resources.content_time.set(Some((time, input_instant)));
             plan.external_textures()
         };
-        let observations = input_observation::capture(sources, input_instant);
+        let observations = input_observation::capture(sources, input_instant, |id| {
+            prior_content.map(|(_, at)| (resources.textures[&id].image_visible.get(), at))
+        });
         for (external, observed) in sources.iter().zip(observations) {
             if let input_observation::Observation::Gpu {
                 stream,

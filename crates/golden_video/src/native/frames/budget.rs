@@ -64,7 +64,7 @@ pub struct GpuFrameBudgetSnapshot {
     pub id: uuid::Uuid,
     /// Unchanged admission ceiling shared by every class below.
     pub limit_bytes: u64,
-    /// Sum of all four current classes from the same locked observation.
+    /// Sum of all current classes from the same locked observation.
     pub retained_bytes: u64,
     /// Maximum simultaneous admitted payload over this budget's lifetime.
     pub peak_bytes: u64,
@@ -76,26 +76,36 @@ pub struct GpuFrameBudgetSnapshot {
     pub hap_producers: GpuFrameAllocation,
     /// Three RGBA slots uploaded by a software-source worker.
     pub software_producers: GpuFrameAllocation,
+    /// Owned bridge textures for externally produced GPU frames.
+    pub shared_texture_producers: GpuFrameAllocation,
     /// Opt-in actual upload totals. None means unmeasured, including after retirement.
     pub uploads: Option<SourceUploadSnapshot>,
 }
 
-#[cfg(any(feature = "ffmpeg", test))]
 #[derive(Clone, Copy)]
 pub(crate) enum AllocationKind {
+    #[cfg(any(feature = "ffmpeg", test))]
     DecoderPool,
+    #[cfg(any(feature = "ffmpeg", test))]
     HardwareProducer,
+    #[cfg(any(feature = "ffmpeg", test))]
     HapProducer,
+    #[cfg(any(feature = "ffmpeg", test))]
     SoftwareProducer,
+    SharedTextureProducer,
 }
-#[cfg(any(feature = "ffmpeg", test))]
 impl GpuFrameBudgetSnapshot {
     fn class(&mut self, kind: AllocationKind) -> &mut GpuFrameAllocation {
         match kind {
+            #[cfg(any(feature = "ffmpeg", test))]
             AllocationKind::DecoderPool => &mut self.decoder_pools,
+            #[cfg(any(feature = "ffmpeg", test))]
             AllocationKind::HardwareProducer => &mut self.hardware_producers,
+            #[cfg(any(feature = "ffmpeg", test))]
             AllocationKind::HapProducer => &mut self.hap_producers,
+            #[cfg(any(feature = "ffmpeg", test))]
             AllocationKind::SoftwareProducer => &mut self.software_producers,
+            AllocationKind::SharedTextureProducer => &mut self.shared_texture_producers,
         }
     }
 }
@@ -147,7 +157,6 @@ impl GpuFrameBudget {
     pub(crate) fn reserve(&self, bytes: u64, kind: AllocationKind) -> Option<Arc<dyn Send + Sync>> {
         self.claim(bytes, kind)
     }
-    #[cfg(any(feature = "ffmpeg", test))]
     pub(super) fn claim(&self, bytes: u64, kind: AllocationKind) -> Option<Arc<dyn Send + Sync>> {
         let mut state = self.0.lock().unwrap();
         let total = state.retained_bytes.checked_add(bytes)?;
@@ -171,13 +180,11 @@ impl GpuFrameBudget {
     }
 }
 
-#[cfg(any(feature = "ffmpeg", test))]
 struct Lease {
     budget: GpuFrameBudget,
     bytes: u64,
     kind: AllocationKind,
 }
-#[cfg(any(feature = "ffmpeg", test))]
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut state = self.budget.0.lock().unwrap();

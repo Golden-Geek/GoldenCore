@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { appState } from '../../../../store/workbench.svelte';
 	import { sendReloadScript, sendSetScriptConfig } from '../../../../store/ui-intents';
-	import { hasDesktopHost, openDesktopFileDialog } from '../../../../host/desktop';
+	import { hasDesktopHost } from '../../../../host/desktop';
+	import { openProjectAssetDialog } from '../../../../store/project-files.svelte';
 	import type { NodeInspectorComponentProps } from '../node-inspector-registry';
 	import type { UiNodeDto, UiScriptConfig, UiScriptState } from '../../../../types';
 	import SelectNodeButton from '../../../common/SelectNodeButton.svelte';
@@ -214,12 +215,12 @@
 
 		browsing = true;
 		try {
-			const selected = await openDesktopFileDialog({
+			const selected = await openProjectAssetDialog({
 				allowedExtensions: ['js', 'mjs', 'cjs'],
 				logTag: 'script-node'
 			});
 			if (selected) {
-				handleFilePathChange(selected);
+				handleFilePathChange(selected.path);
 				void saveConfig(false);
 			}
 		} finally {

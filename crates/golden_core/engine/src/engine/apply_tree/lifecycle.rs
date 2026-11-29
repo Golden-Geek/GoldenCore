@@ -62,7 +62,7 @@ impl<T: Node> Engine<T> {
             self.batch_lifecycle_tree_snapshot("attached-batch", node_ids, Node::attached_requires_tree_snapshot)
         });
         for node_id in node_ids.iter().copied() {
-            let mut ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+            let mut ctx = self.callback_context(ExecutionPhase::EngineTick);
             ctx.runtime_elapsed = self.runtime_elapsed;
             if let Some(tree_snapshot) = &tree_snapshot {
                 ctx.set_tree_snapshot(Arc::clone(tree_snapshot));
@@ -95,7 +95,7 @@ impl<T: Node> Engine<T> {
         let tree_snapshot =
             self.batch_lifecycle_tree_snapshot("init-batch", node_ids, Node::init_requires_tree_snapshot);
         for node_id in node_ids.iter().copied() {
-            let mut ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+            let mut ctx = self.callback_context(ExecutionPhase::EngineTick);
             ctx.runtime_elapsed = self.runtime_elapsed;
             if let Some(tree_snapshot) = &tree_snapshot {
                 ctx.set_tree_snapshot(Arc::clone(tree_snapshot));
@@ -151,7 +151,7 @@ impl<T: Node> Engine<T> {
             prepared_snapshot.unwrap_or_else(|| self.build_lifecycle_tree_snapshot("ready-batch", node_ids.len()))
         });
         for (index, node_id) in node_ids.iter().copied().enumerate() {
-            let mut ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+            let mut ctx = self.callback_context(ExecutionPhase::EngineTick);
             ctx.runtime_elapsed = self.runtime_elapsed;
             ctx.set_node_wake_source(self.node_wakes.source.clone(), node_id);
             if let Some(tree_snapshot) = &tree_snapshot {
@@ -254,7 +254,7 @@ impl<T: Node> Engine<T> {
             .get(node_id)
             .is_some_and(|node| node.init_requires_tree_snapshot());
         let init_tree_snapshot = needs_tree_snapshot.then(|| self.build_lifecycle_tree_snapshot("init-single", 1));
-        let mut init_ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+        let mut init_ctx = self.callback_context(ExecutionPhase::EngineTick);
         init_ctx.runtime_elapsed = self.runtime_elapsed;
         if let Some(init_tree_snapshot) = &init_tree_snapshot {
             init_ctx.set_tree_snapshot(Arc::clone(init_tree_snapshot));
@@ -288,7 +288,7 @@ impl<T: Node> Engine<T> {
             .get(node_id)
             .is_some_and(|node| node.ready_requires_tree_snapshot());
         let created_tree_snapshot = needs_tree_snapshot.then(|| self.build_lifecycle_tree_snapshot("ready-single", 1));
-        let mut created_ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+        let mut created_ctx = self.callback_context(ExecutionPhase::EngineTick);
         created_ctx.runtime_elapsed = self.runtime_elapsed;
         created_ctx.set_node_wake_source(self.node_wakes.source.clone(), node_id);
         if let Some(created_tree_snapshot) = &created_tree_snapshot {
@@ -373,7 +373,7 @@ impl<T: Node> Engine<T> {
         tree_snapshot: Option<&Arc<crate::process_ctx::ProcessTreeSnapshot>>,
         destroy_scope: &Arc<std::collections::HashSet<NodeId>>,
     ) -> Result<(), EngineEditError> {
-        let mut destroy_ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+        let mut destroy_ctx = self.callback_context(ExecutionPhase::EngineTick);
         destroy_ctx.runtime_elapsed = self.runtime_elapsed;
         destroy_ctx.set_destroy_scope(destroy_scope.clone());
         if let Some(tree_snapshot) = tree_snapshot {

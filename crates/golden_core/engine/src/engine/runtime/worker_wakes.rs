@@ -28,7 +28,7 @@ impl<T: Node> Engine<T> {
                 delivery.complete();
                 continue;
             }
-            let mut ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+            let mut ctx = self.callback_context(ExecutionPhase::EngineTick);
             ctx.set_node_wake_source(self.node_wakes.source.clone(), node_id);
             ctx.runtime_elapsed = self.runtime_elapsed;
             if self

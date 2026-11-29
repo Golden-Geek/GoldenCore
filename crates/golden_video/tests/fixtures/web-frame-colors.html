@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Browser frame orientation and color</title>
+<style>
+  body { margin: 0; }
+  div { height: 50vh; background: rgb(64, 32, 128); }
+  div:first-of-type { background: rgb(128, 64, 32); }
+  div.alternate { background: rgb(32, 128, 64); }
+</style>
+<div id="top"></div>
+<div></div>
+<script>
+  const band = document.getElementById('top');
+  setInterval(() => band.classList.toggle('alternate'), 200);
+</script>
+</html>

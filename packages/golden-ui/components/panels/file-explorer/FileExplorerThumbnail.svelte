@@ -1,8 +1,7 @@
 <script lang="ts">
 	import type { FileExplorerEntry } from '../../../generated/file-explorer/FileExplorerEntry';
 	import { readProjectThumbnail } from '../../../host/file-explorer';
-	import fileIcon from '../../../style/icons/parameter/file.svg';
-	import folderIcon from '../../../style/icons/node/folder.svg';
+	import FileExplorerEntryIcon from './FileExplorerEntryIcon.svelte';
 
 	const { entry, root }: { entry: FileExplorerEntry; root: string } = $props();
 	let target = $state<HTMLSpanElement>();
@@ -37,11 +36,11 @@
 </script>
 
 <span class="thumbnail" bind:this={target} data-image-thumbnail={thumbnail ? '' : undefined}>
-	<img
-		class:preview={Boolean(thumbnail)}
-		src={thumbnail ?? (entry.directory ? folderIcon : fileIcon)}
-		alt=""
-		draggable="false" />
+	{#if thumbnail}
+		<img src={thumbnail} alt="" draggable="false" />
+	{:else}
+		<FileExplorerEntryIcon {entry} />
+	{/if}
 </span>
 
 <style>
@@ -51,15 +50,16 @@
 		aspect-ratio: 4 / 3;
 		inline-size: 100%;
 		overflow: hidden;
+		border-radius: 0.35rem;
+		background: color-mix(in srgb, var(--gc-color-text) 5%, var(--gc-color-background));
+		--gc-explorer-icon-size: 2.15rem;
 	}
 	img {
-		inline-size: 40%;
-		block-size: 60%;
-		object-fit: contain;
-		pointer-events: none;
-	}
-	img.preview {
+		display: block;
 		inline-size: 100%;
 		block-size: 100%;
+		min-block-size: 0;
+		object-fit: contain;
+		pointer-events: none;
 	}
 </style>

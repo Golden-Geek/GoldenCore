@@ -8,6 +8,51 @@ use crate::{
 };
 
 #[test]
+fn saved_script_paths_resolve_during_load_and_follow_project_relocation() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    for (directory, value) in [(first.path(), 1), (second.path(), 2)] {
+        std::fs::write(
+            directory.join("Show.js"),
+            format!("function update(){{gc.emit('relative-script-updated',{value});}}"),
+        )
+        .unwrap();
+    }
+    let source = ScriptNodeConfig {
+        source: ScriptSource::ProjectFile { path: "Show.js".into() },
+    };
+    let project = first.path().join("Session.json");
+    let initial = Engine::new(ScriptNode::new("File script", source));
+    std::fs::write(
+        &project,
+        initial.to_project_json_with(Node::project_encode_data).unwrap(),
+    )
+    .unwrap();
+    let mut engine = Engine::load_project_file_with(&project, |_, data, _| {
+        let mut node = ScriptNode::new("File script", ScriptNodeConfig::default());
+        node.project_decode_data(data)?;
+        Ok(node)
+    })
+    .unwrap();
+    crate::app::prepare_engine_for_runtime(&mut engine).unwrap();
+    let first_guard = engine.project_directory_guard();
+    let tick = |engine: &mut Engine<ScriptNode>, value| {
+        for _ in 0..4 {
+            engine.run_tick(Duration::from_millis(50)).unwrap();
+        }
+        assert!(engine.ui_event_log().iter().any(|event| matches!(
+            &event.kind,
+            crate::events::EventKind::Custom(event)
+                if event.topic == "relative-script-updated" && *event.payload == serde_json::json!(value)
+        )));
+    };
+    tick(&mut engine, 1);
+    engine.set_project_file_path(Some(&second.path().join("Session.json")));
+    assert!(!first_guard.is_current());
+    tick(&mut engine, 2);
+}
+
+#[test]
 fn ui_reload_reschedules_a_passive_inline_script_without_an_unrelated_edit() {
     let source = |value| ScriptNodeConfig {
         source: ScriptSource::Inline {

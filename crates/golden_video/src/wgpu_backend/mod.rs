@@ -10,23 +10,36 @@ use std::time::Duration;
 use golden_io::WorkerNotifier;
 use golden_time::TimeSnapshot;
 
-use crate::plan::{BlendMode, CompiledPlan, ExternalSource, RenderOperation};
+use crate::plan::{CompiledPlan, ExternalSource, RenderOperation};
 use crate::readback::ReadbackSink;
 use crate::runtime::backend::{Backend, BackendError};
 use crate::runtime::{CompletionToken, DeviceGeneration, GenerationInfo, PlanIdentity, RuntimeStartError};
 use crate::{AlphaMode, ColorEncoding, Extent2D, OutputId, PixelFormat, TextureDescriptor};
 
 mod capture;
+#[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+mod dma_buf;
 mod image;
+#[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+mod io_surface;
 mod output_windows;
 mod pipeline;
 mod stream;
+#[cfg(any(
+    all(target_os = "linux", feature = "web-linux-import"),
+    all(target_os = "macos", feature = "web-macos-import")
+))]
+mod web_frames;
 
 use capture::Capture;
+#[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+pub use dma_buf::{DmaBufAdapter, DmaBufDevice, DmaBufStatus};
 use image::{ImageTexture, Upload};
+#[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+pub use io_surface::{IoSurfaceAdapter, IoSurfaceDevice, IoSurfaceStatus};
 use output_windows::WindowDraw;
 pub use output_windows::WindowOutputs;
-use pipeline::{Draw, LayerDraw, Pipelines};
+use pipeline::{CompositeDraw, Draw, LayerDraw, Pipelines};
 use stream::Stream;
 
 /// An output sent to a bounded CPU preview consumer.
@@ -45,6 +58,12 @@ pub struct WgpuConfig {
     pub outputs: Vec<ReadbackOutput>,
     /// Optional independent native output windows registered by the desktop host.
     pub windows: Option<WindowOutputs>,
+    /// Optional status handle for Linux DMA-BUF producer coordination.
+    #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+    pub dma_buf: Option<DmaBufDevice>,
+    /// Optional status handle for macOS IOSurface producer coordination.
+    #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+    pub io_surface: Option<IoSurfaceDevice>,
 }
 
 impl WgpuConfig {
@@ -66,6 +85,10 @@ pub(crate) struct WgpuBackend {
     device: Option<Device>,
     notify: WorkerNotifier,
     max_in_flight: NonZeroUsize,
+    #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+    dma_buf: Option<DmaBufDevice>,
+    #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+    io_surface: Option<IoSurfaceDevice>,
 }
 
 struct Device {
@@ -75,12 +98,22 @@ struct Device {
     pipelines: Pipelines,
     completed: Arc<AtomicU64>,
     lost: Arc<AtomicBool>,
+    #[cfg(any(
+        all(target_os = "linux", feature = "web-linux-import"),
+        all(target_os = "macos", feature = "web-macos-import")
+    ))]
+    browser_generation: Option<DeviceGeneration>,
 }
 
 pub(crate) struct Resources {
     plan: PlanIdentity,
     uploads: RefCell<Vec<Upload>>,
     streams: Vec<Stream>,
+    #[cfg(any(
+        all(target_os = "linux", feature = "web-linux-import"),
+        all(target_os = "macos", feature = "web-macos-import")
+    ))]
+    browser_streams: Vec<web_frames::Stream>,
     draws: Vec<Draw>,
     outputs: Vec<Capture>,
     windows: Vec<WindowDraw>,
@@ -100,6 +133,10 @@ impl WgpuBackend {
             device: None,
             notify,
             max_in_flight,
+            #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+            dma_buf: config.dma_buf,
+            #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+            io_surface: config.io_surface,
         }
     }
 }
@@ -120,15 +157,33 @@ impl Backend for WgpuBackend {
             eprintln!("[golden-video] wgpu adapter: {error}");
             BackendError::UnsupportedInitialization
         })?;
-        let (gpu, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let descriptor = wgpu::DeviceDescriptor {
             label: Some("Golden Video"),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
-        }))
-        .map_err(|error| {
-            eprintln!("[golden-video] wgpu device: {error}");
-            BackendError::UnsupportedInitialization
-        })?;
+        };
+        let request = || {
+            pollster::block_on(adapter.request_device(&descriptor)).map_err(|error| {
+                eprintln!("[golden-video] wgpu device: {error}");
+                BackendError::UnsupportedInitialization
+            })
+        };
+        #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+        let (gpu, queue, render_node) = match self.dma_buf.as_ref().and_then(|_| dma_buf::open(&adapter, &descriptor)) {
+            Some((gpu, queue, node)) => (gpu, queue, Some(node)),
+            None => {
+                let (gpu, queue) = request()?;
+                (gpu, queue, None)
+            }
+        };
+        #[cfg(not(all(target_os = "linux", feature = "web-linux-import")))]
+        let (gpu, queue) = request()?;
+        #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+        let registry_id = self.io_surface.as_ref().and_then(|_| io_surface::registry_id(&gpu));
+        #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+        let browser_generation = registry_id.map(|_| self.device_generation);
+        #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+        let browser_generation = render_node.map(|_| self.device_generation);
         let lost = Arc::new(AtomicBool::new(false));
         let device_lost = lost.clone();
         let wake = self.notify.clone();
@@ -143,8 +198,42 @@ impl Backend for WgpuBackend {
             queue,
             completed: Arc::new(AtomicU64::new(0)),
             lost,
+            #[cfg(any(
+                all(target_os = "linux", feature = "web-linux-import"),
+                all(target_os = "macos", feature = "web-macos-import")
+            ))]
+            browser_generation,
         });
+        #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+        if let Some(status) = &self.dma_buf {
+            status.update(render_node.map_or(DmaBufStatus::Unavailable, |render_node| {
+                DmaBufStatus::Ready(DmaBufAdapter {
+                    render_node,
+                    generation: self.device_generation,
+                })
+            }));
+        }
+        #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+        if let Some(status) = &self.io_surface {
+            status.update(registry_id.map_or(IoSurfaceStatus::Unavailable, |registry_id| {
+                IoSurfaceStatus::Ready(IoSurfaceAdapter {
+                    registry_id,
+                    generation: self.device_generation,
+                })
+            }));
+        }
         Ok(())
+    }
+
+    fn quiesce(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+        if let Some(status) = &self.dma_buf {
+            status.update(DmaBufStatus::Unavailable);
+        }
+        #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+        if let Some(status) = &self.io_surface {
+            status.update(IoSurfaceStatus::Unavailable);
+        }
     }
 
     fn resource_bytes(&self, plan: &CompiledPlan) -> Result<u64, BackendError> {
@@ -153,6 +242,19 @@ impl Backend for WgpuBackend {
         let mut bytes = 0_u64;
         for external in plan.external_textures() {
             let extent = external.descriptor.extent;
+            #[cfg(any(
+                all(target_os = "linux", feature = "web-linux-import"),
+                all(target_os = "macos", feature = "web-macos-import")
+            ))]
+            if browser_stream(external.source.as_ref()).is_some() {
+                if !fits(extent, limits.max_texture_dimension_2d) {
+                    return Err(BackendError::UnsupportedPlan);
+                }
+                bytes = bytes
+                    .checked_add(web_frames::resource_bytes(extent, self.max_in_flight.get() as u64))
+                    .ok_or(BackendError::ResourceSizeOverflow)?;
+                continue;
+            }
             let uploads_in_flight = match external.source {
                 Some(ExternalSource::Image(_)) => 1,
                 Some(ExternalSource::Frames(_)) => self.max_in_flight.get() as u64,
@@ -169,31 +271,41 @@ impl Backend for WgpuBackend {
                 .ok_or(BackendError::ResourceSizeOverflow)?;
         }
         for pass in plan.passes() {
-            if !fits(pass.descriptor.extent, limits.max_texture_dimension_2d)
-                || texture_format(pass.descriptor).is_none()
-            {
+            let format = texture_format(pass.descriptor).ok_or(BackendError::UnsupportedPlan)?;
+            if !fits(pass.descriptor.extent, limits.max_texture_dimension_2d) {
                 return Err(BackendError::UnsupportedPlan);
             }
-            let layer_bytes = match &pass.operation {
-                RenderOperation::Clear(_) | RenderOperation::Sample { .. } => 0,
+            let target_bytes = pass
+                .descriptor
+                .byte_len()
+                .map_err(|_| BackendError::ResourceSizeOverflow)?;
+            let (layers, scratch) = match &pass.operation {
+                RenderOperation::Clear(_) | RenderOperation::Sample { .. } => (0, 0),
                 RenderOperation::Composite { layers }
-                    if layers.iter().all(|layer| {
-                        layer.blend == BlendMode::Normal
-                            && layer.source.texture().is_some()
-                            && layer.opacity_envelope.is_none()
-                    }) =>
+                    if layers.iter().all(|layer| layer.source.texture().is_some()) =>
                 {
-                    layers.len() as u64 * LayerDraw::RESOURCE_BYTES
+                    (
+                        layers.len() as u64,
+                        u64::from(
+                            layers
+                                .iter()
+                                .any(|layer| CompositeDraw::needs_backdrop(format, layer.blend)),
+                        ),
+                    )
                 }
                 _ => return Err(BackendError::UnsupportedPlan),
             };
             bytes = bytes
                 .checked_add(
-                    pass.descriptor
-                        .byte_len()
-                        .map_err(|_| BackendError::ResourceSizeOverflow)?,
+                    target_bytes
+                        .checked_mul(1 + scratch)
+                        .ok_or(BackendError::ResourceSizeOverflow)?,
                 )
-                .and_then(|bytes| bytes.checked_add(layer_bytes))
+                .and_then(|bytes| {
+                    layers
+                        .checked_mul(LayerDraw::resource_bytes(self.max_in_flight.get() as u64))
+                        .and_then(|layer_bytes| bytes.checked_add(layer_bytes))
+                })
                 .ok_or(BackendError::ResourceSizeOverflow)?;
         }
         for output in plan.outputs() {
@@ -225,7 +337,23 @@ impl Backend for WgpuBackend {
         let mut textures = HashMap::with_capacity(plan.passes().len() + plan.external_textures().len());
         let mut uploads = Vec::new();
         let mut streams = Vec::new();
+        #[cfg(any(
+            all(target_os = "linux", feature = "web-linux-import"),
+            all(target_os = "macos", feature = "web-macos-import")
+        ))]
+        let mut browser_streams = HashMap::<_, web_frames::Stream>::new();
         for external in plan.external_textures() {
+            #[cfg(any(
+                all(target_os = "linux", feature = "web-linux-import"),
+                all(target_os = "macos", feature = "web-macos-import")
+            ))]
+            if let Some(source) = browser_stream(external.source.as_ref()) {
+                let stream = browser_streams
+                    .entry(source.id())
+                    .or_insert_with(|| web_frames::Stream::new(&device.gpu, source.clone()));
+                textures.insert(external.id, stream.view().clone());
+                continue;
+            }
             let view = match &external.source {
                 Some(ExternalSource::Image(image)) => {
                     let upload = Upload::new(&device.gpu, &device.pipelines, image.value())?;
@@ -264,21 +392,27 @@ impl Backend for WgpuBackend {
                         *filter,
                     ),
                 },
-                RenderOperation::Composite { layers } => Draw::Composite {
-                    target: view.clone(),
-                    pipeline: device.pipelines.composite_for(format).clone(),
-                    layers: layers
+                RenderOperation::Composite { layers } => {
+                    let inputs = layers
                         .iter()
                         .map(|layer| {
-                            let source = layer
+                            layer
                                 .source
                                 .texture()
                                 .and_then(|id| textures.get(&id))
-                                .ok_or(BackendError::UnsupportedPlan)?;
-                            LayerDraw::new(&device.gpu, &device.pipelines, layer, source)
+                                .map(|source| (layer, source))
+                                .ok_or(BackendError::UnsupportedPlan)
                         })
-                        .collect::<Result<_, BackendError>>()?,
-                },
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Draw::Composite(CompositeDraw::new(
+                        &device.gpu,
+                        &device.pipelines,
+                        view.clone(),
+                        pass.descriptor.extent,
+                        format,
+                        inputs.into_iter(),
+                    ))
+                }
                 _ => return Err(BackendError::UnsupportedPlan),
             };
             textures.insert(pass.output, view);
@@ -309,6 +443,11 @@ impl Backend for WgpuBackend {
             plan: generation.identity,
             uploads: RefCell::new(uploads),
             streams,
+            #[cfg(any(
+                all(target_os = "linux", feature = "web-linux-import"),
+                all(target_os = "macos", feature = "web-macos-import")
+            ))]
+            browser_streams: browser_streams.into_values().collect(),
             draws,
             outputs,
             windows,
@@ -320,7 +459,7 @@ impl Backend for WgpuBackend {
         resources: &Resources,
         _: &CompiledPlan,
         token: CompletionToken,
-        _: TimeSnapshot,
+        now: TimeSnapshot,
     ) -> Result<(), BackendError> {
         let device = self.device.as_ref().ok_or(BackendError::DeviceLost)?;
         if device.lost.load(Ordering::Acquire) {
@@ -331,6 +470,17 @@ impl Backend for WgpuBackend {
             .iter()
             .map(|stream| stream.prepare(&device.gpu))
             .collect::<Result<Vec<_>, _>>()?;
+        #[cfg(any(
+            all(target_os = "linux", feature = "web-linux-import"),
+            all(target_os = "macos", feature = "web-macos-import")
+        ))]
+        let browser_updates = resources
+            .browser_streams
+            .iter()
+            .map(|stream| stream.prepare(&device.gpu, &device.pipelines, device.browser_generation))
+            .collect::<Vec<_>>();
+        #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+        let dma_transfers = dma_buf::transfers(&device.gpu, &browser_updates)?;
         let mut encoder = device
             .gpu
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -342,8 +492,18 @@ impl Backend for WgpuBackend {
                 stream.encode(&mut encoder, &device.pipelines, update);
             }
         }
+        #[cfg(any(
+            all(target_os = "linux", feature = "web-linux-import"),
+            all(target_os = "macos", feature = "web-macos-import")
+        ))]
+        for (stream, update) in resources.browser_streams.iter().zip(&browser_updates) {
+            if let Some(update) = update {
+                stream.encode(&mut encoder, &device.pipelines, update);
+                stream.submitted(update);
+            }
+        }
         for draw in &resources.draws {
-            draw.encode(&mut encoder);
+            draw.encode(&mut encoder, &device.queue, now);
         }
         for output in &resources.outputs {
             output.encode(&mut encoder, &device.pipelines, resources.plan);
@@ -355,11 +515,30 @@ impl Backend for WgpuBackend {
             .collect::<Vec<_>>();
         let completed = device.completed.clone();
         let wake = self.notify.clone();
-        encoder.on_submitted_work_done(move || {
+        let done = move || {
+            #[cfg(any(
+                all(target_os = "linux", feature = "web-linux-import"),
+                all(target_os = "macos", feature = "web-macos-import")
+            ))]
+            // Keep imported storage and producer leases through the GPU completion.
+            drop(browser_updates);
             completed.fetch_max(token.serial, Ordering::Release);
             wake.notify();
-        });
-        device.queue.submit(Some(encoder.finish()));
+        };
+        #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+        if let Some((acquire, release)) = dma_transfers {
+            // Complete only after the raw barrier returns foreign queue ownership.
+            release.on_submitted_work_done(done);
+            device.queue.submit([acquire, encoder.finish(), release.finish()]);
+        } else {
+            encoder.on_submitted_work_done(done);
+            device.queue.submit(Some(encoder.finish()));
+        }
+        #[cfg(not(all(target_os = "linux", feature = "web-linux-import")))]
+        {
+            encoder.on_submitted_work_done(done);
+            device.queue.submit(Some(encoder.finish()));
+        }
         for frame in window_frames {
             device.queue.present(frame);
         }
@@ -399,9 +578,31 @@ impl Backend for WgpuBackend {
     }
 
     fn reset(&mut self, device: DeviceGeneration) -> Result<(), BackendError> {
+        #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+        if let Some(status) = &self.dma_buf {
+            status.update(DmaBufStatus::Starting);
+        }
+        #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+        if let Some(status) = &self.io_surface {
+            status.update(IoSurfaceStatus::Starting);
+        }
         self.device = None;
         self.device_generation = device;
         self.initialize()
+    }
+}
+
+#[cfg(any(
+    all(target_os = "linux", feature = "web-linux-import"),
+    all(target_os = "macos", feature = "web-macos-import")
+))]
+fn browser_stream(source: Option<&ExternalSource>) -> Option<&web_frames::FrameStream> {
+    match source {
+        #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+        Some(ExternalSource::DmaBufFrames(stream)) => Some(stream),
+        #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+        Some(ExternalSource::IoSurfaceFrames(stream)) => Some(stream),
+        _ => None,
     }
 }
 

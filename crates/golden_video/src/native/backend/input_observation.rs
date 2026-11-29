@@ -1,4 +1,5 @@
 //! Immutable source observations for one render input pass.
+use crate::TextureId;
 use crate::image::{ImageStream, StreamSample};
 use crate::native::frames::{GpuFrameStream, Sample};
 use crate::plan::{ExternalSource, ExternalTexture};
@@ -18,7 +19,11 @@ pub(super) enum Observation<'a> {
     Other,
 }
 
-pub(super) fn capture(sources: &[ExternalTexture], instant: Instant) -> impl ExactSizeIterator<Item = Observation<'_>> {
+pub(super) fn capture(
+    sources: &[ExternalTexture],
+    instant: Instant,
+    last_committed: impl Fn(TextureId) -> Option<(u64, Instant)>,
+) -> impl ExactSizeIterator<Item = Observation<'_>> {
     // Complete every nonblocking read before any source upload/copy can delay the input
     // pass. The compiled external-source limit bounds this temporary metadata vector;
     // cloned immutable images retain their existing admission rather than new storage.
@@ -27,7 +32,7 @@ pub(super) fn capture(sources: &[ExternalTexture], instant: Instant) -> impl Exa
         .map(move |source| match &source.source {
             Some(ExternalSource::GpuFrames(stream)) => Observation::Gpu {
                 stream,
-                sample: stream.sample_at(instant),
+                sample: stream.sample_after(instant, last_committed(source.id)),
             },
             Some(ExternalSource::Frames(stream)) => Observation::Image(ImageObservation {
                 stream,

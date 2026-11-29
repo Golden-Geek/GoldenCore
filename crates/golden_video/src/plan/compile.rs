@@ -64,6 +64,18 @@ pub(super) fn compile(
                 return Err(PlanError::InvalidSourceBinding(texture.id));
             }
             Some(ExternalSource::Image(_) | ExternalSource::Frames(_)) | None => {}
+            #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+            Some(ExternalSource::DmaBufFrames(stream)) => {
+                if stream.descriptor() != texture.descriptor {
+                    return Err(PlanError::InvalidSourceBinding(texture.id));
+                }
+            }
+            #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+            Some(ExternalSource::IoSurfaceFrames(stream)) => {
+                if stream.descriptor() != texture.descriptor {
+                    return Err(PlanError::InvalidSourceBinding(texture.id));
+                }
+            }
             #[cfg(all(windows, feature = "d3d11"))]
             Some(ExternalSource::GpuFrames(stream)) => {
                 if stream.descriptor() != texture.descriptor {

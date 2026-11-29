@@ -1,19 +1,26 @@
-import type { NodeId } from '../../../types';
-import type { OutlinerRow } from './visible-rows';
+type RowId = number | string;
 
-export interface TreePosition {
-	row: OutlinerRow;
+interface TreeRow<Id extends RowId> {
+	nodeId: Id;
+	indent: number;
+	expanded?: boolean;
+}
+
+export interface TreePosition<Id extends RowId> {
+	row: TreeRow<Id>;
 	index: number;
-	parentId: NodeId | null;
+	parentId: Id | null;
 	position: number;
 	siblings: number;
 }
 
 /** Index the visible projection once, including hoisted rows and filtered sibling groups. */
-export function indexTreeRows(rows: readonly OutlinerRow[]): ReadonlyMap<NodeId, TreePosition> {
-	const positions = new Map<NodeId, TreePosition>();
-	const ancestors: OutlinerRow[] = [];
-	const groups = new Map<NodeId | null, TreePosition[]>();
+export function indexTreeRows<Id extends RowId>(
+	rows: readonly TreeRow<Id>[]
+): ReadonlyMap<Id, TreePosition<Id>> {
+	const positions = new Map<Id, TreePosition<Id>>();
+	const ancestors: TreeRow<Id>[] = [];
+	const groups = new Map<Id | null, TreePosition<Id>[]>();
 	rows.forEach((row, index) => {
 		while (ancestors.length && ancestors.at(-1)!.indent >= row.indent) ancestors.pop();
 		const parentId = ancestors.at(-1)?.nodeId ?? null;
@@ -28,22 +35,22 @@ export function indexTreeRows(rows: readonly OutlinerRow[]): ReadonlyMap<NodeId,
 	return positions;
 }
 
-export type TreeNavigationIntent =
-	| { kind: 'focus'; nodeId: NodeId }
-	| { kind: 'expand'; nodeId: NodeId; expanded: boolean }
-	| { kind: 'activate'; nodeId: NodeId };
+export type TreeNavigationIntent<Id extends RowId> =
+	| { kind: 'focus'; nodeId: Id }
+	| { kind: 'expand'; nodeId: Id; expanded: boolean }
+	| { kind: 'activate'; nodeId: Id };
 
 /** Navigation touches the indexed projection, never the full graph or mounted DOM subset. */
-export function treeNavigationIntent(
-	rows: readonly OutlinerRow[],
-	positions: ReadonlyMap<NodeId, TreePosition>,
-	nodeId: NodeId | null,
+export function treeNavigationIntent<Id extends RowId>(
+	rows: readonly TreeRow<Id>[],
+	positions: ReadonlyMap<Id, TreePosition<Id>>,
+	nodeId: Id | null,
 	key: string
-): TreeNavigationIntent | null {
+): TreeNavigationIntent<Id> | null {
 	const entry = nodeId === null ? undefined : positions.get(nodeId);
 	if (!entry) return rows.length ? { kind: 'focus', nodeId: rows[0].nodeId } : null;
 	const { row, index, parentId } = entry;
-	const focus = (index: number): TreeNavigationIntent => ({
+	const focus = (index: number): TreeNavigationIntent<Id> => ({
 		kind: 'focus',
 		nodeId: rows[Math.max(0, Math.min(index, rows.length - 1))].nodeId
 	});

@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::events::{Event, EventFrame, EventKind};
 use crate::node::{EventPropagation, EventSubscription, Node, NodeId};
-use crate::process_ctx::{ExecutionPhase, ProcessCtx};
+use crate::process_ctx::ExecutionPhase;
 
 use super::{Engine, EngineEditError};
 
@@ -210,7 +210,7 @@ impl<T: Node> Engine<T> {
                 continue;
             }
 
-            let mut ctx = ProcessCtx::new(phase, self.time);
+            let mut ctx = self.callback_context(phase);
             ctx.set_node_wake_source(self.node_wakes.source.clone(), node_id);
             ctx.events = events;
             ctx.runtime_elapsed = self.runtime_elapsed;
@@ -311,7 +311,7 @@ impl<T: Node> Engine<T> {
             });
             let trace_event_count = events.len();
 
-            let mut ctx = ProcessCtx::new(phase, self.time);
+            let mut ctx = self.callback_context(phase);
             ctx.set_node_wake_source(self.node_wakes.source.clone(), node_id);
             ctx.events = events;
             ctx.runtime_elapsed = self.runtime_elapsed;

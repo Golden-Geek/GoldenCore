@@ -285,7 +285,7 @@ impl<T: Node> Engine<T> {
             None
         };
         let old_param = capture.then(|| target.engine_param_snapshot()).flatten();
-        let mut ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+        let mut ctx = self.callback_context(ExecutionPhase::EngineTick);
         ctx.set_node_wake_source(self.node_wakes.source.clone(), node);
         ctx.runtime_elapsed = self.runtime_elapsed;
         if snapshot {

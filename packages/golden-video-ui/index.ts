@@ -20,5 +20,8 @@ export type { PreviewTileGroup } from './generated/PreviewTileGroup';
 export type { CssRect } from './generated/CssRect';
 export type { OverlayPrimitive } from './generated/OverlayPrimitive';
 export type { OverlayShape } from './generated/OverlayShape';
+export type { WebButton } from './generated/WebButton';
+export type { WebInput } from './generated/WebInput';
+export type { WebModifiers } from './generated/WebModifiers';
 export { MAX_VIEW_OVERLAYS, MAX_REGION_TILES } from './generated/constants';
 export { capturePreviewPointer } from './native-input';

@@ -150,6 +150,8 @@ pub struct Engine<T: Node> {
     pub nodes: NodeStore<T>,
     /// Root node id.
     pub root: NodeId,
+    project_directory: Option<Arc<std::path::Path>>,
+    project_directory_revision: golden_io::RevisionSource,
     /// Current engine logical time.
     pub time: EngineTime,
     /// Engine-owned event stream.
@@ -294,6 +296,33 @@ pub struct Engine<T: Node> {
 }
 
 impl<T: Node> Engine<T> {
+    /// Directory of the saved project, used for relative authored file sources.
+    pub fn project_directory(&self) -> Option<&std::path::Path> {
+        self.project_directory.as_deref()
+    }
+
+    /// Fence captures whose resolved files depend on the saved project directory.
+    pub fn project_directory_guard(&self) -> golden_io::RevisionGuard {
+        let revision = self.project_directory_revision.reader();
+        revision.guard_at(revision.current())
+    }
+
+    pub(crate) fn set_project_file_path(&mut self, path: Option<&std::path::Path>) {
+        let directory = path
+            .and_then(|path| std::path::absolute(path).ok())
+            .and_then(|path| path.parent().map(Arc::from));
+        if self.project_directory != directory {
+            self.project_directory = directory;
+            self.project_directory_revision.advance();
+        }
+    }
+
+    pub(crate) fn callback_context(&self, phase: ExecutionPhase) -> ProcessCtx {
+        let mut ctx = ProcessCtx::new(phase, self.time);
+        ctx.set_project_directory(self.project_directory.clone());
+        ctx
+    }
+
     /// Creates a new engine with `root` as the graph root node.
     pub fn new(mut root: T) -> Self {
         let root_enabled = root.node_data().meta.enabled;
@@ -316,6 +345,8 @@ impl<T: Node> Engine<T> {
             pending_script_app_operations: std::collections::VecDeque::new(),
             nodes,
             root,
+            project_directory: None,
+            project_directory_revision: Default::default(),
             time: EngineTime {
                 tick: 0,
                 micro: 0,
@@ -780,7 +811,7 @@ impl<T: Node> Engine<T> {
                 continue;
             }
 
-            let mut ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+            let mut ctx = self.callback_context(ExecutionPhase::EngineTick);
             ctx.runtime_elapsed = self.runtime_elapsed;
             ctx.set_tree_snapshot(Arc::clone(&tree_snapshot));
 

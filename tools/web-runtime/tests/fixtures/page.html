@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+    <meta charset="utf-8">
+    <style>
+        body { margin: 0 }
+        button { width: 100vw; height: 100vh }
+        input { position: absolute; inset: 4px 5%; height: 26px }
+        canvas { position: absolute; top: 40px; width: 8px; height: 8px; pointer-events: none }
+    </style>
+    <button>Browser GPU transfer test</button>
+    <input aria-label="Browser input test">
+    <canvas width="8" height="8" id="webgl"></canvas>
+    <canvas width="8" height="8" id="webgpu" style="left: 8px"></canvas>
+    <script>
+        goldenWebControls.register(
+            [{ id: "level", label: "Level", type: "number", default: 0, min: 0, max: 1 }],
+            (id, value) => {
+                if (id !== "level") return;
+                if (value === 0.75) fetch("/control");
+                else if (value === 0.5) fetch("/control-reloaded");
+                else fetch("/unexpected-control");
+            }
+        );
+        const button = document.querySelector("button");
+        button.onclick = () => fetch("/clicked");
+        document.querySelector("input").oninput = ({ currentTarget }) => {
+            if (currentTarget.value === "Show €") fetch("/text");
+        };
+        requestAnimationFrame(function paint(time) {
+            button.style.background = `hsl(${time / 3} 80% 50%)`;
+            requestAnimationFrame(paint);
+        });
+        const gl = document.querySelector("#webgl").getContext("webgl2");
+        if (gl) {
+            gl.clearColor(1, 0, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            if (gl.getError() === gl.NO_ERROR) fetch("/webgl");
+        }
+        navigator.gpu?.requestAdapter().then(async (adapter) => {
+            if (!adapter) return;
+            const device = await adapter.requestDevice();
+            const context = document.querySelector("#webgpu").getContext("webgpu");
+            context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+            const encoder = device.createCommandEncoder();
+            encoder.beginRenderPass({
+                colorAttachments: [{
+                    view: context.getCurrentTexture().createView(),
+                    loadOp: "clear",
+                    storeOp: "store",
+                    clearValue: [0, 1, 0, 1],
+                }],
+            }).end();
+            device.queue.submit([encoder.finish()]);
+            await device.queue.onSubmittedWorkDone();
+            fetch("/webgpu");
+        });
+    </script>
+</html>

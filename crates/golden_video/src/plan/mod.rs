@@ -236,6 +236,12 @@ pub enum ExternalSource {
     /// Completed immutable GPU bridge images; native interfaces stay on their workers.
     #[cfg(all(windows, feature = "d3d11"))]
     GpuFrames(crate::native::GpuFrameStream),
+    /// Completed Linux browser surfaces normalized by the portable renderer.
+    #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+    DmaBufFrames(crate::web::dma_buf::FrameStream),
+    /// Completed macOS browser surfaces normalized by the portable renderer.
+    #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+    IoSurfaceFrames(crate::web::io_surface::FrameStream),
 }
 
 impl ExternalSource {
@@ -246,6 +252,10 @@ impl ExternalSource {
             Self::Image(_) | Self::Frames(_) => None,
             #[cfg(all(windows, feature = "d3d11"))]
             Self::GpuFrames(_) => None,
+            #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+            Self::DmaBufFrames(_) => None,
+            #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+            Self::IoSurfaceFrames(_) => None,
         }
     }
 
@@ -256,6 +266,10 @@ impl ExternalSource {
             Self::Frames(_) => true,
             #[cfg(all(windows, feature = "d3d11"))]
             Self::GpuFrames(_) => true,
+            #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+            Self::DmaBufFrames(_) => true,
+            #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+            Self::IoSurfaceFrames(_) => true,
         }
     }
 
@@ -266,6 +280,10 @@ impl ExternalSource {
             Self::Frames(stream) => stream.retained_bytes(),
             #[cfg(all(windows, feature = "d3d11"))]
             Self::GpuFrames(stream) => stream.retained_bytes(),
+            #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+            Self::DmaBufFrames(stream) => stream.retained_bytes(),
+            #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+            Self::IoSurfaceFrames(stream) => stream.retained_bytes(),
         }
     }
 }

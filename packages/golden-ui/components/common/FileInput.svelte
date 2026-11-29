@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { hasDesktopHost, openDesktopFileDialog } from '../../host/desktop';
+	import { openProjectAssetDialog } from '../../store/project-files.svelte';
 	import type { UiFileConstraints, UiFileTypeGroup } from '../../types';
 	import IconButton from './IconButton.svelte';
 	import browseIcon from '../../style/icons/node/folder.svg';
@@ -35,6 +37,9 @@
 	let draftValue = $state('');
 	let isPicking = $state(false);
 	let focused = $state(false);
+	let browseError = $state('');
+	let disposed = false;
+	onDestroy(() => (disposed = true));
 
 	const normalizeExtension = (value: string): string | null => {
 		const normalized = value.trim().replace(/^\.+/, '').toLowerCase();
@@ -108,15 +113,19 @@
 			return;
 		}
 		isPicking = true;
+		browseError = '';
 		try {
-			const selected = await openDesktopFileDialog({
+			const options = {
 				allowedExtensions: allowedExtensions,
 				directory,
 				logTag: 'file-editor'
-			});
-			if (selected) {
-				commitValue(selected);
-			}
+			};
+			const selected = directory
+				? await openDesktopFileDialog(options)
+				: (await openProjectAssetDialog(options))?.path;
+			if (selected && !disposed) commitValue(selected);
+		} catch (cause) {
+			if (!disposed) browseError = cause instanceof Error ? cause.message : String(cause);
 		} finally {
 			isPicking = false;
 		}
@@ -188,6 +197,7 @@
 			Desktop file browser unavailable in this client. Enter a path manually.
 		</div>
 	{/if}
+	{#if browseError}<div class="desktop-hint" role="status">{browseError}</div>{/if}
 </div>
 
 <style>

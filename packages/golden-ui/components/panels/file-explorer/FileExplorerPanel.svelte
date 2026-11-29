@@ -17,12 +17,14 @@
 	import { sendSetParamIntent } from '../../../store/ui-intents';
 	import { appState } from '../../../store/workbench.svelte';
 	import IconButton from '../../common/IconButton.svelte';
+	import { indexTreeRows, treeNavigationIntent } from '../outliner/tree-navigation';
+	import FileExplorerEntryIcon from './FileExplorerEntryIcon.svelte';
 	import FileExplorerThumbnail from './FileExplorerThumbnail.svelte';
 	import folderIcon from '../../../style/icons/node/folder.svg';
-	import fileIcon from '../../../style/icons/parameter/file.svg';
 	import treeIcon from '../../../style/icons/panels/outliner.svg';
 	import tilesIcon from '../../../style/icons/node/dashboard.svg';
-	import upIcon from '../../../style/icons/viewport/home.svg';
+	import arrowIcon from '../../../style/icons/arrow.svg';
+	import refreshIcon from '../../../style/icons/reset.svg';
 
 	type ExplorerView = 'tree' | 'thumbnails';
 	let props: PanelProps & { fileSuffixes?: readonly string[] } = $props();
@@ -48,14 +50,34 @@
 	let rootError = $state('');
 	let picking = $state(false);
 	let trail = $state<string[]>([]);
+	let focused = $state<string | null>(null);
+	let scroller: HTMLDivElement | undefined;
+	let reload = $state(0);
 	const pages = new SvelteMap<string, FileExplorerPage>();
 	const expanded = new SvelteSet<string>();
 	const pending = new SvelteSet<string>();
 	const errors = new SvelteMap<string, string>();
 	const current = $derived(trail.at(-1) ?? root);
+	const visibleDirectory = $derived(view === 'tree' ? root : current);
+	const breadcrumbs = $derived(root ? [root, ...trail] : []);
+	const rows = $derived.by(() => {
+		const entries: { nodeId: string; indent: number; expanded?: boolean }[] = [];
+		function visit(path: string, indent: number) {
+			for (const entry of pages.get(path)?.entries ?? []) {
+				const open = entry.directory ? expanded.has(entry.path) : undefined;
+				entries.push({ nodeId: entry.path, indent, expanded: open });
+				if (open) visit(entry.path, indent + 1);
+			}
+		}
+		if (root && view === 'tree') visit(root, 0);
+		return entries;
+	});
+	const positions = $derived(indexTreeRows(rows));
+	const active = $derived(focused && positions.has(focused) ? focused : rows[0]?.nodeId);
 	let epoch = 0;
 
 	$effect(() => {
+		void reload;
 		const project = projectFileState.currentPath;
 		const override = folder;
 		const suffixes = props.fileSuffixes;
@@ -70,6 +92,7 @@
 			pending.clear();
 			errors.clear();
 			trail = [];
+			focused = null;
 			if (!rootPending) return;
 			void browseProjectFiles(project, override, undefined, undefined, suffixes)
 				.then((page) => {
@@ -108,9 +131,40 @@
 	}
 
 	function expand(path: string) {
-		if (expanded.delete(path)) return;
-		expanded.add(path);
-		if (!pages.has(path)) void list(path);
+		setExpanded(path, !expanded.has(path));
+	}
+
+	function setExpanded(path: string, open: boolean) {
+		if (open) {
+			expanded.add(path);
+			if (!pages.has(path)) void list(path);
+		} else {
+			expanded.delete(path);
+		}
+	}
+
+	function navigate(event: KeyboardEvent, path: string) {
+		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key))
+			return;
+		event.preventDefault();
+		event.stopPropagation();
+		const intent = treeNavigationIntent(rows, positions, path, event.key);
+		if (intent?.kind === 'expand') setExpanded(intent.nodeId, intent.expanded);
+		if (intent?.kind === 'focus') {
+			scroller
+				?.querySelector<HTMLElement>(`[data-explorer-row="${CSS.escape(intent.nodeId)}"]`)
+				?.focus();
+		}
+	}
+
+	function folderName(path: string) {
+		return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+	}
+
+	function refresh() {
+		if (visibleDirectory) void list(visibleDirectory);
+		else reload++;
 	}
 
 	function enter(path: string) {
@@ -162,10 +216,6 @@
 	}
 </script>
 
-{#snippet entryIcon(entry: FileExplorerEntry)}
-	<img class="entry-icon" src={entry.directory ? folderIcon : fileIcon} alt="" draggable="false" />
-{/snippet}
-
 {#snippet status(path: string, page: FileExplorerPage | undefined)}
 	{#if errors.has(path)}
 		<p class="hint" role="alert">{errors.get(path)}</p>
@@ -186,33 +236,31 @@
 	<ul class="tree">
 		{#each page?.entries ?? [] as entry (entry.path)}
 			<li>
-				{#if entry.directory}
-					<button
-						type="button"
-						class="row"
-						aria-expanded={expanded.has(entry.path)}
-						title={entry.path}
-						onclick={() => expand(entry.path)}>
-						<span class="disclosure" aria-hidden="true"
-							>{expanded.has(entry.path) ? '▾' : '▸'}</span>
-						{@render entryIcon(entry)}
-						<span class="name">{entry.name}</span>
-					</button>
-					{#if expanded.has(entry.path)}{@render tree(entry.path)}{/if}
-				{:else}
-					<div
-						class="row draggable"
-						role="group"
-						aria-roledescription="draggable file"
-						draggable="true"
-						title={entry.path}
-						data-explorer-file={entry.path}
-						ondragstart={(event) => startDrag(event, entry)}
-						ondragend={endExplorerFileDrag}>
-						{@render entryIcon(entry)}
-						<span class="name">{entry.name}</span>
-					</div>
-				{/if}
+				<button
+					type="button"
+					class="row"
+					class:draggable={!entry.directory}
+					class:current-row={focused === entry.path}
+					aria-expanded={entry.directory ? expanded.has(entry.path) : undefined}
+					title={entry.path}
+					tabindex={active === entry.path ? 0 : -1}
+					draggable={!entry.directory}
+					data-explorer-row={entry.path}
+					data-explorer-file={entry.directory ? undefined : entry.path}
+					onfocus={() => (focused = entry.path)}
+					onclick={entry.directory ? () => expand(entry.path) : undefined}
+					onkeydown={(event) => navigate(event, entry.path)}
+					ondragstart={entry.directory ? undefined : (event) => startDrag(event, entry)}
+					ondragend={endExplorerFileDrag}>
+					<span class="disclosure" aria-hidden="true">
+						{#if entry.directory}
+							<img src={arrowIcon} alt="" draggable="false" class:open={expanded.has(entry.path)} />
+						{/if}
+					</span>
+					<FileExplorerEntryIcon {entry} />
+					<span class="name">{entry.name}</span>
+				</button>
+				{#if entry.directory && expanded.has(entry.path)}{@render tree(entry.path)}{/if}
 			</li>
 		{/each}
 	</ul>
@@ -227,34 +275,58 @@
 			disabled={!desktop || !setting || picking || session?.loading.visible}
 			onclick={() => void chooseFolder()} />
 		<IconButton
-			icon={treeIcon}
-			label="Tree View"
-			aria-pressed={view === 'tree'}
-			onclick={() => chooseView('tree')} />
-		<IconButton
-			icon={tilesIcon}
-			label="Thumbnail View"
-			aria-pressed={view === 'thumbnails'}
-			onclick={() => chooseView('thumbnails')} />
+			icon={refreshIcon}
+			label="Refresh folder"
+			disabled={rootPending || (!rootError && (!visibleDirectory || pending.has(visibleDirectory)))}
+			onclick={refresh} />
 		{#if view === 'thumbnails'}
 			<IconButton
-				icon={upIcon}
+				class="up"
+				icon={arrowIcon}
 				label="Up one folder"
 				disabled={trail.length === 0}
 				onclick={() => {
 					trail = trail.slice(0, -1);
 				}} />
 		{/if}
+		<div class="view-switch" role="group" aria-label="Explorer view">
+			<IconButton
+				icon={treeIcon}
+				label="Tree View"
+				aria-pressed={view === 'tree'}
+				onclick={() => chooseView('tree')} />
+			<IconButton
+				icon={tilesIcon}
+				label="Thumbnail View"
+				aria-pressed={view === 'thumbnails'}
+				onclick={() => chooseView('thumbnails')} />
+		</div>
 	</div>
-	{#if current}
-		<p
-			class="path"
-			aria-label="Current folder"
-			title={view === 'tree' ? (root ?? undefined) : current}>
-			{view === 'tree' ? root : current}
-		</p>
+	{#if visibleDirectory}
+		<nav class="location" aria-label="Folder path">
+			<img class="location-icon" src={folderIcon} alt="" draggable="false" />
+			{#if view === 'thumbnails'}
+				{#each breadcrumbs.slice(0, -1) as directory, index (directory)}
+					<button
+						type="button"
+						class="crumb"
+						title={directory}
+						onclick={() => (trail = trail.slice(0, index))}>
+						{folderName(directory)}
+					</button>
+					<img class="separator" src={arrowIcon} alt="" draggable="false" />
+				{/each}
+			{/if}
+			<span
+				class="name"
+				aria-label="Current folder"
+				aria-current="location"
+				title={visibleDirectory}>
+				{folderName(visibleDirectory)}
+			</span>
+		</nav>
 	{/if}
-	<div class="entries">
+	<div class="entries" bind:this={scroller}>
 		{#if !desktop}
 			<p class="hint">File Explorer is available in the desktop app.</p>
 		{:else if rootPending}
@@ -270,29 +342,19 @@
 			<ul class="tiles">
 				{#each page?.entries ?? [] as entry (entry.path)}
 					<li>
-						{#if entry.directory}
-							<button
-								type="button"
-								class="tile"
-								title={entry.path}
-								onclick={() => enter(entry.path)}>
-								<FileExplorerThumbnail {entry} {root} />
-								<span class="name">{entry.name}</span>
-							</button>
-						{:else}
-							<div
-								class="tile draggable"
-								role="group"
-								aria-roledescription="draggable file"
-								draggable="true"
-								title={entry.path}
-								data-explorer-file={entry.path}
-								ondragstart={(event) => startDrag(event, entry)}
-								ondragend={endExplorerFileDrag}>
-								<FileExplorerThumbnail {entry} {root} />
-								<span class="name">{entry.name}</span>
-							</div>
-						{/if}
+						<button
+							type="button"
+							class="tile"
+							class:draggable={!entry.directory}
+							title={entry.path}
+							draggable={!entry.directory}
+							data-explorer-file={entry.directory ? undefined : entry.path}
+							onclick={entry.directory ? () => enter(entry.path) : undefined}
+							ondragstart={entry.directory ? undefined : (event) => startDrag(event, entry)}
+							ondragend={endExplorerFileDrag}>
+							<FileExplorerThumbnail {entry} {root} />
+							<span class="name">{entry.name}</span>
+						</button>
 					</li>
 				{/each}
 			</ul>
@@ -312,27 +374,68 @@
 	.toolbar {
 		display: flex;
 		align-items: center;
-		gap: 0.15rem;
-		padding-inline: 0.35rem;
+		gap: 0.2rem;
+		padding: 0.3rem 0.45rem;
+		border-block-end: 1px solid var(--gc-color-outliner-border);
 	}
-	.toolbar :global(button[aria-pressed='true']) {
-		background: var(--gc-color-selection);
+	.view-switch {
+		display: flex;
+		gap: 0.1rem;
+		margin-inline-start: auto;
+		padding: 0.12rem;
+		border-radius: 0.38rem;
+		background: var(--gc-color-background);
 	}
-	.path {
-		margin: 0.3rem 0.55rem;
-		font-size: 0.72rem;
-		opacity: 0.72;
+	.view-switch :global(button[aria-pressed='true']) {
+		background: color-mix(in srgb, var(--gc-color-selection) 27%, transparent);
 	}
-	.path,
+	.toolbar :global(.up img) {
+		rotate: -90deg;
+	}
+	.location {
+		display: flex;
+		align-items: center;
+		gap: 0.18rem;
+		padding: 0.3rem 0.55rem;
+		background: color-mix(in srgb, var(--gc-color-text) 4%, transparent);
+		font-size: 0.75rem;
+		min-block-size: 1.9rem;
+	}
+	.location-icon {
+		flex: none;
+		inline-size: 1rem;
+		block-size: 1rem;
+	}
+	.separator {
+		flex: none;
+		inline-size: 0.65rem;
+		opacity: 0.55;
+	}
+	.crumb,
 	.name {
+		min-inline-size: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	.location .name {
+		flex: 0 0 auto;
+		max-inline-size: 100%;
+		flex-shrink: 1;
+	}
+	.crumb {
+		color: inherit;
+		font: inherit;
+		background: transparent;
+		border: 0;
+		border-radius: 0.25rem;
+		padding: 0.1rem 0.2rem;
+		cursor: pointer;
+	}
 	.entries {
 		flex: 1;
 		overflow: auto;
-		padding: 0.2rem 0.4rem;
+		padding: 0.25rem 0.4rem 0.4rem;
 	}
 	.tree,
 	.tiles {
@@ -341,7 +444,9 @@
 		padding: 0;
 	}
 	.tree .tree {
-		padding-inline-start: 0.9rem;
+		margin-inline-start: 0.67rem;
+		padding-inline-start: 0.44rem;
+		border-inline-start: 1px solid var(--gc-color-outliner-border);
 	}
 	.row,
 	.tile,
@@ -356,44 +461,68 @@
 		inline-size: 100%;
 		display: flex;
 		align-items: center;
-		gap: 0.35rem;
-		padding: 0.18rem 0.3rem;
+		justify-content: flex-start;
+		gap: 0.3rem;
+		min-block-size: 1.5rem;
+		padding: 0.1rem 0.35rem 0.1rem 0.18rem;
 		text-align: start;
+		font-size: 0.8rem;
+		cursor: pointer;
 	}
-	.row.draggable {
-		padding-inline-start: 1.1rem;
+	.disclosure,
+	.disclosure img {
+		display: block;
+		inline-size: 0.85rem;
+		block-size: 0.85rem;
 	}
-	button.row,
-	button.tile,
+	.disclosure {
+		flex: none;
+		opacity: 0.7;
+	}
+	.disclosure img.open {
+		rotate: 90deg;
+	}
+	.tile,
 	.more {
 		cursor: pointer;
 	}
 	.row:hover,
 	.tile:hover,
+	.crumb:hover,
 	.more:hover {
 		background: var(--gc-control-hover-background, #ffffff18);
 	}
-	.entry-icon {
-		inline-size: 0.85rem;
-		block-size: 0.85rem;
-		object-fit: contain;
+	.row.current-row {
+		background: color-mix(in srgb, var(--gc-color-selection) 18%, transparent);
+	}
+	.row:focus-visible,
+	.tile:focus-visible,
+	.crumb:focus-visible,
+	.more:focus-visible {
+		outline: 1px solid var(--gc-focus-color, var(--gc-color-focus));
+		outline-offset: -1px;
 	}
 	.tiles {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(min(5rem, 100%), 1fr));
-		gap: 0.25rem;
+		grid-template-columns: repeat(auto-fill, minmax(min(5.4rem, 100%), 1fr));
+		gap: 0.3rem;
 	}
 	.tile {
 		inline-size: 100%;
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		gap: 0.3rem;
-		text-align: center;
-		padding: 0.3rem;
+		text-align: start;
+		padding: 0.28rem;
+		border-radius: 0.45rem;
+		font-size: 0.75rem;
 	}
 	.draggable {
 		cursor: grab;
 		user-select: none;
+	}
+	.draggable:active {
+		cursor: grabbing;
 	}
 	.hint,
 	.more {

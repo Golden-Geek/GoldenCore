@@ -62,7 +62,10 @@ export const invokeDesktopCommand = async <T = unknown>(
 };
 
 export const openDesktopFileDialog = async (
-	options: DesktopFileDialogOptions & { directory?: boolean } = {}
+	options: DesktopFileDialogOptions & {
+		directory?: boolean;
+		relativeToProject?: string | null;
+	} = {}
 ): Promise<string | null> => {
 	const selected = await invokeDesktopCommand<string | null>(
 		'open_file_dialog',
@@ -70,7 +73,8 @@ export const openDesktopFileDialog = async (
 			allowed_extensions: options.allowedExtensions,
 			filter_label: options.filterLabel,
 			title: options.title,
-			directory: options.directory
+			directory: options.directory,
+			relative_to_project: options.relativeToProject ?? undefined
 		},
 		options.logTag ?? 'desktop-host'
 	);

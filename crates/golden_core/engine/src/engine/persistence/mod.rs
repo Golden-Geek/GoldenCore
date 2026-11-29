@@ -125,8 +125,20 @@ impl<T: Node> Engine<T> {
     /// Loads a project with policy available before declared children are materialized.
     pub fn from_project_file_with_options<F>(
         project: ProjectFile,
+        decode_node: F,
+        options: ProjectLoadOptions,
+    ) -> Result<(Self, ProjectLoadRecoveryReport), ProjectPersistenceError>
+    where
+        F: FnMut(&str, &serde_json::Value, &NodeMeta) -> Result<T, String>,
+    {
+        Self::from_project_file_with_options_at(project, decode_node, options, None)
+    }
+
+    pub(crate) fn from_project_file_with_options_at<F>(
+        project: ProjectFile,
         mut decode_node: F,
         options: ProjectLoadOptions,
+        path: Option<&Path>,
     ) -> Result<(Self, ProjectLoadRecoveryReport), ProjectPersistenceError>
     where
         F: FnMut(&str, &serde_json::Value, &NodeMeta) -> Result<T, String>,
@@ -145,6 +157,7 @@ impl<T: Node> Engine<T> {
 
         let decode_started = std::time::Instant::now();
         let mut engine = Engine::new(root);
+        engine.set_project_file_path(path);
         engine.set_lifecycle_limits(options.lifecycle_limits);
         let root_id = engine.root;
         engine.load_children_records(root_id, &project.root.children, &mut decode_node)?;
@@ -221,8 +234,11 @@ impl<T: Node> Engine<T> {
         P: AsRef<Path>,
         F: FnMut(&str, &serde_json::Value, &NodeMeta) -> Result<T, String>,
     {
+        let path = path.as_ref();
         let json = fs::read_to_string(path)?;
-        Self::from_project_json_with(&json, decode_node)
+        let project = golden_persistence::decode_project_document(&json)?;
+        Self::from_project_file_with_options_at(project, decode_node, ProjectLoadOptions::default(), Some(path))
+            .map(|(engine, _)| engine)
     }
 
     /// Inserts one persisted node hierarchy beneath an existing parent.

@@ -63,18 +63,26 @@ pub enum ScriptSource {
 impl ScriptSource {
     /// Resolves this source to an on-disk path when file-backed.
     pub fn resolve_path(&self) -> Option<PathBuf> {
+        self.resolve_path_in(None)
+    }
+
+    fn resolve_path_in(&self, directory: Option<&Path>) -> Option<PathBuf> {
         match self {
             Self::Inline { .. } => None,
-            Self::ProjectFile { path } => Some(PathBuf::from(path)),
+            Self::ProjectFile { path } => Some(directory.map_or_else(|| PathBuf::from(path), |base| base.join(path))),
         }
     }
 
     /// Loads source text from configured source.
     pub fn load_text(&self) -> Result<String, ScriptRuntimeError> {
+        self.load_text_in(None)
+    }
+
+    fn load_text_in(&self, directory: Option<&Path>) -> Result<String, ScriptRuntimeError> {
         match self {
             Self::Inline { text } => Ok(text.clone()),
             Self::ProjectFile { path } => {
-                let resolved = self.resolve_path().unwrap_or_else(|| PathBuf::from(path));
+                let resolved = self.resolve_path_in(directory).unwrap_or_else(|| PathBuf::from(path));
                 std::fs::read_to_string(&resolved).map_err(|err| {
                     ScriptRuntimeError::Io(format!("failed to read script file '{}': {err}", resolved.display()))
                 })
@@ -205,6 +213,7 @@ fn hash_source_text(source: &str) -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ScriptSourceStamp {
     source_hash: u64,
+    file_path: Option<PathBuf>,
     file_modified: Option<SystemTime>,
 }
 
@@ -422,21 +431,22 @@ impl ScriptNode {
         self.runtime_started_elapsed = ctx.runtime_elapsed;
     }
 
-    fn source_file_modified(&self) -> Option<SystemTime> {
-        let path = self.config.source.resolve_path()?;
+    fn source_file_modified(path: &Path) -> Option<SystemTime> {
         std::fs::metadata(path)
             .ok()
             .and_then(|metadata| metadata.modified().ok())
     }
 
-    fn source_stamp_from_text(&self, source_text: &str) -> ScriptSourceStamp {
+    fn source_stamp_from_text(&self, source_text: &str, directory: Option<&Path>) -> ScriptSourceStamp {
+        let file_path = self.config.source.resolve_path_in(directory);
         ScriptSourceStamp {
             source_hash: hash_source_text(source_text),
-            file_modified: self.source_file_modified(),
+            file_modified: file_path.as_deref().and_then(Self::source_file_modified),
+            file_path,
         }
     }
 
-    fn has_source_changed(&self) -> Result<bool, ScriptRuntimeError> {
+    fn has_source_changed(&self, directory: Option<&Path>) -> Result<bool, ScriptRuntimeError> {
         let Some(last_stamp) = &self.source_stamp else {
             return Ok(true);
         };
@@ -444,12 +454,16 @@ impl ScriptNode {
         match &self.config.source {
             ScriptSource::Inline { text } => Ok(hash_source_text(text) != last_stamp.source_hash),
             ScriptSource::ProjectFile { .. } => {
-                let current_modified = self.source_file_modified();
+                let path = self.config.source.resolve_path_in(directory);
+                if path != last_stamp.file_path {
+                    return Ok(true);
+                }
+                let current_modified = path.as_deref().and_then(Self::source_file_modified);
                 if current_modified.is_some() && current_modified == last_stamp.file_modified {
                     return Ok(false);
                 }
 
-                let script_source = self.config.source.load_text()?;
+                let script_source = self.config.source.load_text_in(directory)?;
                 Ok(hash_source_text(&script_source) != last_stamp.source_hash)
             }
         }
@@ -469,9 +483,10 @@ impl ScriptNode {
             return Ok(());
         }
 
-        let script_source = self.config.source.load_text()?;
+        let directory = ctx.project_directory();
+        let script_source = self.config.source.load_text_in(directory)?;
         self.config.validate_source_kind()?;
-        let source_stamp = self.source_stamp_from_text(&script_source);
+        let source_stamp = self.source_stamp_from_text(&script_source, directory);
         self.teardown_runtime(ctx);
         self.runtime_started_elapsed = ctx.runtime_elapsed;
 
@@ -656,7 +671,7 @@ impl Node for ScriptNode {
             return;
         }
 
-        match self.has_source_changed() {
+        match self.has_source_changed(ctx.project_directory()) {
             Ok(true) => {
                 if let Err(error) = self.load_or_reload_internal(ctx, true) {
                     self.handle_runtime_error(ctx, &error);

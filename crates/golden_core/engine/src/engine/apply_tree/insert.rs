@@ -164,7 +164,7 @@ impl<T: Node> Engine<T> {
                 needs_tree_snapshot.then(|| self.build_lifecycle_tree_snapshot("attached-single", 1));
 
             // Allow newly attached nodes to request deterministic follow-up structure before app init.
-            let mut attach_ctx = ProcessCtx::new(ExecutionPhase::EngineTick, self.time);
+            let mut attach_ctx = self.callback_context(ExecutionPhase::EngineTick);
             attach_ctx.runtime_elapsed = self.runtime_elapsed;
             if let Some(child_tree_snapshot) = &child_tree_snapshot {
                 attach_ctx.set_tree_snapshot(Arc::clone(child_tree_snapshot));

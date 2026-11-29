@@ -12,7 +12,7 @@ pub(super) use crate::edit::EditRequest;
 pub(super) use crate::events::Event;
 pub(super) use crate::events::EventKind;
 pub(super) use crate::node::{Node, NodeId};
-pub(super) use crate::process_ctx::{ExecutionPhase, ProcessCtx};
+pub(super) use crate::process_ctx::ExecutionPhase;
 
 pub(super) use super::{Engine, EngineEditError};
 

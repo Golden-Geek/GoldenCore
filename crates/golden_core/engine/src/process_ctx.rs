@@ -477,6 +477,7 @@ pub struct ProcessCtx {
     pub delta_time: Duration,
     /// Total runtime elapsed since engine start.
     pub runtime_elapsed: Duration,
+    project_directory: Option<Arc<std::path::Path>>,
     /// Optional read-only tree snapshot shared for this callback pass.
     tree_snapshot: Option<Arc<ProcessTreeSnapshot>>,
     /// Live parameter targets requested by a callback that does not need the whole tree.
@@ -499,6 +500,7 @@ impl ProcessCtx {
             time,
             delta_time: Duration::ZERO,
             runtime_elapsed: Duration::ZERO,
+            project_directory: None,
             tree_snapshot: None,
             referenced_params: HashMap::new(),
             node_wake_source: None,
@@ -507,6 +509,15 @@ impl ProcessCtx {
             destroy_scope: None,
             runtime_bindings: Vec::new(),
         }
+    }
+
+    /// Directory for project-relative files when the current project has a saved location.
+    pub fn project_directory(&self) -> Option<&std::path::Path> {
+        self.project_directory.as_deref()
+    }
+
+    pub(crate) fn set_project_directory(&mut self, directory: Option<Arc<std::path::Path>>) {
+        self.project_directory = directory;
     }
 
     /// Whether this node belongs to the current destroy batch. False outside destroy callbacks.

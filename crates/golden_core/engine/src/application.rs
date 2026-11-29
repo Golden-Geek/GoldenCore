@@ -326,6 +326,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     /// Wraps an already-created engine and seeds its immutable observation projection.
     pub fn new(mut engine: Engine<T>, project_file: UiProjectFileSpec) -> Result<Self, ApplicationError> {
         let project_was_saved = project_file.current_path.is_some();
+        engine.set_project_file_path(project_file.current_path.as_deref().map(std::path::Path::new));
         let read_model = Arc::new(UiReadModel::from_engine(&engine, project_file));
         let project_document = Arc::new(ProjectDocumentReadModel::from_engine(&mut engine)?);
         let metrics = Arc::new(RuntimeMetrics::default());
@@ -514,7 +515,12 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         let read_model = self.inner.read_model.clone();
         self.inner
             .control
-            .call(move |_state| read_model.set_project_file(project_file))
+            .call(move |state| {
+                state
+                    .engine
+                    .set_project_file_path(project_file.current_path.as_deref().map(std::path::Path::new));
+                read_model.set_project_file(project_file)
+            })
             .map(|_| ())
             .map_err(Into::into)
     }

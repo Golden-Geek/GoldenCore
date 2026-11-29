@@ -216,6 +216,7 @@ pub async fn open_file_dialog<R: tauri::Runtime>(
     filter_label: Option<String>,
     title: Option<String>,
     directory: Option<bool>,
+    relative_to_project: Option<String>,
 ) -> Result<Option<String>, String> {
     let dialog = apply_dialog_title(rfd::AsyncFileDialog::new().set_parent(&window), title);
     let selected = if directory.unwrap_or_default() {
@@ -226,8 +227,29 @@ pub async fn open_file_dialog<R: tauri::Runtime>(
             .pick_file()
             .await
     };
-    Ok(selected.map(|file| file.path().to_string_lossy().into_owned()))
+    Ok(selected.map(|file| path_for_project(file.path(), relative_to_project.as_deref().map(Path::new))))
 }
+
+fn path_for_project(selected: &Path, project: Option<&Path>) -> String {
+    let relative = project.and_then(|project| {
+        let root = project.parent()?.canonicalize().ok()?;
+        let target = selected.canonicalize().ok()?;
+        let path = target.strip_prefix(root).ok()?;
+        let segments = path
+            .components()
+            .map(|segment| match segment {
+                std::path::Component::Normal(value) => value.to_str().filter(|value| !value.contains(['\\', ':'])),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!segments.is_empty()).then(|| segments.join("/"))
+    });
+    relative.unwrap_or_else(|| selected.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/asset_dialog_paths.rs"]
+mod asset_dialog_paths;
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn save_file_dialog<R: tauri::Runtime>(
