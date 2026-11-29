@@ -131,6 +131,7 @@ impl Connection {
     }
 
     /// Submit a command without blocking the owner. On pressure the original command is returned.
+    #[allow(clippy::result_large_err)] // Keep the original command available for retry without allocating.
     pub fn send(&self, command: Command) -> Result<(), TrySendError<Command>> {
         self.commands.try_send(command)
     }
