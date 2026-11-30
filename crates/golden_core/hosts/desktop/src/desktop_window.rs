@@ -9,6 +9,7 @@ use std::time::Duration;
 use tauri::window::Color;
 use tauri::{Manager, Runtime, Url, WebviewUrl};
 
+use crate::desktop_update::{self, DesktopUpdateConfig};
 use crate::native_presentation::{
     NativePresentation,
     host::{ExitAction, PresentationHost, validate_platform},
@@ -22,14 +23,23 @@ pub(super) struct WindowAutomation {
     pub webview_debug_port: Option<NonZeroU16>,
 }
 
+pub(super) struct WindowServices<R: Runtime> {
+    pub native_presentation: Option<NativePresentation<R>>,
+    pub plugins: Vec<tauri::plugin::TauriPlugin<R>>,
+    pub updates: Option<DesktopUpdateConfig>,
+}
+
 pub(super) fn run_tauri<R: Runtime>(
     ui_base_url: &str,
     application_display_name: String,
-    tauri_context: tauri::Context<R>,
+    mut tauri_context: tauri::Context<R>,
     window_state_path: PathBuf,
     automation: WindowAutomation,
-    native_presentation: Option<NativePresentation<R>>,
-    plugins: Vec<tauri::plugin::TauriPlugin<R>>,
+    WindowServices {
+        native_presentation,
+        plugins,
+        updates,
+    }: WindowServices<R>,
 ) -> io::Result<()> {
     let external_url: Url = ui_base_url.parse().map_err(|err| {
         Error::new(
@@ -55,8 +65,9 @@ pub(super) fn run_tauri<R: Runtime>(
         .is_some_and(NativePresentation::uses_underlay);
     validate_platform(native_preview, false)?;
     // Document-start precedes <html>, so defer the platform attribute when necessary.
+    let updates_enabled = updates.is_some();
     let init_script = format!(
-        "window.__PLATFORM__ = '{os}'; window.__GOLDEN_NATIVE_PRESENTATION__ = {native_preview}; (function () {{ var apply = function () {{ document.documentElement.dataset.platform = '{os}'; }}; if (document.documentElement) {{ apply(); }} else {{ document.addEventListener('DOMContentLoaded', apply); }} }})();"
+        "window.__PLATFORM__ = '{os}'; window.__GOLDEN_NATIVE_PRESENTATION__ = {native_preview}; window.__GOLDEN_DESKTOP_UPDATES__ = {updates_enabled}; (function () {{ var apply = function () {{ document.documentElement.dataset.platform = '{os}'; }}; if (document.documentElement) {{ apply(); }} else {{ document.addEventListener('DOMContentLoaded', apply); }} }})();"
     );
     let window_state = WindowStatePersistence::new(window_state_path);
     let presentation_host = native_presentation
@@ -65,6 +76,9 @@ pub(super) fn run_tauri<R: Runtime>(
     let close_presentation = presentation_host.clone();
     let setup_presentation = presentation_host.clone();
     let mut builder = tauri::Builder::<R>::new().manage(window_state.clone());
+    if let Some(config) = updates {
+        builder = desktop_update::attach(builder, config, &mut tauri_context, external_url.clone());
+    }
     for plugin in plugins {
         builder = builder.plugin(plugin);
     }
@@ -131,7 +145,12 @@ pub(super) fn run_tauri<R: Runtime>(
             crate::file_explorer::file_explorer_thumbnail,
             crate::desktop_commands::save_file_dialog,
             crate::desktop_commands::write_app_data_file,
-            crate::desktop_commands::write_file_in_directory
+            crate::desktop_commands::write_file_in_directory,
+            desktop_update::check_app_update,
+            desktop_update::download_app_update,
+            desktop_update::cancel_app_update_download,
+            desktop_update::install_app_update,
+            desktop_update::open_app_update_download
         ])
         .append_invoke_initialization_script(&init_script)
         .build(tauri_context)

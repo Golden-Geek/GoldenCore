@@ -4,6 +4,7 @@
 
 mod desktop;
 mod desktop_commands;
+mod desktop_update;
 mod desktop_window;
 mod displays;
 #[cfg(target_os = "windows")]
@@ -27,6 +28,7 @@ pub use desktop::{
     parse_launch_args, parse_launch_args_from_env, run_default, run_default_with_config, run_default_with_services,
     run_default_with_ui_assets, run_default_with_ui_assets_and_dev_server,
 };
+pub use desktop_update::DesktopUpdateConfig;
 #[cfg(target_os = "macos")]
 pub use displays::macos_desktop_displays;
 pub use displays::{NativeDisplay, native_displays};

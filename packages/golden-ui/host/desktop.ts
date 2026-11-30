@@ -25,6 +25,10 @@ const normalizeDialogPath = (value: unknown): string | null => {
 
 export const hasDesktopHost = (): boolean => typeof window !== 'undefined' && isTauri();
 
+export const hasDesktopUpdates = (): boolean =>
+	hasDesktopHost() &&
+	(window as Window & { __GOLDEN_DESKTOP_UPDATES__?: boolean }).__GOLDEN_DESKTOP_UPDATES__ === true;
+
 export const hasNativePresentation = (): boolean =>
 	hasDesktopHost() &&
 	(window as Window & { __GOLDEN_NATIVE_PRESENTATION__?: boolean })

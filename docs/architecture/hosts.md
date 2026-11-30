@@ -15,6 +15,20 @@ product policy and use the authoritative runtime's public transaction/capture co
 plugin, its capability permissions and its IO. The shared host installs the plugin when building
 the desktop window.
 
+`with_desktop_updates` enables update checks in the bundled desktop workbench. Each consumer
+supplies its public GitHub repository, target package suffixes and optional Tauri updater public
+key. Its main-window permissions include `check_app_update`, `download_app_update`,
+`cancel_app_update_download`, `install_app_update` and `open_app_update_download`.
+Golden checks for a newer compatible SemVer release and shows it in the top bar and File menu.
+Installed prereleases can see newer betas and stable releases. Stable installations stay on
+the stable channel.
+
+Signed releases include `desktop-update.json` in [Tauri's static manifest format](https://v2.tauri.app/plugin/updater/).
+Sign each installer with `tauri signer sign --app-version VERSION`. The signature must cover the
+version advertised in the manifest. Windows uses a signed NSIS installer. macOS uses a signed
+`.app.tar.gz` archive and swaps the installed bundle after extraction succeeds. The update dialog
+offers the platform's manual installer when signing is unavailable or an update attempt fails.
+
 Apps extend ordinary typed Preferences through `ProjectLifecycle::preferences_tree`, starting
 with `default_preferences_tree`. The shared transport host loads app-data Preferences before
 merging missing declarations with `ensure_preferences_defaults`; it inserts missing subtrees

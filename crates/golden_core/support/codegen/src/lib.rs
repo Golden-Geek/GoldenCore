@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use golden_graph::{GraphChangeSet, GraphDelta, GraphRevision};
+use golden_protocol::desktop_update::{DesktopUpdateProgress, DesktopUpdateRelease};
 use golden_protocol::{
     UI_PROTOCOL_VERSION, UiAck, UiApplicationInfoDto, UiBrowserPreviewDependency, UiBrowserPreviewExtent,
     UiBrowserPreviewRequest, UiClientMessage, UiContextCandidatesRequest, UiDiscoveryDto, UiEditIntent,
@@ -168,6 +169,8 @@ pub fn generate_ui_protocol_bindings(out_dir: &Path) {
 
     export_binding::<UiSnapshot>(&config, "UiSnapshot");
     export_binding::<UiApplicationInfoDto>(&config, "UiApplicationInfoDto");
+    export_binding::<DesktopUpdateRelease>(&config, "DesktopUpdateRelease");
+    export_binding::<DesktopUpdateProgress>(&config, "DesktopUpdateProgress");
     export_binding::<UiDiscoveryDto>(&config, "UiDiscoveryDto");
     export_binding::<UiReplayResponse>(&config, "UiReplayResponse");
     export_binding::<UiEventBatch>(&config, "UiEventBatch");

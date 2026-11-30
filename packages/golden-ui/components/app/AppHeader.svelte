@@ -1,12 +1,13 @@
 <script lang="ts">
 	import type { WorkbenchSession } from '../../store/workbench.svelte';
-	import { hasDesktopHost, invokeDesktopCommand } from '../../host/desktop';
+	import { hasDesktopHost, hasDesktopUpdates, invokeDesktopCommand } from '../../host/desktop';
 	import { onMount, type Snippet } from 'svelte';
 	import { clearPersistedUiState } from '../../store/ui-persistence';
 	import { platform } from '../../store/platform.svelte';
 	import { projectFileDisplayName, projectFileState } from '../../store/project-files.svelte';
 	import { requestWindowExit } from '../../store/window-exit.svelte';
 	import FileMenu from './FileMenu.svelte';
+	import DesktopUpdate from './DesktopUpdate.svelte';
 	import IconButton from '../common/IconButton.svelte';
 	import { executeCommand } from '../../store/commands.svelte';
 	import { workbenchSettingsNode } from '../../store/session/runtime-settings';
@@ -16,6 +17,7 @@
 
 	let isWindowMaximized = $state(false);
 	let hasTauriWindowApi = $state(false);
+	let desktopUpdate = $state<ReturnType<typeof DesktopUpdate>>();
 	let useManualHeaderDrag = $derived(hasTauriWindowApi && platform.isWindows);
 	let useNativeHeaderDrag = $derived(hasTauriWindowApi && !useManualHeaderDrag);
 
@@ -163,7 +165,7 @@
 	role="banner"
 	use:bindHeaderInteraction>
 	<div class="header-start">
-		<FileMenu {hasProjectSettings} />
+		<FileMenu {hasProjectSettings} checkUpdates={desktopUpdate?.openCheck} />
 		{#if icon}<img class="app-icon" src={icon} alt="" draggable="false" />{/if}
 		<div class="app-title">
 			<span class="project-title">{projectTitle}</span>
@@ -178,6 +180,13 @@
 		onkeydown={() => {}}>
 	</div>
 	<div class="controls">
+		{#if hasDesktopUpdates() && session}
+			<DesktopUpdate
+				bind:this={desktopUpdate}
+				{session}
+				appName={application.display_name}
+				installed={application.version} />
+		{/if}
 		{@render contribution?.()}
 		{#if hasProjectSettings}
 			<div class="settings-actions" role="group" aria-label="Settings">

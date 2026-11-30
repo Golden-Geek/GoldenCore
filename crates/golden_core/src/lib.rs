@@ -109,9 +109,9 @@ pub mod app {
         to_sparse_project_json_pretty, to_sparse_subtree_json_pretty,
     };
     pub use golden_host_desktop::{
-        DesktopHostConfig, FrontendDevServerConfig, HostServices, LaunchArgs, NativeDisplay, NativeOutputBounds,
-        NativeOutputEvent, NativeOutputWindow, NativePresentation, NativePresentationStop, NativePresentationTask,
-        NativePresentationViewport, launch_engine_with_args, launch_engine_with_config,
+        DesktopHostConfig, DesktopUpdateConfig, FrontendDevServerConfig, HostServices, LaunchArgs, NativeDisplay,
+        NativeOutputBounds, NativeOutputEvent, NativeOutputWindow, NativePresentation, NativePresentationStop,
+        NativePresentationTask, NativePresentationViewport, launch_engine_with_args, launch_engine_with_config,
         launch_engine_with_native_presentation, launch_engine_with_services, launch_engine_with_ui_assets,
         launch_engine_with_ui_assets_and_dev_server, launch_with_args, launch_with_config, launch_with_ui_assets,
         launch_with_ui_assets_and_dev_server, native_displays, open_desktop_output_window, parse_launch_args,
