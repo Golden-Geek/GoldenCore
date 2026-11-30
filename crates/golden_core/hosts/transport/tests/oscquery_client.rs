@@ -103,6 +103,30 @@ fn discovers_parameters_and_sends_advertised_udp_types() {
 }
 
 #[test]
+fn validates_ranges_at_the_osc_arguments_wire_precision() {
+    let min = f64::from(0.1_f32);
+    let max = f64::from(0.3_f32);
+    let root = json!({"CONTENTS": {
+        "gain": {"TYPE": "f", "RANGE": [{"MIN": min, "MAX": 0.3}]},
+        "step": {"TYPE": "f", "RANGE": [{"VALS": [0.3]}]},
+        "double": {"TYPE": "d", "RANGE": [{"MAX": 0.3}]}
+    }});
+    let (query, http) = http_fixture(vec![("/", root)]);
+    let catalog = Client::new().unwrap().catalog(query).unwrap();
+    let gain = catalog.parameter("/gain").unwrap();
+    assert!(gain.message(&[json!(0.1)]).is_ok());
+    assert!(gain.message(&[json!(max)]).is_ok());
+    let error = gain.message(&[json!(0.31)]).unwrap_err().to_string();
+    assert!(
+        error.contains("/gain") && error.contains("0.31") && error.contains("0.3"),
+        "{error}"
+    );
+    assert!(catalog.parameter("/step").unwrap().message(&[json!(max)]).is_ok());
+    assert!(catalog.parameter("/double").unwrap().message(&[json!(max)]).is_err());
+    http.join().unwrap();
+}
+
+#[test]
 fn sends_size_prefixed_tcp_messages_on_one_connection() {
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let destination = tcp.local_addr().unwrap();

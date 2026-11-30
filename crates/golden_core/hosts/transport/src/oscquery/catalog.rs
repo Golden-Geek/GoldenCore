@@ -96,12 +96,14 @@ impl Parameter {
                 .zip(values)
                 .enumerate()
                 .map(|(index, (tag, value))| {
+                    let encoded = argument(tag, value)
+                        .ok_or_else(|| invalid("OSCQuery argument does not match its advertised type"))?;
                     if let Some(Some(range)) = self.ranges.get(index)
-                        && !range.allows(value)
+                        && !range.allows(tag, value)
                     {
-                        return Err(invalid("OSCQuery argument is outside its advertised range"));
+                        return Err(range.rejection(&self.path, index, value));
                     }
-                    argument(tag, value).ok_or_else(|| invalid("OSCQuery argument does not match its advertised type"))
+                    Ok(encoded)
                 })
                 .collect::<io::Result<_>>()?
         };
@@ -118,17 +120,50 @@ impl Parameter {
 }
 
 impl Range {
-    fn allows(&self, value: &Value) -> bool {
+    fn allows(&self, tag: u8, value: &Value) -> bool {
+        // HTTP may spell a single-precision value as a short decimal or as a widened
+        // float. Compare at the precision actually sent in the OSC packet.
+        let numeric = |value: &Value| {
+            value
+                .as_f64()
+                .map(|number| if tag == b'f' { f64::from(number as f32) } else { number })
+        };
         let equal = |choice: &Value| {
-            value == choice || matches!((value.as_f64(), choice.as_f64()), (Some(a), Some(b)) if a == b)
+            value == choice || matches!((numeric(value), numeric(choice)), (Some(a), Some(b)) if a == b)
         };
         if !self.values.is_empty() && !self.values.iter().any(equal) {
             return false;
         }
-        value.as_f64().is_none_or(|value| {
-            self.min.as_ref().and_then(Value::as_f64).is_none_or(|min| value >= min)
-                && self.max.as_ref().and_then(Value::as_f64).is_none_or(|max| value <= max)
+        numeric(value).is_none_or(|value| {
+            self.min.as_ref().and_then(numeric).is_none_or(|min| value >= min)
+                && self.max.as_ref().and_then(numeric).is_none_or(|max| value <= max)
         })
+    }
+
+    fn rejection(&self, path: &str, index: usize, value: &Value) -> io::Error {
+        let mut expected = Vec::new();
+        if let Some(min) = self.min.as_ref().filter(|value| value.is_number()) {
+            expected.push(format!("at least {min}"));
+        }
+        if let Some(max) = self.max.as_ref().filter(|value| value.is_number()) {
+            expected.push(format!("at most {max}"));
+        }
+        if !self.values.is_empty() {
+            expected.push(format!("one of {} allowed values", self.values.len()));
+        }
+        let actual = if value.is_number() || value.is_boolean() {
+            format!(" ({value})")
+        } else {
+            String::new()
+        };
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{path} argument {}{actual} is outside its advertised range (expected {})",
+                index + 1,
+                expected.join(" and ")
+            ),
+        )
     }
 }
 
