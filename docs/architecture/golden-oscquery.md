@@ -38,3 +38,7 @@ Each connection supports up to 128 subscriptions. Feedback frames are limited to
 Right-click a node and choose **Copy OSC Address** to copy its current `FULL_PATH`. Enable **Preferences → Interface → Show OSC Address in Help** to see the path beside the hovered node's name. This preference starts off. Both actions ask the Golden host for the canonical path, including after a move or a duplicate short name. The path is available before enabling the OSCQuery listener.
 
 The workbench lookup uses an authenticated observation request scoped to the originating project generation. The host walks the requested node's ancestor chain against a coherent projection and uses the same short-name and UUID rules as OSCQuery. The footer refreshes on hover, node path changes and project reload, without requesting addresses during ordinary value updates.
+
+## Connecting to other apps
+
+Use `golden_core::transport::oscquery` on an I/O worker. `ServiceBrowser` tracks DNS-SD instance identities and their current HTTP addresses. It reports whether each instance resolves to this machine. `Client` reads host information, a snapshot of the address tree, and the current value of an individual method. A catalog includes read-only methods and methods with unsupported OSC types. Each parameter can validate and encode an OSC message using its advertised metadata. `Sender` delivers it to the OSC endpoint from host information using UDP or OSC 1.0 TCP framing.

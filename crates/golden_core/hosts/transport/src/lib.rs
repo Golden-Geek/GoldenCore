@@ -2,6 +2,7 @@
 
 #![warn(missing_docs)]
 
+pub mod oscquery;
 mod project_host;
 mod ui_server;
 
