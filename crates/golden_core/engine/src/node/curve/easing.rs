@@ -11,6 +11,7 @@ use super::prelude::*;
 #[children(
     kind: crate::parameter::Enum = "bezier" (
         label = "Kind",
+        description = "Interpolation method used from this key to the next.",
         enum_options = [
             "linear",
             "bezier",
@@ -26,77 +27,95 @@ use super::prelude::*;
     );
     out_position: f64 = 1.0 / 3.0 (
         label = "Out Handle Position",
+        description = "Horizontal offset of the outgoing Bézier handle from this key, as a fraction of the segment length.",
         dependency = kind == "bezier",
     );
     out_value: f64 = 0.0 (
         label = "Out Handle Value",
+        description = "Value offset of the outgoing Bézier handle from this key.",
         dependency = kind == "bezier",
     );
     in_position: f64 = -1.0 / 3.0 (
         label = "In Handle Position",
+        description = "Horizontal offset of the incoming Bézier handle from the next key, as a fraction of the segment length.",
         dependency = kind == "bezier",
     );
     in_value: f64 = 0.0 (
         label = "In Handle Value",
+        description = "Value offset of the incoming Bézier handle from the next key.",
         dependency = kind == "bezier",
     );
     step_mode: crate::parameter::Enum = "numSteps" (
         label = "Step Mode",
+        description = "Choose whether to set an approximate step width or a fixed number of steps.",
         enum_options = ["stepSize", "numSteps"],
         dependency = kind == "steps",
     );
     step_size: f64 = 0.1 [0.0..] (
         label = "Step Size",
+        description = "Target width of each step, in curve position units.",
         dependency = kind == "steps" && step_mode == "stepSize",
     );
     num_steps: i32 = 8 [1..] (
         label = "Number of Steps",
+        description = "Number of equal steps between this key and the next.",
         dependency = kind == "steps" && step_mode == "numSteps",
     );
     shape: crate::parameter::Enum = "sine" (
         label = "Shape",
+        description = "Waveform added to the linear interpolation between keys.",
         enum_options = ["sine", "triangle", "saw", "reverseSaw", "square"],
         dependency = kind == "shape",
     );
     amplitude: f64 = 1.0 (
         label = "Amplitude",
+        description = "Amount of waveform or noise modulation added to the linear interpolation.",
         dependency = kind == "shape" || kind == "perlinNoise",
     );
     phase_mode: crate::parameter::Enum = "frequency" (
         label = "Phase Mode",
+        description = "Choose whether to set cycles per position unit or a total number of cycles across the segment.",
         enum_options = ["frequency", "numPhases"],
         dependency = kind == "shape",
     );
     frequency: f64 = 1.0 [0.0..] (
         label = "Frequency",
+        description = "Cycles, noise samples, or random changes per curve position unit, depending on the easing kind.",
         dependency = kind == "shape" || kind == "perlinNoise" || kind == "random",
     );
     num_phases: f64 = 1.0 [0.0..] (
         label = "Number of Phases",
+        description = "Total waveform cycles across the segment.",
         dependency = kind == "shape" && phase_mode == "numPhases",
     );
     fade_in: f64 = 0.0 [0.0..] (
         label = "Fade In",
+        description = "Portion of the segment over which waveform, noise, or random modulation fades in. Zero disables the fade.",
         dependency = kind == "shape" || kind == "perlinNoise" || kind == "random",
     );
     fade_out: f64 = 0.0 [0.0..] (
         label = "Fade Out",
+        description = "Portion of the segment over which waveform, noise, or random modulation fades out. Zero disables the fade.",
         dependency = kind == "shape" || kind == "perlinNoise" || kind == "random",
     );
     octaves: i32 = 4 [1..] (
         label = "Octaves",
+        description = "Number of layers of progressively finer detail in the noise.",
         dependency = kind == "perlinNoise",
     );
     phase: f64 = 0.0 (
         label = "Phase",
+        description = "Offset used when sampling the noise pattern.",
         dependency = kind == "perlinNoise",
     );
     seed: i32 = 0 (
         label = "Seed",
+        description = "Seed that determines the random pattern. The same seed reproduces the same pattern.",
         dependency = kind == "random",
     );
     script_source: String = "".to_string() (
         label = "Script Source",
+        description = "Script used to compute the interpolation between this key and the next.",
         dependency = kind == "script",
     );
 )]

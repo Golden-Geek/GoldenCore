@@ -244,6 +244,10 @@ impl<T: Node> Engine<T> {
         );
         source.node_data_mut().meta.decl_id = DeclId(PARAMETER_EXPRESSION_SOURCE_DECL_ID.to_string());
         source.node_data_mut().meta.can_be_disabled = false;
+        source.node_data_mut().meta.set_declared_description(
+            "parameter_control::expression",
+            "Expression evaluated to produce the parameter's value.",
+        );
         source.control_modes_enabled = false;
         source
     }
@@ -256,6 +260,10 @@ impl<T: Node> Engine<T> {
         );
         reference.node_data_mut().meta.decl_id = DeclId(PARAMETER_CONTROL_REFERENCE_DECL_ID.to_string());
         reference.node_data_mut().meta.can_be_disabled = false;
+        reference.node_data_mut().meta.set_declared_description(
+            "parameter_control::reference",
+            "Source parameter whose value drives this parameter.",
+        );
         reference.control_modes_enabled = false;
         reference.constraints.reference.target_kind = ReferenceTargetKind::ParameterOnly;
         reference

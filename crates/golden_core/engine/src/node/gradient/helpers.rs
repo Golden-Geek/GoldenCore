@@ -7,6 +7,10 @@ pub(super) fn make_position_parameter(default_value: f64) -> Parameter {
         ParameterChangeCheck::ValueChange,
     );
     parameter.node_data_mut().meta.decl_id = DeclId(GRADIENT_STOP_POSITION_DECL_ID.to_string());
+    parameter.node_data_mut().meta.set_declared_description(
+        "gradient_stop::position",
+        "Location of this stop along the gradient, from 0 at the start to 1 at the end.",
+    );
     parameter.node_data_mut().meta.can_be_disabled = false;
     parameter.constraints.range = Some(RangeConstraint::Uniform {
         min: Some(0.0),
@@ -22,6 +26,10 @@ pub(super) fn make_color_parameter(color: Color) -> Parameter {
         ParameterChangeCheck::ValueChange,
     );
     parameter.node_data_mut().meta.decl_id = DeclId(GRADIENT_STOP_COLOR_DECL_ID.to_string());
+    parameter
+        .node_data_mut()
+        .meta
+        .set_declared_description("gradient_stop::color", "Color and opacity at this stop.");
     parameter.node_data_mut().meta.can_be_disabled = false;
     parameter
 }
@@ -33,6 +41,10 @@ pub(super) fn make_interpolation_parameter(interpolation: GradientInterpolation)
         ParameterChangeCheck::ValueChange,
     );
     parameter.node_data_mut().meta.decl_id = DeclId(GRADIENT_STOP_INTERPOLATION_DECL_ID.to_string());
+    parameter.node_data_mut().meta.set_declared_description(
+        "gradient_stop::interpolation",
+        "How colors transition from this stop to the next.",
+    );
     parameter.node_data_mut().meta.can_be_disabled = false;
     parameter.constraints.enum_options = (vec![
         enum_option(GradientInterpolation::None.variant_id(), "None", 0),

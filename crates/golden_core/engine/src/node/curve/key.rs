@@ -133,6 +133,10 @@ impl Node for CurveKeyNode {
                 PARAMETER_ANIMATION_KEY_POSITION_DECL_ID,
                 self.default_position,
             );
+            position_param.node_data_mut().meta.set_declared_description(
+                "curve_key::position",
+                "Location of this key on the curve's horizontal axis.",
+            );
             if let Some(range_constraint) = self.range_constraint {
                 position_param.constraints.range = Some(RangeConstraint::Uniform {
                     min: Some(range_constraint.x_min),
@@ -144,6 +148,10 @@ impl Node for CurveKeyNode {
         if !parameter_child_exists(ctx, self.id(), PARAMETER_ANIMATION_KEY_VALUE_DECL_ID) {
             let mut value_param =
                 make_float_parameter("Value", PARAMETER_ANIMATION_KEY_VALUE_DECL_ID, self.default_value);
+            value_param
+                .node_data_mut()
+                .meta
+                .set_declared_description("curve_key::value", "Curve value at this key.");
             if let Some(range_constraint) = self.range_constraint {
                 value_param.constraints.range = Some(RangeConstraint::Uniform {
                     min: Some(range_constraint.y_min),

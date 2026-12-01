@@ -31,6 +31,8 @@ pub(crate) fn preferences(port: u16) -> NodeTree {
         ParameterChangeCheck::ValueChange,
     );
     port.node_data_mut().meta.decl_id = DeclId(PORT.into());
+    port.node_data_mut().meta.description =
+        Some("Port used for OSCQuery over TCP and incoming OSC messages over UDP.".into());
     port.node_data_mut().meta.tags.push(PREFERENCES_APP_DATA_TAG.into());
     port.constraints.range = Some(RangeConstraint::Uniform {
         min: Some(1.0),

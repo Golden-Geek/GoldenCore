@@ -25,6 +25,10 @@ fn make_animation_waveform_parameter() -> Parameter {
     );
     waveform.node_data_mut().meta.decl_id = DeclId(PARAMETER_ANIMATION_WAVEFORM_DECL_ID.to_string());
     waveform.node_data_mut().meta.can_be_disabled = false;
+    waveform.node_data_mut().meta.set_declared_description(
+        "parameter_animation_control::waveform",
+        "Shape of the repeating animation. Choose Curve to use an editable curve.",
+    );
     waveform.constraints.enum_options = (vec![
         ParameterEnumOption {
             variant_id: "sine".to_string(),
@@ -74,6 +78,10 @@ fn make_animation_frequency_parameter() -> Parameter {
     );
     frequency.node_data_mut().meta.decl_id = DeclId(PARAMETER_ANIMATION_FREQUENCY_DECL_ID.to_string());
     frequency.node_data_mut().meta.can_be_disabled = false;
+    frequency.node_data_mut().meta.set_declared_description(
+        "parameter_animation_control::frequency",
+        "Number of animation cycles per second.",
+    );
     frequency.constraints.range = Some(RangeConstraint::Uniform {
         min: Some(0.0),
         max: None,
@@ -85,6 +93,10 @@ fn make_animation_amplitude_parameter() -> Parameter {
     let mut amplitude = Parameter::new("Amplitude", ParamValue::Float(1.0), ParameterChangeCheck::ValueChange);
     amplitude.node_data_mut().meta.decl_id = DeclId(PARAMETER_ANIMATION_AMPLITUDE_DECL_ID.to_string());
     amplitude.node_data_mut().meta.can_be_disabled = false;
+    amplitude.node_data_mut().meta.set_declared_description(
+        "parameter_animation_control::amplitude",
+        "Multiplier applied to the waveform before adding the offset.",
+    );
     amplitude
 }
 
@@ -92,6 +104,10 @@ fn make_animation_offset_parameter() -> Parameter {
     let mut offset = Parameter::new("Offset", ParamValue::Float(0.0), ParameterChangeCheck::ValueChange);
     offset.node_data_mut().meta.decl_id = DeclId(PARAMETER_ANIMATION_OFFSET_DECL_ID.to_string());
     offset.node_data_mut().meta.can_be_disabled = false;
+    offset.node_data_mut().meta.set_declared_description(
+        "parameter_animation_control::offset",
+        "Value added to the scaled waveform.",
+    );
     offset
 }
 
@@ -99,6 +115,10 @@ fn make_animation_phase_parameter() -> Parameter {
     let mut phase = Parameter::new("Phase", ParamValue::Float(0.0), ParameterChangeCheck::ValueChange);
     phase.node_data_mut().meta.decl_id = DeclId(PARAMETER_ANIMATION_PHASE_DECL_ID.to_string());
     phase.node_data_mut().meta.can_be_disabled = false;
+    phase.node_data_mut().meta.set_declared_description(
+        "parameter_animation_control::phase",
+        "Starting point in the animation cycle. A phase of 0.5 starts halfway through the cycle.",
+    );
     phase
 }
 
@@ -110,6 +130,10 @@ fn make_animation_update_rate_parameter() -> Parameter {
     );
     update_rate.node_data_mut().meta.decl_id = DeclId(PARAMETER_ANIMATION_UPDATE_RATE_DECL_ID.to_string());
     update_rate.node_data_mut().meta.can_be_disabled = false;
+    update_rate.node_data_mut().meta.set_declared_description(
+        "parameter_animation_control::update_rate",
+        "How many times per second the animation updates the parameter.",
+    );
     update_rate.constraints.range = Some(RangeConstraint::Uniform {
         min: Some(1.0),
         max: None,

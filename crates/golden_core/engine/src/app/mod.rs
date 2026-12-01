@@ -99,11 +99,17 @@ fn preferences_data_folder_parameter(default_data_folder: impl Into<String>) -> 
     );
     let meta = &mut parameter.node_data_mut().meta;
     meta.decl_id = DeclId(PREFERENCES_DATA_FOLDER_DECL_ID.to_string());
+    meta.description = Some("Default folder for application data.".into());
     meta.tags.push(PREFERENCES_APP_DATA_TAG.to_string());
     parameter
 }
 
-fn preferences_engine_frequency_parameter(label: &str, decl_id: &str, default_hz: NodeUpdateRate) -> Parameter {
+fn preferences_engine_frequency_parameter(
+    label: &str,
+    decl_id: &str,
+    description: &str,
+    default_hz: NodeUpdateRate,
+) -> Parameter {
     let mut parameter = Parameter::new(
         label,
         ParamValue::Int(default_hz as i32),
@@ -111,6 +117,7 @@ fn preferences_engine_frequency_parameter(label: &str, decl_id: &str, default_hz
     );
     let meta = &mut parameter.node_data_mut().meta;
     meta.decl_id = DeclId(decl_id.to_string());
+    meta.description = Some(description.into());
     meta.tags.push(PREFERENCES_APP_DATA_TAG.to_string());
     parameter
 }
@@ -120,11 +127,13 @@ fn preferences_engine_folder_tree() -> NodeTree {
     engine.push_child(NodeTree::new(preferences_engine_frequency_parameter(
         "Engine Max Frequency",
         PREFERENCES_ENGINE_MAX_FREQUENCY_DECL_ID,
+        "Maximum number of engine updates per second.",
         DEFAULT_ENGINE_MAX_FREQUENCY_HZ,
     )));
     engine.push_child(NodeTree::new(preferences_engine_frequency_parameter(
         "Engine Low Frequency",
         PREFERENCES_ENGINE_LOW_FREQUENCY_DECL_ID,
+        "Engine update rate, in hertz, below which the header shows a warning.",
         DEFAULT_ENGINE_LOW_FREQUENCY_HZ,
     )));
     engine

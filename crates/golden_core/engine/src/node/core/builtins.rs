@@ -366,6 +366,10 @@ fn user_context_multiplex_node_tree(label: impl Into<String>) -> NodeTree {
 fn user_context_multiplex_count_parameter() -> Parameter {
     let mut count = Parameter::new("Count", ParamValue::Int(0), ParameterChangeCheck::ValueChange);
     count.node_data_mut().meta.decl_id.0 = USER_CONTEXT_MULTIPLEX_COUNT_DECL_ID.to_string();
+    count.node_data_mut().meta.set_declared_description(
+        "user_context_multiplex::count",
+        "Number of instances created from this context's lists.",
+    );
     count
 }
 
@@ -376,6 +380,10 @@ fn user_context_multiplex_default_preview_index_parameter() -> Parameter {
         ParameterChangeCheck::ValueChange,
     );
     index.node_data_mut().meta.decl_id.0 = USER_CONTEXT_MULTIPLEX_DEFAULT_PREVIEW_INDEX_DECL_ID.to_string();
+    index.node_data_mut().meta.set_declared_description(
+        "user_context_multiplex::default_preview_index",
+        "Instance shown by default when previewing this context. Indices start at 1.",
+    );
     index.constraints.range = RangeConstraint::uniform(Some(1.0), None);
     index
 }
