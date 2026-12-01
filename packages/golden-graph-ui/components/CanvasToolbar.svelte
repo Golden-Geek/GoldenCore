@@ -13,6 +13,7 @@
 		label = 'View navigation',
 		frameLabel = 'Frame selection',
 		homeLabel = 'Home view',
+		height = $bindable(0),
 		navigation,
 		actions
 	}: {
@@ -27,12 +28,14 @@
 		label?: string;
 		frameLabel?: string;
 		homeLabel?: string;
+		height?: number;
 		navigation?: Snippet;
 		actions?: Snippet;
 	} = $props();
 </script>
 
 <div
+	bind:offsetHeight={height}
 	class="canvas-toolbar toolbar navigation"
 	data-native-preview-input-exclude
 	role="toolbar"
@@ -52,16 +55,32 @@
 		else return;
 		event.preventDefault();
 	}}>
-	<button
-		type="button"
-		aria-label={frameLabel}
-		title="Frame selection (F)"
-		disabled={disabled || !canFrame}
-		onclick={frame}>Frame</button>
-	<button type="button" aria-label={homeLabel} title="Home (H / Home)" {disabled} onclick={home}
-		>Home</button>
-	{#if navigation}{@render navigation()}{/if}
-	{#if zoom != null && setZoom}<div class="zoom-control">
+	<div class="toolbar-section">
+		<button
+			type="button"
+			class="navigation-icon"
+			aria-label={frameLabel}
+			title="Frame selection (F)"
+			disabled={disabled || !canFrame}
+			onclick={frame}>
+			<svg viewBox="0 0 24 24" aria-hidden="true">
+				<path d="M9 3H3v6M15 3h6v6M3 15v6h6M21 15v6h-6M8 8h8v8H8z" />
+			</svg>
+		</button>
+		<button
+			type="button"
+			class="navigation-icon"
+			aria-label={homeLabel}
+			title="Home (H / Home)"
+			{disabled}
+			onclick={home}>
+			<svg viewBox="0 0 24 24" aria-hidden="true">
+				<path d="m3 11 9-8 9 8M6 9v12h12V9M10 21v-7h4v7" />
+			</svg>
+		</button>
+		{#if navigation}{@render navigation()}{/if}
+	</div>
+	{#if zoom != null && setZoom}<div class="toolbar-section zoom-control">
 			<button
 				type="button"
 				aria-label="Zoom out"
@@ -94,7 +113,7 @@
 				{disabled}
 				onclick={() => setZoom(Math.min(maxZoom, zoom * 1.2))}>+</button>
 		</div>{/if}
-	{#if actions}<span class="toolbar-divider" aria-hidden="true"></span>{@render actions()}{/if}
+	{#if actions}<div class="toolbar-section">{@render actions()}</div>{/if}
 </div>
 
 <style>
@@ -108,18 +127,33 @@
 		transform: translateX(-50%);
 		z-index: 20;
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.3rem;
+		justify-content: center;
+		gap: 0.25rem 0.45rem;
 		inline-size: max-content;
 		max-inline-size: calc(100% - 1rem);
-		overflow-x: auto;
 		padding: 0.28rem;
-		border: solid 0.06rem color-mix(in srgb, var(--view-outline) 55%, transparent);
+		border: solid 0.06rem color-mix(in srgb, var(--view-outline) 18%, transparent);
 		border-radius: 0.5rem;
 		background: color-mix(in srgb, var(--view-bg) 92%, transparent);
 		color: var(--gc-color-text, inherit);
 		backdrop-filter: blur(0.5rem);
+		box-shadow:
+			0 0.125rem 0.3rem rgb(0 0 0 / 16%),
+			0 0.45rem 1.15rem rgb(0 0 0 / 26%);
 		box-sizing: border-box;
+	}
+	.toolbar-section {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25rem;
+		max-inline-size: 100%;
+	}
+	.toolbar-section:empty {
+		display: none;
 	}
 	.canvas-toolbar :global(button:not(.gc-icon-button)) {
 		flex: none;
@@ -140,11 +174,25 @@
 		opacity: 0.4;
 		cursor: default;
 	}
-	.zoom-control {
-		display: flex;
-		align-items: center;
-		gap: 0.25rem;
-		flex: none;
+	.canvas-toolbar button.navigation-icon {
+		display: inline-grid;
+		place-items: center;
+		inline-size: 1.65rem;
+		block-size: 1.65rem;
+		padding: 0.23rem;
+		background: transparent;
+	}
+	.canvas-toolbar button.navigation-icon:hover:not(:disabled) {
+		background: var(--gc-control-hover-background, #ffffff18);
+	}
+	.navigation-icon svg {
+		inline-size: 100%;
+		block-size: 100%;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.5;
+		stroke-linecap: round;
+		stroke-linejoin: round;
 	}
 	.zoom-slider {
 		inline-size: 4.8rem;
@@ -155,12 +203,6 @@
 	.zoom-reset {
 		min-inline-size: 3.15rem;
 		font-variant-numeric: tabular-nums;
-	}
-	.toolbar-divider {
-		flex: none;
-		inline-size: 0.06rem;
-		block-size: 1rem;
-		background: color-mix(in srgb, var(--view-outline) 55%, transparent);
 	}
 	@media (max-width: 34rem) {
 		.zoom-slider {

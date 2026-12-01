@@ -23,6 +23,7 @@
 	const keyboardHelpId = $props.id();
 	const finderId = `${keyboardHelpId}-finder`;
 	let finderTrigger: HTMLButtonElement;
+	let toolbarHeight = $state(0);
 
 	let {
 		graphDocument,
@@ -422,12 +423,14 @@
 		frameLabel="Frame"
 		homeLabel="Home"
 		label="Graph view controls"
+		bind:height={toolbarHeight}
 		setZoom={viewport.setZoom}
 		navigation={finder}
 		actions={toolbarEnd} />
 	<NodeNavigator
 		{navigation}
 		panelId={finderId}
+		{toolbarHeight}
 		findLabel={worldNavigation?.findLabel}
 		returnFocus={() => finderTrigger?.focus()} />
 

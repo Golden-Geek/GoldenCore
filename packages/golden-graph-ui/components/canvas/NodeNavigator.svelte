@@ -4,11 +4,13 @@
 	let {
 		navigation,
 		panelId,
+		toolbarHeight,
 		returnFocus,
 		findLabel
 	}: {
 		navigation: CanvasNavigation;
 		panelId: string;
+		toolbarHeight: number;
 		returnFocus: () => void;
 		findLabel?: string;
 	} = $props();
@@ -55,6 +57,7 @@
 	<section
 		id={panelId}
 		class="node-navigator"
+		style:--navigation-toolbar-height={`${toolbarHeight}px`}
 		aria-label={findLabel ?? 'Find graph nodes'}
 		onpointerdown={(event) => event.stopPropagation()}
 		onwheel={(event) => event.stopPropagation()}
@@ -110,12 +113,13 @@
 
 <style>
 	.node-navigator {
+		--navigator-top: max(3.5rem, calc(var(--navigation-toolbar-height) + 1rem));
 		position: absolute;
 		z-index: 21;
-		inset-block-start: 3.5rem;
+		inset-block-start: var(--navigator-top);
 		inset-inline-end: 0.7rem;
 		inline-size: min(26rem, calc(100% - 1.4rem));
-		max-block-size: min(32rem, calc(100% - 4.2rem));
+		max-block-size: min(32rem, calc(100% - var(--navigator-top) - 0.7rem));
 		display: flex;
 		flex-direction: column;
 		gap: 0.5rem;

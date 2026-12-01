@@ -362,6 +362,26 @@ try {
 		heldMainZoom,
 		'global navigation belongs only to the focused viewport'
 	);
+	const toolbar = view.getByRole('toolbar', { name: 'View navigation' });
+	const frameButton = toolbar.getByRole('button', { name: 'Frame selection', exact: true });
+	const homeButton = toolbar.getByRole('button', { name: 'Home view', exact: true });
+	assert.equal(await frameButton.locator('svg').count(), 1);
+	assert.equal(await homeButton.locator('svg').count(), 1);
+	await view.evaluate((element) => (element.style.width = '15rem'));
+	const frameBox = await box(frameButton);
+	const homeBox = await box(homeButton);
+	const zoomBox = await box(toolbar.getByRole('slider', { name: 'Zoom', exact: true }));
+	const zoomInBox = await box(toolbar.getByRole('button', { name: 'Zoom in', exact: true }));
+	near(frameBox.y, homeBox.y, 'Frame and Home stay together when the toolbar wraps');
+	assert(zoomBox.y > homeBox.y + homeBox.height, 'zoom controls wrap to a new row');
+	near(
+		zoomBox.y + zoomBox.height / 2,
+		zoomInBox.y + zoomInBox.height / 2,
+		'zoom group stays together'
+	);
+	assert(await toolbar.evaluate((element) => element.scrollWidth <= element.clientWidth));
+	assert.notEqual(await toolbar.evaluate((element) => getComputedStyle(element).boxShadow), 'none');
+	await view.evaluate((element) => (element.style.width = ''));
 	const feedback = await feedbackChecks(page);
 	console.log(
 		JSON.stringify({
@@ -381,6 +401,7 @@ try {
 			home: true,
 			frameSelection: true,
 			toolbar: true,
+			toolbarIconsAndWrapping: true,
 			panSuppressesDomainEdits: true,
 			backgroundSelectionPanIsolation: true,
 			keyboardActivationAfterMiddlePan: true,
