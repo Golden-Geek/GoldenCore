@@ -33,6 +33,7 @@
 	let lastPosition = 0;
 	let pointer: number | null = null;
 	let owner: HTMLElement | null = null;
+	let releaseMouse: (() => void) | null = null;
 
 	let midZero = $derived(min < 0 && max > 0);
 	let relativeValue = $derived(
@@ -68,9 +69,12 @@
 		if (!isDragging) return;
 		isDragging = false;
 		const element = owner,
-			id = pointer;
+			id = pointer,
+			release = releaseMouse;
 		owner = null;
 		pointer = null;
+		releaseMouse = null;
+		release?.();
 		if (id !== null && element?.hasPointerCapture(id)) element.releasePointerCapture(id);
 		if (cancel) publish(initialValue);
 		onEndEdit?.();
@@ -78,22 +82,71 @@
 	function dragPosition(event: PointerEvent) {
 		return isHorizontal ? event.clientX : -event.clientY;
 	}
+	function lockMouse(element: HTMLElement) {
+		const doc = element.ownerDocument;
+		const listeners = new AbortController();
+		const cursorClasses = doc.documentElement.classList;
+		cursorClasses.add('slider-hide-cursor');
+		let acquired = false;
+		function unlock() {
+			listeners.abort();
+			doc.exitPointerLock();
+		}
+		function release() {
+			cursorClasses.remove('slider-hide-cursor');
+			if (doc.pointerLockElement === element) {
+				unlock();
+			} else if (acquired) {
+				listeners.abort();
+			}
+			// A pending request can still succeed after mouseup. Keep listening until it settles.
+		}
+		releaseMouse = release;
+		if (!element.requestPointerLock) return;
+
+		doc.addEventListener(
+			'pointerlockchange',
+			() => {
+				if (doc.pointerLockElement === element) {
+					acquired = true;
+					if (releaseMouse !== release) unlock();
+				} else if (acquired) {
+					listeners.abort();
+					finish(true);
+				}
+			},
+			{ signal: listeners.signal }
+		);
+		const lockFailed = () => listeners.abort();
+		doc.addEventListener('pointerlockerror', lockFailed, { signal: listeners.signal });
+		try {
+			element.requestPointerLock()?.catch(lockFailed);
+		} catch {
+			lockFailed();
+		}
+	}
 	function startDrag(event: PointerEvent) {
 		if (disabled || readOnly || event.button !== 0 || isDragging) return;
+		const element = event.currentTarget as HTMLElement;
+		if (element.ownerDocument.pointerLockElement) return;
 		event.preventDefault();
 		event.stopPropagation();
-		owner = event.currentTarget as HTMLElement;
-		owner.focus();
+		owner = element;
+		element.focus();
 		pointer = event.pointerId;
 		lastPosition = dragPosition(event);
 		begin();
-		owner.setPointerCapture(pointer);
+		element.setPointerCapture(pointer);
+		if (event.pointerType === 'mouse') lockMouse(element);
 	}
 	function dragUpdate(event: PointerEvent) {
 		if (!isDragging || event.pointerId !== pointer) return;
 		const position = dragPosition(event);
+		const movement = isHorizontal ? event.movementX : -event.movementY;
+		const delta =
+			owner?.ownerDocument.pointerLockElement === owner ? movement : position - lastPosition;
 		const bounds = sliderDiv?.getBoundingClientRect();
-		rawValue += sliderDragDelta(position - lastPosition, {
+		rawValue += sliderDragDelta(delta, {
 			min,
 			max,
 			step,
@@ -138,6 +191,10 @@
 	function pointerFinish(event: PointerEvent, cancel = false) {
 		if (event.pointerId === pointer) finish(cancel);
 	}
+	function lostPointerCapture(event: PointerEvent) {
+		// Taking pointer lock releases any previous pointer capture.
+		if (owner?.ownerDocument.pointerLockElement !== owner) pointerFinish(event, true);
+	}
 	$effect(() => {
 		if (disabled || readOnly) finish();
 	});
@@ -158,7 +215,7 @@
 		onpointermove={dragUpdate}
 		onpointerup={(event) => pointerFinish(event)}
 		onpointercancel={(event) => pointerFinish(event, true)}
-		onlostpointercapture={(event) => pointerFinish(event, true)}
+		onlostpointercapture={lostPointerCapture}
 		onkeydown={keydown}
 		onkeyup={() => {
 			if (pointer === null) finish();
@@ -178,7 +235,7 @@
 		onpointermove={dragUpdate}
 		onpointerup={(event) => pointerFinish(event)}
 		onpointercancel={(event) => pointerFinish(event, true)}
-		onlostpointercapture={(event) => pointerFinish(event, true)}
+		onlostpointercapture={lostPointerCapture}
 		onkeydown={keydown}
 		onkeyup={() => {
 			if (pointer === null) finish();

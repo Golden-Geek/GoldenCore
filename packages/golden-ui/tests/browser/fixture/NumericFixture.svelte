@@ -122,8 +122,10 @@
 			pending: pending.length
 		};
 	}
-	export async function holdEvents() {
-		await fixture.connect();
+	export function connect() {
+		return fixture.connect();
+	}
+	export function holdEvents() {
 		if (fixture.session.status !== 'connected' || fixture.session.loading.visible)
 			throw Error('Held publication requires a connected ready session');
 		hold = true;

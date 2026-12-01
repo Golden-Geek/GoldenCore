@@ -32,12 +32,21 @@ try {
 	page.on('pageerror', (error) => errors.push(error.message));
 	await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/numeric.html`);
 	await page.waitForFunction(() => Boolean(window.numericFixture));
+	await page.evaluate(() => window.numericFixture.connect());
 	const state = () => page.evaluate(() => window.numericFixture.inspect());
 	const reset = async () => {
 		await page.evaluate(() => window.numericFixture.setup());
 		await page.waitForTimeout(30);
 	};
 	const region = (name) => page.locator(`[data-numeric="${name}"]`);
+	const waitForUnboundedLock = () =>
+		page.waitForFunction(
+			() => document.pointerLockElement?.getAttribute('aria-label') === 'Adjust Unbounded'
+		);
+	const waitForDragEnd = () =>
+		page.waitForFunction(
+			() => !document.pointerLockElement && !window.numericFixture.inspect().active
+		);
 	async function drag(name, dx, options = {}) {
 		const slider = region(name).getByRole('slider').first();
 		const bounds = await slider.boundingBox();
@@ -49,7 +58,7 @@ try {
 		});
 		if (options.cancel) await page.keyboard.press('Escape');
 		await page.mouse.up();
-		await page.waitForFunction(() => !window.numericFixture.inspect().active);
+		await waitForDragEnd();
 	}
 	await drag('Milliseconds', 12);
 	let result = await state();
@@ -70,6 +79,22 @@ try {
 	assert.equal((await state()).values[3].value, 6.5);
 	checks.push('unbounded stepped drag; Escape restoration');
 	await reset();
+	const unbounded = region('Unbounded').getByRole('slider');
+	const bounds = await unbounded.boundingBox();
+	assert(bounds);
+	const x = bounds.x + bounds.width / 2;
+	const y = bounds.y + bounds.height / 2;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await waitForUnboundedLock();
+	assert.equal(await unbounded.evaluate((element) => getComputedStyle(element).cursor), 'none');
+	await page.mouse.move(x + 1500, y, { steps: 5 });
+	await page.mouse.up();
+	await waitForDragEnd();
+	assert.equal((await state()).values[3].value, 378.5);
+	assert.notEqual(await unbounded.evaluate((element) => getComputedStyle(element).cursor), 'none');
+	checks.push('locked drag continues beyond the viewport and restores the cursor on release');
+	await reset();
 	await page.keyboard.down('Alt');
 	await drag('Milliseconds', 20);
 	await page.keyboard.up('Alt');
@@ -81,8 +106,13 @@ try {
 	assert.equal((await state()).values[0].value, 2.75);
 	checks.push('fine/coarse pointer modifiers retain the declared grid');
 	await reset();
-	for (const cancellation of ['pointercancel', 'lostpointercapture']) {
+	for (const cancellation of ['pointercancel', 'pointerlockchange', 'lostpointercapture']) {
 		const target = region('Milliseconds').getByRole('slider');
+		if (cancellation === 'lostpointercapture') {
+			await target.evaluate((element) => {
+				element.requestPointerLock = () => Promise.reject(new Error('Pointer lock denied'));
+			});
+		}
 		await target.evaluate((element) =>
 			element.addEventListener(
 				'pointerdown',
@@ -99,16 +129,21 @@ try {
 		const pointerId = Number(await target.getAttribute('data-test-pointer'));
 		if (cancellation === 'pointercancel')
 			await target.dispatchEvent('pointercancel', { pointerId });
-		else
+		else if (cancellation === 'pointerlockchange') {
+			await page.waitForFunction(() => Boolean(document.pointerLockElement));
+			await page.evaluate(() => document.exitPointerLock());
+			await waitForDragEnd();
+		} else
 			await target.evaluate(
 				(element, pointerId) => element.releasePointerCapture(pointerId),
 				pointerId
 			);
 		await page.mouse.up();
+		await waitForDragEnd();
 		assert.equal((await state()).values[0].value, 0.25);
 		assert.equal((await state()).active, false);
 	}
-	checks.push('pointer cancellation and capture loss restore the initial value');
+	checks.push('pointer cancellation, lock loss and capture loss restore the initial value');
 	await region('Seconds').getByRole('slider').focus();
 	await page.keyboard.press('ArrowRight');
 	assert.equal((await state()).values[1].value, 1.2501);
@@ -158,14 +193,20 @@ try {
 	await page.waitForTimeout(30);
 	assert.equal(await region('Seconds').locator('input').inputValue(), draft);
 	checks.push('held graph publication retains final local projection');
-	const bounds = await region('Unbounded').getByRole('slider').boundingBox();
 	await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
 	await page.mouse.down();
+	await waitForUnboundedLock();
 	await page.evaluate(() => window.numericFixture.unmount());
 	await page.mouse.up();
-	await page.waitForFunction(() => !window.numericFixture.inspect().active);
+	await waitForDragEnd();
+	assert.equal(
+		await page
+			.locator('html')
+			.evaluate((element) => element.classList.contains('slider-hide-cursor')),
+		false
+	);
 	assert.deepEqual(errors, []);
-	checks.push('unmount closes gesture without global listeners');
+	checks.push('unmount closes the edit and releases pointer lock');
 	await writeFile(resolve(outDir, 'result.json'), JSON.stringify({ checks, errors }, null, 2));
 	console.log(JSON.stringify({ result: 'pass', checks, errors }));
 } catch (error) {
