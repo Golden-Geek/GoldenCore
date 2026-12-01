@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{Runtime, Url};
 
-use crate::desktop_window::run_tauri;
+use crate::desktop_window::{WindowServices, run_tauri};
 use crate::host_config::{DesktopHostConfig, FrontendDevServerConfig, apply_listener_overrides};
 use crate::host_services::HostServices;
 use crate::native_presentation::NativePresentation;
@@ -414,6 +414,7 @@ where
         headless,
         background,
         desktop_plugins,
+        desktop_updates,
     } = services;
     args.validate_webview_automation()?;
     if let Some(path) = args.automation_shutdown_file.as_ref()
@@ -534,8 +535,11 @@ where
             shutdown_file: args.automation_shutdown_file,
             webview_debug_port: args.automation_webview_debug_port,
         },
-        presentation,
-        desktop_plugins,
+        WindowServices {
+            native_presentation: presentation,
+            plugins: desktop_plugins,
+            updates: desktop_updates.filter(|_| !frontend_assets.is_empty() && configured_frontend_url.is_none()),
+        },
     );
     drop(background);
     drop(dev_server_process);

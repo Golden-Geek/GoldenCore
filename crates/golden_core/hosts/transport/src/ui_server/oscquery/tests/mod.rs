@@ -533,7 +533,8 @@ fn lan_browser_discovers_controls_and_retires_the_advertised_endpoint() {
     drop((first, second));
     let local = |port| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let browser = ServiceDaemon::new().unwrap();
-    let events = browser.browse(lan::SERVICE_TYPE).unwrap();
+    let events = browser.browse(crate::oscquery::SERVICE_TYPE).unwrap();
+    let mut public_browser = crate::oscquery::ServiceBrowser::start().unwrap();
     let resolve = |port| {
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
@@ -559,6 +560,14 @@ fn lan_browser_discovers_controls_and_retires_the_advertised_endpoint() {
         .find(|ip| !ip.is_loopback())
         .unwrap();
     let endpoint = SocketAddr::from((address, ports[0]));
+    wait(|| {
+        public_browser.refresh().any(|service| {
+            service.id == first.get_fullname()
+                && service.label.starts_with("OSC fixture (")
+                && service.local
+                && service.addresses.contains(&endpoint)
+        })
+    });
     let authority = format!("{}:{}", first.get_hostname().trim_end_matches('.'), ports[0]);
     let info = http_with_host(endpoint, "/?HOST_INFO", &authority).unwrap().1;
     assert_eq!(info["NAME"], "OSC fixture");
@@ -578,6 +587,11 @@ fn lan_browser_discovers_controls_and_retires_the_advertised_endpoint() {
     assert_eq!(rebound.get_fullname(), first.get_fullname());
     assert!(TcpStream::connect_timeout(&endpoint, Duration::from_millis(150)).is_err());
     let endpoint = SocketAddr::from((address, ports[1]));
+    wait(|| {
+        public_browser
+            .refresh()
+            .any(|service| service.id == rebound.get_fullname() && service.addresses.contains(&endpoint))
+    });
     let conn = TcpStream::connect_timeout(&endpoint, Duration::from_millis(150)).unwrap();
     conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let (mut client, _) = tungstenite::client(
@@ -611,6 +625,11 @@ fn lan_browser_discovers_controls_and_retires_the_advertised_endpoint() {
     }
     wait(|| http(local(ports[1]), "/?HOST_INFO").is_ok_and(|(code, _)| code == 200));
     assert!(TcpStream::connect_timeout(&endpoint, Duration::from_millis(150)).is_err());
+    wait(|| {
+        public_browser
+            .refresh()
+            .all(|service| service.id != rebound.get_fullname())
+    });
     browser
         .shutdown()
         .unwrap()

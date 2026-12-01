@@ -14,7 +14,10 @@
 		projectFileUploadAccept
 	} from '../../store/project-file-format.svelte';
 
-	const { hasProjectSettings = false }: { hasProjectSettings?: boolean } = $props();
+	const {
+		hasProjectSettings = false,
+		checkUpdates
+	}: { hasProjectSettings?: boolean; checkUpdates?: () => void } = $props();
 	let menuOpen = $state(false);
 	let triggerElement: HTMLButtonElement | null = $state(null);
 	let uploadInputElement: HTMLInputElement | null = $state(null);
@@ -98,7 +101,10 @@
 				commandMenuItem('file.save', fileActionsBlocked),
 				commandMenuItem('file.saveAs', fileActionsBlocked),
 				{ separator: true },
-				...settings
+				...settings,
+				...(checkUpdates
+					? [{ separator: true } as const, { label: 'Check for Updates…', action: checkUpdates }]
+					: [])
 			];
 		}
 

@@ -7,7 +7,15 @@ export type OverlayShape = { "kind": "Quad",
 /**
  * Ordered source-image vertices.
  */
-corners: [[number, number], [number, number], [number, number], [number, number]], } | { "kind": "Circle",
+corners: [[number, number], [number, number], [number, number], [number, number]], } | { "kind": "Path",
+/**
+ * Ordered image-relative vertices.
+ */
+points: Array<[number, number]>,
+/**
+ * Close and fill the path when true.
+ */
+closed: boolean, } | { "kind": "Circle",
 /**
  * Source-image center.
  */

@@ -890,6 +890,39 @@ describe('window preview session', () => {
 		expect(states.every(Boolean)).toBe(true);
 	});
 
+	it('renews the lease when an unchanged layout check already has a frame queued', async () => {
+		const endpoint = transport();
+		const session = own(endpoint.value);
+		const view = session.register('channel', () => geometry());
+		await session.connect();
+		await flush();
+		await session.whenSettled();
+		const frames: FrameRequestCallback[] = [];
+		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+			frames.push(callback)
+		);
+		vi.stubGlobal('cancelAnimationFrame', () => {});
+		const initialLayoutCount = endpoint.requests.filter(({ kind }) => kind === 'Layout').length;
+		const presentations: (readonly string[])[] = [];
+		const unsubscribe = session.subscribe(({ presentedViews }) =>
+			presentations.push(presentedViews)
+		);
+
+		for (let second = 1; second <= 3; second++) {
+			view.invalidate();
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(frames).toHaveLength(1);
+			frames.shift()!(second * 1000);
+			await session.whenSettled();
+			expect(endpoint.requests.filter(({ kind }) => kind === 'Layout')).toHaveLength(
+				initialLayoutCount + second
+			);
+		}
+
+		unsubscribe();
+		expect(presentations.every((views) => views.includes(view.id))).toBe(true);
+	});
+
 	it('unregisters explicitly and bounds view registration before metadata can grow', async () => {
 		const endpoint = transport();
 		const session = own(endpoint.value);

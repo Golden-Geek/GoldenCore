@@ -239,6 +239,7 @@ pub(super) fn prepare(
         input_sequences: Default::default(),
         gpu_imports: Default::default(),
         canvas_images: Default::default(),
+        warp_meshes: Default::default(),
         _demands: None,
     };
     let cache = &mut native.textures;
@@ -295,6 +296,15 @@ pub(super) fn prepare(
         resources.textures.insert(external.id, texture);
     }
     for (index, pass) in plan.passes().iter().enumerate() {
+        if let RenderOperation::Composite { layers } = &pass.operation {
+            for (index, layer) in layers.iter().enumerate() {
+                if let Some(mapping) = &layer.mapping
+                    && let Some(mesh) = super::super::pipeline::MeshDraw::prepare(device, mapping)?
+                {
+                    resources.warp_meshes.insert((pass.id, index), mesh);
+                }
+            }
+        }
         for image in pass.operation.canvas_images() {
             let identity = std::sync::Arc::as_ptr(image) as usize;
             if resources.canvas_images.contains_key(&identity) {

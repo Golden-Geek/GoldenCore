@@ -84,6 +84,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 	let closing = false;
 	let frame: ReturnType<typeof setTimeout> | number | null = null;
 	let heartbeat: ReturnType<typeof setTimeout> | null = null;
+	let leaseRenewalPending = false;
 	let statusTimer: ReturnType<typeof setTimeout> | null = null;
 	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let retryDelay = 1000;
@@ -127,7 +128,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 		heartbeat = setTimeout(() => {
 			heartbeat = null;
 			if (delayedPresentation !== null) invalidate();
-			else schedule(false);
+			else schedule(true);
 			startHeartbeat();
 		}, HEARTBEAT_MS);
 	}
@@ -153,6 +154,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 		}, 100);
 	}
 	function cancelFrame() {
+		leaseRenewalPending = false;
 		if (frame === null) return;
 		if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame as number);
 		else clearTimeout(frame);
@@ -471,11 +473,16 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 			settle();
 		}
 	}
-	function schedule(hide: boolean) {
-		if (disposed || frame !== null) return;
+	function schedule(renewLease = false) {
+		if (disposed) return;
+		// A heartbeat can share a frame with an unchanged geometry check, but must send a Layout.
+		leaseRenewalPending ||= renewLease;
+		if (frame !== null) return;
 		const callback = () => {
 			frame = null;
-			if (hide) {
+			const renew = leaseRenewalPending;
+			leaseRenewalPending = false;
+			if (!renew) {
 				try {
 					const views = measure();
 					if (JSON.stringify(views) === lastGeometry && paintKey(views) === lastPaintKey) {
@@ -522,7 +529,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 			void pump();
 			return;
 		}
-		schedule(true);
+		schedule();
 	}
 	function connect(force: boolean): Promise<boolean> {
 		if (disposed) return Promise.resolve(false);

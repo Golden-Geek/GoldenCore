@@ -98,7 +98,18 @@ pub(super) fn execute(
                         None if index == 0 => (output, Backdrop::Empty),
                         None => (output, Backdrop::Target),
                     };
-                    pipeline.draw_layer(
+                    let mesh = resources.warp_meshes.get(&(pass.id, index));
+                    if mesh.is_some() {
+                        match backdrop {
+                            Backdrop::Empty => pipeline.clear(context, target, LinearColor::TRANSPARENT),
+                            Backdrop::Separate(previous) => {
+                                // SAFETY: same-device, same-size textures are unbound after each draw.
+                                unsafe { context.CopyResource(&target.texture, &previous.texture) };
+                            }
+                            Backdrop::Target => {}
+                        }
+                    }
+                    pipeline.draw_layer_prepared(
                         context,
                         match &layer.source {
                             crate::plan::LayerSource::Pattern(crate::plan::Pattern::Canvas(canvas)) => {
@@ -111,6 +122,7 @@ pub(super) fn execute(
                         backdrop,
                         target.as_ref().into(),
                         &layer,
+                        mesh,
                     );
                 }
             }

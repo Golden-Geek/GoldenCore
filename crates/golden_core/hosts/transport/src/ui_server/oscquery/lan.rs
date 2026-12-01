@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const SERVICE_TYPE: &str = "_oscjson._tcp.local.";
+use crate::oscquery::SERVICE_TYPE;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(super) struct Lan {

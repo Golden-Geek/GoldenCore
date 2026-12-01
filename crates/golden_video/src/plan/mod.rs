@@ -11,6 +11,7 @@ mod placement;
 mod region;
 mod region_fit;
 mod supersampling;
+mod warp;
 mod weight;
 
 pub use canvas::{
@@ -20,12 +21,13 @@ pub use canvas::{
 pub use envelope::{InterpolationCurve, OpacityEnvelope};
 pub use error::{GraphLimit, PlanError};
 pub use mapping::{MappingError, Point, ProjectiveMapping, Quad};
-pub use overlay::{MAX_VIEW_OVERLAYS, OverlayPrimitive, OverlayShape};
+pub use overlay::{MAX_OVERLAY_PATH_POINTS, MAX_VIEW_OVERLAYS, OverlayPrimitive, OverlayShape};
 pub use pattern::{GridPattern, LayerSource, Pattern};
 pub use placement::{MAX_REGION_TILES, RegionGeometry, RegionPlacement, RegionTile};
 pub use region::{BlitRegion, UnitRect};
 pub use region_fit::RegionFit;
 pub use supersampling::{RasterTile, supersample_tiles};
+pub use warp::{WarpMesh, WarpVertex};
 
 use crate::{LinearColor, Opacity, OutputId, PassId, TextureDescriptor, TextureId};
 use serde::{Deserialize, Serialize};
@@ -141,6 +143,15 @@ pub enum RenderOperation {
 }
 
 impl RenderOperation {
+    #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+    pub(crate) fn warp_meshes(&self) -> impl Iterator<Item = &WarpMesh> {
+        let layers = match self {
+            Self::Composite { layers } => layers.as_slice(),
+            _ => &[],
+        };
+        layers.iter().filter_map(|layer| layer.mapping.as_ref()?.mesh())
+    }
+
     pub(crate) fn canvas_images(&self) -> impl Iterator<Item = &std::sync::Arc<crate::image::ImageData>> {
         let layers = match self {
             Self::Composite { layers } => layers.as_slice(),

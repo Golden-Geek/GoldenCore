@@ -283,7 +283,7 @@ export const registerGlobalCommandShortcuts = (enabled: boolean): (() => void) =
 		return () => {};
 	}
 	const onKeydown = (event: KeyboardEvent): void => {
-		if (!isEditableShortcutTarget(event.target)) {
+		if (!isEditableShortcutTarget(event.target) && !document.querySelector('dialog:modal')) {
 			void handleCommandShortcut(event);
 		}
 	};

@@ -1,5 +1,5 @@
 //! App-owned services selected by host mode, separate from engine/project activation.
-use crate::NativePresentation;
+use crate::{DesktopUpdateConfig, NativePresentation};
 use golden_engine::{app::ProjectLifecycle, application::ProductionRuntime};
 use std::io;
 use tauri::Runtime;
@@ -15,6 +15,7 @@ pub struct HostServices<T: ProjectLifecycle, R: Runtime> {
     pub(crate) headless: Option<HeadlessFactory<T>>,
     pub(crate) background: Option<HeadlessFactory<T>>,
     pub(crate) desktop_plugins: Vec<tauri::plugin::TauriPlugin<R>>,
+    pub(crate) desktop_updates: Option<DesktopUpdateConfig>,
 }
 impl<T: ProjectLifecycle, R: Runtime> Default for HostServices<T, R> {
     fn default() -> Self {
@@ -23,10 +24,17 @@ impl<T: ProjectLifecycle, R: Runtime> Default for HostServices<T, R> {
             headless: None,
             background: None,
             desktop_plugins: Vec::new(),
+            desktop_updates: None,
         }
     }
 }
 impl<T: ProjectLifecycle, R: Runtime> HostServices<T, R> {
+    /// Enable release checks and signed updates for the bundled desktop workbench.
+    pub fn with_desktop_updates(mut self, config: DesktopUpdateConfig) -> Self {
+        self.desktop_updates = Some(config);
+        self
+    }
+
     /// Register app-owned desktop commands using Tauri's plugin and capability contracts.
     pub fn with_desktop_plugin(mut self, plugin: tauri::plugin::TauriPlugin<R>) -> Self {
         self.desktop_plugins.push(plugin);

@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use wgpu::util::DeviceExt;
 
 use crate::plan::{BlendMode, Layer, OpacityEnvelope, SampleFilter, UnitRect};
 use crate::{Extent2D, LinearColor, Opacity};
@@ -22,6 +23,9 @@ pub(super) struct Pipelines {
     add_u8: wgpu::RenderPipeline,
     blend_u8: wgpu::RenderPipeline,
     blend_f16: wgpu::RenderPipeline,
+    mesh_fixed: [wgpu::RenderPipeline; 5],
+    mesh_blend: [wgpu::RenderPipeline; 2],
+    copy_backdrop: [wgpu::RenderPipeline; 2],
     layout: wgpu::BindGroupLayout,
     layer_layout: wgpu::BindGroupLayout,
     backdrop_layout: wgpu::BindGroupLayout,
@@ -97,15 +101,21 @@ impl Pipelines {
             label: Some("Golden Video presentation"),
             source: wgpu::ShaderSource::Wgsl(include_str!("presentation.wgsl").into()),
         });
-        let create = |entry, format, layout, blend| {
+        let mesh_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        let vertex_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: 20,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &mesh_attributes,
+        })];
+        let create_with_vertex = |entry, format, layout, blend, mesh| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &module,
-                    entry_point: Some("fullscreen"),
+                    entry_point: Some(if mesh { "mesh" } else { "fullscreen" }),
                     compilation_options: Default::default(),
-                    buffers: &[],
+                    buffers: if mesh { &vertex_buffers } else { &[] },
                 },
                 primitive: Default::default(),
                 depth_stencil: None,
@@ -124,6 +134,7 @@ impl Pipelines {
                 cache: None,
             })
         };
+        let create = |entry, format, layout, blend| create_with_vertex(entry, format, layout, blend, false);
         let sampler = |filter| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: filter,
@@ -144,6 +155,10 @@ impl Pipelines {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
+        use wgpu::TextureFormat::{Rgba8Unorm, Rgba16Float};
+        let formats = [Rgba8Unorm, Rgba16Float];
+        let normal = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+        let plus = wgpu::BlendState { color: add, alpha: add };
         Self {
             capture: create("capture", wgpu::TextureFormat::Bgra8UnormSrgb, &pipeline_layout, None),
             present_rgba: create("capture", wgpu::TextureFormat::Rgba8UnormSrgb, &pipeline_layout, None),
@@ -187,6 +202,16 @@ impl Pipelines {
             ),
             blend_u8: create("blend", wgpu::TextureFormat::Rgba8Unorm, &blend_layout, None),
             blend_f16: create("blend", wgpu::TextureFormat::Rgba16Float, &blend_layout, None),
+            mesh_fixed: [
+                (Rgba8Unorm, normal),
+                (Rgba16Float, normal),
+                (Rgba8Unorm, screen),
+                (Rgba16Float, screen),
+                (Rgba8Unorm, plus),
+            ]
+            .map(|(format, blend)| create_with_vertex("composite", format, &composite_layout, Some(blend), true)),
+            mesh_blend: formats.map(|format| create_with_vertex("blend", format, &blend_layout, None, true)),
+            copy_backdrop: formats.map(|format| create("copy_backdrop", format, &blend_layout, None)),
             layout,
             layer_layout,
             backdrop_layout,
@@ -219,8 +244,19 @@ impl Pipelines {
         }
     }
 
-    fn fixed_blend_for(&self, format: wgpu::TextureFormat, blend: BlendMode) -> &wgpu::RenderPipeline {
+    fn fixed_blend_for(&self, format: wgpu::TextureFormat, blend: BlendMode, mesh: bool) -> &wgpu::RenderPipeline {
         use wgpu::TextureFormat::{Rgba8Unorm, Rgba16Float};
+        if mesh {
+            let index = match (format, blend) {
+                (Rgba8Unorm, BlendMode::Normal) => 0,
+                (Rgba16Float, BlendMode::Normal) => 1,
+                (Rgba8Unorm, BlendMode::Screen) => 2,
+                (Rgba16Float, BlendMode::Screen) => 3,
+                (Rgba8Unorm, BlendMode::Add) => 4,
+                _ => unreachable!("mesh blend requires a sampled backdrop"),
+            };
+            return &self.mesh_fixed[index];
+        }
         match (format, blend) {
             (Rgba8Unorm, BlendMode::Normal) => &self.composite_u8,
             (Rgba16Float, BlendMode::Normal) => &self.composite_f16,
@@ -289,6 +325,8 @@ enum BlendDraw {
         scratch: wgpu::TextureView,
         backdrops: [wgpu::BindGroup; 2],
         pipeline: wgpu::RenderPipeline,
+        mesh_pipeline: wgpu::RenderPipeline,
+        copy: wgpu::RenderPipeline,
     },
 }
 
@@ -325,12 +363,18 @@ impl CompositeDraw {
                 scratch,
                 backdrops,
                 pipeline: pipelines.blend_for(format).clone(),
+                mesh_pipeline: pipelines.mesh_blend[usize::from(format != wgpu::TextureFormat::Rgba8Unorm)].clone(),
+                copy: pipelines.copy_backdrop[usize::from(format != wgpu::TextureFormat::Rgba8Unorm)].clone(),
             }
         } else {
             BlendDraw::Fixed(
                 layers
                     .iter()
-                    .map(|layer| pipelines.fixed_blend_for(format, layer.blend).clone())
+                    .map(|layer| {
+                        pipelines
+                            .fixed_blend_for(format, layer.blend, layer.mesh.is_some())
+                            .clone()
+                    })
                     .collect(),
             )
         };
@@ -353,6 +397,8 @@ impl CompositeDraw {
                 scratch,
                 backdrops,
                 pipeline,
+                mesh_pipeline,
+                copy,
             } => {
                 let views = [&self.target, scratch];
                 // Start on the side that leaves the last layer in the public target.
@@ -361,8 +407,13 @@ impl CompositeDraw {
                 for layer in &self.layers {
                     let next = 1 - previous;
                     let mut render = pass(encoder, views[next], wgpu::Color::TRANSPARENT);
-                    render.set_pipeline(pipeline);
+                    render.set_pipeline(if layer.mesh.is_some() { copy } else { pipeline });
                     render.set_bind_group(2, &backdrops[previous], &[]);
+                    if layer.mesh.is_some() {
+                        layer.bind(&mut render);
+                        render.draw(0..3, 0..1);
+                        render.set_pipeline(mesh_pipeline);
+                    }
                     layer.draw(&mut render);
                     previous = next;
                 }
@@ -380,6 +431,7 @@ pub(super) struct LayerDraw {
     envelope: Option<OpacityEnvelope>,
     previous_opacity: Cell<Option<f32>>,
     blend: BlendMode,
+    mesh: Option<(wgpu::Buffer, u32)>,
 }
 
 impl LayerDraw {
@@ -390,15 +442,31 @@ impl LayerDraw {
     }
 
     pub fn new(device: &wgpu::Device, pipelines: &Pipelines, layer: &Layer, view: &wgpu::TextureView) -> Self {
-        let (inverse, crop) = layer.mapping.map_or_else(
-            || {
-                (
-                    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
-                    UnitRect::FULL,
-                )
-            },
-            |mapping| (mapping.inverse_rows(), mapping.crop()),
+        let mapping = layer.mapping.as_ref();
+        let mesh = mapping.and_then(|mapping| {
+            let mesh = mapping.mesh()?;
+            let bytes: Vec<_> = mesh
+                .vertices()
+                .iter()
+                .flat_map(|vertex| {
+                    vertex
+                        .in_clip_space(mapping.viewport())
+                        .into_iter()
+                        .flat_map(f32::to_le_bytes)
+                })
+                .collect();
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Golden Video warp mesh"),
+                contents: &bytes,
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            Some((buffer, mesh.vertices().len() as u32))
+        });
+        let inverse = mapping.filter(|_| mesh.is_none()).map_or(
+            [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            crate::plan::ProjectiveMapping::inverse_rows,
         );
+        let crop = mapping.map_or(UnitRect::FULL, crate::plan::ProjectiveMapping::crop);
         let mut bytes = [0; Self::PARAMETER_BYTES as usize];
         let data = inverse
             .into_iter()
@@ -437,6 +505,7 @@ impl LayerDraw {
             envelope: layer.opacity_envelope,
             previous_opacity: Cell::new(None),
             blend: layer.blend,
+            mesh,
         }
     }
 
@@ -452,10 +521,19 @@ impl LayerDraw {
         }
     }
 
-    fn draw(&self, render: &mut wgpu::RenderPass<'_>) {
+    fn bind(&self, render: &mut wgpu::RenderPass<'_>) {
         render.set_bind_group(0, &self.source, &[]);
         render.set_bind_group(1, &self.parameters, &[]);
-        render.draw(0..3, 0..1);
+    }
+
+    fn draw(&self, render: &mut wgpu::RenderPass<'_>) {
+        self.bind(render);
+        if let Some((buffer, count)) = &self.mesh {
+            render.set_vertex_buffer(0, buffer.slice(..));
+            render.draw(0..*count, 0..1);
+        } else {
+            render.draw(0..3, 0..1);
+        }
     }
 }
 

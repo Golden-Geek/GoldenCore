@@ -69,7 +69,7 @@ pub fn supersample_tiles(
 
 impl ProjectiveMapping {
     /// Map tile-local coordinates through the original full-output homography.
-    pub fn in_viewport(self, viewport: UnitRect) -> Result<Self, MappingError> {
+    pub fn in_viewport(&self, viewport: UnitRect) -> Result<Self, MappingError> {
         if !viewport.is_valid() {
             return Err(MappingError);
         }
@@ -79,7 +79,18 @@ impl ProjectiveMapping {
             row[0] *= viewport.width;
             row[1] *= viewport.height;
         }
-        Self::from_viewport_rows(self.crop(), inverse)
+        let mut result = Self::from_viewport_rows(self.crop(), inverse)?;
+        if let Some(mesh) = self.mesh() {
+            result = result.with_mesh(mesh.clone());
+            let base = self.viewport();
+            result.set_viewport(UnitRect {
+                x: base.x + viewport.x * base.width,
+                y: base.y + viewport.y * base.height,
+                width: viewport.width * base.width,
+                height: viewport.height * base.height,
+            });
+        }
+        Ok(result)
     }
 }
 

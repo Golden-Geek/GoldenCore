@@ -38,7 +38,7 @@ cbuffer Parameters : register(b0) {
 };
 
 cbuffer OverlayParameters : register(b2) {
-    float4 overlay_points[4];
+    float4 overlay_points[128];
     float4 overlay_fill;
     float4 overlay_stroke;
     float4 overlay_style;
@@ -60,6 +60,13 @@ Vertex vs_main(uint id : SV_VertexID) {
     float2 uv = float2((id << 1) & 2, id & 2);
     Vertex result;
     result.position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    result.uv = uv;
+    return result;
+}
+
+Vertex vs_mesh(float3 position : POSITION, float2 uv : TEXCOORD) {
+    Vertex result;
+    result.position = float4(position.xy, 0, position.z);
     result.uv = uv;
     return result;
 }
@@ -465,9 +472,11 @@ float4 ps_overlay(Vertex input) : SV_Target {
         inside = length_from_center <= overlay_style.y;
     } else {
         float path_length = 0;
-        [unroll] for (uint i = 0; i < 4; i++) {
+        uint count = overlay_kind.y;
+        bool closed = overlay_kind.z != 0;
+        [loop] for (uint i = 0; i < count - (closed ? 0 : 1); i++) {
             float2 a = overlay_points[i].xy;
-            float2 b = overlay_points[(i + 1) % 4].xy;
+            float2 b = overlay_points[(i + 1) % count].xy;
             float2 edge = b - a;
             float edge_length = length(edge);
             float t = saturate(dot(p - a, edge) / max(dot(edge, edge), 1e-12));
@@ -477,7 +486,7 @@ float4 ps_overlay(Vertex input) : SV_Target {
                 path_position = path_length + t * edge_length;
             }
             path_length += edge_length;
-            if ((a.y > p.y) != (b.y > p.y)) {
+            if (closed && (a.y > p.y) != (b.y > p.y)) {
                 if (p.x < a.x + (p.y - a.y) * edge.x / edge.y) inside = !inside;
             }
         }
