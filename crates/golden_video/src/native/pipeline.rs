@@ -8,9 +8,10 @@ use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 #[cfg(test)]
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT};
 #[cfg(test)]
 use windows::core::s;
-use windows::core::{Error, HRESULT, Result};
+use windows::core::{Error, HRESULT, Result, s as semantic};
 
 use crate::plan::{BlendMode, BlitRegion, Layer, LayerSource, Pattern, ProjectiveMapping, SampleFilter, UnitRect};
 mod overlay;
@@ -80,14 +81,56 @@ const _: () = assert!(size_of::<Parameters>() == 112);
 pub(super) const FIXED_BUFFER_BYTES: u64 =
     (size_of::<Parameters>() + size_of::<PatternParameters>() + overlay::CONSTANT_BYTES) as u64;
 
-struct DrawSettings {
+struct DrawSettings<'a> {
     opacity: f32,
     blend: BlendMode,
     filter: SampleFilter,
     destination: UnitRect,
     source_rect: UnitRect,
-    mapping: Option<ProjectiveMapping>,
+    mapping: Option<&'a ProjectiveMapping>,
+    mesh: Option<&'a MeshDraw>,
     pattern: Option<Pattern>,
+}
+
+pub(super) struct MeshDraw {
+    buffer: ID3D11Buffer,
+    count: u32,
+}
+
+impl MeshDraw {
+    const STRIDE: u32 = size_of::<[f32; 5]>() as u32;
+
+    pub(super) fn prepare(device: &ID3D11Device, mapping: &ProjectiveMapping) -> Result<Option<Self>> {
+        let Some(mesh) = mapping.mesh() else {
+            return Ok(None);
+        };
+        let vertices: Vec<_> = mesh
+            .vertices()
+            .iter()
+            .map(|vertex| vertex.in_clip_space(mapping.viewport()))
+            .collect();
+        let mut buffer = None;
+        // SAFETY: immutable vertex data stays alive for the synchronous CreateBuffer call.
+        unsafe {
+            device.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: mesh.byte_len() as u32,
+                    Usage: D3D11_USAGE_IMMUTABLE,
+                    BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+                    ..Default::default()
+                },
+                Some(&D3D11_SUBRESOURCE_DATA {
+                    pSysMem: vertices.as_ptr().cast(),
+                    ..Default::default()
+                }),
+                Some(&mut buffer),
+            )?;
+        }
+        Ok(Some(Self {
+            buffer: buffer.ok_or_else(missing_output)?,
+            count: vertices.len() as u32,
+        }))
+    }
 }
 
 /// All fallible shader/state allocation precedes frame submission.
@@ -95,6 +138,8 @@ pub(super) struct Pipeline {
     frame_sampler: Cell<pattern::frame::FrameSampler>,
     frame_text: Cell<pattern::frame::FrameText>,
     vertex: ID3D11VertexShader,
+    mesh_vertex: ID3D11VertexShader,
+    mesh_layout: ID3D11InputLayout,
     pixel: ID3D11PixelShader,
     straight_srgb_pixel: ID3D11PixelShader,
     mapped_pixel: ID3D11PixelShader,
@@ -121,6 +166,8 @@ impl Pipeline {
     }
     pub(super) fn new(device: &ID3D11Device) -> Result<Self> {
         let mut vertex = None;
+        let mut mesh_vertex = None;
+        let mut mesh_layout = None;
         let mut pixel = None;
         let mut straight_srgb_pixel = None;
         let mut mapped_pixel = None;
@@ -131,6 +178,24 @@ impl Pipeline {
         // native object still belongs exclusively to this device/worker and its retirement.
         unsafe {
             device.CreateVertexShader(shaders::VERTEX, None, Some(&mut vertex))?;
+            device.CreateVertexShader(shaders::MESH_VERTEX, None, Some(&mut mesh_vertex))?;
+            device.CreateInputLayout(
+                &[
+                    D3D11_INPUT_ELEMENT_DESC {
+                        SemanticName: semantic!("POSITION"),
+                        Format: DXGI_FORMAT_R32G32B32_FLOAT,
+                        ..Default::default()
+                    },
+                    D3D11_INPUT_ELEMENT_DESC {
+                        SemanticName: semantic!("TEXCOORD"),
+                        Format: DXGI_FORMAT_R32G32_FLOAT,
+                        AlignedByteOffset: 12,
+                        ..Default::default()
+                    },
+                ],
+                shaders::MESH_VERTEX,
+                Some(&mut mesh_layout),
+            )?;
             device.CreatePixelShader(shaders::PIXEL, None, Some(&mut pixel))?;
             device.CreatePixelShader(shaders::STRAIGHT_SRGB_PIXEL, None, Some(&mut straight_srgb_pixel))?;
             device.CreatePixelShader(shaders::MAPPED_PIXEL, None, Some(&mut mapped_pixel))?;
@@ -164,6 +229,8 @@ impl Pipeline {
             overlay_constants,
             source_over: source_over_state(device)?,
             vertex: vertex.ok_or_else(missing_output)?,
+            mesh_vertex: mesh_vertex.ok_or_else(missing_output)?,
+            mesh_layout: mesh_layout.ok_or_else(missing_output)?,
             pixel: pixel.ok_or_else(missing_output)?,
             straight_srgb_pixel: straight_srgb_pixel.ok_or_else(missing_output)?,
             mapped_pixel: mapped_pixel.ok_or_else(missing_output)?,
@@ -204,6 +271,7 @@ impl Pipeline {
                 destination: UnitRect::FULL,
                 source_rect: UnitRect::FULL,
                 mapping: None,
+                mesh: None,
                 pattern: None,
             },
         );
@@ -229,11 +297,13 @@ impl Pipeline {
                 destination: region.destination,
                 source_rect: region.source_rect,
                 mapping: None,
+                mesh: None,
                 pattern: None,
             },
         );
     }
 
+    #[cfg(test)]
     pub(super) fn draw_layer(
         &self,
         context: &ID3D11DeviceContext,
@@ -241,6 +311,18 @@ impl Pipeline {
         backdrop: Backdrop<'_>,
         target: RenderTarget<'_>,
         layer: &Layer,
+    ) {
+        self.draw_layer_prepared(context, source, backdrop, target, layer, None);
+    }
+
+    pub(super) fn draw_layer_prepared(
+        &self,
+        context: &ID3D11DeviceContext,
+        source: Option<&Texture>,
+        backdrop: Backdrop<'_>,
+        target: RenderTarget<'_>,
+        layer: &Layer,
+        mesh: Option<&MeshDraw>,
     ) {
         self.draw_view(
             context,
@@ -252,8 +334,9 @@ impl Pipeline {
                 blend: layer.blend,
                 filter: layer.filter,
                 destination: UnitRect::FULL,
-                source_rect: layer.mapping.map_or(UnitRect::FULL, ProjectiveMapping::crop),
-                mapping: layer.mapping,
+                source_rect: layer.mapping.as_ref().map_or(UnitRect::FULL, ProjectiveMapping::crop),
+                mapping: if mesh.is_some() { None } else { layer.mapping.as_ref() },
+                mesh,
                 pattern: match &layer.source {
                     LayerSource::Pattern(pattern) => Some(pattern.clone()),
                     LayerSource::Texture(_) => None,
@@ -268,7 +351,7 @@ impl Pipeline {
         source: Option<&Texture>,
         backdrop: Backdrop<'_>,
         target: RenderTarget<'_>,
-        settings: DrawSettings,
+        settings: DrawSettings<'_>,
     ) {
         let DrawSettings {
             opacity,
@@ -277,6 +360,7 @@ impl Pipeline {
             destination,
             source_rect,
             mapping,
+            mesh,
             pattern,
         } = settings;
         debug_assert!(opacity.is_finite() && (0.0..=1.0).contains(&opacity));
@@ -305,6 +389,7 @@ impl Pipeline {
         // sampling for placements, resizes and every other color/alpha contract.
         let straight_srgb = pattern.is_none()
             && mapping.is_none()
+            && mesh.is_none()
             && matches!(backdrop, Backdrop::Empty)
             && source_rect == UnitRect::FULL
             && destination == UnitRect::FULL
@@ -364,9 +449,21 @@ impl Pipeline {
                 0,
                 0,
             );
-            context.IASetInputLayout(None);
+            if let Some(mesh) = mesh {
+                context.IASetInputLayout(&self.mesh_layout);
+                context.IASetVertexBuffers(
+                    0,
+                    1,
+                    Some(&Some(mesh.buffer.clone())),
+                    Some(&MeshDraw::STRIDE),
+                    Some(&0),
+                );
+                context.VSSetShader(&self.mesh_vertex, None);
+            } else {
+                context.IASetInputLayout(None);
+                context.VSSetShader(&self.vertex, None);
+            }
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context.VSSetShader(&self.vertex, None);
             context.GSSetShader(None, None);
             context.HSSetShader(None, None);
             context.DSSetShader(None, None);
@@ -411,7 +508,10 @@ impl Pipeline {
                 right: ((destination.x + destination.width) * width).ceil().min(width) as i32,
                 bottom: ((destination.y + destination.height) * height).ceil().min(height) as i32,
             }]));
-            context.Draw(3, 0);
+            context.Draw(mesh.map_or(3, |mesh| mesh.count), 0);
+            if mesh.is_some() {
+                context.IASetVertexBuffers(0, 1, Some(&None), Some(&0), Some(&0));
+            }
             context.PSSetShaderResources(0, Some(&[None, None, None]));
             if let Some(slot) = integer_slot {
                 context.PSSetShaderResources(slot, Some(&[None]));

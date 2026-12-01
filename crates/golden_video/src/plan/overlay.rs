@@ -5,8 +5,10 @@ use ts_rs::TS;
 
 /// Maximum retained presentation primitives per independently placed view.
 pub const MAX_VIEW_OVERLAYS: usize = 256;
+/// Maximum point count in one polyline or polygon.
+pub const MAX_OVERLAY_PATH_POINTS: usize = 128;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind")]
 /// App-neutral editor presentation primitives, never authored document state.
 pub enum OverlayShape {
@@ -14,6 +16,13 @@ pub enum OverlayShape {
     Quad {
         /// Ordered source-image vertices.
         corners: [[f32; 2]; 4],
+    },
+    /// An image-space polyline or polygon with bounded length.
+    Path {
+        /// Ordered image-relative vertices.
+        points: Vec<[f32; 2]>,
+        /// Close and fill the path when true.
+        closed: bool,
     },
     /// A screen-sized circular handle centered in image coordinates.
     Circle {
@@ -47,6 +56,10 @@ impl OverlayPrimitive {
         let point = |point: &[f32; 2]| point.iter().all(|value| value.is_finite() && value.abs() <= 1_000_000.);
         let shape = match &self.shape {
             OverlayShape::Quad { corners } => corners.iter().all(point),
+            OverlayShape::Path { points, closed } => {
+                (if *closed { 3 } else { 2 }..=MAX_OVERLAY_PATH_POINTS).contains(&points.len())
+                    && points.iter().all(point)
+            }
             OverlayShape::Circle { center, radius } => {
                 point(center) && radius.is_finite() && (0.0..=128.0).contains(radius)
             }

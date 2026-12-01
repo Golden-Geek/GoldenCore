@@ -255,7 +255,10 @@ impl RegionPlacement {
             // watcher Arc/control metadata and registry slots along with the placement.
             + 4 * (std::mem::size_of::<golden_io::RevisionSubscription>() + 8 * std::mem::size_of::<usize>())
             + 12 * std::mem::size_of::<usize>()
-            + 3 * self.1 * (std::mem::size_of::<OverlayPrimitive>() + 128)
+            + 3 * self.1 * (
+                std::mem::size_of::<OverlayPrimitive>() + 128
+                + super::MAX_OVERLAY_PATH_POINTS * std::mem::size_of::<[f32; 2]>()
+            )
             + 3 * self.2 * std::mem::size_of::<RegionTile>()
     }
 }

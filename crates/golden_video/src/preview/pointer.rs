@@ -32,31 +32,14 @@ pub(super) fn project(geometry: RegionGeometry, host: HostViewport, point: [f64;
         }
         let id = overlay.hit.as_ref()?;
         let stroke = f64::from(overlay.width * geometry.overlay_scale) * 0.5;
-        let inside = match overlay.shape {
+        let inside = match &overlay.shape {
             OverlayShape::Circle { center, radius } => {
                 let dx = (image[0] - f64::from(center[0])) * width;
                 let dy = (image[1] - f64::from(center[1])) * height;
-                dx.hypot(dy) <= f64::from(radius * geometry.overlay_scale) + stroke
+                dx.hypot(dy) <= f64::from(*radius * geometry.overlay_scale) + stroke
             }
-            OverlayShape::Quad { corners } => {
-                let mut inside = false;
-                let mut edge_hit = false;
-                for index in 0..4 {
-                    let a = corners[index].map(f64::from);
-                    let b = corners[(index + 1) % 4].map(f64::from);
-                    if (a[1] > image[1]) != (b[1] > image[1])
-                        && image[0] < a[0] + (image[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
-                    {
-                        inside = !inside;
-                    }
-                    let e = [(b[0] - a[0]) * width, (b[1] - a[1]) * height];
-                    let p = [(image[0] - a[0]) * width, (image[1] - a[1]) * height];
-                    let t = ((p[0] * e[0] + p[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(f64::MIN_POSITIVE))
-                        .clamp(0.0, 1.0);
-                    edge_hit |= (p[0] - e[0] * t).hypot(p[1] - e[1] * t) <= stroke;
-                }
-                inside || edge_hit
-            }
+            OverlayShape::Quad { corners } => hit_path(corners, true, image, [width, height], stroke),
+            OverlayShape::Path { points, closed } => hit_path(points, *closed, image, [width, height], stroke),
         };
         inside.then(|| id.clone())
     });
@@ -70,4 +53,24 @@ pub(super) fn project(geometry: RegionGeometry, host: HostViewport, point: [f64;
         point: image.map(|value| value as f32),
         hit,
     })
+}
+
+fn hit_path(points: &[[f32; 2]], closed: bool, image: [f64; 2], size: [f64; 2], stroke: f64) -> bool {
+    let mut inside = false;
+    let mut edge_hit = false;
+    let count = points.len().saturating_sub(usize::from(!closed));
+    for (a, b) in points.iter().zip(points.iter().cycle().skip(1)).take(count) {
+        let [a, b] = [a, b].map(|point| point.map(f64::from));
+        if closed
+            && (a[1] > image[1]) != (b[1] > image[1])
+            && image[0] < a[0] + (image[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+        {
+            inside = !inside;
+        }
+        let e = std::array::from_fn::<_, 2, _>(|axis| (b[axis] - a[axis]) * size[axis]);
+        let p = std::array::from_fn::<_, 2, _>(|axis| (image[axis] - a[axis]) * size[axis]);
+        let t = ((p[0] * e[0] + p[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+        edge_hit |= (p[0] - e[0] * t).hypot(p[1] - e[1] * t) <= stroke;
+    }
+    inside || edge_hit
 }

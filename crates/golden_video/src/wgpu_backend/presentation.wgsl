@@ -24,6 +24,11 @@ fn fullscreen(@builtin(vertex_index) index: u32) -> Vertex {
     return Vertex(vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0), uv);
 }
 
+@vertex
+fn mesh(@location(0) position: vec3f, @location(1) uv: vec2f) -> Vertex {
+    return Vertex(vec4f(position.xy, 0.0, position.z), uv);
+}
+
 @fragment
 fn sample(vertex: Vertex) -> @location(0) vec4f {
     return textureSample(source, source_sampler, vertex.uv);
@@ -58,6 +63,11 @@ fn layer_color(vertex: Vertex) -> vec4f {
 @fragment
 fn composite(vertex: Vertex) -> @location(0) vec4f {
     return layer_color(vertex);
+}
+
+@fragment
+fn copy_backdrop(vertex: Vertex) -> @location(0) vec4f {
+    return textureLoad(backdrop, vec2i(vertex.position.xy), 0);
 }
 
 @fragment

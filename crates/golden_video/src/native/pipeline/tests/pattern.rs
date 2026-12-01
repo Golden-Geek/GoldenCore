@@ -144,7 +144,7 @@ fn check_adapter(adapter: crate::native::AdapterId) {
         None,
         Backdrop::Separate(&backdrop),
         (&target).into(),
-        &layer(bars, 0.5, Some(mapping)),
+        &layer(bars, 0.5, Some(mapping.clone())),
     );
     pixels(&gpu, &target, |x, _| {
         if x < 4 {

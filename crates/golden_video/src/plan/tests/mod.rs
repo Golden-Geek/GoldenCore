@@ -13,6 +13,7 @@ mod regions;
 mod text;
 mod topology;
 mod validation;
+mod warp;
 
 fn texture(id: u64) -> TextureId {
     TextureId::new(id).unwrap()

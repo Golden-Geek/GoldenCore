@@ -94,6 +94,7 @@ pub(crate) struct D3d11Resources {
     input_sequences: BTreeMap<TextureId, Cell<Option<CopyFrame>>>,
     gpu_imports: RefCell<super::frames::Imports>,
     canvas_images: BTreeMap<usize, Rc<Texture>>,
+    warp_meshes: BTreeMap<(PassId, usize), super::pipeline::MeshDraw>,
     _demands: Option<SourceDemands>,
 }
 
@@ -403,6 +404,11 @@ impl Backend for D3d11Backend {
     fn resource_bytes(&self, plan: &CompiledPlan) -> Result<u64, BackendError> {
         self.validate(plan)?;
         let mut total = plan.footprint().total_texture_bytes;
+        for mesh in plan.passes().iter().flat_map(|pass| pass.operation.warp_meshes()) {
+            total = total
+                .checked_add(mesh.byte_len())
+                .ok_or(BackendError::ResourceSizeOverflow)?;
+        }
         let mut scratch = HashSet::new();
         for descriptor in plan
             .passes()

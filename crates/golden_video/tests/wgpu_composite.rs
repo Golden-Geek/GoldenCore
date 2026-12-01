@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use golden_video::plan::{
-    BlendMode, InterpolationCurve, Layer, OpacityEnvelope, PlanOutput, RenderOperation, RenderPass, RenderPlan,
-    SampleFilter,
+    BlendMode, InterpolationCurve, Layer, OpacityEnvelope, PlanOutput, ProjectiveMapping, Quad, RenderOperation,
+    RenderPass, RenderPlan, SampleFilter, UnitRect, WarpMesh,
 };
 use golden_video::runtime::{LatePolicy, PlanActivation, PlanSubmission, VideoRuntime};
 use golden_video::{
@@ -14,6 +14,71 @@ use golden_video::{
 
 #[path = "fixtures/portable_readback.rs"]
 mod portable_readback;
+
+#[test]
+#[ignore = "requires a portable GPU adapter, including software Vulkan"]
+fn curved_mesh_uses_the_same_coverage_with_fixed_and_sampled_blending() {
+    let extent = Extent2D::new(64, 64).unwrap();
+    let (mut runtime, receivers) = portable_readback::start_renderer(
+        extent,
+        2,
+        #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+        None,
+        #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+        None,
+    );
+    let perspective = ProjectiveMapping::new(UnitRect::FULL, Quad::default()).unwrap();
+    let mesh = WarpMesh::tessellate(&perspective, extent, [4, 4], |u, v| {
+        [u, v + 0.4 * u * (1.0 - u) * (1.0 - v)]
+    })
+    .unwrap();
+    let mapping = perspective.with_mesh(mesh);
+    let mut plan = RenderPlan {
+        external_textures: vec![],
+        passes: vec![
+            clear(1, extent, [0.2, 0.1, 0.5, 1.0]),
+            clear(2, extent, [1.0, 0.0, 0.0, 1.0]),
+        ],
+        outputs: vec![],
+    };
+    for (index, blend) in [BlendMode::Normal, BlendMode::Multiply].into_iter().enumerate() {
+        let id = (index + 3) as u64;
+        plan.passes.push(pass(
+            id,
+            extent,
+            PixelFormat::Rgba8Unorm,
+            RenderOperation::Composite {
+                layers: vec![
+                    layer(1, BlendMode::Normal),
+                    Layer {
+                        mapping: Some(mapping.clone()),
+                        ..layer(2, blend)
+                    },
+                ],
+            },
+        ));
+        plan.outputs.push(PlanOutput {
+            id: OutputId::new(index as u64 + 1).unwrap(),
+            source: texture(id),
+        });
+    }
+    submit(&mut runtime, plan);
+    for (index, receiver) in receivers.into_iter().enumerate() {
+        let frame = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+        let pixel = |x: usize, y: usize| &frame.pixels[(y * 64 + x) * 4..][..4];
+        let backdrop = [srgb(0.5), srgb(0.1), srgb(0.2), 255];
+        let inside = [0, 0, if index == 0 { 255 } else { srgb(0.2) }, 255];
+        let matches = |actual: &[u8], expected: [u8; 4]| {
+            assert!(
+                actual.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 2),
+                "{actual:?} != {expected:?}"
+            );
+        };
+        matches(pixel(32, 3), backdrop);
+        matches(pixel(5, 3), inside);
+        matches(pixel(32, 20), inside);
+    }
+}
 
 #[test]
 #[ignore = "requires a portable GPU adapter, including software Vulkan"]

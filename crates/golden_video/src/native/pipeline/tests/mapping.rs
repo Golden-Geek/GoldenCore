@@ -1,5 +1,5 @@
 use super::*;
-use crate::plan::{Layer, Point, ProjectiveMapping, Quad};
+use crate::plan::{Layer, LayerSource, Pattern, Point, ProjectiveMapping, Quad, WarpMesh};
 use crate::{Opacity, TextureId};
 
 #[test]
@@ -116,5 +116,75 @@ fn hardware_pipeline_projective_crop_matches_independent_texel_and_alpha_oracles
         }
         assert!(checked >= 48, "insufficient independent reference coverage: {checked}");
         eprintln!("projective case {case}: {checked}/64 independently checked pixels, tolerance 2/255");
+    }
+}
+
+#[test]
+#[ignore = "requires an explicitly available Windows hardware D3D11 adapter"]
+fn hardware_pipeline_curved_mesh_preserves_coverage_across_tiles() {
+    let adapter = adapters()
+        .unwrap()
+        .into_iter()
+        .find(|adapter| !adapter.software)
+        .unwrap();
+    let gpu = Device::new(adapter.id).unwrap();
+    let pipeline = Pipeline::new(&gpu.device).unwrap();
+    let descriptor = TextureDescriptor {
+        extent: Extent2D::new(8, 8).unwrap(),
+        format: PixelFormat::Rgba8Unorm,
+        color_encoding: ColorEncoding::Linear,
+        alpha_mode: AlphaMode::Premultiplied,
+    };
+    let perspective = ProjectiveMapping::new(UnitRect::FULL, Quad::default()).unwrap();
+    let mesh = WarpMesh::tessellate(&perspective, descriptor.extent, [4, 4], |u, v| {
+        [u, v + 0.8 * u * (1.0 - u) * (1.0 - v)]
+    })
+    .unwrap();
+    let mapping = perspective.with_mesh(mesh);
+    let red = LinearColor::from_straight(1., 0., 0., 1.).unwrap();
+    let draw = |descriptor, mapping: ProjectiveMapping| {
+        let target = Texture::new(&gpu.device, descriptor).unwrap();
+        let mesh = MeshDraw::prepare(&gpu.device, &mapping).unwrap();
+        pipeline.clear(&gpu.context, &target, LinearColor::TRANSPARENT);
+        pipeline.draw_layer_prepared(
+            &gpu.context,
+            None,
+            Backdrop::Empty,
+            (&target).into(),
+            &Layer {
+                source: LayerSource::Pattern(Pattern::Bars([red; 8])),
+                opacity: Opacity::OPAQUE,
+                opacity_envelope: None,
+                blend: BlendMode::Normal,
+                filter: SampleFilter::Linear,
+                mapping: Some(mapping),
+            },
+            mesh.as_ref(),
+        );
+        crate::native::tests::pixels::readback(&gpu, &target)
+    };
+    let full = draw(descriptor, mapping.clone());
+    assert_eq!(full[4], [0, 0, 0, 0]);
+    assert_eq!(full[0], [255, 0, 0, 255]);
+    assert_eq!(full[2 * 8 + 4], [255, 0, 0, 255]);
+    for (column, x) in [0.0, 0.5].into_iter().enumerate() {
+        let tile = draw(
+            TextureDescriptor {
+                extent: Extent2D::new(4, 8).unwrap(),
+                ..descriptor
+            },
+            mapping
+                .in_viewport(UnitRect {
+                    x,
+                    y: 0.0,
+                    width: 0.5,
+                    height: 1.0,
+                })
+                .unwrap(),
+        );
+        for (row, actual) in tile.chunks_exact(4).enumerate() {
+            let start = row * 8 + column * 4;
+            assert_eq!(actual, &full[start..start + 4], "tile {column}, row {row}");
+        }
     }
 }

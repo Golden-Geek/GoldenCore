@@ -271,6 +271,14 @@ impl Backend for WgpuBackend {
                 .ok_or(BackendError::ResourceSizeOverflow)?;
         }
         for pass in plan.passes() {
+            for mesh in pass.operation.warp_meshes() {
+                if mesh.byte_len() > limits.max_buffer_size {
+                    return Err(BackendError::UnsupportedPlan);
+                }
+                bytes = bytes
+                    .checked_add(mesh.byte_len())
+                    .ok_or(BackendError::ResourceSizeOverflow)?;
+            }
             let format = texture_format(pass.descriptor).ok_or(BackendError::UnsupportedPlan)?;
             if !fits(pass.descriptor.extent, limits.max_texture_dimension_2d) {
                 return Err(BackendError::UnsupportedPlan);

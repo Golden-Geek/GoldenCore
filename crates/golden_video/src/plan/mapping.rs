@@ -1,6 +1,6 @@
 //! Checked inverse projective transforms prepared before GPU submission.
 
-use super::UnitRect;
+use super::{UnitRect, WarpMesh};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -74,10 +74,12 @@ impl Quad {
 }
 
 /// Private coefficients ensure arbitrary, singular matrices cannot enter an admitted layer.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProjectiveMapping {
     crop: UnitRect,
     inverse: [[f32; 4]; 3],
+    mesh: Option<WarpMesh>,
+    viewport: UnitRect,
 }
 
 impl ProjectiveMapping {
@@ -85,7 +87,12 @@ impl ProjectiveMapping {
         if inverse.iter().flatten().any(|value| !value.is_finite()) {
             return Err(MappingError);
         }
-        Ok(Self { crop, inverse })
+        Ok(Self {
+            crop,
+            inverse,
+            mesh: None,
+            viewport: UnitRect::FULL,
+        })
     }
     /// Prepare and validate inverse coefficients, including GPU f32 corner correspondence.
     pub fn new(crop: UnitRect, quad: Quad) -> Result<Self, MappingError> {
@@ -129,7 +136,7 @@ impl ProjectiveMapping {
         if inverse.iter().flatten().any(|value| !value.is_finite()) {
             return Err(MappingError);
         }
-        let mapping = Self { crop, inverse };
+        let mapping = Self::from_viewport_rows(crop, inverse)?;
         // Validate the actual f32 GPU coefficients, including a pole-free positive branch.
         for (point, expected) in quad
             .corners
@@ -144,26 +151,69 @@ impl ProjectiveMapping {
         Ok(mapping)
     }
 
-    fn local(self, point: Point) -> Option<[f32; 2]> {
+    /// Project a destination point to pre-crop local coordinates, including outside the unit square.
+    pub fn local(&self, point: Point) -> Option<[f32; 2]> {
         let value = self.inverse.map(|row| row[0] * point.x + row[1] * point.y + row[2]);
-        (value.iter().all(|value| value.is_finite()) && value[2] > 0.0)
-            .then(|| [value[0] / value[2], value[1] / value[2]])
+        if value[2] <= 0.0 || !value[2].is_finite() {
+            return None;
+        }
+        let local = [value[0] / value[2], value[1] / value[2]];
+        local.iter().all(|value| value.is_finite()).then_some(local)
+    }
+
+    /// Forward homogeneous transform. The positive branch is the one admitted by the inverse.
+    pub fn forward_rows(&self) -> [[f64; 3]; 3] {
+        let [[a, b, c, _], [d, e, f, _], [g, h, i, _]] = self.inverse.map(|row| row.map(f64::from));
+        let adjugate = [
+            [e * i - f * h, c * h - b * i, b * f - c * e],
+            [f * g - d * i, a * i - c * g, c * d - a * f],
+            [d * h - e * g, b * g - a * h, a * e - b * d],
+        ];
+        let determinant = a * adjugate[0][0] + b * adjugate[1][0] + c * adjugate[2][0];
+        adjugate.map(|row| row.map(|value| value / determinant))
+    }
+
+    /// Apply a prepared mesh before the projective transform.
+    pub fn with_mesh(mut self, mesh: WarpMesh) -> Self {
+        self.mesh = Some(mesh);
+        self
+    }
+
+    /// The optional prepared Surface mesh.
+    pub fn mesh(&self) -> Option<&WarpMesh> {
+        self.mesh.as_ref()
+    }
+
+    /// Tile bounds relative to the complete output.
+    pub fn viewport(&self) -> UnitRect {
+        self.viewport
+    }
+
+    pub(super) fn set_viewport(&mut self, viewport: UnitRect) {
+        self.viewport = viewport;
     }
 
     /// CPU reference using the same admitted f32 transform. Outside the quad is transparent.
-    pub fn source_coordinate(self, point: Point) -> Option<[f32; 2]> {
-        let [x, y] = self.local(point)?;
+    pub fn source_coordinate(&self, point: Point) -> Option<[f32; 2]> {
+        let [x, y] = if let Some(mesh) = &self.mesh {
+            mesh.local(Point {
+                x: self.viewport.x + point.x * self.viewport.width,
+                y: self.viewport.y + point.y * self.viewport.height,
+            })?
+        } else {
+            self.local(point)?
+        };
         if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
             return None;
         }
         Some([self.crop.x + x * self.crop.width, self.crop.y + y * self.crop.height])
     }
     /// Normalized source rectangle, sampled after mapping target coordinates to the unit square.
-    pub fn crop(self) -> UnitRect {
+    pub fn crop(&self) -> UnitRect {
         self.crop
     }
     /// Padded inverse homography rows for a GPU constant buffer; padding is always zero.
-    pub fn inverse_rows(self) -> [[f32; 4]; 3] {
+    pub fn inverse_rows(&self) -> [[f32; 4]; 3] {
         self.inverse
     }
 }

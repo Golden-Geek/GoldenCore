@@ -83,6 +83,7 @@ fn compile_native_shaders() {
     let mut generated = String::from("// Generated fixed shader bytecode; no native object ownership.\n");
     for (name, entry, profile, file) in [
         ("VERTEX", s!("vs_main"), s!("vs_5_0"), "vs_main.dxbc"),
+        ("MESH_VERTEX", s!("vs_mesh"), s!("vs_5_0"), "vs_mesh.dxbc"),
         ("PIXEL", s!("ps_main"), s!("ps_5_0"), "ps_main.dxbc"),
         (
             "STRAIGHT_SRGB_PIXEL",

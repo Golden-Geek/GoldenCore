@@ -6,6 +6,7 @@ impl RenderPlan {
     /// Counts actual retained vector capacity, not just active graph values.
     pub(crate) fn retained_bytes(&self) -> Option<usize> {
         let mut canvases = std::collections::HashSet::new();
+        let mut meshes = std::collections::HashSet::new();
         let mut images = std::collections::HashSet::new();
         #[cfg(all(windows, feature = "d3d11"))]
         let mut shaders = std::collections::HashSet::new();
@@ -35,6 +36,13 @@ impl RenderPlan {
                 RenderOperation::Composite { layers } => {
                     bytes = bytes.checked_add(layers.capacity().checked_mul(size_of::<Layer>())?)?;
                     for layer in layers {
+                        if let Some(mesh) = layer.mapping.as_ref().and_then(super::ProjectiveMapping::mesh)
+                            && meshes.insert(mesh.storage_identity())
+                        {
+                            bytes = bytes
+                                .checked_add(mesh.byte_len() as usize)?
+                                .checked_add(2 * size_of::<usize>())?;
+                        }
                         if let super::LayerSource::Pattern(super::Pattern::Canvas(canvas)) = &layer.source
                             && canvases.insert(canvas.storage_identity())
                         {

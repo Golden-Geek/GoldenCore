@@ -1,10 +1,10 @@
 //! Decorations are drawn into the same linear target and GPU batch as their image.
 use super::*;
-use crate::plan::{OverlayPrimitive, OverlayShape, RegionGeometry};
+use crate::plan::{MAX_OVERLAY_PATH_POINTS, OverlayPrimitive, OverlayShape, RegionGeometry};
 
 #[repr(C)]
 pub(super) struct OverlayParameters {
-    points: [[f32; 4]; 4],
+    points: [[f32; 4]; MAX_OVERLAY_PATH_POINTS],
     fill: [f32; 4],
     stroke: [f32; 4],
     style: [f32; 4],
@@ -12,7 +12,7 @@ pub(super) struct OverlayParameters {
 }
 
 pub(super) const CONSTANT_BYTES: usize = size_of::<OverlayParameters>();
-const _: () = assert!(CONSTANT_BYTES == 128);
+const _: () = assert!(CONSTANT_BYTES == (MAX_OVERLAY_PATH_POINTS + 4) * 16);
 
 pub(super) fn prepare(device: &ID3D11Device) -> Result<(ID3D11PixelShader, ID3D11Buffer)> {
     let (mut shader, mut constants) = (None, None);
@@ -96,10 +96,21 @@ impl Pipeline {
                     * extent.height() as f32,
             ]
         };
-        let (points, radius, kind) = match overlay.shape {
-            OverlayShape::Quad { corners } => (corners.map(transform), 0.0, 0),
-            OverlayShape::Circle { center, radius } => ([transform(center); 4], radius * geometry.overlay_scale, 1),
+        let circle;
+        let (path, radius, kind, closed): (&[[f32; 2]], f32, u32, bool) = match &overlay.shape {
+            OverlayShape::Quad { corners } => (corners, 0.0, 0, true),
+            OverlayShape::Path { points, closed } => (points, 0.0, 0, *closed),
+            OverlayShape::Circle { center, radius } => {
+                circle = [*center];
+                (&circle, radius * geometry.overlay_scale, 1, false)
+            }
         };
+        let mut positions = [[0.0; 4]; MAX_OVERLAY_PATH_POINTS];
+        for (target, point) in positions.iter_mut().zip(path) {
+            let [x, y] = transform(*point);
+            *target = [x, y, 0.0, 0.0];
+        }
+        let points = &positions[..path.len()];
         let stroke = overlay.width * geometry.overlay_scale;
         let margin = radius + stroke * 0.5 + 1.0;
         let left = (points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min) - margin)
@@ -119,11 +130,11 @@ impl Pipeline {
         }
         let dash = overlay.dash.unwrap_or([0.0; 2]).map(|v| v * geometry.overlay_scale);
         let parameters = OverlayParameters {
-            points: points.map(|p| [p[0], p[1], 0.0, 0.0]),
+            points: positions,
             fill: linear(overlay.fill),
             stroke: linear(overlay.stroke),
             style: [stroke, radius, dash[0], dash[1]],
-            kind: [kind, 0, 0, 0],
+            kind: [kind, path.len() as u32, u32::from(closed), 0],
         };
         // SAFETY: prepared device-local objects; no allocation or fallible operation after
         // frame admission. Each primitive has a bounded viewport and aperture scissor.
