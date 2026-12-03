@@ -42,3 +42,8 @@ The workbench lookup uses an authenticated observation request scoped to the ori
 ## Connecting to other apps
 
 Use `golden_core::transport::oscquery` on an I/O worker. `ServiceBrowser` tracks DNS-SD instance identities and their current HTTP addresses. It reports whether each instance resolves to this machine. `Client` reads host information, a snapshot of the address tree, and the current value of an individual method. A catalog includes read-only methods and methods with unsupported OSC types. Each parameter can validate and encode an OSC message using its advertised metadata. `Sender` delivers it to the OSC endpoint from host information using UDP or OSC 1.0 TCP framing.
+
+When HOST_INFO advertises LISTEN, it also resolves the feedback WebSocket address.
+`Listener` subscribes to exact paths with LISTEN and removes them with IGNORE.
+Its non-blocking poll decodes binary OSC messages and bundles into OSCQuery VALUE
+arguments. Applications own path selection, reconnect policy, and projection to their graph.

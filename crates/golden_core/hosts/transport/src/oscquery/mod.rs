@@ -2,6 +2,7 @@
 
 mod catalog;
 mod discovery;
+mod listener;
 
 use reqwest::blocking::{Client as HttpClient, Response};
 use serde::Deserialize;
@@ -15,6 +16,7 @@ use url::Url;
 
 pub use catalog::{Catalog, Message, Parameter, Range};
 pub use discovery::{Service, ServiceBrowser};
+pub use listener::{Feedback, Listener};
 
 pub(crate) const SERVICE_TYPE: &str = "_oscjson._tcp.local.";
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -46,6 +48,8 @@ pub struct HostInfo {
     pub name: Option<String>,
     /// The advertised OSC destination, with OSCQuery defaults applied.
     pub destination: Destination,
+    /// WebSocket address when the server advertises OSCQuery LISTEN.
+    pub listener: Option<SocketAddr>,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +59,15 @@ struct AdvertisedHost {
     osc_ip: Option<IpAddr>,
     osc_port: Option<u16>,
     osc_transport: Option<Transport>,
+    ws_ip: Option<IpAddr>,
+    ws_port: Option<u16>,
+    extensions: Option<ListenerExtensions>,
+}
+
+#[derive(Deserialize)]
+struct ListenerExtensions {
+    #[serde(rename = "LISTEN", default)]
+    listen: bool,
 }
 
 /// Bounded blocking HTTP client. Construct and call it on an I/O worker.
@@ -87,12 +100,27 @@ impl Client {
             address = SocketAddr::new(ip.to_canonical(), port);
         }
         address.set_port(port);
+        let listener = host.extensions.filter(|extensions| extensions.listen).and_then(|_| {
+            let port = host.ws_port.unwrap_or(query.port());
+            if port == 0 {
+                return None;
+            }
+            let mut socket = query;
+            if let Some(ip) = host.ws_ip.filter(|ip| !ip.is_unspecified())
+                && ip != query.ip()
+            {
+                socket = SocketAddr::new(ip.to_canonical(), port);
+            }
+            socket.set_port(port);
+            Some(socket)
+        });
         Ok(HostInfo {
             name: host.name.filter(|name| !name.is_empty()),
             destination: Destination {
                 address,
                 transport: host.osc_transport.unwrap_or(Transport::Udp),
             },
+            listener,
         })
     }
 

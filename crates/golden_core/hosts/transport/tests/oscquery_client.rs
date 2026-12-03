@@ -1,12 +1,13 @@
-use golden_transport_server::oscquery::{Client, Destination, Sender, Transport};
-use rosc::{OscMessage, OscPacket, OscType, decoder};
+use golden_transport_server::oscquery::{Client, Destination, Feedback, Listener, Sender, Transport};
+use rosc::{OscBundle, OscMessage, OscPacket, OscType, decoder, encoder};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, UdpSocket},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
+use tokio_tungstenite::tungstenite::{Message, accept};
 
 #[test]
 fn discovers_parameters_and_sends_advertised_udp_types() {
@@ -44,6 +45,7 @@ fn discovers_parameters_and_sends_advertised_udp_types() {
     assert_eq!(host.name.as_deref(), Some("Fixture"));
     assert_eq!(host.destination.address, udp.local_addr().unwrap());
     assert_eq!(host.destination.transport, Transport::Udp);
+    assert_eq!(host.listener, None);
     let catalog = client.catalog(query).unwrap();
     assert_eq!(catalog.parameters().count(), 8);
     assert!(catalog.has_container("/AppControl"));
@@ -100,6 +102,58 @@ fn discovers_parameters_and_sends_advertised_udp_types() {
             .is_err()
     );
     http.join().unwrap();
+}
+
+#[test]
+fn advertised_feedback_stream_handles_listen_binary_bundles_and_ignore() {
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = tcp.local_addr().unwrap();
+    let (query, http) = http_fixture(vec![(
+        "/?HOST_INFO",
+        json!({"WS_PORT": address.port(), "WS_IP": "0.0.0.0", "EXTENSIONS": {"LISTEN": true}}),
+    )]);
+    assert_eq!(Client::new().unwrap().host_info(query).unwrap().listener, Some(address));
+    http.join().unwrap();
+    let worker = thread::spawn(move || {
+        let (stream, _) = tcp.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut ws = accept(stream).unwrap();
+        let listen: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(listen, json!({"COMMAND": "LISTEN", "DATA": "/Mixer/Gain"}));
+        ws.send(Message::Text(r#"{"COMMAND":"RESULT","DATA":{"ok":true}}"#.into()))
+            .unwrap();
+        let packet = OscPacket::Bundle(OscBundle {
+            timetag: (0, 1).into(),
+            content: vec![OscPacket::Message(OscMessage {
+                addr: "/Mixer/Gain".into(),
+                args: vec![OscType::Float(0.75), OscType::String("live".into())],
+            })],
+        });
+        ws.send(Message::Binary(encoder::encode(&packet).unwrap().into()))
+            .unwrap();
+        let ignore: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(ignore, json!({"COMMAND": "IGNORE", "DATA": "/Mixer/Gain"}));
+    });
+    let mut listener = Listener::connect(address, Duration::from_secs(1)).unwrap();
+    listener.listen("/Mixer/Gain").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let latest = listener.poll().unwrap();
+        if !latest.is_empty() {
+            assert_eq!(
+                latest,
+                [Feedback {
+                    path: "/Mixer/Gain".into(),
+                    values: vec![json!(0.75), json!("live")]
+                }]
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "No stream feedback received");
+        thread::sleep(Duration::from_millis(10));
+    }
+    listener.ignore("/Mixer/Gain").unwrap();
+    worker.join().unwrap();
 }
 
 #[test]
