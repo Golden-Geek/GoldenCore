@@ -48,9 +48,11 @@ pub fn run(report: &Path, show_on_launch: bool) {
             std::fs::write(
                 report,
                 format!(
-                    "pid={}\nvisible={}\nstartup_show={}\nstartup_flags={}\n",
+                    "pid={}\nvisible={}\nminimized={}\nforeground={}\nstartup_show={}\nstartup_flags={}\n",
                     std::process::id(),
                     IsWindowVisible(window).as_bool(),
+                    IsIconic(window).as_bool(),
+                    GetForegroundWindow() == window,
                     startup.wShowWindow,
                     startup.dwFlags.0,
                 ),

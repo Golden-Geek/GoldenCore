@@ -1,5 +1,5 @@
 #![cfg(all(windows, feature = "process-fixture"))]
-use golden_io::owned_process::{ProcessSpec, RootProcessState, SuspendedProcess};
+use golden_io::owned_process::{ProcessSpec, ProcessWindow, RootProcessState, SuspendedProcess};
 use std::{
     ffi::OsString,
     io,
@@ -34,6 +34,25 @@ fn wait(mut check: impl FnMut() -> bool) {
 fn monitor(id: u32) -> OwnedHandle {
     // SYNCHRONIZE only. Open before releasing the owner, so PID reuse cannot change this observation.
     unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_ACCESS_RIGHTS(0x0010_0000), false, id).unwrap().0) }
+}
+
+#[test]
+fn a_minimized_launch_shows_a_window_without_activating_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let report = directory.path().join("window.txt");
+    let mut launch = spec("launch-window", &report, &directory.path().join("stop"));
+    launch.window = ProcessWindow::Minimized;
+    let owned = SuspendedProcess::create(&launch).unwrap().resume().unwrap();
+    let mut observed = String::new();
+    wait(|| {
+        observed = std::fs::read_to_string(&report).unwrap_or_default();
+        observed.lines().any(|line| line.starts_with("startup_flags="))
+    });
+    for line in ["visible=true", "minimized=true", "foreground=false", "startup_show=7"] {
+        assert!(observed.lines().any(|value| value == line), "{observed}");
+    }
+    assert!(owned.request_close().unwrap() >= 1);
+    assert!(owned.wait_tree(WAIT).unwrap());
 }
 fn exited(handle: &OwnedHandle, millis: u32) -> bool {
     unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), millis) == WAIT_OBJECT_0 }

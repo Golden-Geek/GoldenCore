@@ -177,7 +177,9 @@ fn prepare_assets(paths: &BundlePaths<'_>, mode: BuildMode, force_ci: bool) -> i
                     "reused (frontend inputs unchanged)"
                 }
             );
-            emit_rerun_for_dir(&paths.bundled_ui_dir)?;
+            // These files were written by this build script, after Cargo's
+            // fingerprint timestamp. Watching them would rebuild the consumer
+            // again on the next invocation even when all inputs are unchanged.
             paths.bundled_ui_dir.clone()
         }
     };

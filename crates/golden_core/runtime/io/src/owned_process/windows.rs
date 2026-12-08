@@ -4,7 +4,7 @@ use ::windows::{
         Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM},
         System::{JobObjects::*, Threading::*},
         UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowThreadProcessId, PostMessageW, SW_HIDE, SW_SHOWNORMAL, WM_CLOSE,
+            EnumWindows, GetWindowThreadProcessId, PostMessageW, SW_HIDE, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, WM_CLOSE,
         },
     },
     core::{BOOL, PCWSTR, PWSTR},
@@ -129,6 +129,7 @@ impl Process {
         startup.StartupInfo.wShowWindow = match spec.window {
             ProcessWindow::Hidden => SW_HIDE.0 as u16,
             ProcessWindow::Normal => SW_SHOWNORMAL.0 as u16,
+            ProcessWindow::Minimized => SW_SHOWMINNOACTIVE.0 as u16,
         };
         startup.lpAttributeList = attributes.list();
         let mut information = PROCESS_INFORMATION::default();

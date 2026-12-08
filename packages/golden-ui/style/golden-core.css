@@ -240,7 +240,7 @@ input[type='checkbox']:checked::after {
 	opacity: 1;
 }
 
-input[type='checkbox']:disabled {
+input[type='checkbox']:disabled:not(.readonly) {
 	opacity: 0.3;
 	border-color: var(--gc-color-checkbox-fg);
 }
@@ -250,8 +250,9 @@ input[type='checkbox'].readonly {
 	background-color: rgb(from var(--gc-color-readonly) r g b / 5%) !important;
 }
 
+input[type='checkbox'].readonly:checked,
 input[type='checkbox'].readonly:checked::after {
-	border-color: rgb(from var(--gc-color-readonly) r g b / 50%) !important;
+	border-color: var(--gc-color-readonly) !important;
 }
 
 /* Select */

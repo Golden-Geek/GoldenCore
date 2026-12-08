@@ -20,6 +20,7 @@
 	let param = $derived(liveNode.data.kind === 'parameter' ? liveNode.data.param : null);
 	let enabled = $derived(liveNode.meta.enabled);
 	let readOnly = $derived(Boolean(param?.read_only) || externalReadOnly);
+	let showsReadOnly = $derived(enabled && readOnly);
 	let value = $derived(param?.value.kind === 'bool' ? param.value.value : false);
 	let inlineLabel = $derived(typeof insideLabel === 'string' ? insideLabel.trim() : '');
 	let showsInlineLabel = $derived(layoutMode === 'widget' && inlineLabel.length > 0);
@@ -50,7 +51,7 @@
 		class:with-inline-label={showsInlineLabel}
 		class:checked={draftValue}
 		disabled={!enabled || readOnly}
-		class:readonly={readOnly}
+		class:readonly={showsReadOnly}
 		aria-pressed={draftValue}
 		onclick={() => {
 			if (readOnly || !enabled) {
@@ -72,7 +73,7 @@
 			type="checkbox"
 			class="editor-checkbox"
 			disabled={!enabled || readOnly}
-			class:readonly={readOnly}
+			class:readonly={showsReadOnly}
 			checked={draftValue}
 			onchange={(event) => {
 				updateValue((event.target as HTMLInputElement).checked);
@@ -111,6 +112,10 @@
 	.widget-checkbox-button.readonly {
 		background: rgb(from var(--gc-color-readonly) r g b / 0.18);
 		border-color: rgb(from var(--gc-color-readonly) r g b / 0.4) !important;
+	}
+
+	.widget-checkbox-button:disabled:not(.readonly) {
+		opacity: 0.3;
 	}
 
 	.widget-checkbox-mark {

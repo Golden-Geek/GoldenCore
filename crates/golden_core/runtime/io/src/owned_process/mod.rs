@@ -24,6 +24,8 @@ pub enum ProcessWindow {
     #[default]
     Hidden,
     Normal,
+    /// Ask the platform to show the initial window minimized without activating it.
+    Minimized,
 }
 
 /// Explicit executable launch; arguments follow the Windows CRT/Rust argv convention.
