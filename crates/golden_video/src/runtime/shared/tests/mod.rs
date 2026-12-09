@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
@@ -72,8 +73,13 @@ fn an_old_admitted_frame_cannot_repopulate_the_replaced_projects_latest_frame() 
     let old_project = ProjectEpoch::new(runtime, 0);
     let new_project = ProjectEpoch::new(runtime, 1);
     let (clock, time) = clock_pair(100, 0);
-    let shared = Shared::new(old_project, time, clock, 4, None);
-    let frame = |project, serial| FrameObservation {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = wakes.clone();
+    let notifier = golden_io::WorkerNotifier::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let shared = Shared::new(old_project, time, clock, 4, Some(notifier));
+    let frame = |project, generation, serial| FrameObservation {
         cadence_rate: golden_time::RationalRate::new(60, 1).unwrap(),
         submit_duration: Duration::from_nanos(123),
         frame_index: serial,
@@ -82,35 +88,49 @@ fn an_old_admitted_frame_cannot_repopulate_the_replaced_projects_latest_frame() 
             device: DeviceGeneration::new(runtime, 1),
             serial,
         },
-        generation: GenerationId::new(serial),
+        generation: GenerationId::new(generation),
         identity: PlanIdentity {
             project,
-            revision: PlanRevision::new(serial),
+            revision: PlanRevision::new(generation),
         },
         time,
     };
-    shared.record_frame(frame(old_project, 1));
+    shared.record_frame(frame(old_project, 1, 1));
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
     assert_eq!(
         shared.snapshot().last_frame.unwrap().submit_duration,
         Duration::from_nanos(123)
     );
     assert_eq!(shared.snapshot().last_frame.unwrap().identity.project, old_project);
+    shared.record_frame(frame(old_project, 1, 2));
+    assert_eq!(
+        wakes.load(Ordering::Relaxed),
+        1,
+        "steady playback does not wake preparation"
+    );
     {
         let mut state = shared.lock();
         state.project = new_project;
         state.snapshot.last_frame = None;
     }
-    shared.record_frame(frame(old_project, 2));
+    shared.record_frame(frame(old_project, 1, 3));
     let after_old = shared.snapshot();
     assert_eq!(
-        after_old.frames_submitted, 2,
+        after_old.frames_submitted, 3,
         "admitted work remains in lifetime counters"
     );
     assert!(after_old.last_frame.is_none());
-    shared.record_frame(frame(new_project, 3));
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    shared.record_frame(frame(new_project, 2, 4));
     let current = shared.snapshot();
-    assert_eq!(current.frames_submitted, 3);
+    assert_eq!(current.frames_submitted, 4);
     assert_eq!(current.last_frame.unwrap().identity.project, new_project);
+    shared.record_frame(frame(new_project, 3, 5));
+    assert_eq!(
+        wakes.load(Ordering::Relaxed),
+        3,
+        "one wake per fresh plan, including the same project"
+    );
 }
 
 #[test]

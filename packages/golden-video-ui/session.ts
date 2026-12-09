@@ -47,6 +47,8 @@ export interface PreviewSession {
 	): PreviewRegistration;
 	invalidate(): void;
 	subscribe(listener: (state: PreviewSessionState) => void): () => void;
+	/** A host completion hint only. The session still verifies its current revision via Status. */
+	installationChanged(): void;
 	whenSettled(): Promise<void>;
 	dispose(): Promise<void>;
 }
@@ -245,6 +247,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 		// Host clipping can resolve fewer views than the browser measured. The aggregate reply
 		// cannot identify that subset, so retain presentation only when every visible view agrees.
 		if (response.installed) {
+			stopStatus();
 			presentedLayout =
 				response.visible_views === lastViews.filter((view) => view.visible).length ? lastViews : [];
 			presentedKey = presentedLayout.length ? lastLayoutKey : '';
@@ -320,6 +323,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 					}
 				} else if (
 					statusWanted &&
+					frame === null &&
 					(state.availability === 'available' || closing) &&
 					state.session
 				) {
@@ -490,6 +494,8 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 							const response = pendingApplied;
 							pendingApplied = null;
 							acknowledge(response);
+						} else if (statusWanted) {
+							void pump();
 						} else if (
 							!state.installed &&
 							!running &&
@@ -581,6 +587,13 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 		connect: () => connect(false),
 		reconnect: () => connect(true),
 		invalidate,
+		installationChanged() {
+			if ((!disposed || closing) && state.session && revision > 0 && !state.installed && !dirty) {
+				stopStatus();
+				statusWanted = true;
+				if (frame === null) void pump();
+			}
+		},
 		whenSettled,
 		subscribe(listener) {
 			listeners.add(listener);

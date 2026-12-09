@@ -148,6 +148,59 @@ describe('window preview session', () => {
 		expect(request).not.toHaveBeenCalled();
 	});
 
+	it('checks installation immediately on a host hint, even before the Layout reply', async () => {
+		const pending = deferred<PreviewResponse>();
+		const endpoint = transport((request) =>
+			request.kind === 'Layout' && request.views.length ? pending.promise : undefined
+		);
+		const session = own(endpoint.value);
+		session.register('channel', () => geometry());
+		await session.connect();
+		await flush();
+		const layout = endpoint.requests.find((request) => request.kind === 'Layout')!;
+		session.installationChanged();
+		session.installationChanged();
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toHaveLength(0);
+		pending.resolve({
+			kind: 'Applied',
+			revision: layout.revision,
+			visible_views: 1,
+			installed: false
+		});
+		await flush();
+		expect(session.state.installed).toBe(true);
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toEqual([
+			{ kind: 'Status', revision: layout.revision, session: layout.session }
+		]);
+		session.installationChanged();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toHaveLength(1);
+	});
+
+	it('honors a host hint after a queued geometry check proves the desired layout is unchanged', async () => {
+		const endpoint = transport((request) =>
+			request.kind === 'Layout' && request.views.length
+				? Promise.resolve({
+						kind: 'Applied',
+						revision: request.revision,
+						visible_views: 1,
+						installed: false
+					})
+				: undefined
+		);
+		const session = own(endpoint.value);
+		const view = session.register('channel', () => geometry());
+		await session.connect();
+		await flush();
+		expect(session.state.installed).toBe(false);
+		view.invalidate();
+		session.installationChanged();
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toHaveLength(0);
+		await flush();
+		expect(session.state.installed).toBe(true);
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toHaveLength(1);
+	});
+
 	it.each([
 		null,
 		{

@@ -321,17 +321,24 @@ impl Shared {
         state.snapshot.frames_submitted = state.snapshot.frames_submitted.saturating_add(1);
         // A use admitted before the project fence may finish afterward. Preserve its lifetime
         // count, but never publish its frame as the new project's latest observation.
+        let current = frame.identity.project == state.project && !state.closing;
+        // A plan-installed outcome can precede its first submitted frame by a tick.
+        // Wake presentation observers once that frame is observable, not at video rate.
+        let first = current
+            && state.snapshot.last_frame.is_none_or(|last| {
+                last.generation != frame.generation || last.completion.device != frame.completion.device
+            });
         if frame.identity.project == state.project {
             state.snapshot.last_frame = Some(frame);
         }
-        let recovered = if frame.identity.project == state.project && !state.closing {
+        let recovered = if current {
             state.backend_fault = false;
             state.resume()
         } else {
             false
         };
         drop(state);
-        if recovered {
+        if first || recovered {
             self.notify();
         }
     }
