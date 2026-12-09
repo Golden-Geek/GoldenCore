@@ -12,6 +12,7 @@ use golden_core::node::NodeId;
 use golden_core::node::curve::CurveNode;
 use golden_core::process_ctx::{ProcessCtx, ProcessTreeSnapshot};
 use golden_time::{Clock, SystemClock};
+use std::{sync::Arc, time::Instant};
 
 fn editable() -> NodeUserPermissions {
     NodeUserPermissions {
@@ -97,9 +98,29 @@ pub struct SequenceNode {
     #[state(default = crate::Transport::default())]
     transport: crate::Transport,
     #[state(default = None)]
-    score: Option<Sequence>,
+    score: Option<Arc<Sequence>>,
     #[state(default = None)]
     last_seek: Option<golden_core::engine::EngineTime>,
+}
+
+/// An independent reader of a Sequence's transport and authored cues. Clone the cursor
+/// for separate consumers. Each can sample consecutive presentation instants on its own
+/// thread without touching the document or dispatching cue events.
+#[derive(Clone)]
+pub struct PlaybackCursor {
+    clock: SystemClock,
+    transport: crate::Transport,
+    score: Arc<Sequence>,
+}
+
+impl PlaybackCursor {
+    pub fn sample_at(&mut self, instant: Instant) -> Result<u64, golden_time::TimeError> {
+        self.transport.sample_at(self.clock.monotonic_at(instant)?, &self.score)
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.transport.is_playing()
+    }
 }
 
 impl SequenceNode {
@@ -115,6 +136,14 @@ impl SequenceNode {
 
     pub fn position_ns(&self) -> u64 {
         self.transport.position()
+    }
+
+    pub fn playback_cursor(&self) -> Option<PlaybackCursor> {
+        Some(PlaybackCursor {
+            clock: self.clock.clone(),
+            transport: self.transport.clone(),
+            score: self.score.clone()?,
+        })
     }
 
     fn refresh_score(&mut self, snapshot: Option<&ProcessTreeSnapshot>) {
@@ -154,7 +183,7 @@ impl SequenceNode {
                 })
             })
             .collect();
-        self.score = self.compile(cues).ok();
+        self.score = self.compile(cues).ok().map(Arc::new);
     }
 
     fn publish(&self, ctx: &mut ProcessCtx) {

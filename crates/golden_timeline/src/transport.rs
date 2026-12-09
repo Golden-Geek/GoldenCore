@@ -143,7 +143,7 @@ pub struct Advance {
 
 /// One independent playback instance. All consumers of the instance share the
 /// result of a single advance. Its state is transient.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Transport {
     position: u64,
     playing_since: Option<MonotonicTime>,
@@ -196,6 +196,27 @@ impl Transport {
         self.position = position.min(sequence.duration);
         self.playing_since = self.playing_since.map(|_| now);
         self.include_start = false;
+    }
+
+    /// Advance an independent sampling cursor. Linear samples between cue or loop
+    /// boundaries avoid constructing crossing reports. At a boundary, use the same
+    /// traversal as the event-producing transport.
+    pub fn sample_at(&mut self, now: MonotonicTime, sequence: &Sequence) -> Result<u64, TimeError> {
+        self.position = self.position.min(sequence.duration);
+        if let Some(previous) = self.playing_since {
+            let elapsed = now.duration_since(previous)?.as_nanos() as u64;
+            let boundary = sequence
+                .next_action(self.position, self.include_start)
+                .map_or(sequence.duration, |cue| cue.time);
+            if elapsed < boundary - self.position {
+                self.position += elapsed;
+                self.playing_since = Some(now);
+                self.include_start = false;
+            } else {
+                self.advance(now, sequence)?;
+            }
+        }
+        Ok(self.position)
     }
 
     pub fn advance(&mut self, now: MonotonicTime, sequence: &Sequence) -> Result<Advance, TimeError> {

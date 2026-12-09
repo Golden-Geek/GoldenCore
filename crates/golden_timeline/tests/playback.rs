@@ -158,3 +158,35 @@ fn layer_seek_policy_distinguishes_drag_commit_and_playback() {
     assert!(!SeekPolicy::OnPlayback.applies(SeekPhase::Commit));
     assert!(SeekPolicy::OnPlayback.applies(SeekPhase::Playback));
 }
+
+#[test]
+fn presentation_samples_follow_authored_cues_without_advancing_the_document() {
+    for score in [
+        Sequence::new(220_000, true, vec![]).unwrap(),
+        Sequence::new(220_000, false, vec![]).unwrap(),
+        Sequence::new(
+            220_000,
+            true,
+            vec![
+                cue(1, 16_000, CueAction::Marker),
+                cue(2, 95_000, CueAction::Jump(id(1))),
+            ],
+        )
+        .unwrap(),
+        Sequence::new(220_000, true, vec![cue(1, 110_000, CueAction::Pause)]).unwrap(),
+        Sequence::new(220_000, true, vec![cue(1, 0, CueAction::Pause)]).unwrap(),
+    ] {
+        let mut document = Transport::default();
+        document.play(at(101), &score);
+        let mut audio = document.clone();
+        let mut events = document.clone();
+        for sample in 0..1200 {
+            let present = at(101 + sample * 1_000_000_000 / 48_000);
+            events.advance(present, &score).unwrap();
+            assert_eq!(audio.sample_at(present, &score).unwrap(), events.position());
+            assert_eq!(audio.is_playing(), events.is_playing());
+        }
+        assert_eq!(document.position(), 0);
+        assert!(document.is_playing());
+    }
+}
