@@ -3,7 +3,7 @@
 export class RenderOpportunity {
 	private pending: (() => void) | null = null;
 
-	wait(): Promise<boolean> {
+	wait(inRenderingCallback = false): Promise<boolean> {
 		if (typeof requestAnimationFrame !== 'function') return Promise.resolve(true);
 		this.cancel();
 		return new Promise((resolve) => {
@@ -20,11 +20,13 @@ export class RenderOpportunity {
 			const cancel = () => finish(false);
 			this.pending = cancel;
 			const deadline = setTimeout(cancel, 1500);
-			frame = requestAnimationFrame(() => {
+			const afterFrame = () => {
 				if (this.pending !== cancel) return;
 				frame = null;
 				task = setTimeout(() => finish(true), 0);
-			});
+			};
+			if (inRenderingCallback) afterFrame();
+			else frame = requestAnimationFrame(afterFrame);
 		});
 	}
 

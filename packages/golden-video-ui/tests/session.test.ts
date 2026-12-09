@@ -103,6 +103,25 @@ describe('window preview session', () => {
 		expect(endpoint.requests.at(-1)?.kind).toBe('Disconnect');
 	});
 
+	it('uses the measurement frame when showing a view from an empty native layout', async () => {
+		const endpoint = transport();
+		const session = own(endpoint.value);
+		await session.connect();
+		await flush();
+		const frames: FrameRequestCallback[] = [];
+		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+			frames.push(callback)
+		);
+		vi.stubGlobal('cancelAnimationFrame', () => {});
+		session.register('channel', () => geometry(40));
+		expect(frames).toHaveLength(1);
+		frames.shift()!(0);
+		expect(frames).toHaveLength(0);
+		expect(endpoint.requests.at(-1)).toMatchObject({ views: [] });
+		await flush();
+		expect(endpoint.requests.at(-1)).toMatchObject({ views: [{ rect: { x: 40 } }] });
+	});
+
 	it('withdraws an unregistered staged view even when browser animation frames are suppressed', async () => {
 		vi.stubGlobal('requestAnimationFrame', () => 1);
 		vi.stubGlobal('cancelAnimationFrame', () => {});
