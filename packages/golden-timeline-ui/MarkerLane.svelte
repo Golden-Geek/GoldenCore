@@ -1,5 +1,13 @@
 <script lang="ts">
-	import { timeAt, type TimeView } from './navigation';
+	import { frameTime, timeAt, type TimeView } from './navigation';
+	type Marker = {
+		id: string;
+		time: number;
+		label: string;
+		flagY?: number;
+		action?: 'Pause' | 'Jump';
+		target?: string;
+	};
 	let {
 		label,
 		markers,
@@ -15,7 +23,7 @@
 		snap = (time) => time
 	}: {
 		label: string;
-		markers: readonly { id: string; time: number; label: string; flagY?: number }[];
+		markers: readonly Marker[];
 		flags?: boolean;
 		selected?: string;
 		view: TimeView;
@@ -40,8 +48,40 @@
 		time: number;
 		moved: boolean;
 	} | null>(null);
-	const clamp = (time: number) => Math.min(view.end, Math.max(view.start, time));
+	const clamp = (time: number) => frameTime(Math.min(view.end, Math.max(view.start, time)), fps);
 	const unit = (y: number) => Math.max(0, Math.min(1, y));
+	const markerById = $derived(new Map(markers.map((marker) => [marker.id, marker])));
+	const timeOf = (marker: Marker) => (drag?.id === marker.id ? drag.time : marker.time);
+	const links = $derived.by(() => {
+		const links = [];
+		const span = view.end - view.start;
+		for (const source of markers) {
+			if (source.action !== 'Jump' || !source.target) continue;
+			const target = markerById.get(source.target);
+			if (!target) continue;
+			const from = timeOf(source),
+				to = timeOf(target);
+			const left = Math.max(view.start, Math.min(from, to));
+			const right = Math.min(view.end, Math.max(from, to));
+			if (right < left) continue;
+			links.push({
+				source,
+				target,
+				left: (100 * (left - view.start)) / span,
+				width: (100 * (right - left)) / span,
+				backward: to < from
+			});
+		}
+		return links;
+	});
+	function actionLabel(marker: Marker) {
+		if (marker.action === 'Pause') return 'Pause playback';
+		if (marker.action === 'Jump') {
+			const target = marker.target && markerById.get(marker.target);
+			return target ? 'Jump to ' + target.label : 'Jump (no destination)';
+		}
+		return undefined;
+	}
 	function create(event: MouseEvent) {
 		const bounds = lane.getBoundingClientRect();
 		if (bounds.width)
@@ -99,17 +139,31 @@
 		onclick={(e) => {
 			if (e.detail === 0) oncreate?.(clamp(position));
 		}}></button>
+	{#each links as link (link.source.id)}
+		<span
+			class="jump-link"
+			class:backward={link.backward}
+			style:left={link.left + '%'}
+			style:width={link.width + '%'}
+			data-source={link.source.id}
+			data-target={link.target.id}
+			aria-hidden="true"></span>
+	{/each}
 	{#each markers.filter((m) => m.time >= view.start && m.time <= view.end) as marker (marker.id)}
 		{@const time = drag?.id === marker.id ? drag.time : marker.time}
+		{@const action = actionLabel(marker)}
+		{@const description = action ? marker.label + ' - ' + action : marker.label}
 		{@const flagY = drag?.id === marker.id ? drag.flagY : (marker.flagY ?? 0)}
 		<button
 			class:chosen={selected === marker.id || drag?.id === marker.id}
 			style:--flag-y={flagY * 100 + '%'}
 			style:--flag-shift={-flagY * 100 + '%'}
 			class="marker"
+			class:pause={marker.action === 'Pause'}
+			class:jump={marker.action === 'Jump'}
 			class:trailing={time > view.start + (view.end - view.start) * 0.92}
-			title={marker.label}
-			aria-label={marker.label}
+			title={description}
+			aria-label={description}
 			style:left={(100 * (time - view.start)) / (view.end - view.start) + '%'}
 			onpointerdown={(e) => start(e, marker.id, marker.time, marker.flagY)}
 			onpointermove={move}
@@ -139,7 +193,21 @@
 			}}>
 			{#if flags}<span class="pole" aria-hidden="true"></span><span class="flag-label"
 					>{marker.label}</span>
-			{:else}{marker.label}{/if}</button>
+			{:else}
+				{#if marker.action}
+					<svg class="cue-icon" viewBox="0 0 16 16" aria-hidden="true">
+						{#if marker.action === 'Pause'}<path d="M4 3h3v10H4zm5 0h3v10H9z" fill="currentColor" />
+						{:else}<path
+								d="M2.5 12V8a3 3 0 0 1 3-3H13m-4-3 4 3-4 3"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.7"
+								stroke-linecap="round"
+								stroke-linejoin="round" />{/if}
+					</svg>
+				{/if}
+				{marker.label}
+			{/if}</button>
 	{/each}
 </div>
 
@@ -168,7 +236,7 @@
 		background: #8883;
 		color: inherit;
 		border: 0;
-		border-left: 3px solid var(--accent-color, #e4ab59);
+		border-left: 3px solid var(--cue-color, var(--accent-color, #e4ab59));
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -179,7 +247,65 @@
 	.marker.trailing {
 		transform: translateX(-100%);
 		border-left: 0;
-		border-right: 3px solid var(--accent-color, #e4ab59);
+		border-right: 3px solid var(--cue-color, var(--accent-color, #e4ab59));
+	}
+	.marker.pause {
+		--cue-color: #ef9984;
+	}
+	.marker.jump {
+		--cue-color: #83cbbf;
+	}
+	.marker.pause,
+	.marker.jump {
+		background: color-mix(in srgb, var(--cue-color) 20%, var(--panel-bg, #292a30));
+		border-radius: 0 3px 3px 0;
+	}
+	.markers:has(.jump-link):not(.flags) .marker {
+		height: calc(100% - 6px);
+	}
+	.cue-icon {
+		width: 12px;
+		height: 12px;
+		vertical-align: -2px;
+		margin-right: 2px;
+		color: var(--cue-color);
+	}
+	.jump-link {
+		position: absolute;
+		bottom: 3px;
+		height: 1px;
+		min-width: 2px;
+		background: #83cbbf9c;
+		pointer-events: none;
+	}
+	.jump-link::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		bottom: 0;
+		width: 1px;
+		height: 4px;
+		background: inherit;
+	}
+	.jump-link::after {
+		content: '';
+		position: absolute;
+		right: 0;
+		top: -2px;
+		width: 4px;
+		height: 4px;
+		border-top: 1px solid #83cbbf;
+		border-right: 1px solid #83cbbf;
+		transform: rotate(45deg);
+	}
+	.jump-link.backward::before {
+		left: auto;
+		right: 0;
+	}
+	.jump-link.backward::after {
+		right: auto;
+		left: 0;
+		transform: rotate(-135deg);
 	}
 	.flags .marker {
 		--flag-color: var(--gc-color-timeline-trigger, #edbf76);

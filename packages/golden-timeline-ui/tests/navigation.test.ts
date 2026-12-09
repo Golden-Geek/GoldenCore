@@ -25,6 +25,16 @@ describe('timeline navigation', () => {
 		expect(snapTime(105, [], 4)).toBe(105);
 	});
 
+	it('keeps coarse labels stable while subdividing and withholds frames until close zoom', () => {
+		for (const width of [590, 610, 700, 810]) {
+			const ticks = rulerTicks({ start: 0, end: 20000 }, width, 60);
+			expect(ticks.find((t) => t.time === 5000)?.opacity).toBe(1);
+			expect(ticks.every((t) => t.time % 1000 === 0 && !t.label.endsWith('s'))).toBe(true);
+		}
+		expect(
+			rulerTicks({ start: 0, end: 200 }, 1000, 60).some((t) => t.time > 0 && t.time < 100)
+		).toBe(true);
+	});
 	it('marks the minute boundary once and bounds tick density on long shows', () => {
 		const detail = rulerTicks({ start: 59_000, end: 61_000 }, 900, 25);
 		expect(detail.filter((t) => t.time === 60_000)).toEqual([

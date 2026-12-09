@@ -42,6 +42,7 @@
 		constrainKeysToNeighbors = true,
 		canvasHeight = 'min(26rem, 38vh)',
 		horizontalView,
+		positionStep,
 		onselectionclear,
 		onselectioninput
 	}: {
@@ -54,6 +55,7 @@
 		showBounds?: boolean;
 		constrainKeysToNeighbors?: boolean;
 		canvasHeight?: string;
+		positionStep?: number;
 		horizontalView?: { start: number; end: number };
 		onselectionclear?: () => void;
 		onselectioninput?: (selection: CurveSelection) => void;
@@ -145,6 +147,9 @@
 		Parameters<typeof createCurveEditorDrawing>[0] &
 		Parameters<typeof createCurveEditorCommands>[0] &
 		Parameters<typeof createCurveEditorPointer>[0] = {
+		get positionStep() {
+			return positionStep;
+		},
 		state,
 		doc,
 		bindings,

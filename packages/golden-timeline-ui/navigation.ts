@@ -62,43 +62,56 @@ export interface RulerTick {
 	major: boolean;
 }
 
+export function frameTime(time: number, fps: number) {
+	return Math.round((time * fps) / 1000) * (1000 / fps);
+}
+
+function fade(spacing: number, from: number, to: number) {
+	const t = Math.max(0, Math.min(1, (spacing - from) / (to - from)));
+	return t * t * (3 - 2 * t);
+}
+
 export function rulerTicks(view: TimeView, width: number, fps: number): RulerTick[] {
-	const span = view.end - view.start;
-	if (!(span > 0 && width > 0 && fps > 0)) return [];
-	const pixelsPerMs = width / span;
-	const steps = [1, 2, 5, 10]
-		.map((frames) => (frames * 1000) / fps)
-		.concat([1000, 2000, 5000, 10000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000])
-		.sort((a, b) => a - b);
-	let step = steps.find((value) => value * pixelsPerMs >= 19) ?? 3600000;
-	while (step * pixelsPerMs < 19) step *= 2;
-	const byTime = new Map<number, RulerTick>();
-	function ticks(
-		interval: number,
-		label: (time: number) => string,
-		opacity: number,
-		major: boolean
-	) {
-		const last = Math.floor(view.end / interval);
-		for (let i = Math.ceil(view.start / interval); i <= last; i++) {
+	const pixels = width / (view.end - view.start);
+	if (!(pixels > 0 && Number.isFinite(pixels) && fps > 0)) return [];
+	const ticks = new Map<number, RulerTick>();
+	// Each coarse interval is a multiple of the previous one. Its labels keep
+	// their opacity as finer subdivisions appear around them.
+	const intervals = [1000, 5000, 15000, 30000, 60000, 300000, 900000, 1800000, 3600000];
+	while (intervals[intervals.length - 1] * pixels < 80) {
+		intervals.push(intervals[intervals.length - 1] * 2);
+	}
+	for (const interval of intervals) {
+		const opacity = fade(interval * pixels, 30, 65);
+		if (!opacity) continue;
+		for (let i = Math.ceil(view.start / interval); i <= Math.floor(view.end / interval); i++) {
 			const time = i * interval;
-			byTime.set(Math.round(time * 1000), { time, label: label(time), opacity, major });
+			const minute = time % 60000 === 0;
+			ticks.set(time, {
+				time,
+				label: minute ? String(time / 60000) + '\u2032' : String((time / 1000) % 60),
+				major: minute,
+				opacity
+			});
 		}
 	}
-	const opacity = Math.min(1, Math.max(0, (step * pixelsPerMs - 18) / 28));
-	const frames = step < 1000;
-	ticks(
-		step,
-		(t) => (frames ? String(Math.round((t * fps) / 1000)) : String(Math.round(t / 1000) % 60)),
-		opacity,
-		false
-	);
-	if (frames && 1000 * pixelsPerMs >= 35)
-		ticks(1000, (t) => String((t / 1000) % 60) + 's', 1, true);
-	let minutes = 60000;
-	while (minutes * pixelsPerMs < 45) minutes *= 2;
-	ticks(minutes, (t) => String(t / 60000) + '′', 1, true);
-	return [...byTime.values()].sort((a, b) => a.time - b.time);
+	const frame = 1000 / fps;
+	const opacity = fade(frame * pixels, 34, 68);
+	if (opacity) {
+		for (let i = Math.ceil(view.start / frame); i <= Math.floor(view.end / frame); i++) {
+			const time = i * frame;
+			const gap = Math.abs(time - Math.round(time / 1000) * 1000) * pixels;
+			const alpha = opacity * fade(gap, 18, 38);
+			if (alpha)
+				ticks.set(time, {
+					time,
+					label: String(i - Math.ceil(Math.floor(time / 1000) * fps)),
+					major: false,
+					opacity: alpha
+				});
+		}
+	}
+	return [...ticks.values()].sort((a, b) => a.time - b.time);
 }
 
 export function displayTime(ms: number): string {

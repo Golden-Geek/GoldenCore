@@ -14,11 +14,14 @@ import type {
 import type { createCurveEditorModel } from './editor-model.svelte';
 import type { createCurveEditorState } from './editor-state.svelte';
 interface Context {
+	readonly positionStep?: number;
 	readonly model: ReturnType<typeof createCurveEditorModel>;
 	readonly state: ReturnType<typeof createCurveEditorState>;
 }
 export function createCurveEditorConstraints(context: Context) {
 	const clamp_curve_position_to_active_range = (position: number): number => {
+		const step = context.positionStep;
+		if (step && Number.isFinite(position)) position = Math.round(position / step) * step;
 		const active_range = context.model.active_curve_range_constraint;
 		if (!active_range || !Number.isFinite(position)) {
 			return position;
@@ -119,6 +122,19 @@ export function createCurveEditorConstraints(context: Context) {
 	};
 	const clamp_key_drag_position_delta = (drag: ActiveKeyDrag, delta_position: number): number => {
 		const constraint = drag.position_delta_constraint;
+		const step = context.positionStep;
+		if (step) {
+			const frames = Math.round(delta_position / step);
+			return (
+				(constraint
+					? clamp(
+							frames,
+							Math.ceil(constraint.min_delta_position / step),
+							Math.floor(constraint.max_delta_position / step)
+						)
+					: frames) * step
+			);
+		}
 		if (!constraint) {
 			return delta_position;
 		}

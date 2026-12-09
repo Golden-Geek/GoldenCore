@@ -42,7 +42,7 @@
 <div class="transport" role="group" aria-label="Sequence transport">
 	<output aria-label="Current time">{displayTime(position)}</output>
 	<div class="detail">
-		<span aria-label="Current frame">f {Math.floor((position * fps) / 1000)}</span>
+		<span aria-label="Current frame">f {Math.round((position * fps) / 1000)}</span>
 		<span aria-label="Total time">/ {displayTime(duration)}</span>
 	</div>
 	<div class="controls">
@@ -78,6 +78,7 @@
 	.detail {
 		display: flex;
 		gap: 6px;
+		align-items: center;
 		font-size: 10px;
 		opacity: 0.75;
 	}

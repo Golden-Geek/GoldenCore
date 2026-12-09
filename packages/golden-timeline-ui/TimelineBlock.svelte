@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { snapTime, type TimeView } from './navigation';
+	import { frameTime, snapTime, type TimeView } from './navigation';
 	export type BlockTiming = {
 		start: number;
 		length: number;
@@ -15,6 +15,7 @@
 		targets,
 		width,
 		magnet,
+		fps = 60,
 		selected,
 		onselect,
 		onedit
@@ -25,6 +26,7 @@
 		width: number;
 		targets: readonly number[];
 		magnet: boolean;
+		fps?: number;
 		selected: boolean;
 		onselect: () => void;
 		onedit: (next: BlockTiming) => void;
@@ -75,15 +77,17 @@
 			next.start = Math.max(
 				0,
 				initial.start - initial.offset,
-				Math.min(end - 0.000001, snap(initial.start + delta))
+				Math.min(end - 1000 / fps, snap(initial.start + delta))
 			);
 			next.offset = initial.offset + next.start - initial.start;
 			next.length = end - next.start;
 		} else if (handle === 'right')
-			next.length = Math.max(0.000001, snap(end + delta) - initial.start);
+			next.length = Math.max(1000 / fps, snap(end + delta) - initial.start);
 		else if (handle === 'fadeIn')
 			next.fadeIn = Math.max(0, Math.min(initial.length, initial.fadeIn + delta));
 		else next.fadeOut = Math.max(0, Math.min(initial.length, initial.fadeOut - delta));
+		for (const field of Object.keys(next) as (keyof BlockTiming)[])
+			next[field] = frameTime(next[field], fps);
 		preview = next;
 	}
 	function finish(event: PointerEvent) {

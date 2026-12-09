@@ -83,16 +83,15 @@ fn make_layer(catalog: &'static [LayerFactory], kind: &str) -> Option<Box<dyn No
 #[children(
     duration_ms: f64 = 30000.0 [0.000001..9000000000000.0] (label = "Duration", widget = "time", unit = "ms", constraint_policy = "reject");
     looping: bool = false (label = "Loop");
-    frame_rate_numerator: i32 = 30 [1..1000000] (label = "Frame Rate Numerator", constraint_policy = "reject");
-    frame_rate_denominator: i32 = 1 [1..1000000] (label = "Frame Rate Denominator", constraint_policy = "reject");
+    fps: f64 = 60.0 [0.000001..1000000.0] (label = "FPS", widget = "number_field", constraint_policy = "reject");
     play: ParamValue = ParamValue::Trigger() (label = "Play");
     pause: ParamValue = ParamValue::Trigger() (label = "Pause");
     stop: ParamValue = ParamValue::Trigger() (label = "Stop");
     previous_cue: ParamValue = ParamValue::Trigger() (label = "Previous Cue");
     next_cue: ParamValue = ParamValue::Trigger() (label = "Next Cue");
     position_ms: f64 = 0.0 [0.0..9000000000000.0] (label = "Position", widget = "time", unit = "ms", transient_value = true);
-    preview_position_ms: f64 = 0.0 [0.0..9000000000000.0] (label = "Preview Position", widget = "time", unit = "ms", transient_value = true);
-    cancel_preview: ParamValue = ParamValue::Trigger() (label = "Cancel Position Preview");
+    preview_position_ms: f64 = 0.0 [0.0..9000000000000.0] (label = "Preview Position", show_in_nested_inspector = false, show_in_inspector_content = false, widget = "time", unit = "ms", transient_value = true);
+    cancel_preview: ParamValue = ParamValue::Trigger() (label = "Cancel Position Preview", show_in_nested_inspector = false, show_in_inspector_content = false);
     playing: bool = false (label = "Playing", read_only = true);
 )]
 pub struct SequenceNode {
@@ -148,7 +147,11 @@ impl SequenceNode {
     }
 
     pub fn position_ns(&self) -> u64 {
-        self.transport.position()
+        self.frame_position_ns(self.transport.position())
+    }
+
+    pub fn frame_position_ns(&self, position: u64) -> u64 {
+        nanos(crate::frames::displayed_ms(position, self.fps.get()))
     }
 
     pub fn playback_cursor(&self) -> Option<PlaybackCursor> {
@@ -216,7 +219,7 @@ impl SequenceNode {
     }
 
     fn publish(&self, ctx: &mut ProcessCtx) {
-        let ms = self.transport.position() as f64 / 1_000_000.0;
+        let ms = crate::frames::displayed_ms(self.transport.position(), self.fps.get());
         if self.position_ms.get() != ms {
             ctx.edits.push_from(
                 self.id(),
@@ -315,6 +318,14 @@ impl SequenceNode {
         } else if self.preview_origin.is_some() && !self.transport.is_playing() && step.runs.is_empty() {
             phase = SeekPhase::Drag;
         }
+        // Keep a parked playhead on a real frame when pausing, cancelling a
+        // running scrub, or switching the rate. Active clocks retain subframe phase.
+        if !self.transport.is_playing() {
+            let frame = self.frame_position_ns(self.transport.position());
+            if frame != self.transport.position() {
+                self.transport.seek(frame, now, score);
+            }
+        }
         self.pending.publish(|id| {
             ctx.set_param_from(
                 source,
@@ -336,13 +347,40 @@ impl SequenceNode {
                 ctx.clear_node_warning(source, Some("trigger-overload"));
             }
         }
-        self.layers.sample(source, ctx, self.transport.position(), phase);
+        self.layers.sample(source, ctx, self.position_ns(), phase);
         self.publish(ctx);
     }
 }
 
 #[node("golden.timeline.sequence", from_struct)]
 impl Node for SequenceNode {
+    fn normalize_parameter_change(
+        &self,
+        change: &golden_core::node::ParameterValidationContext<'_>,
+    ) -> Result<Option<ParamValue>, String> {
+        let fps = match change.proposed_value(self.fps.id()) {
+            Some(ParamValue::Float(fps)) => *fps,
+            _ => self.fps.get(),
+        };
+        Ok(crate::frames::normalize(change, self.id(), fps))
+    }
+    fn parameter_companion_changes(
+        &self,
+        change: &golden_core::node::ParameterValidationContext<'_>,
+    ) -> Result<Vec<(NodeId, ParamValue)>, String> {
+        if change.parameter == self.fps.id()
+            && let ParamValue::Float(fps) = *change.value
+        {
+            return Ok(crate::frames::retime(change, self.id(), fps));
+        }
+        Ok(Vec::new())
+    }
+    fn project_migrate_children<'a>(
+        &self,
+        children: &'a [golden_core::engine::ProjectNodeRecord],
+    ) -> Result<std::borrow::Cow<'a, [golden_core::engine::ProjectNodeRecord]>, String> {
+        crate::frames::migrate(children)
+    }
     fn init(&mut self, ctx: &mut ProcessCtx) {
         ctx.add_event_listener_subtree(self.id(), self.id(), u32::MAX);
     }
@@ -356,12 +394,18 @@ impl Node for SequenceNode {
         self.score.is_none()
     }
     fn inbox_requires_tree_snapshot(&self, events: &golden_core::events::EventFrame) -> bool {
-        events.iter().any(|e|matches!(&e.kind,golden_core::events::EventKind::ParamChanged{param,source,..} if *source!=Some(self.id()) && self.is_command(*param)))
+        use golden_core::events::EventKind::*;
+        events.iter().any(|e| match &e.kind {
+            ParamChanged { param, source, .. } => *source != Some(self.id()) && self.is_command(*param),
+            ChildAdded { .. } | ChildMoved { .. } | ChildReplaced { .. } | NodeCreated { .. } => true,
+            _ => false,
+        })
     }
     fn update(&mut self, ctx: &mut ProcessCtx) {
         self.observe(ctx, None);
     }
-    fn on_structure_changed(&mut self, _: &mut ProcessCtx) {
+    fn on_structure_changed(&mut self, ctx: &mut ProcessCtx) {
+        crate::frames::align_structure(ctx, self.id(), self.fps.get());
         self.score = None;
     }
     fn on_meta_changed(&mut self, _: &mut ProcessCtx, _: NodeId, _: golden_core::node::NodeMetaPatch) {
@@ -378,7 +422,11 @@ impl Node for SequenceNode {
         }
         if self.is_command(id) {
             self.observe(ctx, Some((id, new_value.clone())));
-        } else if id == self.duration_ms.id() || id == self.looping.id() || self.layers.watches(id) {
+        } else if id == self.fps.id()
+            || id == self.duration_ms.id()
+            || id == self.looping.id()
+            || self.layers.watches(id)
+        {
             self.score = None;
         }
     }
@@ -471,10 +519,13 @@ pub struct BlockNode {}
 impl Node for BlockNode {}
 impl BlockNode {
     pub fn block(&self) -> Block {
+        let start = nanos(self.start_ms.get());
+        // Round both absolute boundaries once so adjacent frame-aligned blocks meet.
+        let end = nanos(self.start_ms.get() + self.length_ms.get());
         Block {
             id: self.node_data().meta.uuid.0,
-            start: nanos(self.start_ms.get()),
-            length: nanos(self.length_ms.get()),
+            start,
+            length: end.saturating_sub(start).max(1),
             source_offset: nanos(self.offset_ms.get()),
             fade_in: nanos(self.fade_in_ms.get()),
             fade_out: nanos(self.fade_out_ms.get()),

@@ -2,6 +2,7 @@
 //! observation and schedule their layer effects from the returned traversal.
 
 mod blocks;
+mod frames;
 mod layers;
 pub mod nodes;
 mod transport;
