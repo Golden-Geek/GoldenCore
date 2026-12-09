@@ -47,6 +47,8 @@ export interface PreviewSession {
 	): PreviewRegistration;
 	invalidate(): void;
 	subscribe(listener: (state: PreviewSessionState) => void): () => void;
+	/** A host completion hint only. The session still verifies its current revision via Status. */
+	installationChanged(): void;
 	whenSettled(): Promise<void>;
 	dispose(): Promise<void>;
 }
@@ -245,6 +247,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 		// Host clipping can resolve fewer views than the browser measured. The aggregate reply
 		// cannot identify that subset, so retain presentation only when every visible view agrees.
 		if (response.installed) {
+			stopStatus();
 			presentedLayout =
 				response.visible_views === lastViews.filter((view) => view.visible).length ? lastViews : [];
 			presentedKey = presentedLayout.length ? lastLayoutKey : '';
@@ -264,11 +267,15 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 			update({ session: null });
 		} else if (!response.installed) scheduleStatus();
 	}
-	async function pump() {
+	async function pump(inRenderingCallback = false) {
 		if (running) return;
 		running = true;
 		try {
 			while (true) {
+				// Only the first synchronous turn can reuse the measurement callback's
+				// rendering opportunity. A queued turn after an IPC still needs its own.
+				const measuredInFrame = inRenderingCallback;
+				inRenderingCallback = false;
 				const cleanup = cleanupSessions.values().next().value as string | undefined;
 				if (cleanup) {
 					cleanupSessions.delete(cleanup);
@@ -282,6 +289,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 				if (disposed && !closing) break;
 				const turn = generation;
 				let request: PreviewRequest;
+				let showFromEmpty = false;
 				if (connectWanted) {
 					connectWanted = false;
 					request = { kind: 'Connect', client, version: PREVIEW_PROTOCOL_VERSION };
@@ -298,6 +306,8 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 						const views = JSON.parse(geometry) as PreviewView[];
 						const background = canvasBackground();
 						const paint = paintKey(views);
+						showFromEmpty =
+							state.visibleViews === 0 && lastViews.every((view) => !view.visible);
 						if (geometry !== lastGeometry || paint !== lastPaintKey) {
 							lastGeometry = geometry;
 							update({ installed: false, presentedViews: retainPresentation(views) });
@@ -320,6 +330,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 					}
 				} else if (
 					statusWanted &&
+					frame === null &&
 					(state.availability === 'available' || closing) &&
 					state.session
 				) {
@@ -339,7 +350,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 					request.views.some((view) => view.visible) &&
 					!paintUnchanged
 				) {
-					const ready = await rendering.wait();
+					const ready = await rendering.wait(measuredInFrame && showFromEmpty);
 					if (turn !== generation || (disposed && !closing)) continue;
 					if (request.views.some((view) => registrations.get(view.id)?.source !== view.source)) {
 						dirty = true;
@@ -490,6 +501,8 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 							const response = pendingApplied;
 							pendingApplied = null;
 							acknowledge(response);
+						} else if (statusWanted) {
+							void pump();
 						} else if (
 							!state.installed &&
 							!running &&
@@ -509,7 +522,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 				}
 			}
 			dirty = true;
-			void pump();
+			void pump(typeof requestAnimationFrame === 'function');
 			settle();
 		};
 		frame =
@@ -581,6 +594,13 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 		connect: () => connect(false),
 		reconnect: () => connect(true),
 		invalidate,
+		installationChanged() {
+			if ((!disposed || closing) && state.session && revision > 0 && !state.installed && !dirty) {
+				stopStatus();
+				statusWanted = true;
+				if (frame === null) void pump();
+			}
+		},
 		whenSettled,
 		subscribe(listener) {
 			listeners.add(listener);

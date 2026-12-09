@@ -103,6 +103,25 @@ describe('window preview session', () => {
 		expect(endpoint.requests.at(-1)?.kind).toBe('Disconnect');
 	});
 
+	it('uses the measurement frame when showing a view from an empty native layout', async () => {
+		const endpoint = transport();
+		const session = own(endpoint.value);
+		await session.connect();
+		await flush();
+		const frames: FrameRequestCallback[] = [];
+		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+			frames.push(callback)
+		);
+		vi.stubGlobal('cancelAnimationFrame', () => {});
+		session.register('channel', () => geometry(40));
+		expect(frames).toHaveLength(1);
+		frames.shift()!(0);
+		expect(frames).toHaveLength(0);
+		expect(endpoint.requests.at(-1)).toMatchObject({ views: [] });
+		await flush();
+		expect(endpoint.requests.at(-1)).toMatchObject({ views: [{ rect: { x: 40 } }] });
+	});
+
 	it('withdraws an unregistered staged view even when browser animation frames are suppressed', async () => {
 		vi.stubGlobal('requestAnimationFrame', () => 1);
 		vi.stubGlobal('cancelAnimationFrame', () => {});
@@ -146,6 +165,59 @@ describe('window preview session', () => {
 		expect(session.state.availability).toBe('unavailable');
 		expect(session.state.installed).toBe(false);
 		expect(request).not.toHaveBeenCalled();
+	});
+
+	it('checks installation immediately on a host hint, even before the Layout reply', async () => {
+		const pending = deferred<PreviewResponse>();
+		const endpoint = transport((request) =>
+			request.kind === 'Layout' && request.views.length ? pending.promise : undefined
+		);
+		const session = own(endpoint.value);
+		session.register('channel', () => geometry());
+		await session.connect();
+		await flush();
+		const layout = endpoint.requests.find((request) => request.kind === 'Layout')!;
+		session.installationChanged();
+		session.installationChanged();
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toHaveLength(0);
+		pending.resolve({
+			kind: 'Applied',
+			revision: layout.revision,
+			visible_views: 1,
+			installed: false
+		});
+		await flush();
+		expect(session.state.installed).toBe(true);
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toEqual([
+			{ kind: 'Status', revision: layout.revision, session: layout.session }
+		]);
+		session.installationChanged();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toHaveLength(1);
+	});
+
+	it('honors a host hint after a queued geometry check proves the desired layout is unchanged', async () => {
+		const endpoint = transport((request) =>
+			request.kind === 'Layout' && request.views.length
+				? Promise.resolve({
+						kind: 'Applied',
+						revision: request.revision,
+						visible_views: 1,
+						installed: false
+					})
+				: undefined
+		);
+		const session = own(endpoint.value);
+		const view = session.register('channel', () => geometry());
+		await session.connect();
+		await flush();
+		expect(session.state.installed).toBe(false);
+		view.invalidate();
+		session.installationChanged();
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toHaveLength(0);
+		await flush();
+		expect(session.state.installed).toBe(true);
+		expect(endpoint.requests.filter((request) => request.kind === 'Status')).toHaveLength(1);
 	});
 
 	it.each([
