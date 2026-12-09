@@ -1,12 +1,17 @@
 <script lang="ts">
 	import { onDestroy, type Snippet } from 'svelte';
 	import RenameField from './RenameField.svelte';
-	import { frameTime, snapTime, type TimeView } from './navigation';
-	import { blockLengthAt, boundBlockTiming, type BlockTiming } from './block-timing';
-	type Handle = 'move' | 'left' | 'right' | 'fadeIn' | 'fadeOut';
+	import type { TimeView } from './navigation';
+	import {
+		boundBlockTiming,
+		dragBlockTiming,
+		type BlockHandle as Handle,
+		type BlockTiming
+	} from './block-timing';
 	let {
 		timing,
 		sourceDuration,
+		timelineDuration,
 		filmstrip,
 		view,
 		label,
@@ -23,6 +28,7 @@
 	}: {
 		timing: BlockTiming;
 		sourceDuration?: number;
+		timelineDuration?: number;
 		filmstrip?: Snippet<[BlockTiming]>;
 		view: TimeView;
 		label: string;
@@ -91,34 +97,16 @@
 		const delta = (event.clientX - gesture.x) * scale;
 		if (!gesture.moved && Math.abs(event.clientX - gesture.x) < 2) return;
 		gesture.moved = true;
-		const snap = (t: number) => (magnet ? snapTime(t, targets, scale * 7) : t);
-		const next = { ...initial };
-		const end = initial.start + initial.length;
-		if (handle === 'move') {
-			const start = initial.start + delta;
-			const left = snapTime(start, targets, Infinity) - start;
-			const right = snapTime(end + delta, targets, Infinity) - (end + delta);
-			const adjustment = Math.abs(left) <= Math.abs(right) ? left : right;
-			next.start = Math.max(
-				0,
-				start + (magnet && Math.abs(adjustment) <= scale * 7 ? adjustment : 0)
-			);
-		} else if (handle === 'left') {
-			next.start = Math.max(
-				0,
-				initial.start - initial.offset,
-				Math.min(end - 1000 / fps, snap(initial.start + delta))
-			);
-			next.offset = initial.offset + next.start - initial.start;
-			next.length = end - next.start;
-		} else if (handle === 'right')
-			next.length = Math.max(1000 / fps, snap(end + delta) - initial.start);
-		else if (handle === 'fadeIn')
-			next.fadeIn = Math.max(0, Math.min(initial.length, initial.fadeIn + delta));
-		else next.fadeOut = Math.max(0, Math.min(initial.length, initial.fadeOut - delta));
-		for (const field of Object.keys(next) as (keyof BlockTiming)[])
-			next[field] = frameTime(next[field], fps);
-		next.length = Math.min(next.length, blockLengthAt(next.offset, sourceDuration, fps));
+		const next = dragBlockTiming(
+			initial,
+			handle,
+			delta,
+			fps,
+			magnet ? targets : [],
+			scale * 7,
+			sourceDuration,
+			timelineDuration
+		);
 		preview = next;
 		onpreview?.(next);
 	}
