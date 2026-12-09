@@ -51,6 +51,7 @@
 		selectionRect = null,
 		activeCurveRangeConstraint = null,
 		fixedViewBounds = null,
+		horizontalView,
 		interactionTransform = $bindable<CanvasTransform | null>(null),
 		canvasElement = $bindable<HTMLCanvasElement | null>(null),
 		activeCanvasPan = false,
@@ -99,6 +100,7 @@
 			selectionRect,
 			activeCurveRangeConstraint,
 			fixedViewBounds,
+			horizontalView,
 			showGrid,
 			showNumbers,
 			sampleCurveAt

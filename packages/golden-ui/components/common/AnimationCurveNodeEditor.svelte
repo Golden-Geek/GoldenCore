@@ -41,6 +41,7 @@
 		showBounds = true,
 		constrainKeysToNeighbors = true,
 		canvasHeight = 'min(26rem, 38vh)',
+		horizontalView,
 		onselectionclear,
 		onselectioninput
 	}: {
@@ -53,6 +54,7 @@
 		showBounds?: boolean;
 		constrainKeysToNeighbors?: boolean;
 		canvasHeight?: string;
+		horizontalView?: { start: number; end: number };
 		onselectionclear?: () => void;
 		onselectioninput?: (selection: CurveSelection) => void;
 	} = $props();
@@ -645,6 +647,7 @@
 				selectionRect={selection.active_box_selection_rect}
 				activeCurveRangeConstraint={model.active_curve_range_constraint}
 				fixedViewBounds={state.fixed_view_bounds}
+				{horizontalView}
 				bind:interactionTransform={state.interaction_transform}
 				bind:canvasElement={state.canvas_element}
 				activeCanvasPan={state.active_canvas_pan !== null}

@@ -41,6 +41,7 @@ export interface CurveCanvasFrame extends CurveCanvasStyle {
 	readonly drawPathPoints: readonly Pick<ParsedCurveKey, 'position' | 'value'>[];
 	readonly selectionRect: CanvasSelectionRect | null;
 	readonly activeCurveRangeConstraint: CurveRangeConstraint | null;
+	readonly horizontalView?: { start: number; end: number };
 	readonly fixedViewBounds: CurveViewBounds | null;
 	readonly showGrid: boolean;
 	readonly showNumbers: boolean;
@@ -82,7 +83,7 @@ export function paintCurveCanvas(
 	context.clearRect(0, 0, width, height);
 
 	const keys = compiledCurve.keys;
-	if (keys.length === 0) {
+	if (keys.length === 0 && !frame.horizontalView) {
 		context.fillStyle = curve_canvas_theme.empty_text;
 		context.font = `${Math.max(9, Math.round(height * 0.065))}px sans-serif`;
 		context.fillText('No keys in this curve', width * 0.04, height * 0.18);
@@ -91,8 +92,8 @@ export function paintCurveCanvas(
 		return { transform: null, boundsLabel: empty_bounds_label };
 	}
 
-	const pad_left = Math.max(width * 0.03, rem_base_px * 1.8);
-	const pad_right = Math.max(width * 0.03, rem_base_px * 0.8);
+	const pad_left = frame.horizontalView ? 0 : Math.max(width * 0.03, rem_base_px * 1.8);
+	const pad_right = frame.horizontalView ? 0 : Math.max(width * 0.03, rem_base_px * 0.8);
 	const pad_top = Math.max(height * 0.06, rem_base_px * 0.7);
 	const pad_bottom = Math.max(height * 0.03, rem_base_px * 1.3);
 	const plot_width = Math.max(1, width - pad_left - pad_right);
@@ -101,8 +102,8 @@ export function paintCurveCanvas(
 	const plot_top = pad_top;
 
 	const active_range = activeCurveRangeConstraint;
-	let x_min = active_range ? active_range.x_min : keys[0].position;
-	let x_max = active_range ? active_range.x_max : keys[keys.length - 1].position;
+	let x_min = active_range ? active_range.x_min : (keys[0]?.position ?? 0);
+	let x_max = active_range ? active_range.x_max : (keys[keys.length - 1]?.position ?? 1);
 	if (!Number.isFinite(x_min) || !Number.isFinite(x_max)) {
 		x_min = 0;
 		x_max = 1;
@@ -178,8 +179,8 @@ export function paintCurveCanvas(
 			}
 		: { x_min, x_max, y_min, y_max };
 	const view_bounds = fixedViewBounds ?? fallback_view_bounds;
-	x_min = view_bounds.x_min;
-	x_max = view_bounds.x_max;
+	x_min = frame.horizontalView?.start ?? view_bounds.x_min;
+	x_max = frame.horizontalView?.end ?? view_bounds.x_max;
 	y_min = view_bounds.y_min;
 	y_max = view_bounds.y_max;
 

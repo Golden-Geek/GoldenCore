@@ -1,4 +1,5 @@
 <script lang="ts">
+	import MarkerLane from './MarkerLane.svelte';
 	import { rulerTicks, timeAt, zoomAt, type TimeView } from './navigation';
 	let {
 		view,
@@ -8,7 +9,11 @@
 		cues = [],
 		onview,
 		onseek,
-		oncue
+		oncue,
+		oncreatecue,
+		onmovecue,
+		onremovecue,
+		snap
 	}: {
 		view: TimeView;
 		duration: number;
@@ -18,6 +23,10 @@
 		onview: (view: TimeView) => void;
 		onseek: (time: number, phase: 'drag' | 'commit' | 'cancel') => void;
 		oncue?: (id: string) => void;
+		oncreatecue?: (time: number) => void;
+		onmovecue?: (id: string, time: number) => void;
+		onremovecue?: (id: string) => void;
+		snap?: (time: number, id: string) => number;
 	} = $props();
 	let width = $state(0);
 	let drag: {
@@ -83,6 +92,7 @@
 		class="seek"
 		role="slider"
 		aria-label="Sequence playhead"
+		title="Drag horizontally to seek or vertically to zoom"
 		aria-valuenow={position}
 		aria-valuemin={0}
 		aria-valuemax={duration}
@@ -93,6 +103,12 @@
 		onpointercancel={cancel}
 		onlostpointercapture={cancel}
 		onkeydown={key}>
+		<span class="rail"></span>
+		{#if position >= view.start && position <= view.end}
+			<span class="thumb" style:left={percent(position) + '%'}></span>
+		{/if}
+	</div>
+	<div class="scale" role="group" aria-label="Time ruler">
 		{#each ticks as tick (tick.time)}
 			<span
 				class:major={tick.major}
@@ -103,28 +119,35 @@
 		<span class="minute">{Math.floor(view.start / 60000)}′</span>
 		<span class="needle" style:left={percent(position) + '%'}></span>
 	</div>
-	<div class="cues">
-		{#each cues.filter((cue) => cue.time >= view.start && cue.time <= view.end) as cue (cue.id)}
-			<button
-				title={cue.label}
-				style:left={percent(cue.time) + '%'}
-				onclick={() => {
-					oncue?.(cue.id);
-					onseek(cue.time, 'commit');
-				}}>{cue.label}</button>
-		{/each}
-	</div>
+	<MarkerLane
+		label="Cue bar"
+		markers={cues}
+		{view}
+		{position}
+		{fps}
+		{snap}
+		oncreate={oncreatecue}
+		onmove={onmovecue}
+		onremove={onremovecue}
+		onselect={(id) => {
+			oncue?.(id);
+			const cue = cues.find((entry) => entry.id === id);
+			if (cue) onseek(cue.time, 'commit');
+		}} />
 </div>
 
 <style>
 	.ruler {
+		display: grid;
+		height: 100%;
+		grid-template-rows: minmax(18px, 1fr) minmax(27px, 1.4fr) minmax(19px, 1fr);
 		position: relative;
 		overflow: hidden;
 		background: var(--panel-bg, #242629);
 		color: inherit;
 	}
 	.seek {
-		height: 26px;
+		background: #8881;
 		position: relative;
 		cursor: ew-resize;
 		touch-action: none;
@@ -158,24 +181,24 @@
 		width: 2px;
 		background: var(--accent-color, #e4ab59);
 	}
-	.cues {
-		position: relative;
-		height: 18px;
-		border-top: 1px solid #8885;
-	}
-	.cues button {
+	.rail {
 		position: absolute;
-		height: 17px;
-		max-width: 9rem;
+		inset: 50% 0 auto;
+		border-top: 2px solid #8886;
+	}
+	.thumb {
+		position: absolute;
+		top: 50%;
+		width: 10px;
+		height: 12px;
+		transform: translate(-50%, -50%);
+		clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
+		background: var(--accent-color, #e4ab59);
+	}
+	.scale {
+		position: relative;
 		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		border: 0;
-		border-left: 2px solid currentColor;
-		color: inherit;
-		background: #8883;
-		font: inherit;
-		font-size: 11px;
-		cursor: pointer;
+		user-select: none;
+		border-block: 1px solid #8884;
 	}
 </style>
