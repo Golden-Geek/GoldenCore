@@ -98,6 +98,8 @@ pub struct SequenceNode {
     transport: crate::Transport,
     #[state(default = None)]
     score: Option<Sequence>,
+    #[state(default = None)]
+    last_seek: Option<golden_core::engine::EngineTime>,
 }
 
 impl SequenceNode {
@@ -158,7 +160,15 @@ impl SequenceNode {
     fn publish(&self, ctx: &mut ProcessCtx) {
         let ms = self.transport.position() as f64 / 1_000_000.0;
         if self.position_ms.get() != ms {
-            ctx.set_param_feedback_from(self.id(), self.position_ms.id(), Some(ParamValue::Float(ms)));
+            ctx.edits.push_from(
+                self.id(),
+                golden_core::edit::Edit::SetParamFeedback {
+                    node: self.position_ms.id(),
+                    value: Some(ParamValue::Float(ms)),
+                    expected_input: self.last_seek,
+                    guard: None,
+                },
+            );
         }
         if self.playing.get() != self.transport.is_playing() {
             ctx.set_param_feedback_from(
@@ -194,6 +204,7 @@ impl SequenceNode {
                 self.transport.stop();
             } else if id == self.position_ms.id() {
                 if let ParamValue::Float(ms) = value {
+                    self.last_seek = ctx.current_event().map(|event| event.time);
                     self.transport.seek(nanos(ms), now, score);
                 }
             } else {
@@ -260,6 +271,7 @@ impl Node for SequenceNode {
     }
     fn destroy(&mut self, _: &mut ProcessCtx) {
         self.score = None;
+        self.last_seek = None;
         self.transport.stop();
     }
     fn on_effective_enabled_changed(&mut self, ctx: &mut ProcessCtx, enabled: bool) {

@@ -61,6 +61,18 @@ fn transport_parameters_chase_cues_without_an_editor() {
     set(&mut engine, root, "stop", ParamValue::Trigger());
     assert_eq!(position(&engine), 0);
     set(&mut engine, root, "position_ms", ParamValue::Float(18.9));
+    set(&mut engine, root, "stop", ParamValue::Trigger());
+    let displayed_position = engine
+        .nodes
+        .iter()
+        .find(|(_, child)| child.node_data().parent == Some(root) && child.node_data().meta.decl_id.0 == "position_ms")
+        .unwrap()
+        .1
+        .engine_param_snapshot()
+        .unwrap()
+        .value;
+    assert_eq!(displayed_position, ParamValue::Float(0.0));
+    set(&mut engine, root, "position_ms", ParamValue::Float(18.9));
     set(&mut engine, root, "play", ParamValue::Trigger());
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while position(&engine) != 19_000_000 && std::time::Instant::now() < limit {
