@@ -48,7 +48,12 @@ pub(super) fn execute(
         }
         match &pass.operation {
             RenderOperation::Clear(color) => pipeline.clear(context, output, *color),
-            RenderOperation::Shader { inputs, index, .. } => pipeline.draw_shader(
+            RenderOperation::Shader {
+                inputs,
+                index,
+                show_position,
+                ..
+            } => pipeline.draw_shader(
                 context,
                 output,
                 &resources.shaders[&pass.id],
@@ -60,6 +65,7 @@ pub(super) fn execute(
                 }),
                 *index,
                 time,
+                *show_position,
             ),
             RenderOperation::Retain => pipeline.clear(context, output, LinearColor::TRANSPARENT),
             RenderOperation::Sample { source, filter } => {

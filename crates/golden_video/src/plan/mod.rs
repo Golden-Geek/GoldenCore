@@ -113,6 +113,9 @@ pub enum RenderOperation {
         inputs: [Option<ShaderTexture>; crate::shader::TEXTURE_BINDINGS],
         /// Stages of the same effect share their frame index and frame delta.
         clock: PassId,
+        /// Explicit position for the shader's time uniform. None uses the renderer's show clock.
+        /// Frame cadence and previous-frame buffers remain tied to render submissions.
+        show_position: Option<golden_time::ShowPosition>,
         /// The logical pass index within this effect, even if earlier unused draws are pruned.
         index: u8,
     },

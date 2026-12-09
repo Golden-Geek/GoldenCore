@@ -37,6 +37,7 @@ fn previous_only_writer_is_scheduled_even_when_it_follows_the_reader() {
                 inputs,
                 index,
                 clock: PassId::new(1).unwrap(),
+                show_position: None,
             },
         }
     };
@@ -157,10 +158,10 @@ fn hardware_shader_history_clears_raw_float_targets_and_preserves_data_with_zero
         buffer.begin(&gpu.context, frame.monotonic());
         let mut inputs = [None; TEXTURE_BINDINGS];
         inputs[0] = Some(buffer.previous.as_ref());
-        pipeline.draw_shader(&gpu.context, &buffer.current, &first, inputs, 0, frame);
+        pipeline.draw_shader(&gpu.context, &buffer.current, &first, inputs, 0, frame, None);
         buffer.written();
         inputs[0] = Some(buffer.current.as_ref());
-        pipeline.draw_shader(&gpu.context, &output, &last, inputs, 1, frame);
+        pipeline.draw_shader(&gpu.context, &output, &last, inputs, 1, frame, None);
         assert_eq!(readback(&gpu, &output), [[255, green, 0, 255]; 4]);
     }
 }

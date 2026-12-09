@@ -12,6 +12,7 @@ fn delayed_cycle_demands_both_writers_and_charges_one_snapshot_per_target() {
                 program: program.clone(),
                 inputs,
                 clock: pass_id(1),
+                show_position: None,
                 index: id as u8 - 1,
             },
             ..clear(id, id)
@@ -69,6 +70,7 @@ fn raw_shader_data_stays_inside_the_compiled_effect() {
                 operation: RenderOperation::Shader {
                     program: draws[0].program.clone(),
                     clock: pass_id(2),
+                    show_position: None,
                     index: 0,
                     inputs: [None; TEXTURE_BINDINGS],
                 },
@@ -78,6 +80,7 @@ fn raw_shader_data_stays_inside_the_compiled_effect() {
                 operation: RenderOperation::Shader {
                     program: draws[1].program.clone(),
                     clock: pass_id(2),
+                    show_position: None,
                     index: 1,
                     inputs,
                 },

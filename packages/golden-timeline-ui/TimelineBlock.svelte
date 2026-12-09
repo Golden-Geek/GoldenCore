@@ -1,14 +1,8 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { onDestroy, type Snippet } from 'svelte';
 	import RenameField from './RenameField.svelte';
 	import { frameTime, snapTime, type TimeView } from './navigation';
-	export type BlockTiming = {
-		start: number;
-		length: number;
-		offset: number;
-		fadeIn: number;
-		fadeOut: number;
-	};
+	import { blockLengthAt, boundBlockTiming, type BlockTiming } from './block-timing';
 	type Handle = 'move' | 'left' | 'right' | 'fadeIn' | 'fadeOut';
 	let {
 		timing,
@@ -23,6 +17,7 @@
 		selected,
 		onselect,
 		onrename,
+		onpreview,
 		onedit
 	}: {
 		timing: BlockTiming;
@@ -37,6 +32,8 @@
 		selected: boolean;
 		onselect: () => void;
 		onrename?: (value: string) => void;
+		/** Transient layout only, with null when the gesture ends. */
+		onpreview?: (next: BlockTiming | null) => void;
 		onedit: (next: BlockTiming) => void;
 	} = $props();
 	let gesture: {
@@ -49,33 +46,21 @@
 	} | null = null;
 	let renaming = $state(false);
 	let preview = $state<BlockTiming | null>(null);
-	const bounded = $derived(
-		sourceDuration == null
-			? timing
-			: {
-					...timing,
-					offset: Math.min(
-						timing.offset,
-						Math.max(
-							0,
-							(Math.floor(((sourceDuration - 1000 / fps) * fps) / 1000 + 1e-8) * 1000) / fps
-						)
-					),
-					length: timing.length
-				}
+	let dragging = $state<Handle | null>(null);
+	const value = $derived(preview ?? boundBlockTiming(timing, sourceDuration, fps));
+	const fadeIn = $derived(
+		value.length > 0 ? Math.min((value.fadeIn / value.length) * 100, 100) : 0
 	);
-	const lengthAt = (offset: number) =>
-		sourceDuration == null
-			? Infinity
-			: Math.max(0, (Math.floor(((sourceDuration - offset) * fps) / 1000 + 1e-8) * 1000) / fps);
-	let value = $derived(
-		preview ?? {
-			...bounded,
-			length: Math.min(
-				bounded.length,
-				Math.max(Math.min(sourceDuration ?? Infinity, 1000 / fps), lengthAt(bounded.offset))
-			)
-		}
+	const fadeOut = $derived(
+		value.length > 0 ? Math.min((value.fadeOut / value.length) * 100, 100) : 0
+	);
+	const clipWidth = $derived((width * value.length) / (view.end - view.start));
+	// If the two handles line up, give the outgoing one its own hit area.
+	const lowerFadeOut = $derived(
+		Math.abs(
+			Math.max(6, Math.min(clipWidth - 6, (clipWidth * fadeIn) / 100)) -
+				Math.max(6, Math.min(clipWidth - 6, (clipWidth * (100 - fadeOut)) / 100))
+		) < 12
 	);
 
 	function begin(event: PointerEvent, handle: Handle) {
@@ -90,6 +75,7 @@
 			scale: (view.end - view.start) / width,
 			moved: false
 		};
+		dragging = handle;
 		onselect();
 	}
 	function move(event: PointerEvent) {
@@ -125,11 +111,9 @@
 		else next.fadeOut = Math.max(0, Math.min(initial.length, initial.fadeOut - delta));
 		for (const field of Object.keys(next) as (keyof BlockTiming)[])
 			next[field] = frameTime(next[field], fps);
-		next.length = Math.min(
-			next.length,
-			Math.max(Math.min(sourceDuration ?? Infinity, 1000 / fps), lengthAt(next.offset))
-		);
+		next.length = Math.min(next.length, blockLengthAt(next.offset, sourceDuration, fps));
 		preview = next;
+		onpreview?.(next);
 	}
 	function finish(event: PointerEvent) {
 		if (!gesture || gesture.id !== event.pointerId) return;
@@ -140,8 +124,11 @@
 	}
 	function cancel() {
 		gesture = null;
+		dragging = null;
+		if (preview) onpreview?.(null);
 		preview = null;
 	}
+	onDestroy(cancel);
 	const fields: readonly Handle[] = ['left', 'right', 'fadeIn', 'fadeOut'];
 	const names = {
 		left: 'Trim start',
@@ -164,6 +151,18 @@
 	role="group"
 	aria-label={label}>
 	{@render filmstrip?.(value)}
+	{#if fadeIn > 0 || fadeOut > 0}
+		<svg class="fade-areas" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+			{#if fadeIn > 0}
+				<polygon points={`0,0 ${fadeIn},0 0,100`} />
+				<line x1="0" y1="100" x2={fadeIn} y2="0" vector-effect="non-scaling-stroke" />
+			{/if}
+			{#if fadeOut > 0}
+				<polygon points={`${100 - fadeOut},0 100,0 100,100`} />
+				<line x1="100" y1="100" x2={100 - fadeOut} y2="0" vector-effect="non-scaling-stroke" />
+			{/if}
+		</svg>
+	{/if}
 	{#if renaming && onrename}
 		<div class="rename-block">
 			<RenameField label="Block name" value={label} onclose={() => (renaming = false)} {onrename} />
@@ -200,13 +199,15 @@
 	{#each fields as handle}
 		<button
 			class={'handle ' + handle}
+			class:dragging={dragging === handle}
+			class:lower={handle === 'fadeOut' && lowerFadeOut}
 			aria-label={names[handle]}
 			title={names[handle]}
 			style:left={handle === 'fadeIn'
-				? Math.min((value.fadeIn / value.length) * 100, 100) + '%'
+				? `clamp(0px, calc(${fadeIn}% - 6px), calc(100% - 12px))`
 				: undefined}
 			style:right={handle === 'fadeOut'
-				? Math.min((value.fadeOut / value.length) * 100, 100) + '%'
+				? `clamp(0px, calc(${fadeOut}% - 6px), calc(100% - 12px))`
 				: undefined}
 			onpointerdown={(e) => begin(e, handle)}></button>
 	{/each}
@@ -226,6 +227,7 @@
 		touch-action: none;
 	}
 	.block.selected {
+		z-index: 1;
 		outline: 1px solid #edc680;
 		outline-offset: -1px;
 	}
@@ -233,6 +235,18 @@
 		border: 0;
 		color: inherit;
 		touch-action: none;
+	}
+	.fade-areas {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+		fill: rgb(0 0 0 / 48%);
+		stroke: none;
+	}
+	.fade-areas line {
+		stroke: rgb(255 255 255 / 62%);
 	}
 	.body {
 		position: relative;
@@ -269,15 +283,35 @@
 	.fadeIn,
 	.fadeOut {
 		top: 0;
-		height: 9px;
-		width: 9px;
+		height: 12px;
+		width: 12px;
 		bottom: auto;
-		background: #ddd9;
+		z-index: 2;
+		cursor: ew-resize;
 	}
-	.fadeIn {
-		clip-path: polygon(0 100%, 100% 0, 100% 100%);
+	.fadeOut.lower {
+		top: 12px;
 	}
-	.fadeOut {
-		clip-path: polygon(0 0, 100% 100%, 0 100%);
+	.fadeIn::after,
+	.fadeOut::after {
+		content: '';
+		position: absolute;
+		inset: 1px;
+		background: #e7eef0;
+		pointer-events: none;
+	}
+	.fadeIn::after {
+		clip-path: polygon(0 0, 100% 0, 0 100%);
+	}
+	.fadeOut::after {
+		clip-path: polygon(0 0, 100% 0, 100% 100%);
+	}
+	:is(.fadeIn, .fadeOut):is(:hover, :focus-visible, .dragging) {
+		background: rgb(18 21 24 / 80%);
+		outline: 1px solid var(--accent-color, #edc680);
+		outline-offset: -1px;
+	}
+	:is(.fadeIn, .fadeOut):is(:hover, :focus-visible, .dragging)::after {
+		background: var(--accent-color, #edc680);
 	}
 </style>

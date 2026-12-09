@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
-use golden_time::TimeSnapshot;
+use golden_time::{ShowPosition, TimeSnapshot};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::core::Result;
 
@@ -108,6 +108,7 @@ fn constant_buffer(device: &ID3D11Device, bytes: usize) -> Result<ID3D11Buffer> 
 }
 
 impl Pipeline {
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::native) fn draw_shader(
         &self,
         context: &ID3D11DeviceContext,
@@ -116,11 +117,12 @@ impl Pipeline {
         inputs: [Option<&Texture>; TEXTURE_BINDINGS],
         pass_index: u8,
         time: TimeSnapshot,
+        show_position: Option<ShowPosition>,
     ) {
         let extent = target.descriptor.extent;
         let width = extent.width();
         let height = extent.height();
-        let seconds = time.show_position().as_nanos() as f32 * 1e-9;
+        let seconds = show_position.unwrap_or_else(|| time.show_position()).as_nanos() as f32 * 1e-9;
         let sample = pass.clock.sample(time);
         let rate = if sample.delta_seconds > 0.0 {
             sample.delta_seconds.recip()
