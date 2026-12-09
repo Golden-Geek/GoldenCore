@@ -10,6 +10,7 @@
 		min = 0,
 		max,
 		primary = false,
+		previewOnPress = false,
 		onchange
 	}: {
 		label: string;
@@ -18,6 +19,7 @@
 		min?: number;
 		max: number;
 		primary?: boolean;
+		previewOnPress?: boolean;
 		onchange: (value: number, phase: 'drag' | 'commit' | 'cancel') => void;
 	} = $props();
 
@@ -47,6 +49,7 @@
 		if (event.button !== 0 || drag) return;
 		(event.currentTarget as HTMLButtonElement).setPointerCapture(event.pointerId);
 		drag = { pointer: event.pointerId, x: event.clientX, start: value };
+		if (previewOnPress) onchange(value, 'drag');
 	}
 	function move(event: PointerEvent) {
 		if (!drag || drag.pointer !== event.pointerId) return;
@@ -64,15 +67,19 @@
 		if (!drag || drag.pointer !== event.pointerId) return;
 		move(event);
 		const next = preview;
+		const { start } = drag;
 		drag = null;
 		preview = null;
 		if (next !== null) onchange(next, 'commit');
+		else if (previewOnPress) onchange(start, 'cancel');
 	}
 	function cancel(event: PointerEvent) {
 		if (!drag || drag.pointer !== event.pointerId) return;
-		if (preview !== null) onchange(drag.start, 'cancel');
+		const { start } = drag;
+		const hadPreview = previewOnPress || preview !== null;
 		preview = null;
 		drag = null;
+		if (hadPreview) onchange(start, 'cancel');
 	}
 </script>
 

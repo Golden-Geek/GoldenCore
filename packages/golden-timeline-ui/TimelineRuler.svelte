@@ -287,7 +287,7 @@
 				class="frames"
 				style:background-size={2 * frameWidth + 'px 100%'}
 				style:background-position-x={-(((view.start * fps) / 1000) % 2) * frameWidth + 'px'}
-				style:opacity={Math.min(1, (frameWidth - 2) / 10)}></span>
+				style:opacity={Math.min(0.3, (frameWidth - 2) / 10)}></span>
 		{/if}
 		{#each ticks as tick (tick.time)}
 			{#if tick.time !== pinnedMinute * 60000}

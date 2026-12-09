@@ -175,6 +175,11 @@ impl Transport {
         if self.position >= sequence.duration {
             self.stop();
         }
+        self.resume(now);
+    }
+
+    /// Resume a suspended clock at its current position, including the end.
+    pub(crate) fn resume(&mut self, now: MonotonicTime) {
         self.playing_since = Some(now);
     }
 

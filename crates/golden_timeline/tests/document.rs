@@ -193,6 +193,58 @@ fn read_float(engine: &Engine<TestNode>, parent: NodeId, key: &str) -> f64 {
     value
 }
 
+#[test]
+fn scrubbing_holds_the_transport_and_restores_its_playback_state() {
+    let mut engine = Engine::<TestNode>::new(Folder::new("Project").into());
+    let sequence = SequenceNode::new();
+    let uuid = sequence.node_data().meta.uuid;
+    engine.add_node(sequence.into(), None);
+    engine.apply_edits().unwrap();
+    let root = engine.node_id_by_uuid(uuid).unwrap();
+    let position = |engine: &Engine<TestNode>| read_float(engine, root, "position_ms");
+    let playing = |engine: &Engine<TestNode>| {
+        engine
+            .nodes
+            .get(child(engine, root, "playing"))
+            .unwrap()
+            .engine_param_snapshot()
+            .unwrap()
+            .value
+            == ParamValue::Bool(true)
+    };
+    let seek = |engine: &mut Engine<TestNode>, key, ms| set(engine, root, key, ParamValue::Float(ms));
+    let action = |engine: &mut Engine<TestNode>, key| set(engine, root, key, ParamValue::Trigger());
+
+    action(&mut engine, "play");
+    assert!(playing(&engine));
+    seek(&mut engine, "preview_position_ms", 4000.);
+    assert!(!playing(&engine));
+    action(&mut engine, "play");
+    assert!(!playing(&engine), "play must wait for the scrub to end");
+    std::thread::sleep(std::time::Duration::from_millis(45));
+    engine.run_tick(std::time::Duration::from_millis(45)).unwrap();
+    assert_eq!(position(&engine), 4000.);
+    seek(&mut engine, "preview_position_ms", 5000.);
+    seek(&mut engine, "position_ms", 6000.);
+    assert!(playing(&engine));
+    assert!((6000. ..6500.).contains(&position(&engine)));
+
+    seek(&mut engine, "preview_position_ms", 10000.);
+    action(&mut engine, "cancel_preview");
+    assert!(playing(&engine));
+    assert!((6000. ..10000.).contains(&position(&engine)));
+    seek(&mut engine, "preview_position_ms", 30000.);
+    seek(&mut engine, "position_ms", 30000.);
+    engine.run_tick(std::time::Duration::from_millis(20)).unwrap();
+    assert_eq!(position(&engine), 30000.);
+    assert!(!playing(&engine));
+
+    seek(&mut engine, "preview_position_ms", 9000.);
+    seek(&mut engine, "position_ms", 9000.);
+    assert_eq!(position(&engine), 9000.);
+    assert!(!playing(&engine));
+}
+
 fn pulses(engine: &Engine<TestNode>, source: NodeId, targets: &[NodeId]) -> Vec<NodeId> {
     engine
         .ui_event_log()

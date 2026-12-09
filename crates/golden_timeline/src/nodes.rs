@@ -108,11 +108,16 @@ pub struct SequenceNode {
     #[state(default = Layers::default())]
     layers: Layers,
     #[state(default = None)]
-    preview_origin: Option<u64>,
+    position_preview: Option<PositionPreview>,
     #[state(default = false)]
     trigger_overload: bool,
     #[state(default = TriggerQueue::default())]
     pending: TriggerQueue,
+}
+
+struct PositionPreview {
+    origin: u64,
+    resume: bool,
 }
 
 /// An independent reader of a Sequence's transport and authored cues. Clone the cursor
@@ -270,15 +275,22 @@ impl SequenceNode {
             let from = self.transport.position();
             if id == self.preview_position_ms.id() || id == self.position_ms.id() {
                 if let ParamValue::Float(ms) = value {
+                    if id == self.preview_position_ms.id() && self.position_preview.is_none() {
+                        self.position_preview = Some(PositionPreview {
+                            origin: from,
+                            resume: self.transport.is_playing(),
+                        });
+                        let _ = self.transport.pause(now, score);
+                    }
                     self.transport.seek(nanos(ms), now, score);
                     let to = self.transport.position();
                     if id == self.preview_position_ms.id() {
                         self.layers.seek(from, to, |p| p == SeekPolicy::Live, &mut self.pending);
-                        self.preview_origin.get_or_insert(from);
                         phase = SeekPhase::Drag;
                     } else {
                         self.last_seek = ctx.current_event().map(|event| event.time);
-                        if let Some(origin) = self.preview_origin.take().filter(|&t| t != from) {
+                        let preview = self.position_preview.take();
+                        if let Some(origin) = preview.as_ref().map(|p| p.origin).filter(|&t| t != from) {
                             self.layers.seek(from, to, |p| p == SeekPolicy::Live, &mut self.pending);
                             self.layers
                                 .seek(origin, to, |p| p == SeekPolicy::OnCommit, &mut self.pending);
@@ -287,15 +299,31 @@ impl SequenceNode {
                                 .seek(from, to, |p| p.applies(SeekPhase::Commit), &mut self.pending);
                         }
                         phase = SeekPhase::Commit;
+                        if preview.is_some_and(|p| p.resume) {
+                            self.transport.resume(now);
+                        }
                     }
                 }
             } else if id == self.cancel_preview.id() {
-                if let Some(original) = self.preview_origin.take() {
-                    self.transport.seek(original, now, score);
+                if let Some(preview) = self.position_preview.take() {
+                    self.transport.seek(preview.origin, now, score);
+                    if preview.resume {
+                        self.transport.resume(now);
+                    }
                 }
                 phase = SeekPhase::Commit;
+            } else if let Some(preview) = self
+                .position_preview
+                .as_mut()
+                .filter(|_| id == self.play.id() || id == self.pause.id())
+            {
+                preview.resume = id == self.play.id();
+                if preview.resume {
+                    ctx.clear_node_warning(source, Some("cue-cycle"));
+                }
+                phase = SeekPhase::Drag;
             } else {
-                self.preview_origin = None;
+                self.position_preview = None;
                 if id == self.play.id() {
                     ctx.clear_node_warning(source, Some("cue-cycle"));
                     self.transport.play(now, score);
@@ -319,7 +347,7 @@ impl SequenceNode {
                     }
                 }
             }
-        } else if self.preview_origin.is_some() && !self.transport.is_playing() && step.runs.is_empty() {
+        } else if self.position_preview.is_some() {
             phase = SeekPhase::Drag;
         }
         // Keep a parked playhead on a real frame when pausing, cancelling a
@@ -439,13 +467,13 @@ impl Node for SequenceNode {
         self.last_seek = None;
         self.layers = Layers::default();
         self.pending = TriggerQueue::default();
-        self.preview_origin = None;
+        self.position_preview = None;
         self.transport.stop();
     }
     fn on_effective_enabled_changed(&mut self, ctx: &mut ProcessCtx, enabled: bool) {
         if !enabled {
             self.pending = TriggerQueue::default();
-            self.preview_origin = None;
+            self.position_preview = None;
             self.transport.stop();
             self.publish(ctx);
         }

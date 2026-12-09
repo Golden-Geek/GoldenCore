@@ -53,6 +53,7 @@
 			{fps}
 			max={duration}
 			primary
+			previewOnPress
 			onchange={onseek} />
 		<span aria-label="Current frame" title="Current frame"
 			>f {Math.round((position * fps) / 1000)}</span>
@@ -135,6 +136,9 @@
 	}
 	button[aria-pressed='true'] {
 		color: var(--accent-color, #e4ab59);
+	}
+	button[aria-pressed='false'] img {
+		filter: grayscale(1);
 	}
 	svg,
 	img {
