@@ -94,8 +94,9 @@ export function paintCurveCanvas(
 
 	const pad_left = frame.horizontalView ? 0 : Math.max(width * 0.03, rem_base_px * 1.8);
 	const pad_right = frame.horizontalView ? 0 : Math.max(width * 0.03, rem_base_px * 0.8);
-	const pad_top = Math.max(height * 0.06, rem_base_px * 0.7);
-	const pad_bottom = Math.max(height * 0.03, rem_base_px * 1.3);
+	const sharedRuler = frame.horizontalView !== undefined && !showNumbers;
+	const pad_top = sharedRuler ? 0 : Math.max(height * 0.06, rem_base_px * 0.7);
+	const pad_bottom = sharedRuler ? 0 : Math.max(height * 0.03, rem_base_px * 1.3);
 	const plot_width = Math.max(1, width - pad_left - pad_right);
 	const plot_height = Math.max(1, height - pad_top - pad_bottom);
 	const plot_left = pad_left;

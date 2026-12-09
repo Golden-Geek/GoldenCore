@@ -2,7 +2,16 @@
 	import { onDestroy } from 'svelte';
 	import { on } from 'svelte/events';
 	import MarkerLane from './MarkerLane.svelte';
-	import { frameTime, rulerTicks, timeAt, overviewView, zoomAt, type TimeView } from './navigation';
+	import {
+		frameTime,
+		rulerTicks,
+		timeAt,
+		overviewView,
+		zoomAt,
+		pixelAlignedOffset,
+		pixelAlignedWidth,
+		type TimeView
+	} from './navigation';
 	let {
 		view,
 		duration,
@@ -14,6 +23,7 @@
 		oncue,
 		oncreatecue,
 		onmovecue,
+		onrenamecue,
 		onremovecue,
 		snap
 	}: {
@@ -25,6 +35,7 @@
 			id: string;
 			time: number;
 			label: string;
+			renameable?: boolean;
 			action?: 'Pause' | 'Jump';
 			target?: string;
 		}[];
@@ -33,10 +44,12 @@
 		oncue?: (id: string) => void;
 		oncreatecue?: (time: number) => void;
 		onmovecue?: (id: string, time: number) => void;
+		onrenamecue?: (id: string, value: string) => void;
 		onremovecue?: (id: string) => void;
 		snap?: (time: number, id: string) => number;
 	} = $props();
 	let width = $state(0);
+	let pixelRatio = $state(1);
 	let drag: {
 		mode: 'view' | 'time';
 		range: boolean;
@@ -52,12 +65,21 @@
 	const percent = (time: number) => (100 * (time - view.start)) / (view.end - view.start);
 	let selection = $state<{ mode: 'view' | 'time'; left: number; width: number } | null>(null);
 	let animation = 0;
-	const stopAnimation = () => cancelAnimationFrame(animation);
+	let destination: TimeView | null = null;
+	const stopAnimation = () => {
+		cancelAnimationFrame(animation);
+		destination = null;
+	};
 	onDestroy(() => {
 		if (typeof cancelAnimationFrame === 'function') stopAnimation();
 	});
 	function animateTo(target: TimeView) {
 		stopAnimation();
+		if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+			onview(target);
+			return;
+		}
+		destination = target;
 		const original = { ...view };
 		const start = performance.now();
 		function move(now: number) {
@@ -72,6 +94,7 @@
 						}
 			);
 			if (t < 1) animation = requestAnimationFrame(move);
+			else destination = null;
 		}
 		animation = requestAnimationFrame(move);
 	}
@@ -90,18 +113,27 @@
 				const bounds = element.getBoundingClientRect();
 				if (!bounds.width) return;
 				const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.width : 1;
-				const span = view.end - view.start;
-				stopAnimation();
+				const requested = destination ?? view;
+				const span = requested.end - requested.start;
 				if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
 					const delta = (event.deltaX || event.deltaY) * unit;
-					onview(overviewView(view, view.start, (delta * span) / bounds.width, 1, duration, fps));
+					animateTo(
+						overviewView(
+							requested,
+							requested.start,
+							(delta * span) / bounds.width,
+							1,
+							duration,
+							fps
+						)
+					);
 					return;
 				}
 				const pointer = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
 				const fraction = overview
-					? Math.max(0, Math.min(1, (pointer * duration - view.start) / span))
+					? Math.max(0, Math.min(1, (pointer * duration - requested.start) / span))
 					: pointer;
-				onview(zoomAt(view, fraction, 2 ** ((event.deltaY * unit) / 300), duration, fps));
+				animateTo(zoomAt(requested, fraction, 2 ** ((event.deltaY * unit) / 300), duration, fps));
 			},
 			{ passive: false }
 		);
@@ -186,6 +218,7 @@
 		const span = view.end - view.start;
 		if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home'].includes(event.key)) return;
 		event.preventDefault();
+		stopAnimation();
 		if (event.key === 'Home') {
 			onview({ start: 0, end: duration });
 			return;
@@ -196,7 +229,9 @@
 	}
 </script>
 
-<div class="ruler" bind:clientWidth={width}>
+<svelte:window bind:devicePixelRatio={pixelRatio} />
+
+<div class="ruler" bind:clientWidth={width} style:--playhead-width={pixelAlignedWidth(pixelRatio)}>
 	<div
 		class="overview"
 		use:wheelNavigation={true}
@@ -220,7 +255,9 @@
 			class="window"
 			style:left={(100 * view.start) / duration + '%'}
 			style:width={(100 * (view.end - view.start)) / duration + '%'}></span>
-		<span class="overview-needle" style:left={(100 * position) / duration + '%'}></span>
+		<span
+			class="overview-needle"
+			style:left={pixelAlignedOffset(position / duration, width, pixelRatio)}></span>
 		{#if selection?.mode === 'view'}<span
 				class="selection"
 				style:left={selection.left * 100 + '%'}
@@ -265,7 +302,13 @@
 			{/if}
 		{/each}
 		<span class="minute minute-label">{pinnedMinute}&#8242;</span>
-		<span class="needle" style:left={percent(position) + '%'}></span>
+		<span
+			class="needle"
+			style:left={pixelAlignedOffset(
+				(position - view.start) / (view.end - view.start),
+				width,
+				pixelRatio
+			)}></span>
 		{#if selection?.mode === 'time'}<span
 				class="selection"
 				style:left={selection.left * 100 + '%'}
@@ -281,6 +324,7 @@
 		{snap}
 		oncreate={oncreatecue}
 		onmove={onmovecue}
+		onrename={onrenamecue}
 		onremove={onremovecue}
 		onselect={oncue} />
 </div>
@@ -364,10 +408,11 @@
 		z-index: 1;
 	}
 	.needle {
+		pointer-events: none;
 		position: absolute;
 		top: 0;
 		bottom: 0;
-		width: 2px;
+		width: var(--playhead-width);
 		background: var(--accent-color, #e4ab59);
 	}
 	.overview:active {
@@ -386,7 +431,7 @@
 	.overview-needle {
 		position: absolute;
 		inset-block: 2px;
-		width: 1px;
+		width: var(--playhead-width);
 		background: var(--accent-color, #e4ab59);
 		pointer-events: none;
 	}
@@ -396,7 +441,7 @@
 		position: relative;
 		overflow: hidden;
 		user-select: none;
-		border: 1px solid #8884;
+		border-block: 1px solid #8884;
 		border-radius: 6px;
 	}
 	.frames,

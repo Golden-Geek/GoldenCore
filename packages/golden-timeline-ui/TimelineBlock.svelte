@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
+	import RenameField from './RenameField.svelte';
 	import { frameTime, snapTime, type TimeView } from './navigation';
 	export type BlockTiming = {
 		start: number;
@@ -10,6 +12,8 @@
 	type Handle = 'move' | 'left' | 'right' | 'fadeIn' | 'fadeOut';
 	let {
 		timing,
+		sourceDuration,
+		filmstrip,
 		view,
 		label,
 		targets,
@@ -18,9 +22,12 @@
 		fps = 60,
 		selected,
 		onselect,
+		onrename,
 		onedit
 	}: {
 		timing: BlockTiming;
+		sourceDuration?: number;
+		filmstrip?: Snippet<[BlockTiming]>;
 		view: TimeView;
 		label: string;
 		width: number;
@@ -29,6 +36,7 @@
 		fps?: number;
 		selected: boolean;
 		onselect: () => void;
+		onrename?: (value: string) => void;
 		onedit: (next: BlockTiming) => void;
 	} = $props();
 	let gesture: {
@@ -39,8 +47,37 @@
 		scale: number;
 		moved: boolean;
 	} | null = null;
+	let renaming = $state(false);
 	let preview = $state<BlockTiming | null>(null);
-	let value = $derived(preview ?? timing);
+	const bounded = $derived(
+		sourceDuration == null
+			? timing
+			: {
+					...timing,
+					offset: Math.min(
+						timing.offset,
+						Math.max(
+							0,
+							(Math.floor(((sourceDuration - 1000 / fps) * fps) / 1000 + 1e-8) * 1000) / fps
+						)
+					),
+					length: timing.length
+				}
+	);
+	const lengthAt = (offset: number) =>
+		sourceDuration == null
+			? Infinity
+			: Math.max(0, (Math.floor(((sourceDuration - offset) * fps) / 1000 + 1e-8) * 1000) / fps);
+	let value = $derived(
+		preview ?? {
+			...bounded,
+			length: Math.min(
+				bounded.length,
+				Math.max(Math.min(sourceDuration ?? Infinity, 1000 / fps), lengthAt(bounded.offset))
+			)
+		}
+	);
+
 	function begin(event: PointerEvent, handle: Handle) {
 		if (gesture || event.button !== 0 || !width) return;
 		event.stopPropagation();
@@ -49,7 +86,7 @@
 			id: event.pointerId,
 			x: event.clientX,
 			handle,
-			initial: { ...timing },
+			initial: { ...value },
 			scale: (view.end - view.start) / width,
 			moved: false
 		};
@@ -88,6 +125,10 @@
 		else next.fadeOut = Math.max(0, Math.min(initial.length, initial.fadeOut - delta));
 		for (const field of Object.keys(next) as (keyof BlockTiming)[])
 			next[field] = frameTime(next[field], fps);
+		next.length = Math.min(
+			next.length,
+			Math.max(Math.min(sourceDuration ?? Infinity, 1000 / fps), lengthAt(next.offset))
+		);
 		preview = next;
 	}
 	function finish(event: PointerEvent) {
@@ -122,8 +163,40 @@
 	onlostpointercapture={cancel}
 	role="group"
 	aria-label={label}>
-	<button class="body" title={label} onpointerdown={(e) => begin(e, 'move')} onclick={onselect}
-		>{label}</button>
+	{@render filmstrip?.(value)}
+	{#if renaming && onrename}
+		<div class="rename-block">
+			<RenameField label="Block name" value={label} onclose={() => (renaming = false)} {onrename} />
+		</div>
+	{:else}
+		<button
+			class="body"
+			title={label}
+			onpointerdown={(e) => begin(e, 'move')}
+			onclick={onselect}
+			ondblclick={(event) => {
+				const text = event.currentTarget
+					.querySelector('[data-block-label]')
+					?.getBoundingClientRect();
+				if (
+					onrename &&
+					text &&
+					event.clientX >= text.left &&
+					event.clientX <= text.right &&
+					event.clientY >= text.top &&
+					event.clientY <= text.bottom
+				) {
+					event.stopPropagation();
+					renaming = true;
+				}
+			}}
+			onkeydown={(event) => {
+				if (event.key === 'F2' && onrename) {
+					event.preventDefault();
+					renaming = true;
+				}
+			}}><span data-block-label>{label}</span></button>
+	{/if}
 	{#each fields as handle}
 		<button
 			class={'handle ' + handle}
@@ -147,7 +220,7 @@
 		min-width: 2px;
 		box-sizing: border-box;
 		border: 1px solid #718c98;
-		border-radius: 3px;
+		border-radius: 5px;
 		background: #3a525c;
 		overflow: hidden;
 		touch-action: none;
@@ -162,6 +235,7 @@
 		touch-action: none;
 	}
 	.body {
+		position: relative;
 		width: 100%;
 		height: 100%;
 		padding: 0 10px;
@@ -171,6 +245,11 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		cursor: grab;
+	}
+	.rename-block {
+		position: absolute;
+		z-index: 1;
+		inset: 3px;
 	}
 	.handle {
 		position: absolute;

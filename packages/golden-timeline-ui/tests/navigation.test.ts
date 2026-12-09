@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { displayTime, overviewView, rulerTicks, snapTime, timeAt, zoomAt } from '../navigation';
+import {
+	displayTime,
+	pixelAlignedOffset,
+	pixelAlignedWidth,
+	overviewView,
+	rulerTicks,
+	snapTime,
+	timeAt,
+	zoomAt
+} from '../navigation';
 
 describe('timeline navigation', () => {
 	it('keeps the time under the pointer fixed while zooming', () => {
@@ -34,6 +43,15 @@ describe('timeline navigation', () => {
 		expect(
 			rulerTicks({ start: 0, end: 200 }, 1000, 60).some((t) => t.time > 0 && t.time < 100)
 		).toBe(true);
+	});
+	it('keeps the playhead on a fixed-width device pixel grid', () => {
+		for (const ratio of [1, 1.25, 1.5, 2]) {
+			expect(parseFloat(pixelAlignedWidth(ratio)) * ratio).toBeCloseTo(Math.round(ratio));
+			for (const pos of [0.07, 0.15, 0.333, 0.501, 0.797]) {
+				const physical = parseFloat(pixelAlignedOffset(pos, 731, ratio)) * ratio;
+				expect(physical).toBeCloseTo(Math.round(physical));
+			}
+		}
 	});
 	it('marks the minute boundary once and bounds tick density on long shows', () => {
 		const detail = rulerTicks({ start: 59_000, end: 61_000 }, 900, 25);

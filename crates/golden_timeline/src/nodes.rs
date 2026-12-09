@@ -146,6 +146,10 @@ impl SequenceNode {
         Sequence::new(nanos(self.duration_ms.get()), self.looping.get(), cues)
     }
 
+    pub fn fps(&self) -> u32 {
+        self.fps.get() as u32
+    }
+
     pub fn position_ns(&self) -> u64 {
         self.frame_position_ns(self.transport.position())
     }

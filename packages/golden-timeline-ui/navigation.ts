@@ -116,6 +116,14 @@ export function rulerTicks(view: TimeView, width: number, fps: number): RulerTic
 	return [...ticks.values()].sort((a, b) => a.time - b.time);
 }
 
+export function pixelAlignedOffset(fraction: number, width: number, ratio: number) {
+	return Math.round(fraction * width * ratio) / ratio + 'px';
+}
+
+export function pixelAlignedWidth(ratio: number) {
+	return Math.max(1, Math.round(ratio)) / ratio + 'px';
+}
+
 export function displayTime(ms: number): string {
 	return formatTimeValue(Math.max(0, ms), 'ms');
 }

@@ -40,6 +40,7 @@
 		showNumbers = true,
 		showBounds = true,
 		constrainKeysToNeighbors = true,
+		fill = false,
 		canvasHeight = 'min(26rem, 38vh)',
 		horizontalView,
 		positionStep,
@@ -54,6 +55,7 @@
 		showNumbers?: boolean;
 		showBounds?: boolean;
 		constrainKeysToNeighbors?: boolean;
+		fill?: boolean;
 		canvasHeight?: string;
 		positionStep?: number;
 		horizontalView?: { start: number; end: number };
@@ -632,8 +634,8 @@
 </script>
 
 {#if liveNode.node_type === CURVE_NODE_TYPE}
-	<div class="animation-curve-node-editor">
-		<div class="curve-canvas-shell" style:height={canvasHeight}>
+	<div class="animation-curve-node-editor" class:fill>
+		<div class="curve-canvas-shell" style:height={fill ? '100%' : canvasHeight}>
 			<AnimationCurveCanvas
 				compiledCurve={model.compiled_curve}
 				parsedKeys={model.parsed_keys}
@@ -688,6 +690,10 @@
 		flex-direction: column;
 		gap: 0.45rem;
 		min-height: 0;
+	}
+
+	.animation-curve-node-editor.fill {
+		height: 100%;
 	}
 
 	.curve-canvas-shell {

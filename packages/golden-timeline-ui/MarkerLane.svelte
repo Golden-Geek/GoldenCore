@@ -1,10 +1,12 @@
 <script lang="ts">
+	import RenameField from './RenameField.svelte';
 	import { frameTime, timeAt, type TimeView } from './navigation';
 	type Marker = {
 		id: string;
 		time: number;
 		label: string;
 		flagY?: number;
+		renameable?: boolean;
 		action?: 'Pause' | 'Jump';
 		target?: string;
 	};
@@ -19,6 +21,7 @@
 		oncreate,
 		onselect,
 		onmove,
+		onrename,
 		onremove,
 		snap = (time) => time
 	}: {
@@ -32,9 +35,11 @@
 		oncreate?: (time: number, flagY?: number) => void;
 		onselect?: (id: string) => void;
 		onmove?: (id: string, time: number, flagY?: number) => void;
+		onrename?: (id: string, value: string) => void;
 		onremove?: (id: string) => void;
 		snap?: (time: number, id: string) => number;
 	} = $props();
+	let renaming = $state<string | null>(null);
 	let lane: HTMLDivElement;
 	let drag = $state<{
 		id: string;
@@ -149,8 +154,10 @@
 			data-target={link.target.id}
 			aria-hidden="true"></span>
 	{/each}
-	{#each markers.filter((m) => m.time >= view.start && m.time <= view.end) as marker (marker.id)}
-		{@const time = drag?.id === marker.id ? drag.time : marker.time}
+	{#each markers.filter((m) => drag?.id === m.id || (m.time >= view.start && m.time <= view.end)) as marker (marker.id)}
+		{@const time = timeOf(marker)}
+		{@const trailing = time > view.start + (view.end - view.start) * 0.92}
+		{@const left = (100 * (time - view.start)) / (view.end - view.start) + '%'}
 		{@const action = actionLabel(marker)}
 		{@const description = action ? marker.label + ' - ' + action : marker.label}
 		{@const flagY = drag?.id === marker.id ? drag.flagY : (marker.flagY ?? 0)}
@@ -161,11 +168,14 @@
 			class="marker"
 			class:pause={marker.action === 'Pause'}
 			class:jump={marker.action === 'Jump'}
-			class:trailing={time > view.start + (view.end - view.start) * 0.92}
+			class:trailing
 			title={description}
 			aria-label={description}
-			style:left={(100 * (time - view.start)) / (view.end - view.start) + '%'}
+			style:left
 			onpointerdown={(e) => start(e, marker.id, marker.time, marker.flagY)}
+			ondblclick={() => {
+				if (onrename && marker.renameable) renaming = marker.id;
+			}}
 			onpointermove={move}
 			onpointerup={finish}
 			onpointercancel={() => (drag = null)}
@@ -174,6 +184,11 @@
 				if (e.detail === 0) onselect?.(marker.id);
 			}}
 			onkeydown={(e) => {
+				if (e.key === 'F2' && onrename && marker.renameable) {
+					e.preventDefault();
+					renaming = marker.id;
+					return;
+				}
 				if (e.key === 'Delete' || e.key === 'Backspace') {
 					e.preventDefault();
 					e.stopPropagation();
@@ -208,6 +223,18 @@
 				{/if}
 				{marker.label}
 			{/if}</button>
+		{#if renaming === marker.id && onrename}
+			<div
+				class="rename-marker"
+				style:--rename-x={left}
+				style:--rename-y={(flags ? flagY * 100 : 0) + '%'}>
+				<RenameField
+					label={flags ? 'Trigger name' : 'Cue name'}
+					value={marker.label}
+					onclose={() => (renaming = null)}
+					onrename={(value) => onrename?.(marker.id, value)} />
+			</div>
+		{/if}
 	{/each}
 </div>
 
@@ -225,6 +252,14 @@
 		background: transparent;
 		border: 0;
 		cursor: crosshair;
+	}
+	.rename-marker {
+		position: absolute;
+		z-index: 3;
+		top: var(--rename-y);
+		transform: translateY(calc(-1 * var(--rename-y)));
+		width: min(120px, 100%);
+		left: clamp(0px, var(--rename-x), calc(100% - min(120px, 100%)));
 	}
 	.marker {
 		position: absolute;
