@@ -54,14 +54,19 @@
 	const fadeOut = $derived(
 		value.length > 0 ? Math.min((value.fadeOut / value.length) * 100, 100) : 0
 	);
-	const clipWidth = $derived((width * value.length) / (view.end - view.start));
-	// If the two handles line up, give the outgoing one its own hit area.
-	const lowerFadeOut = $derived(
-		Math.abs(
-			Math.max(6, Math.min(clipWidth - 6, (clipWidth * fadeIn) / 100)) -
-				Math.max(6, Math.min(clipWidth - 6, (clipWidth * (100 - fadeOut)) / 100))
-		) < 12
-	);
+	const fadeHandles = $derived.by(() => {
+		const clipWidth = Math.max(0, (width * value.length) / (view.end - view.start) - 2);
+		const size = Math.min(12, clipWidth / 2);
+		const leftAt = (fraction: number) =>
+			Math.max(0, Math.min(clipWidth - size, (clipWidth * fraction) / 100 - size / 2));
+		const a = leftAt(fadeIn);
+		const b = leftAt(100 - fadeOut);
+		if (Math.abs(a - b) >= size) return { fadeIn: a, fadeOut: b, size };
+		// Colliding hit areas sit side by side, so both corners stay draggable
+		// without dropping a handle onto the clip name.
+		const left = Math.max(0, Math.min(clipWidth - size * 2, (a + b - size) / 2));
+		return { fadeIn: a <= b ? left : left + size, fadeOut: a <= b ? left + size : left, size };
+	});
 
 	function begin(event: PointerEvent, handle: Handle) {
 		if (gesture || event.button !== 0 || !width) return;
@@ -200,14 +205,13 @@
 		<button
 			class={'handle ' + handle}
 			class:dragging={dragging === handle}
-			class:lower={handle === 'fadeOut' && lowerFadeOut}
 			aria-label={names[handle]}
 			title={names[handle]}
-			style:left={handle === 'fadeIn'
-				? `clamp(0px, calc(${fadeIn}% - 6px), calc(100% - 12px))`
+			style:left={handle === 'fadeIn' || handle === 'fadeOut'
+				? fadeHandles[handle] + 'px'
 				: undefined}
-			style:right={handle === 'fadeOut'
-				? `clamp(0px, calc(${fadeOut}% - 6px), calc(100% - 12px))`
+			style:width={handle === 'fadeIn' || handle === 'fadeOut'
+				? fadeHandles.size + 'px'
 				: undefined}
 			onpointerdown={(e) => begin(e, handle)}></button>
 	{/each}
@@ -260,6 +264,11 @@
 		white-space: nowrap;
 		cursor: grab;
 	}
+	[data-block-label] {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	.rename-block {
 		position: absolute;
 		z-index: 1;
@@ -288,9 +297,6 @@
 		bottom: auto;
 		z-index: 2;
 		cursor: ew-resize;
-	}
-	.fadeOut.lower {
-		top: 12px;
 	}
 	.fadeIn::after,
 	.fadeOut::after {
