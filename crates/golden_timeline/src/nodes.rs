@@ -8,7 +8,10 @@ use golden_core::{
 };
 
 use crate::{Block, Cue, CueAction, Sequence};
+use golden_core::node::NodeId;
 use golden_core::node::curve::CurveNode;
+use golden_core::process_ctx::{ProcessCtx, ProcessTreeSnapshot};
+use golden_time::{Clock, SystemClock};
 
 fn editable() -> NodeUserPermissions {
     NodeUserPermissions {
@@ -76,10 +79,25 @@ fn make_layer(catalog: &'static [LayerFactory], kind: &str) -> Option<Box<dyn No
 #[children(
     duration_ms: f64 = 30000.0 [0.000001..9000000000000.0] (label = "Duration", widget = "time", unit = "ms", constraint_policy = "reject");
     looping: bool = false (label = "Loop");
+    frame_rate_numerator: i32 = 30 [1..1000000] (label = "Frame Rate Numerator", constraint_policy = "reject");
+    frame_rate_denominator: i32 = 1 [1..1000000] (label = "Frame Rate Denominator", constraint_policy = "reject");
+    play: ParamValue = ParamValue::Trigger() (label = "Play");
+    pause: ParamValue = ParamValue::Trigger() (label = "Pause");
+    stop: ParamValue = ParamValue::Trigger() (label = "Stop");
+    previous_cue: ParamValue = ParamValue::Trigger() (label = "Previous Cue");
+    next_cue: ParamValue = ParamValue::Trigger() (label = "Next Cue");
+    position_ms: f64 = 0.0 [0.0..9000000000000.0] (label = "Position", widget = "time", unit = "ms", transient_value = true);
+    playing: bool = false (label = "Playing", read_only = true);
 )]
 pub struct SequenceNode {
     #[state(default = GENERIC_LAYERS)]
     catalog: &'static [LayerFactory],
+    #[state(default = SystemClock::new())]
+    clock: SystemClock,
+    #[state(default = crate::Transport::default())]
+    transport: crate::Transport,
+    #[state(default = None)]
+    score: Option<Sequence>,
 }
 
 impl SequenceNode {
@@ -92,10 +110,164 @@ impl SequenceNode {
     pub fn compile(&self, cues: Vec<Cue>) -> Result<Sequence, &'static str> {
         Sequence::new(nanos(self.duration_ms.get()), self.looping.get(), cues)
     }
+
+    pub fn position_ns(&self) -> u64 {
+        self.transport.position()
+    }
+
+    fn refresh_score(&mut self, snapshot: Option<&ProcessTreeSnapshot>) {
+        if self.score.is_some() {
+            return;
+        }
+        let Some(tree) = snapshot else { return };
+        let cues = tree
+            .child_ids_slice(self.id())
+            .iter()
+            .filter_map(|&id| {
+                let node = tree.node(id)?;
+                if node.node_type != CUE || !node.enabled {
+                    return None;
+                }
+                let value = |key| {
+                    tree.find_child_by_decl_id(id, key)
+                        .and_then(|id| tree.node(id))?
+                        .param_value
+                        .as_ref()
+                };
+                let ParamValue::Float(time) = value("time_ms")? else {
+                    return None;
+                };
+                let action = match value("action") {
+                    Some(ParamValue::Enum(kind)) if kind == "Pause" => CueAction::Pause,
+                    Some(ParamValue::Enum(kind)) if kind == "Jump" => match value("target") {
+                        Some(ParamValue::Reference(target)) => CueAction::Jump(target.uuid.0),
+                        _ => CueAction::Marker,
+                    },
+                    _ => CueAction::Marker,
+                };
+                Some(Cue {
+                    id: node.uuid.0,
+                    time: nanos(*time),
+                    action,
+                })
+            })
+            .collect();
+        self.score = self.compile(cues).ok();
+    }
+
+    fn publish(&self, ctx: &mut ProcessCtx) {
+        let ms = self.transport.position() as f64 / 1_000_000.0;
+        if self.position_ms.get() != ms {
+            ctx.set_param_feedback_from(self.id(), self.position_ms.id(), Some(ParamValue::Float(ms)));
+        }
+        if self.playing.get() != self.transport.is_playing() {
+            ctx.set_param_feedback_from(
+                self.id(),
+                self.playing.id(),
+                Some(ParamValue::Bool(self.transport.is_playing())),
+            );
+        }
+    }
+
+    fn observe(&mut self, ctx: &mut ProcessCtx, command: Option<(NodeId, ParamValue)>) {
+        self.refresh_score(ctx.tree_snapshot());
+        let Some(score) = &self.score else { return };
+        let Ok(now) = self.clock.now() else { return };
+        let Ok(step) = self.transport.advance(now, score) else {
+            return;
+        };
+        if step.cue_cycle {
+            ctx.set_node_warning_with(
+                self.id(),
+                Some("cue-cycle"),
+                "Paused at a cue jump cycle with no elapsed time.",
+                None,
+            );
+        }
+        if let Some((id, value)) = command {
+            if id == self.play.id() {
+                ctx.clear_node_warning(self.id(), Some("cue-cycle"));
+                self.transport.play(now, score);
+            } else if id == self.pause.id() {
+                let _ = self.transport.pause(now, score);
+            } else if id == self.stop.id() {
+                self.transport.stop();
+            } else if id == self.position_ms.id() {
+                if let ParamValue::Float(ms) = value {
+                    self.transport.seek(nanos(ms), now, score);
+                }
+            } else {
+                let cue = if id == self.previous_cue.id() {
+                    score.previous_cue(self.transport.position())
+                } else {
+                    score.next_cue(self.transport.position())
+                };
+                if let Some(cue) = cue {
+                    self.transport.seek(cue.time, now, score);
+                }
+            }
+        }
+        self.publish(ctx);
+    }
 }
 
 #[node("golden.timeline.sequence", from_struct)]
 impl Node for SequenceNode {
+    fn init(&mut self, ctx: &mut ProcessCtx) {
+        ctx.add_event_listener_subtree(self.id(), self.id(), 2);
+    }
+    fn execution_rule(&self) -> golden_core::engine::NodeExecutionRule {
+        golden_core::engine::NodeExecutionRule::periodic(60).with_compiled_kernel("golden.timeline.sequence")
+    }
+    fn needs_update(&self) -> bool {
+        self.transport.is_playing()
+    }
+    fn update_requires_tree_snapshot(&self) -> bool {
+        self.score.is_none()
+    }
+    fn update(&mut self, ctx: &mut ProcessCtx) {
+        self.observe(ctx, None);
+    }
+    fn on_structure_changed(&mut self, _: &mut ProcessCtx) {
+        self.score = None;
+    }
+    fn on_meta_changed(&mut self, _: &mut ProcessCtx, _: NodeId, _: golden_core::node::NodeMetaPatch) {
+        self.score = None;
+    }
+    fn on_param_change(&mut self, ctx: &mut ProcessCtx, id: NodeId, _: ParamValue) {
+        use golden_core::events::EventKind;
+        let Some(EventKind::ParamChanged { source, new_value, .. }) = ctx.current_event().map(|event| &event.kind)
+        else {
+            return;
+        };
+        if *source == Some(self.id()) || id == self.playing.id() {
+            return;
+        }
+        if [
+            self.play.id(),
+            self.pause.id(),
+            self.stop.id(),
+            self.previous_cue.id(),
+            self.next_cue.id(),
+            self.position_ms.id(),
+        ]
+        .contains(&id)
+        {
+            self.observe(ctx, Some((id, new_value.clone())));
+        } else {
+            self.score = None;
+        }
+    }
+    fn destroy(&mut self, _: &mut ProcessCtx) {
+        self.score = None;
+        self.transport.stop();
+    }
+    fn on_effective_enabled_changed(&mut self, ctx: &mut ProcessCtx, enabled: bool) {
+        if !enabled {
+            self.transport.stop();
+            self.publish(ctx);
+        }
+    }
     fn user_container_rules(&self) -> Option<UserContainerRules> {
         Some(UserContainerRules::new(&[GROUP, LAYER_KIND, CUE]))
     }

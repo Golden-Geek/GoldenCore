@@ -23,6 +23,59 @@ golden_core::define_node_enum!(
 );
 impl ProjectLifecycle for TestNode {}
 
+fn set(engine: &mut Engine<TestNode>, parent: NodeId, key: &str, value: ParamValue) {
+    let node = engine
+        .nodes
+        .iter()
+        .find(|(_, child)| child.node_data().parent == Some(parent) && child.node_data().meta.decl_id.0 == key)
+        .unwrap()
+        .0;
+    let response = apply_project_intent(
+        engine,
+        UiEditIntent::SetParam {
+            node,
+            value,
+            behaviour: golden_core::parameter::ParameterEventBehaviour::Append,
+        },
+    );
+    assert!(response.success, "{response:?}");
+    engine.run_tick(std::time::Duration::from_millis(20)).unwrap();
+}
+
+#[test]
+fn transport_parameters_chase_cues_without_an_editor() {
+    let mut engine = Engine::<TestNode>::new(Folder::new("Project").into());
+    let sequence = SequenceNode::new();
+    let uuid = sequence.node_data().meta.uuid;
+    engine.add_node(sequence.into(), None);
+    engine.apply_edits().unwrap();
+    let root = engine.node_id_by_uuid(uuid).unwrap();
+    let cue = create(&mut engine, root, "cue", &[("time_ms", 19.0)]);
+    set(&mut engine, cue, "action", ParamValue::Enum("Pause".into()));
+    set(&mut engine, root, "next_cue", ParamValue::Trigger());
+    let position = |engine: &Engine<TestNode>| match engine.nodes.get(root).unwrap() {
+        TestNode::Sequence(node) => node.position_ns(),
+        _ => unreachable!(),
+    };
+    assert_eq!(position(&engine), 19_000_000);
+    set(&mut engine, root, "stop", ParamValue::Trigger());
+    assert_eq!(position(&engine), 0);
+    set(&mut engine, root, "position_ms", ParamValue::Float(18.9));
+    set(&mut engine, root, "play", ParamValue::Trigger());
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while position(&engine) != 19_000_000 && std::time::Instant::now() < limit {
+        engine.run_tick(std::time::Duration::from_millis(20)).unwrap();
+    }
+    assert_eq!(position(&engine), 19_000_000);
+    set(&mut engine, root, "stop", ParamValue::Trigger());
+    let saved = to_sparse_project_json_pretty(&engine).unwrap();
+    let loaded = from_sparse_project_json::<TestNode>(&saved).unwrap();
+    let TestNode::Sequence(node) = loaded.nodes.get(loaded.node_id_by_uuid(uuid).unwrap()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(node.position_ns(), 0);
+}
+
 fn create(engine: &mut Engine<TestNode>, parent: NodeId, kind: &str, values: &[(&str, f64)]) -> NodeId {
     let response = apply_project_intent(
         engine,
