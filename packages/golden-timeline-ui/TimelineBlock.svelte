@@ -10,6 +10,7 @@
 		filmstrip,
 		view,
 		label,
+		labelIcon,
 		targets,
 		width,
 		magnet,
@@ -25,6 +26,7 @@
 		filmstrip?: Snippet<[BlockTiming]>;
 		view: TimeView;
 		label: string;
+		labelIcon?: string;
 		width: number;
 		targets: readonly number[];
 		magnet: boolean;
@@ -199,7 +201,10 @@
 					event.preventDefault();
 					renaming = true;
 				}
-			}}><span data-block-label>{label}</span></button>
+			}}
+			><span class:with-icon={labelIcon} data-block-label>
+				{#if labelIcon}<img src={labelIcon} alt="" draggable="false" />{/if}<span>{label}</span>
+			</span></button>
 	{/if}
 	{#each fields as handle}
 		<button
@@ -268,6 +273,28 @@
 		display: block;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	[data-block-label].with-icon {
+		display: inline-flex;
+		align-items: center;
+		vertical-align: middle;
+		gap: 4px;
+		max-width: 100%;
+		padding: 2px 5px;
+		box-sizing: border-box;
+		border-radius: 4px;
+		background: rgb(16 19 24 / 88%);
+		color: #f4f6f7;
+	}
+	[data-block-label].with-icon > span {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	[data-block-label] img {
+		flex: none;
+		width: 12px;
+		height: 12px;
 	}
 	.rename-block {
 		position: absolute;
