@@ -23,7 +23,9 @@
 		selected,
 		onselect,
 		onrename,
+		ondoubleclick,
 		onpreview,
+		oneditgesture,
 		onedit
 	}: {
 		timing: BlockTiming;
@@ -40,9 +42,17 @@
 		selected: boolean;
 		onselect: () => void;
 		onrename?: (value: string) => void;
+		/** Override the default double-click rename with an action for each part of the block. */
+		ondoubleclick?: (handle: Handle, timing: BlockTiming) => void;
 		/** Transient layout only, with null when the gesture ends. */
 		onpreview?: (next: BlockTiming | null) => void;
-		onedit: (next: BlockTiming) => void;
+		/** If supplied, owns the drag including its commit or cancellation. */
+		oneditgesture?: (
+			handle: Handle,
+			timing: BlockTiming,
+			phase: 'drag' | 'commit' | 'cancel'
+		) => void;
+		onedit?: (next: BlockTiming) => void;
 	} = $props();
 	let gesture: {
 		id: number;
@@ -55,6 +65,7 @@
 	let renaming = $state(false);
 	let preview = $state<BlockTiming | null>(null);
 	let dragging = $state<Handle | null>(null);
+	const gripInset = 2;
 	const value = $derived(preview ?? boundBlockTiming(timing, sourceDuration, fps));
 	const fadeIn = $derived(
 		value.length > 0 ? Math.min((value.fadeIn / value.length) * 100, 100) : 0
@@ -65,15 +76,29 @@
 	const fadeHandles = $derived.by(() => {
 		const clipWidth = Math.max(0, (width * value.length) / (view.end - view.start) - 2);
 		const size = Math.min(12, clipWidth / 2);
-		const leftAt = (fraction: number) =>
-			Math.max(0, Math.min(clipWidth - size, (clipWidth * fraction) / 100 - size / 2));
-		const a = leftAt(fadeIn);
-		const b = leftAt(100 - fadeOut);
-		if (Math.abs(a - b) >= size) return { fadeIn: a, fadeOut: b, size };
-		// Colliding hit areas sit side by side, so both corners stay draggable
-		// without dropping a handle onto the clip name.
-		const left = Math.max(0, Math.min(clipWidth - size * 2, (a + b - size) / 2));
-		return { fadeIn: a <= b ? left : left + size, fadeOut: a <= b ? left + size : left, size };
+		const grip = Math.min(10, size);
+		// These are the lower tips of the mirrored grip paths in the 10 × 10 viewBox.
+		const inTip = (size - grip) / 2 + 0.1 * grip;
+		const outTip = (size - grip) / 2 + 0.9 * grip;
+		const leftAt = (fraction: number, tip: number) =>
+			Math.max(0, Math.min(clipWidth - size, (clipWidth * fraction) / 100 - tip));
+		let a = leftAt(fadeIn, inTip);
+		let b = leftAt(100 - fadeOut, outTip);
+		if (Math.abs(a - b) < size) {
+			// Keep both hit areas draggable when the two fades meet.
+			const left = Math.max(0, Math.min(clipWidth - size * 2, (a + b - size) / 2));
+			[a, b] = fadeIn <= 100 - fadeOut ? [left, left + size] : [left + size, left];
+		}
+		return {
+			fadeIn: a,
+			fadeOut: b,
+			size,
+			grip,
+			clipWidth,
+			inX: a + inTip,
+			outX: b + outTip,
+			y: gripInset + 0.9 * grip
+		};
 	});
 
 	function begin(event: PointerEvent, handle: Handle) {
@@ -109,19 +134,35 @@
 		);
 		preview = next;
 		onpreview?.(next);
+		oneditgesture?.(handle, next, 'drag');
 	}
 	function finish(event: PointerEvent) {
 		if (!gesture || gesture.id !== event.pointerId) return;
 		move(event);
 		const next = preview;
-		cancel();
-		if (next) onedit(next);
+		const { handle } = gesture;
+		clear();
+		if (!next) return;
+		if (oneditgesture) oneditgesture(handle, next, 'commit');
+		else onedit?.(next);
 	}
-	function cancel() {
+	function clear() {
 		gesture = null;
 		dragging = null;
 		if (preview) onpreview?.(null);
 		preview = null;
+	}
+	function cancel(event?: PointerEvent) {
+		if (!gesture || (event && gesture.id !== event.pointerId)) return;
+		const { handle, initial, moved } = gesture;
+		clear();
+		if (moved) oneditgesture?.(handle, initial, 'cancel');
+	}
+	function doubleClick(event: MouseEvent, handle: Handle) {
+		if (!ondoubleclick) return false;
+		event.stopPropagation();
+		ondoubleclick(handle, value);
+		return true;
 	}
 	onDestroy(cancel);
 	const fields: readonly Handle[] = ['left', 'right', 'fadeIn', 'fadeOut'];
@@ -147,16 +188,33 @@
 	aria-label={label}>
 	{@render filmstrip?.(value)}
 	{#if fadeIn > 0 || fadeOut > 0}
-		<svg class="fade-areas" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+		<div class="fade-areas" aria-hidden="true">
 			{#if fadeIn > 0}
-				<polygon points={`0,0 ${fadeIn},0 0,100`} />
-				<line x1="0" y1="100" x2={fadeIn} y2="0" vector-effect="non-scaling-stroke" />
+				<span
+					class="fade-shade"
+					style:clip-path={`polygon(0 0, ${fadeHandles.inX}px 0, ${fadeHandles.inX}px ${fadeHandles.y}px, 0 calc(100% - 1px))`}
+				></span>
 			{/if}
 			{#if fadeOut > 0}
-				<polygon points={`${100 - fadeOut},0 100,0 100,100`} />
-				<line x1="100" y1="100" x2={100 - fadeOut} y2="0" vector-effect="non-scaling-stroke" />
+				<span
+					class="fade-shade"
+					style:clip-path={`polygon(100% 0, ${fadeHandles.outX}px 0, ${fadeHandles.outX}px ${fadeHandles.y}px, 100% calc(100% - 1px))`}
+				></span>
 			{/if}
-		</svg>
+			<svg class="fade-lines">
+				{#if fadeIn > 0}
+					<line data-fade="in" x1="0" y1="100%" x2={fadeHandles.inX} y2={fadeHandles.y} />
+				{/if}
+				{#if fadeOut > 0}
+					<line
+						data-fade="out"
+						x1={fadeHandles.clipWidth}
+						y1="100%"
+						x2={fadeHandles.outX}
+						y2={fadeHandles.y} />
+				{/if}
+			</svg>
+		</div>
 	{/if}
 	{#if renaming && onrename}
 		<div class="rename-block">
@@ -169,6 +227,7 @@
 			onpointerdown={(e) => begin(e, 'move')}
 			onclick={onselect}
 			ondblclick={(event) => {
+				if (doubleClick(event, 'move')) return;
 				const text = event.currentTarget
 					.querySelector('[data-block-label]')
 					?.getBoundingClientRect();
@@ -206,7 +265,22 @@
 			style:width={handle === 'fadeIn' || handle === 'fadeOut'
 				? fadeHandles.size + 'px'
 				: undefined}
-			onpointerdown={(e) => begin(e, handle)}></button>
+			ondblclick={(event) => doubleClick(event, handle)}
+			onpointerdown={(e) => begin(e, handle)}>
+			{#if handle === 'fadeIn' || handle === 'fadeOut'}
+				<svg
+					class="fade-grip"
+					aria-hidden="true"
+					viewBox="0 0 10 10"
+					style:top={gripInset + 'px'}
+					width={fadeHandles.grip}
+					height={fadeHandles.grip}>
+					<path
+						d="M1 1H9L1 9Z"
+						transform={handle === 'fadeOut' ? 'translate(10 0) scale(-1 1)' : undefined} />
+				</svg>
+			{/if}
+		</button>
 	{/each}
 </div>
 
@@ -233,17 +307,23 @@
 		color: inherit;
 		touch-action: none;
 	}
-	.fade-areas {
+	.fade-areas,
+	.fade-shade,
+	.fade-lines {
 		position: absolute;
 		inset: 0;
-		width: 100%;
-		height: 100%;
 		pointer-events: none;
-		fill: rgb(0 0 0 / 48%);
-		stroke: none;
 	}
-	.fade-areas line {
+	.fade-shade {
+		background: rgb(0 0 0 / 48%);
+	}
+	.fade-lines {
+		width: 100%;
+		height: calc(100% - 1px);
+	}
+	.fade-lines line {
 		stroke: rgb(255 255 255 / 62%);
+		stroke-linecap: round;
 	}
 	.body {
 		position: relative;
@@ -312,27 +392,25 @@
 		bottom: auto;
 		z-index: 2;
 		cursor: ew-resize;
+		border-radius: 3px;
 	}
-	.fadeIn::after,
-	.fadeOut::after {
-		content: '';
+	.fade-grip {
 		position: absolute;
-		inset: 1px;
-		background: #e7eef0;
+		left: 50%;
+		transform: translateX(-50%);
 		pointer-events: none;
-	}
-	.fadeIn::after {
-		clip-path: polygon(0 0, 100% 0, 0 100%);
-	}
-	.fadeOut::after {
-		clip-path: polygon(0 0, 100% 0, 100% 100%);
+		color: #e7eef0;
+		fill: currentColor;
+		stroke: currentColor;
+		stroke-width: 1.25;
+		stroke-linejoin: round;
 	}
 	:is(.fadeIn, .fadeOut):is(:hover, :focus-visible, .dragging) {
 		background: rgb(18 21 24 / 80%);
 		outline: 1px solid var(--accent-color, #edc680);
 		outline-offset: -1px;
 	}
-	:is(.fadeIn, .fadeOut):is(:hover, :focus-visible, .dragging)::after {
-		background: var(--accent-color, #edc680);
+	:is(.fadeIn, .fadeOut):is(:hover, :focus-visible, .dragging) .fade-grip {
+		color: var(--accent-color, #edc680);
 	}
 </style>

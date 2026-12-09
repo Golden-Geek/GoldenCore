@@ -23,6 +23,7 @@
 		oncue,
 		oncreatecue,
 		onmovecue,
+		onmovecuegesture,
 		onrenamecue,
 		onremovecue,
 		snap
@@ -44,6 +45,7 @@
 		oncue?: (id: string) => void;
 		oncreatecue?: (time: number) => void;
 		onmovecue?: (id: string, time: number) => void;
+		onmovecuegesture?: (id: string, phase: 'drag' | 'commit' | 'cancel', time: number) => void;
 		onrenamecue?: (id: string, value: string) => void;
 		onremovecue?: (id: string) => void;
 		snap?: (time: number, id: string) => number;
@@ -324,6 +326,7 @@
 		{snap}
 		oncreate={oncreatecue}
 		onmove={onmovecue}
+		onmovegesture={onmovecuegesture}
 		onrename={onrenamecue}
 		onremove={onremovecue}
 		onselect={oncue} />

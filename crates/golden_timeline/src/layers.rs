@@ -46,8 +46,13 @@ fn policy(tree: &ProcessTreeSnapshot, layer: NodeId) -> SeekPolicy {
 }
 
 impl Layers {
-    pub fn compile(tree: &ProcessTreeSnapshot, owner: NodeId) -> Self {
+    pub fn compile(tree: &ProcessTreeSnapshot, owner: NodeId, cue_ids: &[NodeId]) -> Self {
         let mut result = Self::default();
+        for &id in cue_ids {
+            if tree.node(id).is_some_and(|node| node.node_type == crate::nodes::CUE) {
+                result.inputs.extend(tree.child_ids_slice(id));
+            }
+        }
         let mut stack: Vec<_> = tree.child_ids_slice(owner).iter().rev().copied().collect();
         while let Some(id) = stack.pop() {
             let Some(node) = tree.node(id).filter(|n| n.enabled) else {
@@ -55,7 +60,6 @@ impl Layers {
             };
             match node.node_type.as_str() {
                 "golden.timeline.group" => stack.extend(tree.child_ids_slice(id).iter().rev()),
-                "golden.timeline.cue" => result.inputs.extend(tree.child_ids_slice(id)),
                 "golden.timeline.curve" => {
                     let Some(parameter) = tree.find_child_by_decl_id(id, "value") else {
                         continue;

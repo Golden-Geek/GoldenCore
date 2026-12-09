@@ -24,6 +24,7 @@
 			activeCanvasPan?: boolean;
 			showBounds?: boolean;
 			canvasHeight?: string;
+			horizontalGuides?: readonly { value: number; label: string }[];
 			onpointerdown?: (event: PointerEvent) => void;
 			onpointermove?: (event: PointerEvent) => void;
 			onpointerup?: (event: PointerEvent) => void;
@@ -52,6 +53,7 @@
 		activeCurveRangeConstraint = null,
 		fixedViewBounds = null,
 		horizontalView,
+		horizontalGuides,
 		interactionTransform = $bindable<CanvasTransform | null>(null),
 		canvasElement = $bindable<HTMLCanvasElement | null>(null),
 		activeCanvasPan = false,
@@ -77,6 +79,22 @@
 	let canvas_height_px = $state(1);
 	let bounds_label = $state('Bounds : X [min: -, max: -] | Y [min: -, max: -]');
 	let curve_canvas_theme = $state<CurveCanvasTheme>({ ...initialCurveCanvasTheme });
+
+	const guides = $derived.by(() => {
+		const plot = interactionTransform;
+		if (!horizontalGuides || !plot || plot.y_min >= plot.y_max) return [];
+		const labels: number[] = [];
+		return horizontalGuides
+			.filter(({ value }) => value >= plot.y_min && value <= plot.y_max)
+			.map(({ value, label }) => {
+				const y =
+					plot.plot_top + plot.plot_height * ((plot.y_max - value) / (plot.y_max - plot.y_min));
+				const textY = Math.max(6, Math.min(canvas_height_px - 6, y));
+				const show = labels.every((at) => Math.abs(at - textY) >= 11);
+				if (show) labels.push(textY);
+				return { y: Math.min(y, canvas_height_px - 1), textY, label: show ? label : null };
+			});
+	});
 
 	const draw_curve_canvas = (): void => {
 		if (!canvas_context) return;
@@ -259,6 +277,16 @@
 			{oncontextmenu}
 			{onfocus}
 			{onblur}></canvas>
+		{#if guides.length}
+			<div class="curve-guides">
+				{#each guides as guide}
+					<span class="curve-guide-line" style:top={guide.y + 'px'} aria-hidden="true"></span>
+					{#if guide.label}
+						<span class="curve-guide-label" style:top={guide.textY + 'px'}>{guide.label}</span>
+					{/if}
+				{/each}
+			</div>
+		{/if}
 	</div>
 	{#if showBounds}
 		<div class="curve-bounds-readout">{bounds_label}</div>
@@ -266,6 +294,33 @@
 </div>
 
 <style>
+	.curve-canvas-wrap {
+		position: relative;
+	}
+	.curve-guides {
+		position: absolute;
+		inset: 0;
+		overflow: hidden;
+		pointer-events: none;
+	}
+	.curve-guide-line {
+		position: absolute;
+		inset-inline: 0;
+		border-top: 1px dashed rgb(210 235 242 / 35%);
+	}
+	.curve-guide-label {
+		position: absolute;
+		inset-inline-end: 6px;
+		transform: translateY(-50%);
+		padding-inline: 3px;
+		border-radius: 2px;
+		background: rgb(21 26 31 / 90%);
+		color: #e6f3f5;
+		font:
+			10px/12px system-ui,
+			sans-serif;
+		white-space: nowrap;
+	}
 	.curve-canvas-container {
 		height: min(26rem, 38vh);
 		display: flex;

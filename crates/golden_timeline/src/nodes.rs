@@ -4,7 +4,7 @@
 use golden_core::{
     node,
     node::{Node, NodeReference, NodeUserPermissions, UserContainerRules, UserCreatableItem},
-    parameter::{Enum, ParamValue, ParameterEnumOption, ReferenceTargetKind},
+    parameter::{Enum, ParamValue, ParameterEnumOption, ReferenceRoot, ReferenceTargetKind},
 };
 
 use crate::{
@@ -53,7 +53,7 @@ pub struct LayerFactory {
 }
 
 pub const LAYER_KIND: &str = "golden.timeline.layer";
-const CUE: &str = "golden.timeline.cue";
+pub(crate) const CUE: &str = "golden.timeline.cue";
 const GROUP: &str = "golden.timeline.group";
 const BLOCK: &str = "golden.timeline.block";
 
@@ -93,6 +93,7 @@ fn make_layer(catalog: &'static [LayerFactory], kind: &str) -> Option<Box<dyn No
     preview_position_ms: f64 = 0.0 [0.0..9000000000000.0] (label = "Preview Position", show_in_nested_inspector = false, show_in_inspector_content = false, widget = "time", unit = "ms", transient_value = true);
     cancel_preview: ParamValue = ParamValue::Trigger() (label = "Cancel Position Preview", show_in_nested_inspector = false, show_in_inspector_content = false);
     playing: bool = false (label = "Playing", read_only = true);
+    node cues: CueManagerNode = CueManagerNode::new() (label = "Cues", can_be_disabled = false);
 )]
 pub struct SequenceNode {
     #[state(default = GENERIC_LAYERS)]
@@ -155,6 +156,10 @@ impl SequenceNode {
         self.fps.get() as u32
     }
 
+    pub fn cue_manager_id(&self) -> Option<NodeId> {
+        self.cues.current_id()
+    }
+
     pub fn position_ns(&self) -> u64 {
         self.frame_position_ns(self.transport.position())
     }
@@ -190,8 +195,8 @@ impl SequenceNode {
             return;
         }
         let Some(tree) = snapshot else { return };
-        let cues = tree
-            .child_ids_slice(self.id())
+        let cue_ids = self.cue_manager_id().map_or(&[][..], |id| tree.child_ids_slice(id));
+        let cues = cue_ids
             .iter()
             .filter_map(|&id| {
                 let node = tree.node(id)?;
@@ -222,7 +227,7 @@ impl SequenceNode {
                 })
             })
             .collect();
-        self.layers = Layers::compile(tree, self.id());
+        self.layers = Layers::compile(tree, self.id(), cue_ids);
         self.pending.retain_active(&self.layers);
         self.score = self.compile(cues).ok().map(Arc::new);
     }
@@ -479,19 +484,13 @@ impl Node for SequenceNode {
         }
     }
     fn user_container_rules(&self) -> Option<UserContainerRules> {
-        Some(UserContainerRules::new(&[GROUP, LAYER_KIND, CUE]))
+        Some(UserContainerRules::new(&[GROUP, LAYER_KIND]))
     }
     fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
-        let mut items = layer_choices(self.catalog);
-        items.push(UserCreatableItem::new(CUE, CUE, "Cue"));
-        items
+        layer_choices(self.catalog)
     }
     fn create_user_item(&self, kind: &str) -> Option<Box<dyn Node>> {
-        if kind == CUE {
-            Some(Box::new(CueNode::new()))
-        } else {
-            make_layer(self.catalog, kind)
-        }
+        make_layer(self.catalog, kind)
     }
 }
 
@@ -513,11 +512,27 @@ impl Node for GroupNode {
     }
 }
 
+#[node("golden.timeline.cues", label = "Cues", user_permissions = NodeUserPermissions::none())]
+pub struct CueManagerNode {}
+#[node("golden.timeline.cues", from_struct)]
+impl Node for CueManagerNode {
+    fn user_container_rules(&self) -> Option<UserContainerRules> {
+        Some(UserContainerRules::new(&[CUE]))
+    }
+    fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
+        vec![UserCreatableItem::new(CUE, CUE, "Cue")]
+    }
+    fn create_user_item(&self, kind: &str) -> Option<Box<dyn Node>> {
+        (kind == CUE).then(|| Box::new(CueNode::new()) as Box<dyn Node>)
+    }
+}
+
 #[node("golden.timeline.cue", label = "Cue", user_permissions = editable())]
 #[children(
     time_ms: f64 = 0.0 [0.0..9000000000000.0] (label = "Time", widget = "time", unit = "ms", constraint_policy = "reject");
     action: Enum = "Marker" (label = "Action", enum_options = options(&["Marker","Pause","Jump"]), constraint_policy = "reject");
     target: NodeReference = NodeReference::empty() (label = "Jump to Cue", reference_target_kind = ReferenceTargetKind::AnyNode,
+        reference_root = ReferenceRoot::RelativeToOwner { path: vec!["..".into()] },
         reference_allowed_node_types = vec![CUE.into()], dependency = |node: &Self| node.action.get_ref().as_str() == "Jump");
 )]
 pub struct CueNode {}

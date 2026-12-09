@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, LazyLock};
 #[cfg(test)]
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -282,6 +282,16 @@ struct UiIntentTiming {
     events: usize,
     requires_resync: bool,
     total_ms: u128,
+}
+
+fn ui_perf_trace_enabled() -> bool {
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var_os("GOLDEN_PERF_TRACE").is_some_and(|value| {
+            let value = value.to_string_lossy();
+            !matches!(value.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "off")
+        })
+    });
+    *ENABLED
 }
 
 fn ui_intent_timing_from_application(kind: &'static str, result: &AppliedUiTransaction) -> UiIntentTiming {

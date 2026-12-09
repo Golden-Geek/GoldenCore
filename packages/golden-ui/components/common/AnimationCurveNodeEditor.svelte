@@ -43,6 +43,7 @@
 		fill = false,
 		canvasHeight = 'min(26rem, 38vh)',
 		horizontalView,
+		horizontalGuides,
 		positionStep,
 		onselectionclear,
 		onselectioninput
@@ -59,6 +60,7 @@
 		canvasHeight?: string;
 		positionStep?: number;
 		horizontalView?: { start: number; end: number };
+		horizontalGuides?: readonly { value: number; label: string }[];
 		onselectionclear?: () => void;
 		onselectioninput?: (selection: CurveSelection) => void;
 	} = $props();
@@ -655,6 +657,7 @@
 				activeCurveRangeConstraint={model.active_curve_range_constraint}
 				fixedViewBounds={state.fixed_view_bounds}
 				{horizontalView}
+				{horizontalGuides}
 				bind:interactionTransform={state.interaction_transform}
 				bind:canvasElement={state.canvas_element}
 				activeCanvasPan={state.active_canvas_pan !== null}

@@ -28,13 +28,11 @@ pub enum AdapterSelectionError {
     /// Multiple current adapters must not be resolved by enumeration order.
     #[error("selected physical GPU {0:?} has ambiguous runtime identities")]
     Ambiguous(PhysicalAdapterId),
-    /// An automatic selection cannot be pinned without a physical identity.
-    #[error("GPU {0:?} physical identity is unavailable (HRESULT {1:#x})")]
-    IdentityUnavailable(AdapterId, i32),
 }
 
 /// Resolves an automatic preference or exact explicit identity without creating a device.
-/// Hosts must retain the returned identity through renderer recreation and source recovery.
+/// Automatic selection may have only a runtime LUID. Hosts must retain the chosen device
+/// through renderer recreation and source recovery, never persisting a runtime-only LUID.
 pub fn select_adapter(preference: AdapterPreference) -> Result<AdapterInfo, AdapterSelectionError> {
     let available = match &preference {
         AdapterPreference::Automatic => preferred_adapters()?,
@@ -51,14 +49,7 @@ pub fn select_from(
 ) -> Result<&AdapterInfo, AdapterSelectionError> {
     let mut hardware = available.iter().filter(|adapter| !adapter.software);
     match preference {
-        AdapterPreference::Automatic => {
-            let selected = hardware.next().ok_or(AdapterSelectionError::NoHardware)?;
-            selected
-                .physical_id
-                .as_ref()
-                .map_err(|error| AdapterSelectionError::IdentityUnavailable(selected.id, *error))?;
-            Ok(selected)
-        }
+        AdapterPreference::Automatic => hardware.next().ok_or(AdapterSelectionError::NoHardware),
         AdapterPreference::Explicit(key) => {
             let mut matches = hardware.filter(|adapter| adapter.physical_id.as_ref().ok() == Some(&key));
             let selected = matches
@@ -68,6 +59,19 @@ pub fn select_from(
                 return Err(AdapterSelectionError::Ambiguous(key));
             }
             Ok(selected)
+        }
+    }
+}
+
+impl AdapterInfo {
+    /// Reobserve this adapter without rerunning automatic selection. A physical key can prove
+    /// a replacement LUID; without one, only the original runtime LUID can match.
+    pub fn reobserve_in<'a>(&self, available: &'a [Self]) -> Option<&'a Self> {
+        match &self.physical_id {
+            Ok(key) => select_from(available, AdapterPreference::Explicit(key.clone())).ok(),
+            Err(_) => available
+                .iter()
+                .find(|adapter| !adapter.software && adapter.id == self.id),
         }
     }
 }

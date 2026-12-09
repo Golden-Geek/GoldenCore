@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import RenameField from './RenameField.svelte';
 	import { frameTime, timeAt, type TimeView } from './navigation';
 	type Marker = {
@@ -21,6 +22,7 @@
 		oncreate,
 		onselect,
 		onmove,
+		onmovegesture,
 		onrename,
 		onremove,
 		snap = (time) => time
@@ -35,6 +37,12 @@
 		oncreate?: (time: number, flagY?: number) => void;
 		onselect?: (id: string) => void;
 		onmove?: (id: string, time: number, flagY?: number) => void;
+		onmovegesture?: (
+			id: string,
+			phase: 'drag' | 'commit' | 'cancel',
+			time: number,
+			flagY?: number
+		) => void;
 		onrename?: (id: string, value: string) => void;
 		onremove?: (id: string) => void;
 		snap?: (time: number, id: string) => number;
@@ -125,14 +133,25 @@
 			dx === 0
 				? drag.original
 				: clamp(snap(drag.original + (dx * (view.end - view.start)) / lane.clientWidth, drag.id));
+		onmovegesture?.(drag.id, 'drag', drag.time, flags ? drag.flagY : undefined);
 	}
 	function finish(event: PointerEvent) {
 		if (!drag || drag.pointer !== event.pointerId) return;
 		move(event);
-		if (drag.moved) onmove?.(drag.id, drag.time, flags ? drag.flagY : undefined);
-		else onselect?.(drag.id);
+		if (drag.moved) {
+			const flagY = flags ? drag.flagY : undefined;
+			if (onmovegesture) onmovegesture(drag.id, 'commit', drag.time, flagY);
+			else onmove?.(drag.id, drag.time, flagY);
+		} else onselect?.(drag.id);
 		drag = null;
 	}
+	function cancel(event?: PointerEvent) {
+		if (!drag || (event && drag.pointer !== event.pointerId)) return;
+		if (drag.moved)
+			onmovegesture?.(drag.id, 'cancel', drag.original, flags ? drag.originalY : undefined);
+		drag = null;
+	}
+	onDestroy(cancel);
 </script>
 
 <div class="markers" class:flags bind:this={lane} role="group" aria-label={label}>
@@ -178,8 +197,8 @@
 			}}
 			onpointermove={move}
 			onpointerup={finish}
-			onpointercancel={() => (drag = null)}
-			onlostpointercapture={() => (drag = null)}
+			onpointercancel={cancel}
+			onlostpointercapture={cancel}
 			onclick={(e) => {
 				if (e.detail === 0) onselect?.(marker.id);
 			}}

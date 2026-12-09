@@ -326,7 +326,12 @@ impl<T: Node> Engine<T> {
             ReferenceRoot::EngineRoot => Some(self.root),
             ReferenceRoot::Uuid(uuid) => self.node_id_by_uuid(*uuid),
             ReferenceRoot::RelativeToOwner { path } => {
-                let owner = self.nodes.get(param_node).and_then(|node| node.node_data().parent)?;
+                let mut owner = self.nodes.get(param_node)?.node_data().parent?;
+                let mut path = path.as_slice();
+                while let Some((_, rest)) = path.split_first().filter(|(segment, _)| *segment == "..") {
+                    owner = self.nodes.get(owner)?.node_data().parent?;
+                    path = rest;
+                }
                 self.resolve_relative_decl_path(owner, path)
             }
         }

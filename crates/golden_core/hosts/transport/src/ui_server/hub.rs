@@ -246,7 +246,7 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
             intent,
             include_self_events,
         } => {
-            let kind = ui_intent_kind(&intent);
+            let kind = ui_perf_trace_enabled().then(|| ui_intent_kind(&intent));
             let Some(batch) = apply_ws_transactions(
                 context,
                 clients,
@@ -263,8 +263,9 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
                 context.preferences.as_ref(),
                 result.preferences_changed,
             );
-            let timing = ui_intent_timing_from_application(kind, &result);
-            log_ui_intent_timing("ui-ws", &timing);
+            if let Some(kind) = kind {
+                log_ui_intent_timing("ui-ws", &ui_intent_timing_from_application(kind, &result));
+            }
 
             for time in result.events.events.iter().map(|event| event.time) {
                 origins.insert(
@@ -302,7 +303,7 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
             intents,
             include_self_events,
         } => {
-            let total_started = Instant::now();
+            let total_started = ui_perf_trace_enabled().then(Instant::now);
             let Some(batch) =
                 apply_ws_transactions(context, clients, client_id, &request_id, project_generation, intents)
             else {
@@ -315,7 +316,7 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
             );
             let mut produced_times = Vec::<(ProjectGeneration, EngineTime)>::new();
             let mut acks = Vec::<UiAck>::with_capacity(batch.transactions.len());
-            let mut timing_rows = Vec::<UiIntentTiming>::with_capacity(batch.transactions.len());
+            let mut timing_rows = total_started.map(|_| Vec::with_capacity(batch.transactions.len()));
             for result in batch.transactions {
                 produced_times.extend(
                     result
@@ -324,20 +325,24 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
                         .iter()
                         .map(|event| (result.project_generation, event.time)),
                 );
-                timing_rows.push(ui_intent_timing_from_application("batch", &result));
+                if let Some(rows) = timing_rows.as_mut() {
+                    rows.push(ui_intent_timing_from_application("batch", &result));
+                }
                 acks.push(result.acknowledgement);
             }
-            let batch_total_ms = total_started.elapsed().as_millis();
-            for timing in &timing_rows {
-                log_ui_intent_timing("ui-ws", timing);
-            }
-            if acks.len() > 1 || batch_total_ms >= 5 {
-                eprintln!(
-                    "[ui-ws] intent_batch count={} events={} total_ms={}",
-                    acks.len(),
-                    produced_times.len(),
-                    batch_total_ms
-                );
+            if let Some((total_started, rows)) = total_started.zip(timing_rows) {
+                let batch_total_ms = total_started.elapsed().as_millis();
+                for timing in &rows {
+                    log_ui_intent_timing("ui-ws", timing);
+                }
+                if acks.len() > 1 || batch_total_ms >= 5 {
+                    eprintln!(
+                        "[ui-ws] intent_batch count={} events={} total_ms={}",
+                        acks.len(),
+                        produced_times.len(),
+                        batch_total_ms
+                    );
+                }
             }
 
             for (project_generation, time) in produced_times {

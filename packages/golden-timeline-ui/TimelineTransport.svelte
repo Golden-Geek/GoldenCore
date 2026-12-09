@@ -10,6 +10,7 @@
 		magnetIcon,
 		onseek,
 		onduration,
+		ondurationedit,
 		onaction
 	}: {
 		position: number;
@@ -20,7 +21,8 @@
 		magnet: boolean;
 		magnetIcon?: string;
 		onseek: (value: number, phase: 'drag' | 'commit' | 'cancel') => void;
-		onduration: (value: number) => void;
+		onduration?: (value: number) => void;
+		ondurationedit?: (value: number, phase: 'drag' | 'commit' | 'cancel') => void;
 		onaction: (action: 'previous' | 'play' | 'pause' | 'stop' | 'next' | 'loop' | 'magnet') => void;
 	} = $props();
 	const controls = $derived([
@@ -66,7 +68,8 @@
 			min={1000 / fps}
 			max={9e12}
 			onchange={(time, phase) => {
-				if (phase === 'commit') onduration(time);
+				if (ondurationedit) ondurationedit(time, phase);
+				else if (phase === 'commit') onduration?.(time);
 			}} />
 	</div>
 	<div class="controls">

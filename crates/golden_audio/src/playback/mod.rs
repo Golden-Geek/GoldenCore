@@ -8,6 +8,8 @@ mod format;
 #[cfg(all(feature = "analysis", feature = "playback"))]
 mod pcm;
 #[cfg(feature = "playback")]
+mod peaks;
+#[cfg(feature = "playback")]
 mod resample;
 #[cfg(feature = "playback")]
 mod scheduler;
@@ -26,6 +28,8 @@ pub use format::{
 };
 #[cfg(all(feature = "analysis", feature = "playback"))]
 pub use pcm::{PcmPlaybackReader, PcmPlaybackWriter, PcmRenderCursor, pcm_playback_bus};
+#[cfg(feature = "playback")]
+pub use peaks::{AudioFilePeaks, audio_file_peaks};
 #[cfg(feature = "playback")]
 pub use scheduler::{
     PlaybackPreparation, PlaybackPreparationFailure, PlaybackPreparationResult, PlaybackScheduler,

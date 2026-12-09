@@ -6,7 +6,7 @@ use crate::{AudioErrorCategory, SampleRate};
 
 use super::{
     super::decoder::DecodingSession,
-    super::{decode_audio_file, probe_audio_file, supported_audio_extensions},
+    super::{audio_file_peaks, decode_audio_file, probe_audio_file, supported_audio_extensions},
     encoded_fixtures::encoded_fixture,
     fixtures::{ramp_wave_file, sine_wave_file},
 };
@@ -24,6 +24,23 @@ fn wave_probe_decode_and_worker_rate_conversion_are_deterministic() {
     assert_eq!(asset.sample_rate().get(), 48_000);
     assert_eq!(asset.frames(), 480);
     assert!(asset.channel(0).iter().any(|sample| sample.abs() > 0.1));
+}
+
+#[test]
+fn file_peaks_keep_source_time_and_extrema_when_the_bins_are_coarsened() {
+    let frames = 100_001;
+    let source = sine_wave_file(2, 48_000, frames);
+    let peaks = audio_file_peaks(source.path()).unwrap();
+    assert_eq!(peaks.bin_seconds, 64.0 / 48_000.0);
+    assert_eq!(peaks.bins.len(), (frames as usize).div_ceil(64));
+    let audio = decode_audio_file(source.path(), SampleRate::default()).unwrap();
+    for (i, &bin) in peaks.bins.iter().enumerate() {
+        let end = ((i + 1) * 64).min(frames as usize);
+        let expected = (0..audio.channels() as usize)
+            .flat_map(|channel| &audio.channel(channel)[i * 64..end])
+            .fold([0.0_f32; 2], |[min, max], &sample| [min.min(sample), max.max(sample)]);
+        assert_eq!(bin, expected);
+    }
 }
 
 #[test]

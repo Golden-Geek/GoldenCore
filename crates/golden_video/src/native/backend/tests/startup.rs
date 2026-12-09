@@ -4,12 +4,13 @@ use std::time::{Duration, Instant};
 
 use golden_time::RationalRate;
 use uuid::Uuid;
+use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_NOT_FOUND};
 
 use super::super::*;
 use crate::LinearColor;
 use crate::native::tests::initialization_gate::InitializationGate;
-use crate::native::{AdapterId, D3d11Config, D3d11Control, InputLimits, OutputBinding, adapters};
+use crate::native::{AdapterId, D3d11Config, D3d11Control, InputLimits, OutputBinding, PhysicalAdapterId, adapters};
 use crate::plan::{PlanLimits, PlanOutput, RenderOperation, RenderPass, RenderPlan};
 use crate::runtime::{
     LatePolicy, OutcomeKind, PlanActivation, ResourceLimits, RuntimeConfig, RuntimeState, VideoRuntime,
@@ -33,6 +34,30 @@ fn initialization_classification_distinguishes_permanent_contracts_from_retryabl
     ] {
         assert_eq!(initialization_error(error), BackendError::AllocationFailed);
     }
+}
+
+#[test]
+fn missing_physical_identity_is_optional_only_until_a_physical_pin_has_been_verified() {
+    let missing = || windows::core::Error::from_hresult(HRESULT::from_win32(ERROR_NOT_FOUND.0));
+    let pinned = PhysicalAdapterId::from_key("pnp:PCI\\MODEL\\ORIGINAL").unwrap();
+    let other = PhysicalAdapterId::from_key("pnp:PCI\\MODEL\\OTHER").unwrap();
+    assert_eq!(verify_physical_pin(None, Err(missing())).unwrap(), None);
+    assert_eq!(
+        verify_physical_pin(None, Ok(pinned.clone())).unwrap(),
+        Some(pinned.clone())
+    );
+    assert_eq!(
+        verify_physical_pin(Some(&pinned), Err(missing())).unwrap_err().code(),
+        missing().code()
+    );
+    assert_eq!(
+        verify_physical_pin(Some(&pinned), Ok(other)).unwrap_err().code(),
+        E_INVALIDARG
+    );
+    assert_eq!(
+        verify_physical_pin(Some(&pinned), Ok(pinned.clone())).unwrap(),
+        Some(pinned)
+    );
 }
 
 const WAIT: Duration = Duration::from_secs(6);
@@ -130,7 +155,7 @@ fn hardware_initial_native_allocation_retries_real_unavailable_adapter_then_serv
     while inventory.iter().any(|adapter| adapter.id == unavailable) {
         unavailable.low -= 1;
     }
-    let gate = InitializationGate::new(unavailable);
+    let gate = InitializationGate::new(unavailable).with_identity_error(HRESULT::from_win32(ERROR_NOT_FOUND.0));
     let control = D3d11Control::default();
     *control.initialization_gate.lock().unwrap() = Some(gate.clone());
     let mut guard = RuntimeGuard(Some(
@@ -213,8 +238,8 @@ fn hardware_initial_native_allocation_retries_real_unavailable_adapter_then_serv
         outcomes.is_empty(),
         "startup unavailability keeps the authored plan pending"
     );
-    // Only the test factory gate changes. Production configuration still selects the same
-    // hardware LUID; Device::new executes its real DXGI/D3D11 path on every attempt.
+    // The test LUID gate reopens, but the PnP lookup still fails with the reported HRESULT.
+    // Device::new must create a real device on the configured LUID and present the pending plan.
     gate.release();
     wait("first native device and submitted output", || {
         let native = control.snapshot();

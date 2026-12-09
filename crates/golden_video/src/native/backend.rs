@@ -213,19 +213,25 @@ impl D3d11Backend {
                 self.config.adapter
             };
             #[cfg(test)]
-            let selected = self
+            let gate = self
                 .control
                 .initialization_gate
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .as_ref()
-                .map_or(selected, |gate| gate.adapter(selected));
-            let physical = super::identity::physical_id(selected)?;
-            if self.physical.as_ref().is_some_and(|pinned| pinned != &physical) {
-                return Err(windows::core::Error::from_hresult(E_INVALIDARG));
-            }
-            self.physical = Some(physical);
+                .clone();
+            #[cfg(test)]
+            let selected = gate.as_ref().map_or(selected, |gate| gate.adapter(selected));
+            let observed = super::identity::physical_id(selected);
+            #[cfg(test)]
+            let observed = match gate.as_ref().and_then(|gate| gate.identity_error()) {
+                Some(error) => Err(windows::core::Error::from_hresult(error)),
+                None => observed,
+            };
+            let physical = verify_physical_pin(self.physical.as_ref(), observed)?;
+            // With no physical key we still require this exact live hardware LUID. Device::new
+            // rejects missing and software adapters instead of choosing a different device.
             let device = Device::new(selected)?;
+            self.physical = physical;
             self.config.adapter = selected;
             let pipeline = Pipeline::new(&device.device)?;
             let completion = EventCompletion::new(&device)?;
@@ -288,6 +294,20 @@ impl D3d11Backend {
             }
         }
     }
+}
+
+fn verify_physical_pin(
+    pinned: Option<&super::PhysicalAdapterId>,
+    observed: windows::core::Result<super::PhysicalAdapterId>,
+) -> windows::core::Result<Option<super::PhysicalAdapterId>> {
+    let Some(pinned) = pinned else {
+        return Ok(observed.ok());
+    };
+    let observed = observed?;
+    if pinned != &observed {
+        return Err(windows::core::Error::from_hresult(E_INVALIDARG));
+    }
+    Ok(Some(observed))
 }
 
 impl D3d11Backend {

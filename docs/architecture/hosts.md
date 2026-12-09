@@ -56,6 +56,9 @@ within `shutdown_timeout` (five seconds by default); worker/deadline failures re
 Host-service guards are disposed before the call returns. Absolute engine deadlines are retained;
 long pacing waits check cancellation at most every 100 ms. No engine node owns shutdown polling.
 
+Set `GOLDEN_PERF_TRACE=1` before launch to include HTTP and WebSocket intent timing in the
+console. Per-intent and batch timings are off by default. Transport errors are still reported.
+
 The default headless host also accepts `--automation-shutdown-file PATH`, using a cancellable
 host-side watcher. The sentinel must not already exist at startup. Its appearance requests
 transport cancellation and a normal process return; observation failures stop with an error.

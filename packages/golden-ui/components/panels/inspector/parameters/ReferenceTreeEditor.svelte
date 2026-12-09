@@ -124,11 +124,14 @@
 			return getNodeByUuid(referenceConstraints.root.uuid)?.node_id ?? null;
 		}
 		if (referenceConstraints.root.kind === 'relativeToOwner') {
-			const ownerId = graph.parentById.get(liveNode.node_id);
-			if (ownerId === undefined) {
-				return null;
+			let ownerId = graph.parentById.get(liveNode.node_id);
+			const path = referenceConstraints.root.path;
+			let index = 0;
+			while (ownerId !== undefined && path[index] === '..') {
+				ownerId = graph.parentById.get(ownerId);
+				index++;
 			}
-			return resolveDeclPath(ownerId, referenceConstraints.root.path);
+			return ownerId === undefined ? null : resolveDeclPath(ownerId, path.slice(index));
 		}
 		return graph.rootId;
 	};

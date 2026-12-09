@@ -55,7 +55,7 @@ pub enum ReferenceRoot {
     Uuid(NodeUuid),
     /// Resolve root from the parameter owner using a relative decl-id path.
     RelativeToOwner {
-        /// Child decl-id path under the owner node (parameter parent).
+        /// Decl-id path from the parameter parent. Leading `..` segments ascend to ancestors.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         path: Vec<String>,
     },

@@ -65,12 +65,44 @@ fn physical_selection_follows_only_the_same_device_after_luid_replacement_and_re
         select_from(&ambiguous, AdapterPreference::Explicit(physical(2))),
         Err(AdapterSelectionError::Ambiguous(_))
     ));
+}
+
+#[test]
+fn automatic_keeps_the_exact_preferred_luid_when_windows_cannot_report_its_physical_identity() {
+    let not_found = 0x8007_0490_u32 as i32;
     let mut unknown = adapter(9, false, 100);
-    unknown.physical_id = Err(-1);
+    unknown.physical_id = Err(not_found);
+    let available = [adapter(1, true, 0), unknown, adapter(3, false, 1)];
+
+    let selected = select_from(&available, AdapterPreference::Automatic).unwrap();
+    assert_eq!(selected.id, available[1].id);
+    assert_eq!(selected.physical_id, Err(not_found));
     assert!(matches!(
-        select_from(&[unknown, adapter(3, false, 1)], AdapterPreference::Automatic),
-        Err(AdapterSelectionError::IdentityUnavailable(_, -1))
+        select_from(&available, AdapterPreference::Explicit(physical(9))),
+        Err(AdapterSelectionError::Unavailable(id)) if id == physical(9)
     ));
+    assert_eq!(
+        select_from(&available, AdapterPreference::Explicit(physical(3)))
+            .unwrap()
+            .id,
+        available[2].id
+    );
+}
+
+#[test]
+fn runtime_only_pin_can_learn_its_physical_key_but_cannot_guess_a_replacement_luid() {
+    let identified = adapter(2, false, 1);
+    let mut unknown = identified.clone();
+    unknown.physical_id = Err(0x8007_0490_u32 as i32);
+    let mut replacement = identified.clone();
+    replacement.id.low = 42;
+
+    assert!(unknown.reobserve_in(std::slice::from_ref(&replacement)).is_none());
+    assert!(unknown.reobserve_in(&[adapter(2, true, 1)]).is_none());
+    let observed = unknown.reobserve_in(std::slice::from_ref(&identified)).unwrap();
+    assert_eq!(observed.physical_id, identified.physical_id);
+    assert_eq!(observed.reobserve_in(&[replacement]).unwrap().id.low, 42);
+    assert!(identified.reobserve_in(&[unknown]).is_none());
 }
 
 #[test]

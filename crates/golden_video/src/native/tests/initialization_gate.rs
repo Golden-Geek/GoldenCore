@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::native::AdapterId;
+use windows::core::HRESULT;
 
 /// Qualification-only selection before the real native factory call. This is scoped to one
 /// owned control, never process-global, and is absent from production builds.
@@ -9,6 +10,7 @@ use crate::native::AdapterId;
 pub(crate) struct InitializationGate {
     unavailable: AdapterId,
     released: Arc<AtomicBool>,
+    identity_error: Option<HRESULT>,
 }
 
 impl InitializationGate {
@@ -16,7 +18,17 @@ impl InitializationGate {
         Self {
             unavailable,
             released: Arc::new(AtomicBool::new(false)),
+            identity_error: None,
         }
+    }
+
+    pub(crate) fn with_identity_error(mut self, error: HRESULT) -> Self {
+        self.identity_error = Some(error);
+        self
+    }
+
+    pub(crate) fn identity_error(&self) -> Option<HRESULT> {
+        self.identity_error
     }
 
     pub(crate) fn release(&self) {

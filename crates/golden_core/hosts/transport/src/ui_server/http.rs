@@ -478,7 +478,7 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
                 .map_err(|err| Error::new(ErrorKind::InvalidData, format!("invalid intent payload: {err}")))?;
             let client_instance_id = ui_client_instance_id_from_headers(&request.headers);
 
-            let kind = ui_intent_kind(&intent);
+            let kind = ui_perf_trace_enabled().then(|| ui_intent_kind(&intent));
             let result = match state
                 .runtime
                 .apply_ui_transaction(intent, client_instance_id.as_deref())
@@ -490,8 +490,9 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
                 }
             };
             save_preferences_after_change(&state.runtime, state.preferences.as_ref(), result.preferences_changed);
-            let timing = ui_intent_timing_from_application(kind, &result);
-            log_ui_intent_timing("ui-http", &timing);
+            if let Some(kind) = kind {
+                log_ui_intent_timing("ui-http", &ui_intent_timing_from_application(kind, &result));
+            }
 
             write_json(stream, "200 OK", &result.acknowledgement)?;
         }
@@ -508,7 +509,7 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
             }
             let client_instance_id = ui_client_instance_id_from_headers(&request.headers);
 
-            let total_started = Instant::now();
+            let total_started = ui_perf_trace_enabled().then(Instant::now);
             let batch = match state
                 .runtime
                 .apply_ui_transaction_batch(intents, client_instance_id.as_deref(), true)
@@ -522,23 +523,27 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
             save_preferences_after_change(&state.runtime, state.preferences.as_ref(), batch.preferences_changed);
             let mut total_events = 0usize;
             let mut acks = Vec::<UiAck>::with_capacity(batch.transactions.len());
-            let mut timing_rows = Vec::<UiIntentTiming>::with_capacity(batch.transactions.len());
+            let mut timing_rows = total_started.map(|_| Vec::with_capacity(batch.transactions.len()));
             for result in batch.transactions {
-                total_events += result.events.events.len();
-                timing_rows.push(ui_intent_timing_from_application("batch", &result));
+                if let Some(rows) = timing_rows.as_mut() {
+                    total_events += result.events.events.len();
+                    rows.push(ui_intent_timing_from_application("batch", &result));
+                }
                 acks.push(result.acknowledgement);
             }
-            let batch_total_ms = total_started.elapsed().as_millis();
-            for timing in &timing_rows {
-                log_ui_intent_timing("ui-http", timing);
-            }
-            if acks.len() > 1 || batch_total_ms >= 5 {
-                eprintln!(
-                    "[ui-http] intent_batch count={} events={} total_ms={}",
-                    acks.len(),
-                    total_events,
-                    batch_total_ms
-                );
+            if let Some((total_started, rows)) = total_started.zip(timing_rows) {
+                let batch_total_ms = total_started.elapsed().as_millis();
+                for timing in &rows {
+                    log_ui_intent_timing("ui-http", timing);
+                }
+                if acks.len() > 1 || batch_total_ms >= 5 {
+                    eprintln!(
+                        "[ui-http] intent_batch count={} events={} total_ms={}",
+                        acks.len(),
+                        total_events,
+                        batch_total_ms
+                    );
+                }
             }
 
             write_json(stream, "200 OK", &acks)?;

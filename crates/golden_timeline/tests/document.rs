@@ -2,7 +2,7 @@ use golden_core::{
     app::{ProjectLifecycle, from_sparse_project_json, to_sparse_project_json_pretty},
     application::apply_project_intent,
     engine::Engine,
-    node::{DeclId, Folder, Node, NodeId},
+    node::{DeclId, Folder, Node, NodeId, NodeReference},
     parameter::ParamValue,
     ui_sync::{UiCreateUserItemInitialParam, UiEditIntent},
 };
@@ -18,6 +18,7 @@ golden_core::define_node_enum!(
         Triggers(TriggerLayerNode),
         TimedTrigger(TimedTriggerNode),
         Block(BlockNode),
+        CueManager(CueManagerNode),
         Cue(CueNode),
     }
 );
@@ -55,7 +56,8 @@ fn transport_parameters_chase_cues_without_an_editor() {
     engine.apply_edits().unwrap();
     let root = engine.node_id_by_uuid(uuid).unwrap();
     set(&mut engine, root, "fps", ParamValue::Int(1000));
-    let cue = create(&mut engine, root, "cue", &[("time_ms", 19.0)]);
+    let cues = child(&engine, root, "cues");
+    let cue = create(&mut engine, cues, "cue", &[("time_ms", 19.0)]);
     set(&mut engine, cue, "action", ParamValue::Enum("Pause".into()));
     set(&mut engine, root, "next_cue", ParamValue::Trigger());
     let position = |engine: &Engine<TestNode>| match engine.nodes.get(root).unwrap() {
@@ -114,6 +116,71 @@ fn create(engine: &mut Engine<TestNode>, parent: NodeId, kind: &str, values: &[(
 }
 
 #[test]
+fn cue_jump_targets_are_local_to_the_manager_and_survive_reopen() {
+    let mut engine = Engine::<TestNode>::new(Folder::new("Project").into());
+    let sequence = SequenceNode::new();
+    let uuid = sequence.node_data().meta.uuid;
+    let other = SequenceNode::new();
+    let other_uuid = other.node_data().meta.uuid;
+    engine.add_node(sequence.into(), None);
+    engine.add_node(other.into(), None);
+    engine.apply_edits().unwrap();
+    let root = engine.node_id_by_uuid(uuid).unwrap();
+    let other_root = engine.node_id_by_uuid(other_uuid).unwrap();
+    let cues = child(&engine, root, "cues");
+    let other_cues = child(&engine, other_root, "cues");
+    let jump = create(&mut engine, cues, "cue", &[("time_ms", 100.0)]);
+    let local = create(&mut engine, cues, "cue", &[("time_ms", 200.0)]);
+    let foreign = create(&mut engine, other_cues, "cue", &[("time_ms", 200.0)]);
+    let jump_uuid = engine.nodes.get(jump).unwrap().node_data().meta.uuid;
+    let local = engine.nodes.get(local).unwrap().node_data().meta.uuid;
+    let foreign = engine.nodes.get(foreign).unwrap().node_data().meta.uuid;
+    set(&mut engine, jump, "action", ParamValue::Enum("Jump".into()));
+    assert!(
+        !apply_project_intent(
+            &mut engine,
+            UiEditIntent::CreateUserItem {
+                parent: root,
+                node_type: "golden.timeline.cue".into(),
+                label: None,
+                initial_params: Vec::new(),
+            }
+        )
+        .success
+    );
+    let target = child(&engine, jump, "target");
+    assert!(
+        !apply_project_intent(
+            &mut engine,
+            UiEditIntent::SetParam {
+                node: target,
+                value: ParamValue::Reference(NodeReference::new(foreign)),
+                behaviour: golden_core::parameter::ParameterEventBehaviour::Append,
+            }
+        )
+        .success
+    );
+    set(
+        &mut engine,
+        jump,
+        "target",
+        ParamValue::Reference(NodeReference::new(local)),
+    );
+    let saved = to_sparse_project_json_pretty(&engine).unwrap();
+    let loaded = from_sparse_project_json::<TestNode>(&saved).unwrap();
+    let jump = loaded.node_id_by_uuid(jump_uuid).unwrap();
+    let root = loaded.node_id_by_uuid(uuid).unwrap();
+    assert_eq!(
+        loaded.nodes.get(jump).unwrap().node_data().parent,
+        Some(child(&loaded, root, "cues"))
+    );
+    let TestNode::Cue(cue) = loaded.nodes.get(jump).unwrap() else {
+        panic!()
+    };
+    assert_eq!(cue.cue().action, golden_timeline::CueAction::Jump(local.0));
+}
+
+#[test]
 fn nested_layer_and_initialized_block_survive_undo_redo_and_reopen() {
     let mut engine = Engine::<TestNode>::new(Folder::new("Project").into());
     let sequence = SequenceNode::new();
@@ -132,7 +199,8 @@ fn nested_layer_and_initialized_block_survive_undo_redo_and_reopen() {
         &[("time_ms", 321.0), ("flag_y", 0.75)],
     );
     let flag_id = engine.nodes.get(flag).unwrap().node_data().meta.uuid;
-    let cue = create(&mut engine, root, "cue", &[("time_ms", 501.0)]);
+    let cues = child(&engine, root, "cues");
+    let cue = create(&mut engine, cues, "cue", &[("time_ms", 501.0)]);
     let TestNode::Cue(cue_node) = engine.nodes.get(cue).unwrap() else {
         panic!()
     };
@@ -305,7 +373,8 @@ fn nested_curves_and_trigger_outputs_follow_drag_commit_cancel_and_playback() {
     // A deeply nested marker edit invalidates the previously compiled schedule.
     set(&mut engine, first, "time_ms", ParamValue::Float(5.0));
     set(&mut engine, layer, "seek_policy", ParamValue::Enum("OnPlayback".into()));
-    let pause = create(&mut engine, root, "cue", &[("time_ms", 8.0)]);
+    let cues = child(&engine, root, "cues");
+    let pause = create(&mut engine, cues, "cue", &[("time_ms", 8.0)]);
     set(&mut engine, pause, "action", ParamValue::Enum("Pause".into()));
     engine.clear_ui_event_log();
     set(&mut engine, root, "play", ParamValue::Trigger());
@@ -360,7 +429,8 @@ fn fps_edits_align_nested_timing_and_undo_in_one_step() {
     let fractional = create(&mut engine, row, "block", &[]);
     let value = read_float(&engine, fractional, "length_ms");
     assert!((value - 1000.).abs() < 1e-8, "default block length was {value}");
-    let cue = create(&mut engine, root, "cue", &[("time_ms", 1000.)]);
+    let cues = child(&engine, root, "cues");
+    let cue = create(&mut engine, cues, "cue", &[("time_ms", 1000.)]);
     assert!((read_float(&engine, cue, "time_ms") - 1000.).abs() < 1e-8);
     let json = to_sparse_project_json_pretty(&engine).unwrap();
     let restored = from_sparse_project_json::<TestNode>(&json).unwrap();

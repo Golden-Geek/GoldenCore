@@ -6,6 +6,6 @@ import type { NodeUuid } from "./NodeUuid";
  */
 export type ReferenceRoot = "EngineRoot" | { "Uuid": NodeUuid } | { "RelativeToOwner": {
 /**
- * Child decl-id path under the owner node (parameter parent).
+ * Decl-id path from the parameter parent. Leading `..` segments ascend to ancestors.
  */
 path?: Array<string>, } };

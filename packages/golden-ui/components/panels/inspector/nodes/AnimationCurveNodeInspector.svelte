@@ -3,7 +3,6 @@
 	import type { NodeId, UiNodeDto } from '../../../../types';
 	import type { NodeInspectorComponentProps } from '../node-inspector-registry';
 	import NodeInspector from '../NodeInspector.svelte';
-	import SelectNodeButton from '../../../common/SelectNodeButton.svelte';
 	import AnimationCurveNodeEditor from '../../../common/AnimationCurveNodeEditor.svelte';
 	import { createCurveInspectorSelection } from './curve-selection.svelte';
 
@@ -53,20 +52,6 @@
 		}
 		return true;
 	};
-
-	let key_count_label = $derived.by((): string => {
-		if (liveNode.node_type !== CURVE_NODE_TYPE || !graphNodesById) {
-			return '0 keys';
-		}
-		let count = 0;
-		for (const child_id of liveNode.children) {
-			const child = graphNodesById.get(child_id);
-			if (child?.node_type === KEY_NODE_TYPE) {
-				count += 1;
-			}
-		}
-		return `${count} key${count === 1 ? '' : 's'}`;
-	});
 
 	let editable_curve_range_node = $derived.by((): UiNodeDto | null => {
 		if (!graphNodesById || liveNode.node_type !== CURVE_NODE_TYPE) {
@@ -137,13 +122,6 @@
 	});
 </script>
 
-{#snippet curveHeaderExtra()}
-	<span class="curve-key-pill">{key_count_label}</span>
-	{#if level > 0}
-		<SelectNodeButton {node} />
-	{/if}
-{/snippet}
-
 {#snippet curveContent()}
 	<div class="animation-curve-node-inspector">
 		<div
@@ -184,7 +162,7 @@
 {/snippet}
 
 {#if liveNode.node_type === CURVE_NODE_TYPE}
-	{@render defaultHeader?.(curveHeaderExtra)}
+	{@render defaultHeader?.()}
 	{@render defaultContent?.(curveContent)}
 {/if}
 
@@ -251,16 +229,5 @@
 		padding: 0.45rem;
 		border-radius: 0.28rem;
 		background: rgba(255, 255, 255, 0.03);
-	}
-
-	.curve-key-pill {
-		display: inline-flex;
-		align-items: center;
-		height: 1.02rem;
-		padding: 0 0.42rem;
-		border-radius: 999rem;
-		font-size: 0.6rem;
-		background: rgba(255, 225, 119, 0.15);
-		border: solid 0.06rem rgba(255, 224, 106, 0.34);
 	}
 </style>

@@ -86,8 +86,9 @@ pub use playback::{
 };
 #[cfg(feature = "playback")]
 pub use playback::{
-    AudioFileProbe, PlaybackPreparation, PlaybackPreparationFailure, PlaybackPreparationResult, PlaybackScheduler,
-    PlaybackSchedulerConfig, PlaybackSchedulerRequest, decode_audio_file, probe_audio_file,
+    AudioFilePeaks, AudioFileProbe, PlaybackPreparation, PlaybackPreparationFailure, PlaybackPreparationResult,
+    PlaybackScheduler, PlaybackSchedulerConfig, PlaybackSchedulerRequest, audio_file_peaks, decode_audio_file,
+    probe_audio_file,
 };
 #[cfg(all(feature = "analysis", feature = "playback"))]
 pub use playback::{PcmPlaybackReader, PcmPlaybackWriter, PcmRenderCursor, pcm_playback_bus};
