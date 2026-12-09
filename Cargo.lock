@@ -2449,6 +2449,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "golden_timeline"
+version = "0.1.0"
+dependencies = [
+ "golden_engine",
+ "golden_time",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "golden_transport_server"
 version = "0.1.0"
 dependencies = [

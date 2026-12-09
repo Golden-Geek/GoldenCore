@@ -1,0 +1,14 @@
+[package]
+name = "golden_timeline"
+description = "Sequence playback and timed block evaluation for Golden applications"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+golden_core = { package = "golden_engine", path = "../golden_core/engine" }
+golden_time.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

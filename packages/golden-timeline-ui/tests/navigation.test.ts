@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import { displayTime, rulerTicks, snapTime, timeAt, zoomAt } from '../navigation';
+
+describe('timeline navigation', () => {
+	it('keeps the time under the pointer fixed while zooming', () => {
+		const view = { start: 10_000, end: 90_000 };
+		const next = zoomAt(view, 0.25, 0.5, 120_000, 25);
+		expect(next).toEqual({ start: 20_000, end: 60_000 });
+		expect(timeAt(next, 0.25)).toBe(timeAt(view, 0.25));
+		expect(zoomAt(view, 0.25, 100, 120_000, 25)).toEqual({ start: 0, end: 120_000 });
+	});
+
+	it('snaps to the closest edge within screen-space tolerance', () => {
+		expect(snapTime(105, [100, 110], 6)).toBe(100);
+		expect(snapTime(107, [100, 110], 6)).toBe(110);
+		expect(snapTime(105, [100, 110], 4)).toBe(105);
+		expect(snapTime(105, [], 4)).toBe(105);
+	});
+
+	it('marks the minute boundary once and bounds tick density on long shows', () => {
+		const detail = rulerTicks({ start: 59_000, end: 61_000 }, 900, 25);
+		expect(detail.filter((t) => t.time === 60_000)).toEqual([
+			{ time: 60_000, label: '1′', major: true, opacity: 1 }
+		]);
+		expect(rulerTicks({ start: 0, end: 1e12 }, 900, 25).length).toBeLessThan(80);
+		expect(displayTime(60_001)).toBe('1:00.001');
+	});
+});

@@ -1,0 +1,23 @@
+{
+	"name": "golden_timeline_ui",
+	"private": true,
+	"version": "0.1.0",
+	"license": "GPL-3.0-only",
+	"type": "module",
+	"exports": {
+		".": "./index.ts"
+	},
+	"scripts": {
+		"check": "svelte-check --tsconfig ./tsconfig.json",
+		"test": "vitest run tests"
+	},
+	"peerDependencies": {
+		"svelte": "^5.0.0"
+	},
+	"devDependencies": {
+		"svelte": "5.57.1",
+		"svelte-check": "^4.6.0",
+		"typescript": "^6.0.3",
+		"vitest": "4.1.12"
+	}
+}

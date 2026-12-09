@@ -21,6 +21,7 @@ members = [
     "crates/golden_assets",
     "crates/golden_graph",
     "crates/golden_time",
+    "crates/golden_timeline",
     "crates/golden_video",
 ]
 exclude = ["vendor/cpal-0.18.1", "vendor/spout2-sys-0.1.1", "vendor/wry-0.55.1"]
