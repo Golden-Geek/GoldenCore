@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { on } from 'svelte/events';
 	import MarkerLane from './MarkerLane.svelte';
-	import { frameTime, rulerTicks, timeAt, overviewView, type TimeView } from './navigation';
+	import { frameTime, rulerTicks, timeAt, overviewView, zoomAt, type TimeView } from './navigation';
 	let {
 		view,
 		duration,
@@ -79,6 +80,33 @@
 	const pinnedMinute = $derived(Math.floor(view.start / 60000));
 	const badgeStrength = $derived(Math.min(1, Math.max(0, (minuteSpacing - 50) / 115)));
 	const frameWidth = $derived(((1000 / fps) * width) / (view.end - view.start));
+	function wheelNavigation(element: HTMLElement, overview: boolean) {
+		const remove = on(
+			element,
+			'wheel',
+			(event) => {
+				event.preventDefault();
+				if (drag) return;
+				const bounds = element.getBoundingClientRect();
+				if (!bounds.width) return;
+				const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.width : 1;
+				const span = view.end - view.start;
+				stopAnimation();
+				if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+					const delta = (event.deltaX || event.deltaY) * unit;
+					onview(overviewView(view, view.start, (delta * span) / bounds.width, 1, duration, fps));
+					return;
+				}
+				const pointer = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
+				const fraction = overview
+					? Math.max(0, Math.min(1, (pointer * duration - view.start) / span))
+					: pointer;
+				onview(zoomAt(view, fraction, 2 ** ((event.deltaY * unit) / 300), duration, fps));
+			},
+			{ passive: false }
+		);
+		return { destroy: remove };
+	}
 	function begin(event: PointerEvent, mode: 'view' | 'time') {
 		if ((event.button !== 0 && event.button !== 2) || drag) return;
 		stopAnimation();
@@ -171,13 +199,14 @@
 <div class="ruler" bind:clientWidth={width}>
 	<div
 		class="overview"
+		use:wheelNavigation={true}
 		role="slider"
 		aria-label="Visible time range"
 		aria-valuemin={0}
 		aria-valuemax={duration}
 		aria-valuenow={view.start}
 		aria-valuetext={view.start + ' to ' + view.end + ' milliseconds'}
-		title="Drag to pan, drag down to zoom in, or right-drag to zoom to a range"
+		title="Scroll to zoom, Shift-scroll to pan, or right-drag to select a range"
 		tabindex="0"
 		onpointerdown={(e) => begin(e, 'view')}
 		onpointermove={(e) => update(e, 'drag')}
@@ -200,10 +229,11 @@
 	</div>
 	<div
 		class="scale"
+		use:wheelNavigation={false}
 		style:--badge-strength={badgeStrength}
 		role="slider"
 		aria-label="Sequence playhead"
-		title="Drag to scrub or right-drag to zoom to a range"
+		title="Drag to scrub, scroll to zoom, Shift-scroll to pan"
 		aria-valuenow={position}
 		aria-valuemin={0}
 		aria-valuemax={duration}
@@ -270,6 +300,7 @@
 		position: relative;
 		cursor: grab;
 		touch-action: none;
+		border-radius: 6px;
 		user-select: none;
 	}
 	.tick,
@@ -348,7 +379,7 @@
 		box-sizing: border-box;
 		min-width: 1px;
 		border: 1px solid #61bddc;
-		border-radius: 2px;
+		border-radius: 5px;
 		background: #4896b344;
 		pointer-events: none;
 	}
@@ -365,7 +396,8 @@
 		position: relative;
 		overflow: hidden;
 		user-select: none;
-		border-block: 1px solid #8884;
+		border: 1px solid #8884;
+		border-radius: 6px;
 	}
 	.frames,
 	.selection {
@@ -381,5 +413,6 @@
 		background: #4cc98144;
 		border: 1px solid #78db9d;
 		box-sizing: border-box;
+		border-radius: 4px;
 	}
 </style>

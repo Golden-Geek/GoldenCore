@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { displayTime } from './navigation';
+	import TransportTime from './TransportTime.svelte';
 	let {
 		position,
 		duration,
@@ -7,6 +7,9 @@
 		playing,
 		looping,
 		magnet,
+		magnetIcon,
+		onseek,
+		onduration,
 		onaction
 	}: {
 		position: number;
@@ -15,35 +18,55 @@
 		playing: boolean;
 		looping: boolean;
 		magnet: boolean;
+		magnetIcon?: string;
+		onseek: (value: number, phase: 'drag' | 'commit' | 'cancel') => void;
+		onduration: (value: number) => void;
 		onaction: (action: 'previous' | 'play' | 'pause' | 'stop' | 'next' | 'loop' | 'magnet') => void;
 	} = $props();
 	const controls = $derived([
-		{ id: 'previous', title: 'Previous cue', path: 'M5 4v16 M19 4 8 12l11 8Z' },
+		{ id: 'previous', title: 'Previous cue', path: 'M4 5h3v14H4zm16 0L8 12l12 7z' },
 		{
 			id: playing ? 'pause' : 'play',
 			title: playing ? 'Pause' : 'Play',
-			path: playing ? 'M8 4v16 M16 4v16' : 'M6 4l13 8-13 8Z'
+			path: playing ? 'M6 5h4v14H6zm8 0h4v14h-4z' : 'M6 4l13 8-13 8Z'
 		},
 		{ id: 'stop', title: 'Stop', path: 'M5 5h14v14H5Z' },
-		{ id: 'next', title: 'Next cue', path: 'M19 4v16 M5 4l11 8-11 8Z' },
+		{ id: 'next', title: 'Next cue', path: 'M17 5h3v14h-3zM4 5l12 7-12 7z' },
 		{
 			id: 'loop',
 			title: 'Loop',
-			path: 'M3 11V9a3 3 0 0 1 3-3h14m-4-4 4 4-4 4 M21 13v2a3 3 0 0 1-3 3H4m4 4-4-4 4-4'
+			path: 'M17 2l5 5-5 5V9H7a2 2 0 0 0-2 2v1H2v-1a5 5 0 0 1 5-5h10zM7 22l-5-5 5-5v3h10a2 2 0 0 0 2-2v-1h3v1a5 5 0 0 1-5 5H7z'
 		},
 		{
 			id: 'magnet',
 			title: 'Magnet',
-			path: 'M4 3v10a8 8 0 0 0 16 0V3h-5v10a3 3 0 0 1-6 0V3Z M4 8h5m6 0h5'
+			path: 'M4 3h5v5H4zm11 0h5v5h-5zM4 9h5v4a3 3 0 0 0 6 0V9h5v4a8 8 0 0 1-16 0z'
 		}
 	] as const);
 </script>
 
 <div class="transport" role="group" aria-label="Sequence transport">
-	<output aria-label="Current time">{displayTime(position)}</output>
+	<div class="clock">
+		<TransportTime
+			label="Current time"
+			value={position}
+			{fps}
+			max={duration}
+			primary
+			onchange={onseek} />
+		<span aria-label="Current frame" title="Current frame"
+			>f {Math.round((position * fps) / 1000)}</span>
+	</div>
 	<div class="detail">
-		<span aria-label="Current frame">f {Math.round((position * fps) / 1000)}</span>
-		<span aria-label="Total time">/ {displayTime(duration)}</span>
+		<TransportTime
+			label="Total time"
+			value={duration}
+			{fps}
+			min={1000 / fps}
+			max={9e12}
+			onchange={(time, phase) => {
+				if (phase === 'commit') onduration(time);
+			}} />
 	</div>
 	<div class="controls">
 		{#each controls as control}
@@ -56,7 +79,8 @@
 						? magnet
 						: undefined}
 				onclick={() => onaction(control.id)}>
-				<svg viewBox="0 0 24 24" aria-hidden="true"><path d={control.path} /></svg>
+				{#if control.id === 'magnet' && magnetIcon}<img src={magnetIcon} alt="" />
+				{:else}<svg viewBox="0 0 24 24" aria-hidden="true"><path d={control.path} /></svg>{/if}
 			</button>
 		{/each}
 	</div>
@@ -64,22 +88,28 @@
 
 <style>
 	.transport {
+		container-type: inline-size;
 		display: grid;
 		gap: 2px;
 		min-width: 0;
 		font-variant-numeric: tabular-nums;
 	}
-	output {
-		font-size: clamp(20px, 1.55vw, 28px);
-		line-height: 1.04;
-		font-weight: 650;
+	.clock {
+		display: grid;
+		grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+		align-items: center;
+		gap: 5px;
+	}
+	.clock span {
+		justify-self: end;
 		white-space: nowrap;
+		font-size: 11px;
+		color: #abb0b5;
 	}
 	.detail {
 		display: flex;
-		gap: 6px;
 		align-items: center;
-		font-size: 10px;
+		font-size: 12px;
 		opacity: 0.75;
 	}
 	.controls {
@@ -93,10 +123,10 @@
 		background: transparent;
 		color: inherit;
 		border: 0;
-		border-radius: 3px;
-		width: 20px;
-		height: 20px;
-		padding: 3px;
+		border-radius: 7px;
+		width: 26px;
+		height: 26px;
+		padding: 4px;
 		cursor: pointer;
 	}
 	button:hover,
@@ -106,13 +136,11 @@
 	button[aria-pressed='true'] {
 		color: var(--accent-color, #e4ab59);
 	}
-	svg {
+	svg,
+	img {
 		width: 100%;
 		height: 100%;
-		fill: none;
-		stroke: currentColor;
-		stroke-width: 2;
-		stroke-linejoin: round;
-		stroke-linecap: round;
+		fill: currentColor;
+		object-fit: contain;
 	}
 </style>

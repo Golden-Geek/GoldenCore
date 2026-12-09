@@ -83,7 +83,7 @@ fn make_layer(catalog: &'static [LayerFactory], kind: &str) -> Option<Box<dyn No
 #[children(
     duration_ms: f64 = 30000.0 [0.000001..9000000000000.0] (label = "Duration", widget = "time", unit = "ms", constraint_policy = "reject");
     looping: bool = false (label = "Loop");
-    fps: f64 = 60.0 [0.000001..1000000.0] (label = "FPS", widget = "number_field", constraint_policy = "reject");
+    fps: i32 = 60 [1..1000] (label = "FPS", widget = "number_field", constraint_policy = "reject");
     play: ParamValue = ParamValue::Trigger() (label = "Play");
     pause: ParamValue = ParamValue::Trigger() (label = "Pause");
     stop: ParamValue = ParamValue::Trigger() (label = "Stop");
@@ -151,7 +151,7 @@ impl SequenceNode {
     }
 
     pub fn frame_position_ns(&self, position: u64) -> u64 {
-        nanos(crate::frames::displayed_ms(position, self.fps.get()))
+        nanos(crate::frames::displayed_ms(position, f64::from(self.fps.get())))
     }
 
     pub fn playback_cursor(&self) -> Option<PlaybackCursor> {
@@ -219,7 +219,7 @@ impl SequenceNode {
     }
 
     fn publish(&self, ctx: &mut ProcessCtx) {
-        let ms = crate::frames::displayed_ms(self.transport.position(), self.fps.get());
+        let ms = crate::frames::displayed_ms(self.transport.position(), f64::from(self.fps.get()));
         if self.position_ms.get() != ms {
             ctx.edits.push_from(
                 self.id(),
@@ -359,8 +359,8 @@ impl Node for SequenceNode {
         change: &golden_core::node::ParameterValidationContext<'_>,
     ) -> Result<Option<ParamValue>, String> {
         let fps = match change.proposed_value(self.fps.id()) {
-            Some(ParamValue::Float(fps)) => *fps,
-            _ => self.fps.get(),
+            Some(ParamValue::Int(fps)) => f64::from(*fps),
+            _ => f64::from(self.fps.get()),
         };
         Ok(crate::frames::normalize(change, self.id(), fps))
     }
@@ -369,9 +369,9 @@ impl Node for SequenceNode {
         change: &golden_core::node::ParameterValidationContext<'_>,
     ) -> Result<Vec<(NodeId, ParamValue)>, String> {
         if change.parameter == self.fps.id()
-            && let ParamValue::Float(fps) = *change.value
+            && let ParamValue::Int(fps) = *change.value
         {
-            return Ok(crate::frames::retime(change, self.id(), fps));
+            return Ok(crate::frames::retime(change, self.id(), f64::from(fps)));
         }
         Ok(Vec::new())
     }
@@ -405,7 +405,7 @@ impl Node for SequenceNode {
         self.observe(ctx, None);
     }
     fn on_structure_changed(&mut self, ctx: &mut ProcessCtx) {
-        crate::frames::align_structure(ctx, self.id(), self.fps.get());
+        crate::frames::align_structure(ctx, self.id(), f64::from(self.fps.get()));
         self.score = None;
     }
     fn on_meta_changed(&mut self, _: &mut ProcessCtx, _: NodeId, _: golden_core::node::NodeMetaPatch) {

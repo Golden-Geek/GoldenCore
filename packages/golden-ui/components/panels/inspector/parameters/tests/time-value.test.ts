@@ -38,13 +38,29 @@ describe('numeric Parameter clock units', () => {
 		expect(parseTimeValue('1:02.345', 'ms')).toBe(62345);
 		expect(parseTimeValue('-2.4', 'ms')).toBe(-2400);
 	});
+	it('accepts omitted clock fields and leading decimal points', () => {
+		for (const [text, ms] of [
+			['.5', 500],
+			['5:', 300000],
+			['5::', 18000000],
+			['5:1', 301000],
+			['5::.5', 18000500],
+			['1::2', 3602000],
+			[':2:.25', 120250],
+			['-:1.75', -1750]
+		] as const) {
+			expect(parseTimeValue(text, 'ms')).toBe(ms);
+			expect(parseTimeValue(text)).toBe(ms / 1000);
+		}
+	});
 	it('rejects malformed clocks and values outside exact millisecond precision', () => {
 		for (const value of [
 			'',
 			'1:60',
 			'1:60:00',
 			'1:02:60',
-			'1::2',
+			'::',
+			'.',
 			'1.2.3',
 			'NaN',
 			'1e3',

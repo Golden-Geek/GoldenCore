@@ -1,3 +1,5 @@
+import { formatTimeValue } from 'golden_ui/time-value';
+
 /** Editor coordinates in milliseconds. Each gesture retains its pointer-down viewport. */
 export interface TimeView {
 	start: number;
@@ -115,13 +117,5 @@ export function rulerTicks(view: TimeView, width: number, fps: number): RulerTic
 }
 
 export function displayTime(ms: number): string {
-	const whole = Math.max(0, Math.floor(ms));
-	const seconds = Math.floor(whole / 1000);
-	return (
-		String(Math.floor(seconds / 60)) +
-		':' +
-		String(seconds % 60).padStart(2, '0') +
-		'.' +
-		String(whole % 1000).padStart(3, '0')
-	);
+	return formatTimeValue(Math.max(0, ms), 'ms');
 }

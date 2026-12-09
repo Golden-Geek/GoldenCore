@@ -107,26 +107,36 @@ pub(super) fn migrate(children: &[ProjectNodeRecord]) -> Result<Cow<'_, [Project
     let num = lookup("frame_rate_numerator");
     let den = lookup("frame_rate_denominator");
     let legacy = num.is_some() || den.is_some();
-    let fps = lookup("fps").and_then(|r| read(r, "Float")).unwrap_or_else(|| {
-        if legacy {
-            num.and_then(|r| read(r, "Int")).unwrap_or(30.) / den.and_then(|r| read(r, "Int")).unwrap_or(1.)
-        } else {
-            60.
-        }
-    });
-    if !(0.000001..=1000000.).contains(&fps) {
+    let authored = lookup("fps");
+    let previous_float = authored.and_then(|r| read(r, "Float"));
+    let fps = authored
+        .and_then(|r| read(r, "Int"))
+        .or(previous_float)
+        .unwrap_or_else(|| {
+            if legacy {
+                num.and_then(|r| read(r, "Int")).unwrap_or(30.) / den.and_then(|r| read(r, "Int")).unwrap_or(1.)
+            } else {
+                60.
+            }
+        });
+    if !fps.is_finite() || fps <= 0. {
         return Err("invalid Sequence FPS".into());
     }
+    let fps = fps.round().clamp(1., 1000.);
     let mut result = Cow::Borrowed(children);
-    if legacy {
-        let mut record = num.or(den).unwrap().clone();
-        record.meta = Default::default();
-        record.meta.decl_id = Some(DeclId("fps".into()));
-        record.data = Some(serde_json::json!({"value":{"Float":fps}}));
+    if legacy || previous_float.is_some() {
         let list = result.to_mut();
         list.retain(|r| !matches!(name(r).as_str(), "frame_rate_numerator" | "frame_rate_denominator"));
-        if lookup("fps").is_none() {
-            list.push(record);
+        if previous_float.is_some() || authored.is_none() {
+            let mut record = authored.or(num).or(den).unwrap().clone();
+            record.meta = Default::default();
+            record.meta.decl_id = Some(DeclId("fps".into()));
+            record.data = Some(serde_json::json!({"value":{"Int":fps as i32}}));
+            if let Some(existing) = list.iter_mut().find(|r| name(r) == "fps") {
+                *existing = record;
+            } else {
+                list.push(record);
+            }
         }
     }
     fn align(record: &ProjectNodeRecord, parent: &str, curve_layer: bool, fps: f64) -> Option<ProjectNodeRecord> {

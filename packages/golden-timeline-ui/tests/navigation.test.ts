@@ -41,6 +41,6 @@ describe('timeline navigation', () => {
 			{ time: 60_000, label: '1′', major: true, opacity: 1 }
 		]);
 		expect(rulerTicks({ start: 0, end: 1e12 }, 900, 25).length).toBeLessThan(80);
-		expect(displayTime(60_001)).toBe('1:00.001');
+		expect(displayTime(60_001)).toBe('00:01:00.001');
 	});
 });

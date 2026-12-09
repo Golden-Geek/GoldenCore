@@ -202,9 +202,8 @@
 		if (!numberInput) {
 			return;
 		}
-		const parsedValue = timeWidget
-			? parseTimeValue(numberInput.value, timeUnit)
-			: Number(numberInput.value);
+		const text = numberInput.value.trim();
+		const parsedValue = timeWidget ? parseTimeValue(text, timeUnit) : text ? Number(text) : null;
 		if (parsedValue !== null && Number.isFinite(parsedValue)) {
 			commitValue(parsedValue);
 		}

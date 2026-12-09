@@ -54,7 +54,7 @@ fn transport_parameters_chase_cues_without_an_editor() {
     engine.add_node(sequence.into(), None);
     engine.apply_edits().unwrap();
     let root = engine.node_id_by_uuid(uuid).unwrap();
-    set(&mut engine, root, "fps", ParamValue::Float(10000.0));
+    set(&mut engine, root, "fps", ParamValue::Int(1000));
     let cue = create(&mut engine, root, "cue", &[("time_ms", 19.0)]);
     set(&mut engine, cue, "action", ParamValue::Enum("Pause".into()));
     set(&mut engine, root, "next_cue", ParamValue::Trigger());
@@ -65,7 +65,7 @@ fn transport_parameters_chase_cues_without_an_editor() {
     assert_eq!(position(&engine), 19_000_000);
     set(&mut engine, root, "stop", ParamValue::Trigger());
     assert_eq!(position(&engine), 0);
-    set(&mut engine, root, "position_ms", ParamValue::Float(18.9));
+    set(&mut engine, root, "position_ms", ParamValue::Float(18.));
     set(&mut engine, root, "stop", ParamValue::Trigger());
     let displayed_position = engine
         .nodes
@@ -77,7 +77,7 @@ fn transport_parameters_chase_cues_without_an_editor() {
         .unwrap()
         .value;
     assert_eq!(displayed_position, ParamValue::Float(0.0));
-    set(&mut engine, root, "position_ms", ParamValue::Float(18.9));
+    set(&mut engine, root, "position_ms", ParamValue::Float(18.));
     set(&mut engine, root, "play", ParamValue::Trigger());
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while position(&engine) != 19_000_000 && std::time::Instant::now() < limit {
@@ -121,7 +121,7 @@ fn nested_layer_and_initialized_block_survive_undo_redo_and_reopen() {
     engine.add_node(sequence.into(), None);
     engine.apply_edits().unwrap();
     let root = engine.node_id_by_uuid(uuid).unwrap();
-    set(&mut engine, root, "fps", ParamValue::Float(2000.0));
+    set(&mut engine, root, "fps", ParamValue::Int(1000));
     let group = create(&mut engine, root, "group", &[]);
     let video = create(&mut engine, group, "video", &[]);
     let triggers = create(&mut engine, group, "triggers", &[]);
@@ -132,17 +132,17 @@ fn nested_layer_and_initialized_block_survive_undo_redo_and_reopen() {
         &[("time_ms", 321.0), ("flag_y", 0.75)],
     );
     let flag_id = engine.nodes.get(flag).unwrap().node_data().meta.uuid;
-    let cue = create(&mut engine, root, "cue", &[("time_ms", 500.5)]);
+    let cue = create(&mut engine, root, "cue", &[("time_ms", 501.0)]);
     let TestNode::Cue(cue_node) = engine.nodes.get(cue).unwrap() else {
         panic!()
     };
-    assert_eq!(cue_node.cue().time, 500_500_000);
+    assert_eq!(cue_node.cue().time, 501_000_000);
     let before = to_sparse_project_json_pretty(&engine).unwrap();
     let block = create(
         &mut engine,
         video,
         "block",
-        &[("start_ms", 125.5), ("length_ms", 250.0), ("offset_ms", 99.0)],
+        &[("start_ms", 126.0), ("length_ms", 250.0), ("offset_ms", 99.0)],
     );
     let block_id = engine.nodes.get(block).unwrap().node_data().meta.uuid;
     let saved = to_sparse_project_json_pretty(&engine).unwrap();
@@ -167,8 +167,16 @@ fn nested_layer_and_initialized_block_survive_undo_redo_and_reopen() {
     let block = node.block();
     assert_eq!(
         (block.start, block.length, block.source_offset),
-        (125_500_000, 250_000_000, 99_000_000)
+        (126_000_000, 250_000_000, 99_000_000)
     );
+}
+
+fn read_fps(engine: &Engine<TestNode>, parent: NodeId) -> i32 {
+    let node = engine.nodes.get(child(engine, parent, "fps")).unwrap();
+    let ParamValue::Int(fps) = node.engine_param_snapshot().unwrap().value else {
+        panic!("expected integer FPS")
+    };
+    fps
 }
 
 fn read_float(engine: &Engine<TestNode>, parent: NodeId, key: &str) -> f64 {
@@ -209,7 +217,7 @@ fn nested_curves_and_trigger_outputs_follow_drag_commit_cancel_and_playback() {
     engine.add_node(seq.into(), None);
     engine.apply_edits().unwrap();
     let root = engine.node_id_by_uuid(uuid).unwrap();
-    set(&mut engine, root, "fps", ParamValue::Float(1000.0));
+    set(&mut engine, root, "fps", ParamValue::Int(1000));
     let group = create(&mut engine, root, "group", &[]);
     let inner = create(&mut engine, group, "group", &[]);
     let curve = create(&mut engine, inner, "curve", &[]);
@@ -265,7 +273,7 @@ fn fps_edits_align_nested_timing_and_undo_in_one_step() {
     engine.add_node(seq.into(), None);
     engine.apply_edits().unwrap();
     let root = engine.node_id_by_uuid(uuid).unwrap();
-    assert_eq!(read_float(&engine, root, "fps"), 60.);
+    assert_eq!(read_fps(&engine, root), 60);
     let group = create(&mut engine, root, "group", &[]);
     let row = create(&mut engine, group, "video", &[]);
     let block = create(&mut engine, row, "block", &[("start_ms", 21.), ("length_ms", 1.)]);
@@ -286,42 +294,49 @@ fn fps_edits_align_nested_timing_and_undo_in_one_step() {
     assert_eq!(read_float(&engine, block, "length_ms"), frame);
     assert_eq!(read_float(&engine, marker, "time_ms"), frame);
     assert_eq!(read_float(&engine, key, "position"), 3. / 60.);
-    set(&mut engine, root, "fps", ParamValue::Float(25.));
+    set(&mut engine, root, "fps", ParamValue::Int(25));
     assert_eq!(read_float(&engine, block, "start_ms"), 0.);
     assert_eq!(read_float(&engine, block, "length_ms"), 40.);
     assert_eq!(read_float(&engine, key, "position"), 0.04);
     assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
-    assert_eq!(read_float(&engine, root, "fps"), 60.);
+    assert_eq!(read_fps(&engine, root), 60);
     assert_eq!(read_float(&engine, key, "position"), 0.05);
     assert_eq!(read_float(&engine, marker, "time_ms"), frame);
     assert_eq!(read_float(&engine, block, "length_ms"), frame);
     assert!(engine.nodes.get(layer).is_some());
-    let rate = 30000. / 1001.;
-    set(&mut engine, root, "fps", ParamValue::Float(rate));
+    set(&mut engine, root, "fps", ParamValue::Int(30));
     let fractional = create(&mut engine, row, "block", &[]);
     let value = read_float(&engine, fractional, "length_ms");
-    assert!((value - 1001.).abs() < 1e-8, "default block length was {value}");
+    assert!((value - 1000.).abs() < 1e-8, "default block length was {value}");
     let cue = create(&mut engine, root, "cue", &[("time_ms", 1000.)]);
-    assert!((read_float(&engine, cue, "time_ms") - 1001.).abs() < 1e-8);
+    assert!((read_float(&engine, cue, "time_ms") - 1000.).abs() < 1e-8);
     let json = to_sparse_project_json_pretty(&engine).unwrap();
     let restored = from_sparse_project_json::<TestNode>(&json).unwrap();
     let cue_id = restored
         .node_id_by_uuid(engine.nodes.get(cue).unwrap().node_data().meta.uuid)
         .unwrap();
-    assert!((read_float(&restored, cue_id, "time_ms") - 1001.).abs() < 1e-8);
+    assert!((read_float(&restored, cue_id, "time_ms") - 1000.).abs() < 1e-8);
 }
 
 #[test]
-fn legacy_fractional_fps_is_restored_from_sparse_parameters() {
+fn legacy_fractional_fps_is_rounded_on_load() {
     let mut engine = Engine::<TestNode>::new(Folder::new("Project").into());
     let sequence = SequenceNode::new();
     let uuid = sequence.node_data().meta.uuid;
     engine.add_node(sequence.into(), None);
     engine.apply_edits().unwrap();
     let seq = engine.node_id_by_uuid(uuid).unwrap();
-    set(&mut engine, seq, "fps", ParamValue::Float(25.));
+    set(&mut engine, seq, "fps", ParamValue::Int(25));
     let mut document: serde_json::Value =
         serde_json::from_str(&to_sparse_project_json_pretty(&engine).unwrap()).unwrap();
+    let fields = document["root"]["children"][0]["children"].as_array_mut().unwrap();
+    let rate = fields.iter_mut().find(|r| r["meta"]["decl_id"] == "fps").unwrap();
+    rate["data"] = serde_json::json!({"value":{"Float":59.94}});
+    let float_project = from_sparse_project_json::<TestNode>(&document.to_string()).unwrap();
+    assert_eq!(
+        read_fps(&float_project, float_project.node_id_by_uuid(uuid).unwrap()),
+        60
+    );
     let fields = document["root"]["children"][0]["children"].as_array_mut().unwrap();
     let rate = fields.iter_mut().find(|r| r["meta"]["decl_id"] == "fps").unwrap();
     rate["meta"]["decl_id"] = "frame_rate_numerator".into();
@@ -332,8 +347,5 @@ fn legacy_fractional_fps_is_restored_from_sparse_parameters() {
     denominator["data"] = serde_json::json!({"value":{"Int":1001}});
     fields.push(denominator);
     let restored = from_sparse_project_json::<TestNode>(&document.to_string()).unwrap();
-    assert_eq!(
-        read_float(&restored, restored.node_id_by_uuid(uuid).unwrap(), "fps"),
-        30000. / 1001.
-    );
+    assert_eq!(read_fps(&restored, restored.node_id_by_uuid(uuid).unwrap()), 30);
 }

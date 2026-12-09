@@ -11,6 +11,9 @@
 		"check": "svelte-check --tsconfig ./tsconfig.json",
 		"test": "vitest run tests"
 	},
+	"dependencies": {
+		"golden_ui": "0.1.0"
+	},
 	"peerDependencies": {
 		"svelte": "^5.0.0"
 	},

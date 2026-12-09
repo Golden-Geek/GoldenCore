@@ -36,11 +36,17 @@ export function parseTimeValue(text: string, unit?: string | null): number | nul
 	const raw = text.trim();
 	if (!raw) return null;
 	const sign = raw.startsWith('-') ? -1 : 1;
-	const unsigned = sign < 0 ? raw.slice(1) : raw;
-	const [clock = '', fraction = ''] = unsigned.split('.');
-	if (unsigned.split('.').length > 2 || !/^\d*$/.test(fraction)) return null;
-	const segments = clock.split(':');
-	if (segments.length > 3 || segments.some((segment) => !/^\d+$/.test(segment))) return null;
+	const unsigned = /^[+-]/.test(raw) ? raw.slice(1) : raw;
+	const parts = unsigned.split('.');
+	const [clock, fraction = ''] = parts;
+	if (parts.length > 2 || !/^\d*$/.test(fraction)) return null;
+	const segments = clock.split(':').map((segment) => segment.trim());
+	if (
+		segments.length > 3 ||
+		segments.some((segment) => !/^\d*$/.test(segment)) ||
+		(!segments.some(Boolean) && !fraction)
+	)
+		return null;
 	let hours = 0,
 		minutes = 0,
 		seconds = 0;
