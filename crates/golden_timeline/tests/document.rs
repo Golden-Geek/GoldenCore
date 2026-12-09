@@ -23,13 +23,17 @@ golden_core::define_node_enum!(
 );
 impl ProjectLifecycle for TestNode {}
 
-fn set(engine: &mut Engine<TestNode>, parent: NodeId, key: &str, value: ParamValue) {
-    let node = engine
+fn child(engine: &Engine<TestNode>, parent: NodeId, key: &str) -> NodeId {
+    engine
         .nodes
         .iter()
         .find(|(_, child)| child.node_data().parent == Some(parent) && child.node_data().meta.decl_id.0 == key)
         .unwrap()
-        .0;
+        .0
+}
+
+fn set(engine: &mut Engine<TestNode>, parent: NodeId, key: &str, value: ParamValue) {
+    let node = child(engine, parent, key);
     let response = apply_project_intent(
         engine,
         UiEditIntent::SetParam {
@@ -163,4 +167,89 @@ fn nested_layer_and_initialized_block_survive_undo_redo_and_reopen() {
         (block.start, block.length, block.source_offset),
         (125_500_000, 250_000_000, 99_000_000)
     );
+}
+
+fn read_float(engine: &Engine<TestNode>, parent: NodeId, key: &str) -> f64 {
+    let value = engine
+        .nodes
+        .get(child(engine, parent, key))
+        .unwrap()
+        .engine_param_snapshot()
+        .unwrap()
+        .value;
+    let ParamValue::Float(value) = value else {
+        panic!("expected a float")
+    };
+    value
+}
+
+fn pulses(engine: &Engine<TestNode>, source: NodeId, targets: &[NodeId]) -> Vec<NodeId> {
+    engine
+        .ui_event_log()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            golden_core::events::EventKind::ParamChanged {
+                param,
+                source: Some(owner),
+                new_value: ParamValue::Trigger(),
+                ..
+            } if *owner == source && targets.contains(param) => Some(*param),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn nested_curves_and_trigger_outputs_follow_drag_commit_cancel_and_playback() {
+    let mut engine = Engine::<TestNode>::new(Folder::new("Project").into());
+    let seq = SequenceNode::new();
+    let uuid = seq.node_data().meta.uuid;
+    engine.add_node(seq.into(), None);
+    engine.apply_edits().unwrap();
+    let root = engine.node_id_by_uuid(uuid).unwrap();
+    let group = create(&mut engine, root, "group", &[]);
+    let inner = create(&mut engine, group, "group", &[]);
+    let curve = create(&mut engine, inner, "curve", &[]);
+    let layer = create(&mut engine, inner, "triggers", &[]);
+    let first = create(&mut engine, layer, "trigger", &[("time_ms", 100.0)]);
+    let second = create(&mut engine, layer, "trigger", &[("time_ms", 300.0)]);
+    let hits = [child(&engine, first, "fired"), child(&engine, second, "fired")];
+    let park = |engine: &mut Engine<TestNode>, key: &str, t: f64| set(engine, root, key, ParamValue::Float(t));
+    park(&mut engine, "position_ms", 1000.0);
+    assert_eq!(read_float(&engine, curve, "value"), 1.0);
+    assert!(pulses(&engine, root, &hits).is_empty());
+    park(&mut engine, "position_ms", 0.0);
+    set(&mut engine, curve, "seek_policy", ParamValue::Enum("OnCommit".into()));
+    set(&mut engine, layer, "seek_policy", ParamValue::Enum("OnCommit".into()));
+    park(&mut engine, "preview_position_ms", 500.0);
+    assert_eq!(read_float(&engine, root, "position_ms"), 500.0);
+    assert_eq!(read_float(&engine, curve, "value"), 0.0);
+    assert!(pulses(&engine, root, &hits).is_empty());
+    set(&mut engine, root, "cancel_preview", ParamValue::Trigger());
+    assert_eq!(read_float(&engine, root, "position_ms"), 0.0);
+    park(&mut engine, "preview_position_ms", 500.0);
+    park(&mut engine, "position_ms", 500.0);
+    assert!((read_float(&engine, curve, "value") - 0.5).abs() < 0.0001);
+    assert_eq!(pulses(&engine, root, &hits), hits);
+    engine.clear_ui_event_log();
+    set(&mut engine, layer, "seek_policy", ParamValue::Enum("Live".into()));
+    set(&mut engine, curve, "seek_policy", ParamValue::Enum("Live".into()));
+    park(&mut engine, "preview_position_ms", 0.0);
+    assert_eq!(read_float(&engine, curve, "value"), 0.0);
+    assert_eq!(pulses(&engine, root, &hits), [hits[1], hits[0]]);
+    park(&mut engine, "position_ms", 0.0);
+    assert_eq!(pulses(&engine, root, &hits).len(), 2);
+    // A deeply nested marker edit invalidates the previously compiled schedule.
+    set(&mut engine, first, "time_ms", ParamValue::Float(5.0));
+    set(&mut engine, layer, "seek_policy", ParamValue::Enum("OnPlayback".into()));
+    let pause = create(&mut engine, root, "cue", &[("time_ms", 8.0)]);
+    set(&mut engine, pause, "action", ParamValue::Enum("Pause".into()));
+    engine.clear_ui_event_log();
+    set(&mut engine, root, "play", ParamValue::Trigger());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while read_float(&engine, root, "position_ms") != 8.0 && std::time::Instant::now() < deadline {
+        engine.run_tick(std::time::Duration::from_millis(20)).unwrap();
+    }
+    assert_eq!(read_float(&engine, root, "position_ms"), 8.0);
+    assert_eq!(pulses(&engine, root, &hits), [hits[0]]);
 }

@@ -7,7 +7,10 @@ use golden_core::{
     parameter::{Enum, ParamValue, ParameterEnumOption, ReferenceTargetKind},
 };
 
-use crate::{Block, Cue, CueAction, Sequence};
+use crate::{
+    Block, Cue, CueAction, SeekPhase, SeekPolicy, Sequence,
+    layers::{Layers, TriggerQueue},
+};
 use golden_core::node::NodeId;
 use golden_core::node::curve::CurveNode;
 use golden_core::process_ctx::{ProcessCtx, ProcessTreeSnapshot};
@@ -37,7 +40,7 @@ fn options(names: &[&str]) -> Vec<ParameterEnumOption> {
         .collect()
 }
 
-fn nanos(ms: f64) -> u64 {
+pub(crate) fn nanos(ms: f64) -> u64 {
     (ms * 1_000_000.0).round() as u64
 }
 
@@ -88,6 +91,8 @@ fn make_layer(catalog: &'static [LayerFactory], kind: &str) -> Option<Box<dyn No
     previous_cue: ParamValue = ParamValue::Trigger() (label = "Previous Cue");
     next_cue: ParamValue = ParamValue::Trigger() (label = "Next Cue");
     position_ms: f64 = 0.0 [0.0..9000000000000.0] (label = "Position", widget = "time", unit = "ms", transient_value = true);
+    preview_position_ms: f64 = 0.0 [0.0..9000000000000.0] (label = "Preview Position", widget = "time", unit = "ms", transient_value = true);
+    cancel_preview: ParamValue = ParamValue::Trigger() (label = "Cancel Position Preview");
     playing: bool = false (label = "Playing", read_only = true);
 )]
 pub struct SequenceNode {
@@ -101,6 +106,14 @@ pub struct SequenceNode {
     score: Option<Arc<Sequence>>,
     #[state(default = None)]
     last_seek: Option<golden_core::engine::EngineTime>,
+    #[state(default = Layers::default())]
+    layers: Layers,
+    #[state(default = None)]
+    preview_origin: Option<u64>,
+    #[state(default = false)]
+    trigger_overload: bool,
+    #[state(default = TriggerQueue::default())]
+    pending: TriggerQueue,
 }
 
 /// An independent reader of a Sequence's transport and authored cues. Clone the cursor
@@ -146,6 +159,20 @@ impl SequenceNode {
         })
     }
 
+    fn is_command(&self, id: NodeId) -> bool {
+        [
+            self.play.id(),
+            self.pause.id(),
+            self.stop.id(),
+            self.previous_cue.id(),
+            self.next_cue.id(),
+            self.position_ms.id(),
+            self.preview_position_ms.id(),
+            self.cancel_preview.id(),
+        ]
+        .contains(&id)
+    }
+
     fn refresh_score(&mut self, snapshot: Option<&ProcessTreeSnapshot>) {
         if self.score.is_some() {
             return;
@@ -183,6 +210,8 @@ impl SequenceNode {
                 })
             })
             .collect();
+        self.layers = Layers::compile(tree, self.id());
+        self.pending.retain_active(&self.layers);
         self.score = self.compile(cues).ok().map(Arc::new);
     }
 
@@ -223,30 +252,91 @@ impl SequenceNode {
                 None,
             );
         }
+        let source = self.id();
+        self.layers.playback(&step, &mut self.pending);
+        let mut phase = if self.transport.is_playing() || !step.runs.is_empty() {
+            SeekPhase::Playback
+        } else {
+            SeekPhase::Commit
+        };
         if let Some((id, value)) = command {
-            if id == self.play.id() {
-                ctx.clear_node_warning(self.id(), Some("cue-cycle"));
-                self.transport.play(now, score);
-            } else if id == self.pause.id() {
-                let _ = self.transport.pause(now, score);
-            } else if id == self.stop.id() {
-                self.transport.stop();
-            } else if id == self.position_ms.id() {
+            let from = self.transport.position();
+            if id == self.preview_position_ms.id() || id == self.position_ms.id() {
                 if let ParamValue::Float(ms) = value {
-                    self.last_seek = ctx.current_event().map(|event| event.time);
                     self.transport.seek(nanos(ms), now, score);
+                    let to = self.transport.position();
+                    if id == self.preview_position_ms.id() {
+                        self.layers.seek(from, to, |p| p == SeekPolicy::Live, &mut self.pending);
+                        self.preview_origin.get_or_insert(from);
+                        phase = SeekPhase::Drag;
+                    } else {
+                        self.last_seek = ctx.current_event().map(|event| event.time);
+                        if let Some(origin) = self.preview_origin.take().filter(|&t| t != from) {
+                            self.layers.seek(from, to, |p| p == SeekPolicy::Live, &mut self.pending);
+                            self.layers
+                                .seek(origin, to, |p| p == SeekPolicy::OnCommit, &mut self.pending);
+                        } else {
+                            self.layers
+                                .seek(from, to, |p| p.applies(SeekPhase::Commit), &mut self.pending);
+                        }
+                        phase = SeekPhase::Commit;
+                    }
                 }
+            } else if id == self.cancel_preview.id() {
+                if let Some(original) = self.preview_origin.take() {
+                    self.transport.seek(original, now, score);
+                }
+                phase = SeekPhase::Commit;
             } else {
-                let cue = if id == self.previous_cue.id() {
-                    score.previous_cue(self.transport.position())
+                self.preview_origin = None;
+                if id == self.play.id() {
+                    ctx.clear_node_warning(source, Some("cue-cycle"));
+                    self.transport.play(now, score);
+                    phase = SeekPhase::Playback;
+                } else if id == self.pause.id() {
+                    let _ = self.transport.pause(now, score);
+                } else if id == self.stop.id() {
+                    self.transport.stop();
+                    phase = SeekPhase::Commit;
                 } else {
-                    score.next_cue(self.transport.position())
-                };
-                if let Some(cue) = cue {
-                    self.transport.seek(cue.time, now, score);
+                    let cue = if id == self.previous_cue.id() {
+                        score.previous_cue(from)
+                    } else {
+                        score.next_cue(from)
+                    };
+                    if let Some(cue) = cue {
+                        self.transport.seek(cue.time, now, score);
+                        self.layers
+                            .seek(from, cue.time, |p| p.applies(SeekPhase::Commit), &mut self.pending);
+                        phase = SeekPhase::Commit;
+                    }
                 }
             }
+        } else if self.preview_origin.is_some() && !self.transport.is_playing() && step.runs.is_empty() {
+            phase = SeekPhase::Drag;
         }
+        self.pending.publish(|id| {
+            ctx.set_param_from(
+                source,
+                id,
+                ParamValue::Trigger(),
+                golden_core::parameter::ParameterEventBehaviour::Append,
+            )
+        });
+        if self.trigger_overload != self.pending.pending() {
+            self.trigger_overload = self.pending.pending();
+            if self.trigger_overload {
+                ctx.set_node_warning_with(
+                    source,
+                    Some("trigger-overload"),
+                    "Trigger delivery is catching up with playback.",
+                    None,
+                );
+            } else {
+                ctx.clear_node_warning(source, Some("trigger-overload"));
+            }
+        }
+        self.layers.sample(source, ctx, self.transport.position(), phase);
         self.publish(ctx);
     }
 }
@@ -254,16 +344,19 @@ impl SequenceNode {
 #[node("golden.timeline.sequence", from_struct)]
 impl Node for SequenceNode {
     fn init(&mut self, ctx: &mut ProcessCtx) {
-        ctx.add_event_listener_subtree(self.id(), self.id(), 2);
+        ctx.add_event_listener_subtree(self.id(), self.id(), u32::MAX);
     }
     fn execution_rule(&self) -> golden_core::engine::NodeExecutionRule {
         golden_core::engine::NodeExecutionRule::periodic(60).with_compiled_kernel("golden.timeline.sequence")
     }
     fn needs_update(&self) -> bool {
-        self.transport.is_playing()
+        self.transport.is_playing() || self.score.is_none() || self.pending.pending()
     }
     fn update_requires_tree_snapshot(&self) -> bool {
         self.score.is_none()
+    }
+    fn inbox_requires_tree_snapshot(&self, events: &golden_core::events::EventFrame) -> bool {
+        events.iter().any(|e|matches!(&e.kind,golden_core::events::EventKind::ParamChanged{param,source,..} if *source!=Some(self.id()) && self.is_command(*param)))
     }
     fn update(&mut self, ctx: &mut ProcessCtx) {
         self.observe(ctx, None);
@@ -283,28 +376,24 @@ impl Node for SequenceNode {
         if *source == Some(self.id()) || id == self.playing.id() {
             return;
         }
-        if [
-            self.play.id(),
-            self.pause.id(),
-            self.stop.id(),
-            self.previous_cue.id(),
-            self.next_cue.id(),
-            self.position_ms.id(),
-        ]
-        .contains(&id)
-        {
+        if self.is_command(id) {
             self.observe(ctx, Some((id, new_value.clone())));
-        } else {
+        } else if id == self.duration_ms.id() || id == self.looping.id() || self.layers.watches(id) {
             self.score = None;
         }
     }
     fn destroy(&mut self, _: &mut ProcessCtx) {
         self.score = None;
         self.last_seek = None;
+        self.layers = Layers::default();
+        self.pending = TriggerQueue::default();
+        self.preview_origin = None;
         self.transport.stop();
     }
     fn on_effective_enabled_changed(&mut self, ctx: &mut ProcessCtx, enabled: bool) {
         if !enabled {
+            self.pending = TriggerQueue::default();
+            self.preview_origin = None;
             self.transport.stop();
             self.publish(ctx);
         }
@@ -418,6 +507,7 @@ block_layer!(AudioLayerNode, "golden.timeline.audio", "Audio Layer");
 #[node("golden.timeline.curve", label = "Curve Layer", user_permissions = editable())]
 #[children(
     seek_policy: Enum = "Live" (label = "Seek Behavior", enum_options = options(&["Live","OnCommit","OnPlayback"]), constraint_policy = "reject");
+    value: f64 = 0.0 (label = "Value", read_only = true);
     node curve: CurveNode = CurveNode::new_with_label("Curve") (label = "Curve");
 )]
 pub struct CurveLayerNode {}
