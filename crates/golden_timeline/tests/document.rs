@@ -118,6 +118,14 @@ fn nested_layer_and_initialized_block_survive_undo_redo_and_reopen() {
     let root = engine.node_id_by_uuid(uuid).unwrap();
     let group = create(&mut engine, root, "group", &[]);
     let video = create(&mut engine, group, "video", &[]);
+    let triggers = create(&mut engine, group, "triggers", &[]);
+    let flag = create(
+        &mut engine,
+        triggers,
+        "trigger",
+        &[("time_ms", 321.0), ("flag_y", 0.75)],
+    );
+    let flag_id = engine.nodes.get(flag).unwrap().node_data().meta.uuid;
     let cue = create(&mut engine, root, "cue", &[("time_ms", 500.5)]);
     let TestNode::Cue(cue_node) = engine.nodes.get(cue).unwrap() else {
         panic!()
@@ -137,6 +145,16 @@ fn nested_layer_and_initialized_block_survive_undo_redo_and_reopen() {
     assert!(apply_project_intent(&mut engine, UiEditIntent::Redo).success);
     assert_eq!(saved, to_sparse_project_json_pretty(&engine).unwrap());
     let reopened = from_sparse_project_json::<TestNode>(&saved).unwrap();
+    let flag = reopened.node_id_by_uuid(flag_id).unwrap();
+    let saved_flag = reopened
+        .nodes
+        .iter()
+        .find(|(_, node)| node.node_data().parent == Some(flag) && node.node_data().meta.decl_id.0 == "flag_y")
+        .unwrap()
+        .1
+        .engine_param_snapshot()
+        .unwrap();
+    assert_eq!(saved_flag.value, ParamValue::Float(0.75));
     let TestNode::Block(node) = reopened.nodes.get(reopened.node_id_by_uuid(block_id).unwrap()).unwrap() else {
         panic!()
     };

@@ -21,6 +21,25 @@ export function zoomAt(
 	return { start, end: start + span };
 }
 
+/** Pan in whole-sequence coordinates and zoom around the grabbed point within the window. */
+export function overviewView(
+	view: TimeView,
+	anchorTime: number,
+	deltaTime: number,
+	scale: number,
+	duration: number,
+	fps: number
+): TimeView {
+	const originalSpan = view.end - view.start;
+	const span = Math.min(duration, Math.max(1000 / fps, originalSpan * scale));
+	const fraction = Math.min(1, Math.max(0, (anchorTime - view.start) / originalSpan));
+	const start = Math.max(
+		0,
+		Math.min(duration - span, view.start + fraction * (originalSpan - span) + deltaTime)
+	);
+	return { start, end: start + span };
+}
+
 /** Targets are sorted once per gesture and exclude the items being dragged. */
 export function snapTime(time: number, targets: readonly number[], tolerance: number): number {
 	let low = 0,

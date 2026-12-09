@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayTime, rulerTicks, snapTime, timeAt, zoomAt } from '../navigation';
+import { displayTime, overviewView, rulerTicks, snapTime, timeAt, zoomAt } from '../navigation';
 
 describe('timeline navigation', () => {
 	it('keeps the time under the pointer fixed while zooming', () => {
@@ -8,6 +8,14 @@ describe('timeline navigation', () => {
 		expect(next).toEqual({ start: 20_000, end: 60_000 });
 		expect(timeAt(next, 0.25)).toBe(timeAt(view, 0.25));
 		expect(zoomAt(view, 0.25, 100, 120_000, 25)).toEqual({ start: 0, end: 120_000 });
+	});
+
+	it('pans the highlighted window in whole-sequence coordinates and clamps both ends', () => {
+		const view = { start: 7500, end: 22500 };
+		expect(overviewView(view, 15000, 3000, 1, 30000, 30)).toEqual({ start: 10500, end: 25500 });
+		expect(overviewView(view, 15000, 90000, 1, 30000, 30)).toEqual({ start: 15000, end: 30000 });
+		expect(overviewView(view, 15000, -90000, 1, 30000, 30)).toEqual({ start: 0, end: 15000 });
+		expect(overviewView(view, 11250, 0, 0.5, 30000, 30)).toEqual({ start: 9375, end: 16875 });
 	});
 
 	it('snaps to the closest edge within screen-space tolerance', () => {

@@ -432,6 +432,7 @@ const TRIGGER: &str = "golden.timeline.trigger";
 #[node("golden.timeline.trigger", label = "Timed Trigger", user_permissions = editable())]
 #[children(
     time_ms: f64 = 0.0 [0.0..9000000000000.0] (label = "Time", widget = "time", unit = "ms", constraint_policy = "reject");
+    flag_y: f64 = 0.0 [0.0..1.0] (label = "Flag Position", description = "Vertical position of the flag within its layer.");
     fired: ParamValue = ParamValue::Trigger() (label = "Triggered", read_only = true);
 )]
 pub struct TimedTriggerNode {}

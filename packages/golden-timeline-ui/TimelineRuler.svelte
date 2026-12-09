@@ -1,6 +1,6 @@
 <script lang="ts">
 	import MarkerLane from './MarkerLane.svelte';
-	import { rulerTicks, timeAt, zoomAt, type TimeView } from './navigation';
+	import { rulerTicks, timeAt, overviewView, type TimeView } from './navigation';
 	let {
 		view,
 		duration,
@@ -30,6 +30,7 @@
 	} = $props();
 	let width = $state(0);
 	let drag: {
+		mode: 'view' | 'time';
 		pointer: number;
 		left: number;
 		width: number;
@@ -40,13 +41,14 @@
 	} | null = null;
 	let ticks = $derived(rulerTicks(view, width, fps));
 	const percent = (time: number) => (100 * (time - view.start)) / (view.end - view.start);
-	function begin(event: PointerEvent) {
+	function begin(event: PointerEvent, mode: 'view' | 'time') {
 		if (event.button !== 0 || drag) return;
 		const element = event.currentTarget as HTMLElement;
 		const bounds = element.getBoundingClientRect();
 		if (!bounds.width) return;
 		element.setPointerCapture(event.pointerId);
 		drag = {
+			mode,
 			pointer: event.pointerId,
 			left: bounds.left,
 			width: bounds.width,
@@ -59,24 +61,27 @@
 	}
 	function update(event: PointerEvent, phase: 'drag' | 'commit') {
 		if (!drag || drag.pointer !== event.pointerId) return;
-		const next = zoomAt(
-			drag.view,
-			drag.fraction,
-			2 ** ((event.clientY - drag.y) / 90),
-			duration,
-			fps
-		);
-		onview(next);
-		onseek(
-			Math.max(0, Math.min(duration, timeAt(next, (event.clientX - drag.left) / drag.width))),
-			phase
-		);
+		const pointerFraction = (event.clientX - drag.left) / drag.width;
+		if (drag.mode === 'view') {
+			onview(
+				overviewView(
+					drag.view,
+					drag.fraction * duration,
+					(pointerFraction - drag.fraction) * duration,
+					2 ** ((event.clientY - drag.y) / 90),
+					duration,
+					fps
+				)
+			);
+		} else {
+			onseek(Math.max(0, Math.min(duration, timeAt(drag.view, pointerFraction))), phase);
+		}
 		if (phase === 'commit') drag = null;
 	}
 	function cancel(event: PointerEvent) {
 		if (!drag || drag.pointer !== event.pointerId) return;
-		onview(drag.view);
-		onseek(drag.position, 'cancel');
+		if (drag.mode === 'view') onview(drag.view);
+		else onseek(drag.position, 'cancel');
 		drag = null;
 	}
 	function key(event: KeyboardEvent) {
@@ -85,30 +90,58 @@
 		event.preventDefault();
 		onseek(Math.max(0, Math.min(duration, position + (direction * 1000) / fps)), 'commit');
 	}
+	function viewKey(event: KeyboardEvent) {
+		const span = view.end - view.start;
+		if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home'].includes(event.key)) return;
+		event.preventDefault();
+		if (event.key === 'Home') {
+			onview({ start: 0, end: duration });
+			return;
+		}
+		const pan = event.key === 'ArrowLeft' ? -span / 10 : event.key === 'ArrowRight' ? span / 10 : 0;
+		const scale = event.key === 'ArrowUp' ? 0.8 : event.key === 'ArrowDown' ? 1.25 : 1;
+		onview(overviewView(view, view.start + span / 2, pan, scale, duration, fps));
+	}
 </script>
 
 <div class="ruler" bind:clientWidth={width}>
 	<div
-		class="seek"
+		class="overview"
+		role="slider"
+		aria-label="Visible time range"
+		aria-valuemin={0}
+		aria-valuemax={duration}
+		aria-valuenow={view.start}
+		aria-valuetext={view.start + ' to ' + view.end + ' milliseconds'}
+		title="Drag horizontally to pan or vertically to zoom"
+		tabindex="0"
+		onpointerdown={(e) => begin(e, 'view')}
+		onpointermove={(e) => update(e, 'drag')}
+		onpointerup={(e) => update(e, 'commit')}
+		onpointercancel={cancel}
+		onlostpointercapture={cancel}
+		onkeydown={viewKey}>
+		<span
+			class="window"
+			style:left={(100 * view.start) / duration + '%'}
+			style:width={(100 * (view.end - view.start)) / duration + '%'}></span>
+		<span class="overview-needle" style:left={(100 * position) / duration + '%'}></span>
+	</div>
+	<div
+		class="scale"
 		role="slider"
 		aria-label="Sequence playhead"
-		title="Drag horizontally to seek or vertically to zoom"
+		title="Drag to scrub"
 		aria-valuenow={position}
 		aria-valuemin={0}
 		aria-valuemax={duration}
 		tabindex="0"
-		onpointerdown={begin}
+		onpointerdown={(e) => begin(e, 'time')}
 		onpointermove={(e) => update(e, 'drag')}
 		onpointerup={(e) => update(e, 'commit')}
 		onpointercancel={cancel}
 		onlostpointercapture={cancel}
 		onkeydown={key}>
-		<span class="rail"></span>
-		{#if position >= view.start && position <= view.end}
-			<span class="thumb" style:left={percent(position) + '%'}></span>
-		{/if}
-	</div>
-	<div class="scale" role="group" aria-label="Time ruler">
 		{#each ticks as tick (tick.time)}
 			<span
 				class:major={tick.major}
@@ -129,11 +162,7 @@
 		oncreate={oncreatecue}
 		onmove={onmovecue}
 		onremove={onremovecue}
-		onselect={(id) => {
-			oncue?.(id);
-			const cue = cues.find((entry) => entry.id === id);
-			if (cue) onseek(cue.time, 'commit');
-		}} />
+		onselect={oncue} />
 </div>
 
 <style>
@@ -146,10 +175,10 @@
 		background: var(--panel-bg, #242629);
 		color: inherit;
 	}
-	.seek {
+	.overview {
 		background: #8881;
 		position: relative;
-		cursor: ew-resize;
+		cursor: grab;
 		touch-action: none;
 		user-select: none;
 	}
@@ -181,21 +210,29 @@
 		width: 2px;
 		background: var(--accent-color, #e4ab59);
 	}
-	.rail {
-		position: absolute;
-		inset: 50% 0 auto;
-		border-top: 2px solid #8886;
+	.overview:active {
+		cursor: grabbing;
 	}
-	.thumb {
+	.window {
 		position: absolute;
-		top: 50%;
-		width: 10px;
-		height: 12px;
-		transform: translate(-50%, -50%);
-		clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
+		inset-block: 2px;
+		box-sizing: border-box;
+		min-width: 1px;
+		border: 1px solid #61bddc;
+		border-radius: 2px;
+		background: #4896b344;
+		pointer-events: none;
+	}
+	.overview-needle {
+		position: absolute;
+		inset-block: 2px;
+		width: 1px;
 		background: var(--accent-color, #e4ab59);
+		pointer-events: none;
 	}
 	.scale {
+		cursor: ew-resize;
+		touch-action: none;
 		position: relative;
 		overflow: hidden;
 		user-select: none;
