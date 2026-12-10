@@ -333,3 +333,20 @@ fn rejects_unbound_resources_invalid_source_and_oversize_source() {
         Err(CompileError::Size)
     ));
 }
+#[test]
+fn glsl_functions_emit_resource_free_hlsl_and_keep_the_wrapper_callable() {
+    let hlsl = crate::shader::lower_glsl_functions_hlsl(
+        "vec3 adjust(vec3 v) { return normalize(v) * 2.0; }\nvoid mgAbi(inout vec3 v) { v = adjust(v); }",
+    )
+    .unwrap();
+    assert!(hlsl.contains("void mgAbi(") && hlsl.contains("inout float3"), "{hlsl}");
+    assert!(!hlsl.contains("numthreads") && !hlsl.contains("register("));
+    assert!(crate::shader::lower_glsl_functions_hlsl("float g; float f() { return g; }").is_err());
+    assert!(
+        crate::shader::lower_glsl_functions_hlsl("float f(int i) { float localData[4096]; return localData[i]; }")
+            .is_err()
+    );
+    assert!(
+        crate::shader::lower_glsl_functions_hlsl("float f(float x) { while (x > 0) { x -= 1; } return x; }").is_err()
+    );
+}

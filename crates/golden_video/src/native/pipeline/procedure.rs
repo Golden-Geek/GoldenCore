@@ -68,23 +68,23 @@ struct Bytecode {
 }
 
 impl ProcedureProgram {
-    /// Compile bundled HLSL, not raw user text. The application supplies `advance`, `vertex`,
+    /// Compile trusted HLSL, not raw user text. The application supplies `advance`, `vertex`,
     /// and `pixel` entry points. `advance` uses [numthreads(64,1,1)], ignores padded lanes,
     /// and writes each element without reading it on reset. It accesses the structured buffer
     /// at u0. `vertex` reads the same layout at t0. `pixel` writes linear premultiplied RGBA.
     /// All stages may read b0: float4(width, height, step seconds, reset flag), then
     /// float4(element count, show seconds, procedure elapsed seconds, 0), then the app values.
-    pub fn compile_hlsl(source: &'static str) -> std::result::Result<Self, String> {
+    pub fn compile_hlsl(source: &str) -> std::result::Result<Self, String> {
         Self::compile(source, false)
     }
 
     /// Compile the same trusted program with an extra `setup` compute entry point. Its one
     /// workgroup runs before `advance` on a simulation tick, with the same constants and UAV.
-    pub fn compile_hlsl_with_setup(source: &'static str) -> std::result::Result<Self, String> {
+    pub fn compile_hlsl_with_setup(source: &str) -> std::result::Result<Self, String> {
         Self::compile(source, true)
     }
 
-    fn compile(source: &'static str, setup: bool) -> std::result::Result<Self, String> {
+    fn compile(source: &str, setup: bool) -> std::result::Result<Self, String> {
         if source.is_empty() || source.len() > crate::shader::MAX_SOURCE_BYTES {
             return Err("GPU procedure source is empty or too large".into());
         }
