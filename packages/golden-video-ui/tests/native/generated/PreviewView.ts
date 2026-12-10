@@ -36,6 +36,10 @@ overlays: Array<OverlayPrimitive>,
  */
 overlay_capacity: number,
 /**
+ * Optional fixed-layout float4 prefix for consumer-owned raster-only views.
+ */
+raster_parameters?: Array<[number, number, number, number]>,
+/**
  * Passive source groups; None selects the ordinary single-image source above.
  */
 tile_groups: Array<PreviewTileGroup> | null, };
