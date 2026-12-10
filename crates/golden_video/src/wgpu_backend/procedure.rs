@@ -6,14 +6,14 @@ use golden_time::TimeSnapshot;
 
 use crate::plan::RasterParameters;
 use crate::procedure::{
-    MAX_PROCEDURE_PARAMETERS, Procedure, ProcedureProgram, WORKGROUP,
+    MAX_PROCEDURE_PARAMETERS, Procedure, ProcedureBlend, ProcedureProgram, WORKGROUP,
     clock::{ProcedureClock, Work},
 };
 use crate::runtime::{ProjectEpoch, backend::BackendError};
 use crate::{Extent2D, PassId};
 
 type StorageKey = (ProjectEpoch, PassId, u32, u32, u32);
-type StageKey = (usize, wgpu::TextureFormat);
+type StageKey = (usize, wgpu::TextureFormat, ProcedureBlend);
 
 /// Weak indices only. The runtime owns active and completion-retained plans and their pools.
 #[derive(Default)]
@@ -102,7 +102,7 @@ impl Cache {
         override_prefix: Option<RasterParameters>,
     ) -> Result<Draw, BackendError> {
         let invocation = &owner.invocation;
-        let key = (invocation.program_identity(), format);
+        let key = (invocation.program_identity(), format, invocation.blend);
         let stages = if let Some(stages) = self.stages.get(&key).and_then(Weak::upgrade) {
             stages
         } else {
@@ -222,7 +222,10 @@ impl Stages {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    blend: Some(match invocation.blend {
+                        ProcedureBlend::Alpha => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                        ProcedureBlend::AdditiveLight => super::pipeline::ADDITIVE_LIGHT,
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),

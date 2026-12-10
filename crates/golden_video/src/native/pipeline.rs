@@ -150,6 +150,7 @@ pub(super) struct Pipeline {
     overlay_pixel: ID3D11PixelShader,
     overlay_constants: ID3D11Buffer,
     source_over: ID3D11BlendState,
+    additive_light: ID3D11BlendState,
     constants: ID3D11Buffer,
     pattern_data: pattern::PatternBuffer,
     rasterizer: ID3D11RasterizerState,
@@ -230,7 +231,8 @@ impl Pipeline {
             frame_text: Cell::default(),
             overlay_pixel,
             overlay_constants,
-            source_over: source_over_state(device)?,
+            source_over: blend_state(device, D3D11_BLEND_INV_SRC_ALPHA)?,
+            additive_light: blend_state(device, D3D11_BLEND_ONE)?,
             vertex: vertex.ok_or_else(missing_output)?,
             mesh_vertex: mesh_vertex.ok_or_else(missing_output)?,
             mesh_layout: mesh_layout.ok_or_else(missing_output)?,
@@ -376,9 +378,15 @@ impl Pipeline {
             }
             Backdrop::Target => {
                 debug_assert!(target.descriptor.is_compositing_target());
-                debug_assert_eq!(target.descriptor.format, PixelFormat::Rgba8Unorm);
-                debug_assert_eq!(blend, BlendMode::Normal);
-                (None, Some(&self.source_over))
+                let state = match blend {
+                    BlendMode::Normal => {
+                        debug_assert_eq!(target.descriptor.format, PixelFormat::Rgba8Unorm);
+                        &self.source_over
+                    }
+                    BlendMode::AdditiveLight => &self.additive_light,
+                    _ => unreachable!("blend mode requires a sampled backdrop"),
+                };
+                (None, Some(state))
             }
         };
         let (source_view, source_encoding) = source
@@ -424,6 +432,7 @@ impl Pipeline {
                 BlendMode::Add => 1,
                 BlendMode::Multiply => 2,
                 BlendMode::Screen => 3,
+                BlendMode::AdditiveLight => 4,
             },
             opacity,
             has_previous: u32::from(previous.is_some()),
@@ -524,12 +533,12 @@ impl Pipeline {
     }
 }
 
-fn source_over_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+fn blend_state(device: &ID3D11Device, dest: D3D11_BLEND) -> Result<ID3D11BlendState> {
     let mut descriptor = D3D11_BLEND_DESC::default();
     descriptor.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
         BlendEnable: true.into(),
         SrcBlend: D3D11_BLEND_ONE,
-        DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+        DestBlend: dest,
         BlendOp: D3D11_BLEND_OP_ADD,
         SrcBlendAlpha: D3D11_BLEND_ONE,
         DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,

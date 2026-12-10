@@ -713,7 +713,7 @@ fn reference_blend(source: [u8; 4], destination: [u8; 4], opacity: f64, mode: Bl
             BlendMode::Normal => foreground,
             BlendMode::Multiply => foreground * background,
             BlendMode::Screen => 1.0 - (1.0 - foreground) * (1.0 - background),
-            BlendMode::Add => unreachable!(),
+            BlendMode::Add | BlendMode::AdditiveLight => unreachable!(),
         };
         result[channel] = (1.0 - source[3]) * destination[channel]
             + (1.0 - destination[3]) * source[channel]

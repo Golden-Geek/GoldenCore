@@ -21,9 +21,10 @@ pub(super) struct Pipelines {
     screen_u8: wgpu::RenderPipeline,
     screen_f16: wgpu::RenderPipeline,
     add_u8: wgpu::RenderPipeline,
+    additive_light: [wgpu::RenderPipeline; 2],
     blend_u8: wgpu::RenderPipeline,
     blend_f16: wgpu::RenderPipeline,
-    mesh_fixed: [wgpu::RenderPipeline; 5],
+    mesh_fixed: [wgpu::RenderPipeline; 7],
     mesh_blend: [wgpu::RenderPipeline; 2],
     copy_backdrop: [wgpu::RenderPipeline; 2],
     layout: wgpu::BindGroupLayout,
@@ -32,6 +33,15 @@ pub(super) struct Pipelines {
     nearest: wgpu::Sampler,
     linear: wgpu::Sampler,
 }
+
+pub(super) const ADDITIVE_LIGHT: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING.alpha,
+};
 
 impl Pipelines {
     pub fn new(device: &wgpu::Device) -> Self {
@@ -200,6 +210,7 @@ impl Pipelines {
                 &composite_layout,
                 Some(wgpu::BlendState { color: add, alpha: add }),
             ),
+            additive_light: formats.map(|format| create("composite", format, &composite_layout, Some(ADDITIVE_LIGHT))),
             blend_u8: create("blend", wgpu::TextureFormat::Rgba8Unorm, &blend_layout, None),
             blend_f16: create("blend", wgpu::TextureFormat::Rgba16Float, &blend_layout, None),
             mesh_fixed: [
@@ -208,6 +219,8 @@ impl Pipelines {
                 (Rgba8Unorm, screen),
                 (Rgba16Float, screen),
                 (Rgba8Unorm, plus),
+                (Rgba8Unorm, ADDITIVE_LIGHT),
+                (Rgba16Float, ADDITIVE_LIGHT),
             ]
             .map(|(format, blend)| create_with_vertex("composite", format, &composite_layout, Some(blend), true)),
             mesh_blend: formats.map(|format| create_with_vertex("blend", format, &blend_layout, None, true)),
@@ -253,6 +266,8 @@ impl Pipelines {
                 (Rgba8Unorm, BlendMode::Screen) => 2,
                 (Rgba16Float, BlendMode::Screen) => 3,
                 (Rgba8Unorm, BlendMode::Add) => 4,
+                (Rgba8Unorm, BlendMode::AdditiveLight) => 5,
+                (Rgba16Float, BlendMode::AdditiveLight) => 6,
                 _ => unreachable!("mesh blend requires a sampled backdrop"),
             };
             return &self.mesh_fixed[index];
@@ -263,6 +278,8 @@ impl Pipelines {
             (Rgba8Unorm, BlendMode::Screen) => &self.screen_u8,
             (Rgba16Float, BlendMode::Screen) => &self.screen_f16,
             (Rgba8Unorm, BlendMode::Add) => &self.add_u8,
+            (Rgba8Unorm, BlendMode::AdditiveLight) => &self.additive_light[0],
+            (Rgba16Float, BlendMode::AdditiveLight) => &self.additive_light[1],
             _ => unreachable!("composites requiring a sampled backdrop use the blend pipeline"),
         }
     }
@@ -482,6 +499,7 @@ impl LayerDraw {
             BlendMode::Add => 1,
             BlendMode::Multiply => 2,
             BlendMode::Screen => 3,
+            BlendMode::AdditiveLight => 4,
         };
         bytes[68..72].copy_from_slice(&blend_code.to_le_bytes());
         let constants = device.create_buffer(&wgpu::BufferDescriptor {

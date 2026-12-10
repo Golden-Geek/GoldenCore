@@ -56,6 +56,10 @@ pub enum BlendMode {
     Multiply,
     /// Screen color blending.
     Screen,
+    /// Sum linear premultiplied RGB without clipping and combine alpha with source-over.
+    #[serde(skip)]
+    #[ts(skip)]
+    AdditiveLight,
 }
 
 /// An ordered sampled or procedural layer, optionally cropped and mapped into a perspective quad.

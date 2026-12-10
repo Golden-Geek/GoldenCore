@@ -180,29 +180,32 @@ pub(super) fn composite_scratch(plan: &CompiledPlan, pass: &RenderPass) -> Optio
     if layers.len() < 2 {
         return None;
     }
-    let can_blend_in_target = pass.descriptor.format == PixelFormat::Rgba8Unorm
-        && pass.descriptor.is_compositing_target()
-        && layers.iter().all(|layer| {
-            layer.blend == BlendMode::Normal
-                && match &layer.source {
-                    LayerSource::Texture(id) => plan
-                        .passes()
-                        .iter()
-                        .find(|source| source.output == *id)
-                        .map(|source| source.descriptor)
-                        .or_else(|| {
-                            plan.external_textures()
-                                .iter()
-                                .find(|source| source.id == *id)
-                                .map(|source| source.descriptor)
-                        })
-                        .is_some_and(bounded_blend_input),
-                    LayerSource::Pattern(Pattern::Canvas(canvas)) => canvas
-                        .image()
-                        .is_none_or(|image| bounded_blend_input(image.descriptor())),
-                    LayerSource::Pattern(Pattern::Grid(_) | Pattern::Bars(_)) => true,
-                }
-        });
+    let additive =
+        pass.descriptor.is_compositing_target() && layers.iter().all(|layer| layer.blend == BlendMode::AdditiveLight);
+    let can_blend_in_target = additive
+        || (pass.descriptor.format == PixelFormat::Rgba8Unorm
+            && pass.descriptor.is_compositing_target()
+            && layers.iter().all(|layer| {
+                layer.blend == BlendMode::Normal
+                    && match &layer.source {
+                        LayerSource::Texture(id) => plan
+                            .passes()
+                            .iter()
+                            .find(|source| source.output == *id)
+                            .map(|source| source.descriptor)
+                            .or_else(|| {
+                                plan.external_textures()
+                                    .iter()
+                                    .find(|source| source.id == *id)
+                                    .map(|source| source.descriptor)
+                            })
+                            .is_some_and(bounded_blend_input),
+                        LayerSource::Pattern(Pattern::Canvas(canvas)) => canvas
+                            .image()
+                            .is_none_or(|image| bounded_blend_input(image.descriptor())),
+                        LayerSource::Pattern(Pattern::Grid(_) | Pattern::Bars(_)) => true,
+                    }
+            }));
     (!can_blend_in_target).then_some(pass.descriptor)
 }
 

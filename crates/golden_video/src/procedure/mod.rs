@@ -62,12 +62,23 @@ pub(crate) struct Bytecode {
     pub(crate) pixel: Vec<u8>,
 }
 
+/// How premultiplied procedure fragments are accumulated. Both modes retain alpha coverage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProcedureBlend {
+    /// Composite each fragment over the accumulated color.
+    #[default]
+    Alpha,
+    /// Sum RGB light and composite only the alpha coverage.
+    AdditiveLight,
+}
+
 /// Render-plan invocation. Buffer ownership is scoped to the current project, pass and device.
 #[derive(Clone)]
 pub struct Procedure {
     pub(crate) program: ProcedureProgram,
     pub(crate) layout: ProcedureLayout,
     pub(crate) parameters: Arc<[[f32; 4]]>,
+    pub(crate) blend: ProcedureBlend,
     pub(crate) paused: bool,
     pub(crate) reset_revision: u64,
 }
@@ -101,9 +112,16 @@ impl Procedure {
             program,
             layout,
             parameters,
+            blend: ProcedureBlend::Alpha,
             paused: false,
             reset_revision: 0,
         })
+    }
+
+    /// Select how the independent draws, including any view, blend their fragments.
+    pub fn with_blend(mut self, blend: ProcedureBlend) -> Self {
+        self.blend = blend;
+        self
     }
 
     /// Hold simulation state without holding its rendered output. A changed revision resets

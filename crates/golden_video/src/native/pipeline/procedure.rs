@@ -17,7 +17,7 @@ use crate::PassId;
 use crate::native::timing::{DiagnosticEvent, ProcedureStorageTrace, ProcedureTrace, Recorder};
 use crate::runtime::{CompletionToken, ProjectEpoch};
 
-use crate::procedure::{Bytecode, Code, WORKGROUP, clock};
+use crate::procedure::{Bytecode, Code, ProcedureBlend, WORKGROUP, clock};
 pub use crate::procedure::{
     MAX_PROCEDURE_PARAMETERS, PROCEDURE_PARAMETERS, Procedure, ProcedureLayout, ProcedureProgram,
 };
@@ -355,7 +355,11 @@ impl Pipeline {
             context.PSSetShader(&draw.stages.pixel, None);
             context.PSSetConstantBuffers(0, Some(&binding));
             context.OMSetDepthStencilState(None, 0);
-            context.OMSetBlendState(&self.source_over, None, u32::MAX);
+            let blend = match procedure.blend {
+                ProcedureBlend::Alpha => &self.source_over,
+                ProcedureBlend::AdditiveLight => &self.additive_light,
+            };
+            context.OMSetBlendState(blend, None, u32::MAX);
             context.OMSetRenderTargets(Some(&[Some(output.rtv.clone())]), None);
             context.RSSetState(&self.rasterizer);
             context.RSSetViewports(Some(&[D3D11_VIEWPORT {

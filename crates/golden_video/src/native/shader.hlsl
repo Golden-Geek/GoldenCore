@@ -263,7 +263,9 @@ float4 composite(float4 source, float4 destination) {
     }
     float coverage = source.a + destination.a * (1 - source.a);
     float3 color;
-    if (blend_mode == 2) {
+    if (blend_mode == 4) {
+        color = source.rgb + destination.rgb;
+    } else if (blend_mode == 2) {
         color = source.rgb * (1 - destination.a) + destination.rgb * (1 - source.a)
             + source.rgb * destination.rgb;
     } else if (blend_mode == 3) {
