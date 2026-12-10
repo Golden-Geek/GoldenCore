@@ -17,6 +17,7 @@
 		children?: Snippet;
 		overlays?: OverlayPrimitive[];
 		overlayCapacity?: number;
+		rasterParameters?: import('./generated/PreviewView').PreviewView['raster_parameters'];
 		tileGroups?: PreviewTileGroup[] | null;
 		onpresentationchange?(nativeOverlays: boolean): void;
 		nativeInput?: boolean;
@@ -32,6 +33,7 @@
 		children,
 		overlays = [],
 		overlayCapacity = 0,
+		rasterParameters,
 		tileGroups = null,
 		onpresentationchange,
 		nativeInput = false,
@@ -127,6 +129,7 @@
 						...geometry,
 						overlays: untrack(() => paintedOverlays),
 						overlay_capacity: untrack(() => overlayCapacity),
+						raster_parameters: untrack(() => rasterParameters),
 						tile_groups: untrack(() => tileGroups)
 					};
 				},
@@ -154,6 +157,7 @@
 		visible;
 		overlays;
 		overlayCapacity;
+		rasterParameters;
 		tileGroups;
 		nativeBackdrop;
 		registration?.update(source);

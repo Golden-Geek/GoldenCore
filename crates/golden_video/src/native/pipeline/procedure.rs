@@ -203,6 +203,10 @@ impl Procedure {
     pub(crate) fn parameter_bytes(&self) -> usize {
         size_of_val(self.parameters.as_ref()) + 2 * size_of::<usize>()
     }
+
+    pub(crate) fn parameter_count(&self) -> usize {
+        self.parameters.len()
+    }
 }
 
 impl std::fmt::Debug for Procedure {
@@ -410,10 +414,11 @@ impl Pipeline {
         draw: &ProcedureDraw,
         procedure: &Procedure,
         frame: ProcedureFrame,
+        raster_only: Option<(crate::TextureId, &crate::plan::RasterParameters)>,
     ) {
         let storage = &draw.storage;
         let mut clock = storage.clock.get();
-        let work = if frame.presentation_only {
+        let work = if frame.presentation_only || raster_only.is_some() {
             // A cached publication never initializes or advances an undrawn dependency.
             if !clock.ready() {
                 self.clear(context, output, crate::LinearColor::TRANSPARENT);
@@ -438,6 +443,9 @@ impl Pipeline {
             0.0,
         ];
         constants[2..2 + procedure.parameters.len()].copy_from_slice(&procedure.parameters);
+        if let Some((_, parameters)) = raster_only {
+            parameters.apply(&mut constants[2..]);
+        }
         let binding = [Some(storage.constants.clone())];
         // SAFETY: all resources belong to this worker's immediate context. The buffer is
         // explicitly unbound for write/read transitions. The submission fence owns GPU use.
@@ -498,6 +506,7 @@ impl Pipeline {
             trace.recorder.push(DiagnosticEvent::Procedure(ProcedureTrace {
                 token: frame.token,
                 pass: trace.row.pass,
+                view_target: raster_only.map(|(target, _)| target),
                 storage: trace.row.storage,
                 monotonic_ns: frame.time.monotonic().as_nanos(),
                 presentation_only: frame.presentation_only,

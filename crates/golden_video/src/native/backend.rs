@@ -88,7 +88,7 @@ pub(crate) struct D3d11Resources {
     textures: BTreeMap<TextureId, Rc<Texture>>,
     scratch: BTreeMap<PassId, Rc<Texture>>,
     shaders: BTreeMap<PassId, Rc<super::pipeline::ShaderPass>>,
-    procedures: BTreeMap<PassId, super::pipeline::ProcedureDraw>,
+    procedures: BTreeMap<TextureId, (super::pipeline::ProcedureDraw, crate::native::Procedure)>,
     history: BTreeMap<TextureId, (usize, Rc<history::History>)>,
     outputs: BTreeMap<OutputId, Rc<Texture>>,
     conversion_slots: Vec<usize>,

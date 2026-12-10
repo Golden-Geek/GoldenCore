@@ -64,6 +64,28 @@ impl<T: Node> HistoryTransaction<T> {
         self.steps.is_empty()
     }
 
+    /// Continuous single-parameter gestures can restore the starting value on cancel.
+    /// Do not leave a phantom Undo item when these coalescable writes join end to end.
+    fn restored_single_parameter(&self) -> bool {
+        let Some(HistoryStep::SetParam(first)) = self.steps.first() else {
+            return false;
+        };
+        let mut current = &first.old_value;
+        for step in &self.steps {
+            let HistoryStep::SetParam(step) = step else {
+                return false;
+            };
+            if step.node != first.node
+                || step.behaviour != ParameterEventBehaviour::Coalesce
+                || &step.old_value != current
+            {
+                return false;
+            }
+            current = &step.new_value;
+        }
+        current == &first.old_value
+    }
+
     /// Returns the content-state id before this transaction.
     fn before_state_id(&self) -> Option<u64> {
         self.before_state_id
@@ -678,7 +700,9 @@ impl<T: Node> Engine<T> {
             self.capture_journal_step(order, step);
             return;
         }
-        self.clear_redo_history();
+        if !self.in_ui_edit_session() {
+            self.clear_redo_history();
+        }
         if self.active_edit_session.is_some() {
             self.push_step_into_active_history_transaction(step);
             return;
@@ -700,6 +724,9 @@ impl<T: Node> Engine<T> {
                 "[gc-history] drop active edit session during history clear: client_edit_id='{}' steps={}",
                 active.client_edit_id, dropped_steps
             );
+            if active.origin == EditOrigin::Ui {
+                self.clear_redo_history();
+            }
         }
         active.transaction.dispose(self);
         self.queue_deferred_feedback(active.feedback);
@@ -728,9 +755,26 @@ impl<T: Node> Engine<T> {
             return false;
         }
         let active = self.active_edit_session.take().expect("matched UI session");
-        self.push_undo_transaction(active.transaction);
-        self.queue_deferred_feedback(active.feedback);
+        self.finish_active_edit_session(active);
         true
+    }
+
+    pub(super) fn in_ui_edit_session(&self) -> bool {
+        self.active_edit_session
+            .as_ref()
+            .is_some_and(|session| session.origin == EditOrigin::Ui)
+    }
+
+    pub(super) fn finish_active_edit_session(&mut self, active: ActiveEditSession<T>) {
+        if !active.transaction.is_empty() {
+            if active.origin == EditOrigin::Ui && active.transaction.restored_single_parameter() {
+                self.current_history_state_id = active.transaction.before_state_id().expect("session recorded a value");
+            } else {
+                self.clear_redo_history();
+                self.push_undo_transaction(active.transaction);
+            }
+        }
+        self.queue_deferred_feedback(active.feedback);
     }
 
     /// Drops all redo transactions and releases detached payloads they own.

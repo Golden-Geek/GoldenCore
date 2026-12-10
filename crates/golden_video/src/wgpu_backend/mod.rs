@@ -272,7 +272,10 @@ impl Backend for WgpuBackend {
         }
         for pass in plan.passes() {
             #[cfg(all(windows, feature = "d3d11"))]
-            if matches!(pass.operation, crate::plan::RenderOperation::Procedure(_)) {
+            if matches!(
+                pass.operation,
+                crate::plan::RenderOperation::Procedure(_) | crate::plan::RenderOperation::ProcedureView { .. }
+            ) {
                 return Err(BackendError::UnsupportedPlan);
             }
             for mesh in pass.operation.warp_meshes() {

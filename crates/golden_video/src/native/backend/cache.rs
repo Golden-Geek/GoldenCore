@@ -31,6 +31,7 @@ impl Cache {
                         // Placement and visibility may change independently of a plan install.
                         RenderOperation::Regions { .. }
                         | RenderOperation::Shader { .. }
+                        | RenderOperation::ProcedureView { .. }
                         | RenderOperation::Procedure(_) => true,
                         RenderOperation::Composite { layers } => layers.iter().any(|layer| {
                             layer.opacity_envelope.is_some()

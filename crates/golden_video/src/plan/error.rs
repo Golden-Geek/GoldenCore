@@ -97,6 +97,13 @@ pub enum PlanError {
         /// Target texture identity.
         output: TextureId,
     },
+    /// A raster-only view must reference a procedure and fit its app parameter layout.
+    InvalidProcedureView {
+        /// The view pass.
+        pass: PassId,
+        /// The expected procedure's target.
+        source: TextureId,
+    },
     /// A shader input requires compatible color storage or a buffer from the same effect.
     InvalidShaderInput {
         /// Shader pass using the input.
@@ -206,6 +213,12 @@ impl fmt::Display for PlanError {
                 "pass {} target {} does not match its color or shader buffer contract",
                 pass.get(),
                 output.get()
+            ),
+            Self::InvalidProcedureView { pass, source } => write!(
+                formatter,
+                "pass {} view input {} does not match an owning procedure with enough app parameters",
+                pass.get(),
+                source.get()
             ),
             Self::InvalidShaderInput { pass, source } => write!(
                 formatter,

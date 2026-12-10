@@ -369,10 +369,13 @@ pub(super) fn prepare(
         }
         if let RenderOperation::Procedure(procedure) = &pass.operation {
             resources.procedures.insert(
-                pass.id,
-                native
-                    .procedures
-                    .prepare(device, generation.identity.project, pass.id, procedure, recorder)?,
+                pass.output,
+                (
+                    native
+                        .procedures
+                        .prepare(device, generation.identity.project, pass.id, procedure, recorder)?,
+                    procedure.clone(),
+                ),
             );
         }
     }

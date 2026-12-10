@@ -11,6 +11,7 @@ import { createPreviewBackground } from './background';
 export type PreviewGeometry = Pick<PreviewView, 'rect' | 'clip' | 'visible'> & {
 	overlays?: OverlayPrimitive[];
 	overlay_capacity?: number;
+	raster_parameters?: PreviewView['raster_parameters'];
 	tile_groups?: PreviewView['tile_groups'];
 };
 export interface PreviewSessionState {
@@ -236,6 +237,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 					paint === 'native-backdrop' && view.tile_groups === null && view.overlays.length > 0;
 				return {
 					...view,
+					raster_parameters: undefined,
 					paint,
 					rect: nativeBackdrop ? view.clip : view.rect,
 					overlays: view.overlays.length > 0
@@ -306,8 +308,7 @@ export function createPreviewSession(transport: PreviewTransport): PreviewSessio
 						const views = JSON.parse(geometry) as PreviewView[];
 						const background = canvasBackground();
 						const paint = paintKey(views);
-						showFromEmpty =
-							state.visibleViews === 0 && lastViews.every((view) => !view.visible);
+						showFromEmpty = state.visibleViews === 0 && lastViews.every((view) => !view.visible);
 						if (geometry !== lastGeometry || paint !== lastPaintKey) {
 							lastGeometry = geometry;
 							update({ installed: false, presentedViews: retainPresentation(views) });

@@ -426,6 +426,9 @@ pub struct ProcedureTrace {
     pub token: CompletionToken,
     /// Logical render pass identity.
     pub pass: crate::PassId,
+    /// Alternate raster target, with `pass` still identifying the owner of the buffer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_target: Option<crate::TextureId>,
     /// Physical structured buffer incarnation.
     pub storage: uuid::Uuid,
     /// Content snapshot used by the pass, even when presenting cached content.

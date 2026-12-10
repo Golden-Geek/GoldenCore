@@ -8,6 +8,7 @@ mod mapping;
 mod overlay;
 mod pattern;
 mod placement;
+mod raster_parameters;
 mod region;
 mod region_fit;
 mod supersampling;
@@ -24,6 +25,7 @@ pub use mapping::{MappingError, Point, ProjectiveMapping, Quad};
 pub use overlay::{MAX_OVERLAY_PATH_POINTS, MAX_VIEW_OVERLAYS, OverlayPrimitive, OverlayShape};
 pub use pattern::{GridPattern, LayerSource, Pattern};
 pub use placement::{MAX_REGION_TILES, RegionGeometry, RegionPlacement, RegionTile};
+pub use raster_parameters::{MAX_RASTER_PARAMETERS, RasterParameters};
 pub use region::{BlitRegion, UnitRect};
 pub use region_fit::RegionFit;
 pub use supersampling::{RasterTile, supersample_tiles};
@@ -107,6 +109,16 @@ pub enum RenderOperation {
     /// Advance a structured GPU buffer and render its instances to a compositing target.
     #[cfg(all(windows, feature = "d3d11"))]
     Procedure(crate::native::Procedure),
+    /// Render a second view of a procedure after its sole update pass. This never updates
+    /// its clock, allocates a simulation buffer or dispatches compute.
+    #[cfg(all(windows, feature = "d3d11"))]
+    ProcedureView {
+        /// Target of the owning Procedure pass, used as an ordering and demand edge.
+        source: TextureId,
+        /// Raster-only replacement of the first app registers. The host uniforms and
+        /// all remaining authored registers are resolved from the owning procedure.
+        parameters: RasterParameters,
+    },
     /// Draw a compiled fragment program over the entire target on each demanded frame.
     #[cfg(all(windows, feature = "d3d11"))]
     Shader {
@@ -173,7 +185,7 @@ impl RenderOperation {
             #[cfg(all(windows, feature = "d3d11"))]
             Self::Shader { inputs, .. } => 1 + inputs.iter().flatten().count(),
             #[cfg(all(windows, feature = "d3d11"))]
-            Self::Procedure(_) => 1,
+            Self::Procedure(_) | Self::ProcedureView { .. } => 1,
             Self::Clear(_) | Self::Retain => 0,
             Self::Sample { .. } => 1,
             Self::Composite { layers } => layers.iter().fold(0_usize, |count, layer| {
@@ -191,6 +203,8 @@ impl RenderOperation {
         let (sample, layers, regions) = match self {
             #[cfg(all(windows, feature = "d3d11"))]
             Self::Shader { .. } | Self::Procedure(_) => (None, &[][..], &[][..]),
+            #[cfg(all(windows, feature = "d3d11"))]
+            Self::ProcedureView { source, .. } => (Some(*source), &[][..], &[][..]),
             Self::Clear(_) | Self::Retain => (None, &[][..], &[][..]),
             Self::Sample { source, .. } => (Some(*source), &[][..], &[][..]),
             Self::Composite { layers } => (None, layers.as_slice(), &[][..]),

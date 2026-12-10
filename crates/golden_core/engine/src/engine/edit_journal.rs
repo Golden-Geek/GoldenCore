@@ -124,7 +124,9 @@ impl<T: Node> Engine<T> {
         if entries.is_empty() {
             return;
         }
-        self.clear_redo_history();
+        if !self.in_ui_edit_session() {
+            self.clear_redo_history();
+        }
         if self.has_active_edit_session() {
             for (_, step) in entries {
                 self.push_step_into_active_history_transaction(step);

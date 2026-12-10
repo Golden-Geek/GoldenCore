@@ -4,7 +4,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 /// Current local native-preview negotiation/control schema version.
-pub const PREVIEW_PROTOCOL_VERSION: u32 = 7;
+pub const PREVIEW_PROTOCOL_VERSION: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 /// Event-driven pointer projection from an output-accepted native frame.
@@ -60,6 +60,10 @@ pub struct PreviewView {
     pub overlays: Vec<crate::plan::OverlayPrimitive>,
     /// Fixed admitted primitive capacity; zero for ordinary image-only previews.
     pub overlay_capacity: u32,
+    /// Optional fixed-layout float4 prefix for consumer-owned raster-only views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub raster_parameters: Option<Vec<[f32; 4]>>,
     /// Passive source groups; None selects the ordinary single-image source above.
     pub tile_groups: Option<Vec<PreviewTileGroup>>,
 }

@@ -37,6 +37,7 @@ fn view() -> PreviewView {
         visible: true,
         overlays: Vec::new(),
         overlay_capacity: 0,
+        raster_parameters: None,
         tile_groups: None,
     }
 }
@@ -76,6 +77,36 @@ fn layout(control: &PreviewController, session: Uuid, revision: u32, views: Vec<
 }
 fn close(left: f32, right: f32) {
     assert!((left - right).abs() < 0.00001, "{left} != {right}");
+}
+
+#[test]
+fn raster_values_reach_installed_view_without_changing_routing_or_crossing_source_lifetimes() {
+    let (control, reader, session) = fixture();
+    let mut source = view();
+    source.raster_parameters = Some(vec![[1., 2., 3., 4.]]);
+    layout(&control, session, 1, vec![source.clone()]);
+    let initial = reader.snapshot();
+    let retained = initial.raster_parameters(source.id).unwrap();
+    source.raster_parameters = Some(vec![[4., 3., 2., 1.]]);
+    layout(&control, session, 2, vec![source.clone()]);
+    assert!(initial.routing_guard.is_current());
+    #[cfg(all(windows, feature = "d3d11"))]
+    {
+        let mut sample = [[0.; 4]];
+        retained.apply(&mut sample);
+        assert_eq!(sample, [[4., 3., 2., 1.]]);
+    }
+    assert!(!retained.replace(&[[0.; 4]; 2]));
+    source.source = "channel/b".into();
+    layout(&control, session, 3, vec![source.clone()]);
+    assert!(!initial.routing_guard.is_current());
+    source.raster_parameters = Some(vec![[f32::NAN; 4]]);
+    assert_eq!(
+        layout(&control, session, 4, vec![source]),
+        PreviewResponse::Rejected {
+            code: PreviewRejection::Geometry
+        }
+    );
 }
 
 #[test]

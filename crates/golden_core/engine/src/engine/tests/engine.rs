@@ -6746,6 +6746,56 @@ fn begin_end_edit_session_groups_multiple_queue_drains_into_one_undo() {
 }
 
 #[test]
+fn canceled_coalesced_parameter_gesture_keeps_undo_and_redo() {
+    let root = Parameter::new("gesture_param", ParamValue::Int(0), ParameterChangeCheck::ValueChange);
+    let mut engine = Engine::new(root);
+    let sample = |engine: &mut Engine<Parameter>, value, behaviour| {
+        engine.edits.push(Edit::SetParam {
+            node: engine.root,
+            value: ParamValue::Int(value),
+            behaviour,
+        });
+        engine.apply_edits().unwrap();
+    };
+    sample(&mut engine, 1, ParameterEventBehaviour::Append);
+    sample(&mut engine, 2, ParameterEventBehaviour::Append);
+    assert!(engine.undo().unwrap());
+    let before = engine.current_history_state_id;
+    let begin = |engine: &mut Engine<Parameter>| {
+        engine.edits.push(Edit::BeginEditSession {
+            origin: crate::edit::EditOrigin::Ui,
+            label: Some("Drag position".into()),
+            client_edit_id: "gesture".into(),
+            ui_client_instance_id: None,
+        });
+        engine.apply_edits().unwrap();
+    };
+    let end = |engine: &mut Engine<Parameter>| {
+        engine.edits.push(Edit::EndEditSession {
+            client_edit_id: "gesture".into(),
+        });
+        engine.apply_edits().unwrap();
+    };
+    begin(&mut engine);
+    sample(&mut engine, 100, ParameterEventBehaviour::Coalesce);
+    assert_eq!(engine.nodes.get(engine.root).unwrap().value, ParamValue::Int(100));
+    sample(&mut engine, 1, ParameterEventBehaviour::Coalesce);
+    end(&mut engine);
+    assert_eq!(engine.current_history_state_id, before);
+    assert_eq!((engine.undo_len(), engine.redo_len()), (1, 1));
+    assert!(engine.redo().unwrap());
+    assert_eq!(engine.nodes.get(engine.root).unwrap().value, ParamValue::Int(2));
+    assert!(engine.undo().unwrap());
+    begin(&mut engine);
+    sample(&mut engine, 101, ParameterEventBehaviour::Coalesce);
+    sample(&mut engine, 102, ParameterEventBehaviour::Coalesce);
+    end(&mut engine);
+    assert_eq!((engine.undo_len(), engine.redo_len()), (2, 0));
+    assert!(engine.undo().unwrap());
+    assert_eq!(engine.nodes.get(engine.root).unwrap().value, ParamValue::Int(1));
+}
+
+#[test]
 fn clear_history_drops_active_edit_session_state() {
     let root = Parameter::new("root_param", ParamValue::Int(0), ParameterChangeCheck::None);
     let mut engine = Engine::new(root);

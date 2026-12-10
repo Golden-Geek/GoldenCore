@@ -60,6 +60,75 @@ fn procedure_variable_blocks_have_bounded_cpu_and_gpu_charges() {
 #[derive(Default)]
 struct TestClock(AtomicU64);
 
+#[test]
+fn raster_view_demands_one_owner_and_cannot_bind_an_unrelated_target_or_larger_layout() {
+    use crate::{
+        AlphaMode, ColorEncoding, Extent2D, LinearColor, OutputId, PixelFormat, TextureDescriptor, TextureId,
+        plan::{PlanError, PlanLimits, PlanOutput, RasterParameters, RenderOperation, RenderPass, RenderPlan},
+    };
+    let owner = TextureId::new(73).unwrap();
+    let view = TextureId::new(2).unwrap();
+    let descriptor = TextureDescriptor {
+        extent: Extent2D::new(16, 16).unwrap(),
+        format: PixelFormat::Rgba8Unorm,
+        color_encoding: ColorEncoding::Linear,
+        alpha_mode: AlphaMode::Premultiplied,
+    };
+    let write = |target: TextureId, operation| RenderPass {
+        id: PassId::new(target.get()).unwrap(),
+        output: target,
+        descriptor,
+        operation,
+    };
+    let plan = |operation, size: usize| RenderPlan {
+        passes: vec![
+            write(
+                view,
+                RenderOperation::ProcedureView {
+                    source: owner,
+                    parameters: RasterParameters::new(&vec![[1.; 4]; size]).unwrap(),
+                },
+            ),
+            write(owner, operation),
+        ],
+        outputs: vec![PlanOutput {
+            id: OutputId::new(1).unwrap(),
+            source: view,
+        }],
+        ..Default::default()
+    };
+    let limits = PlanLimits {
+        max_passes: 8,
+        max_external_textures: 4,
+        max_outputs: 4,
+        max_dependencies: 4,
+        max_texture_dimension: 16,
+        max_texture_bytes: 4096,
+    };
+    let procedure = Procedure::new(
+        ProcedureProgram::compile_hlsl(FIXTURE).unwrap(),
+        ProcedureLayout::new(64, 16, 3).unwrap(),
+        [[0.; 4]; PROCEDURE_PARAMETERS],
+    )
+    .unwrap();
+    let compiled = plan(RenderOperation::Procedure(procedure.clone()), 4)
+        .compile(&limits)
+        .unwrap();
+    assert_eq!(
+        compiled.passes().iter().map(|pass| pass.output).collect::<Vec<_>>(),
+        [owner, view]
+    );
+    for rejected in [
+        plan(RenderOperation::Clear(LinearColor::TRANSPARENT), 4),
+        plan(RenderOperation::Procedure(procedure), 9),
+    ] {
+        assert!(matches!(
+            rejected.compile(&limits),
+            Err(PlanError::InvalidProcedureView { .. })
+        ));
+    }
+}
+
 impl Clock for TestClock {
     fn now(&self) -> std::result::Result<MonotonicTime, TimeError> {
         Ok(MonotonicTime::from_nanos(self.0.load(Ordering::Relaxed)))

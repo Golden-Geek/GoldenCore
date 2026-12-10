@@ -63,7 +63,9 @@ pub(super) fn resolve(mut view: PreviewView, host: HostViewport) -> Result<Optio
     }
     if !valid(view.rect)
         || !valid(view.clip)
-        || (view.tile_groups.is_some() && (view.overlay_capacity > 0 || !view.overlays.is_empty()))
+        || !crate::plan::RasterParameters::valid(view.raster_parameters.as_deref().unwrap_or_default())
+        || (view.tile_groups.is_some()
+            && (view.overlay_capacity > 0 || !view.overlays.is_empty() || view.raster_parameters.is_some()))
     {
         return Err(PreviewRejection::Geometry);
     }
@@ -111,6 +113,7 @@ pub(super) fn resolve(mut view: PreviewView, host: HostViewport) -> Result<Optio
                         visible: view.visible,
                         overlays: Vec::new(),
                         overlay_capacity: 0,
+                        raster_parameters: None,
                         tile_groups: None,
                     };
                     if let Some(tile) = resolve_plain(tile_view, host)? {
@@ -224,6 +227,7 @@ fn resolve_plain(view: PreviewView, host: HostViewport) -> Result<Option<Resolve
                 .into(),
             overlay_scale: host.css_scale as f32,
             overlay_capacity: view.overlay_capacity as usize,
+            raster_parameters: view.raster_parameters.unwrap_or_default().into(),
             tile_groups: None,
         }))
 }

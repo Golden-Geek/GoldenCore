@@ -172,7 +172,25 @@ pub(super) fn compile(
     }
     let ordered = topological_order(&plan, &pass_indices, &resources)?;
     #[cfg(all(windows, feature = "d3d11"))]
-    validate_shader_bindings(&plan, &resources)?;
+    {
+        validate_shader_bindings(&plan, &resources)?;
+        for pass in &plan.passes {
+            if let RenderOperation::ProcedureView { source, parameters } = &pass.operation {
+                let owner = resources.get(source).and_then(|resource| match resource.writer {
+                    Writer::Pass(index) => Some(&plan.passes[index].operation),
+                    Writer::External => None,
+                });
+                if !matches!(owner, Some(RenderOperation::Procedure(procedure))
+                    if parameters.len() <= procedure.parameter_count())
+                {
+                    return Err(PlanError::InvalidProcedureView {
+                        pass: pass.id,
+                        source: *source,
+                    });
+                }
+            }
+        }
+    }
     let mut demanded = demanded_textures(&plan, &resources);
     demanded.extend(source_demands.iter().copied());
     let history_targets = plan

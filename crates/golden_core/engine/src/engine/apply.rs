@@ -241,10 +241,7 @@ impl<T: Node> Engine<T> {
                                         false,
                                     )
                                 } else {
-                                    if !active.transaction.is_empty() {
-                                        self.push_undo_transaction(active.transaction);
-                                    }
-                                    self.queue_deferred_feedback(active.feedback);
+                                    self.finish_active_edit_session(active);
                                     (Ok(None), false)
                                 }
                             } else {

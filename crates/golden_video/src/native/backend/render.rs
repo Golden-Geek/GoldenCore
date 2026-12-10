@@ -47,7 +47,18 @@ pub(super) fn execute(
         match &pass.operation {
             RenderOperation::Clear(color) => pipeline.clear(context, output, *color),
             RenderOperation::Procedure(procedure) => {
-                pipeline.draw_procedure(context, output, &resources.procedures[&pass.id], procedure, frame);
+                pipeline.draw_procedure(
+                    context,
+                    output,
+                    &resources.procedures[&pass.output].0,
+                    procedure,
+                    frame,
+                    None,
+                );
+            }
+            RenderOperation::ProcedureView { source, parameters } => {
+                let (draw, procedure) = &resources.procedures[source];
+                pipeline.draw_procedure(context, output, draw, procedure, frame, Some((pass.output, parameters)));
             }
             RenderOperation::Shader {
                 inputs,

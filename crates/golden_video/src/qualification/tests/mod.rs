@@ -142,6 +142,7 @@ fn fixture_actions_and_reports_keep_their_generated_wire_shape() {
                 visible: true,
                 overlays: Vec::new(),
                 overlay_capacity: 0,
+                raster_parameters: None,
                 tile_groups: None,
             }
         })

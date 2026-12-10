@@ -37,6 +37,10 @@ impl RenderPlan {
                     }
                 }
                 #[cfg(all(windows, feature = "d3d11"))]
+                RenderOperation::ProcedureView { parameters, .. } => {
+                    bytes = bytes.checked_add(parameters.retained_bytes())?;
+                }
+                #[cfg(all(windows, feature = "d3d11"))]
                 RenderOperation::Shader { program: shader, .. } => {
                     if shaders.insert(shader.bytecode().as_ptr()) {
                         bytes = bytes.checked_add(shader.retained_bytes())?;

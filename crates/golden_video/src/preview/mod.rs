@@ -52,6 +52,8 @@ pub struct ResolvedView {
     pub overlay_scale: f32,
     /// Fixed retained decoration capacity for this view's plan lifetime.
     pub overlay_capacity: usize,
+    /// Checked app-supplied raster prefix, not part of source identity.
+    pub raster_parameters: Arc<[[f32; 4]]>,
     /// Passive source bindings within this logical view.
     pub tile_groups: Option<Arc<[ResolvedTileGroup]>>,
 }
@@ -86,6 +88,7 @@ pub struct PreviewSnapshot {
     pub routing_guard: RevisionGuard,
     view_guards: HashMap<Uuid, RevisionGuard>,
     placements: HashMap<Uuid, crate::plan::RegionPlacement>,
+    rasters: HashMap<Uuid, crate::plan::RasterParameters>,
     backdrops: HashMap<Uuid, crate::plan::RegionPlacement>,
     tile_placements: tiles::Placements,
 }
@@ -108,6 +111,16 @@ impl PreviewSnapshot {
             .collect();
         let mut tile_placements = HashMap::new();
         tiles::update(&mut tile_placements, &views);
+        let rasters = views
+            .iter()
+            .filter(|view| !view.raster_parameters.is_empty())
+            .map(|view| {
+                (
+                    view.id,
+                    crate::plan::RasterParameters::new(&view.raster_parameters).expect("checked preview parameters"),
+                )
+            })
+            .collect();
         Self {
             background,
             generation,
@@ -117,9 +130,15 @@ impl PreviewSnapshot {
             guard,
             view_guards: HashMap::new(),
             placements,
+            rasters,
             backdrops: HashMap::new(),
             tile_placements,
         }
+    }
+
+    /// Live raster values for the same view/source/layout while its routing fence is current.
+    pub fn raster_parameters(&self, view: Uuid) -> Option<crate::plan::RasterParameters> {
+        self.rasters.get(&view).cloned()
     }
 
     /// Resolves logical source keys into native-plan inputs outside the UI/engine thread.
@@ -229,6 +248,7 @@ struct State {
     revision: RevisionSource,
     routing: RevisionSource,
     placements: HashMap<Uuid, crate::plan::RegionPlacement>,
+    rasters: HashMap<Uuid, crate::plan::RasterParameters>,
     backdrops: HashMap<Uuid, crate::plan::RegionPlacement>,
     tile_placements: tiles::Placements,
     view_revisions: HashMap<Uuid, RevisionSource>,
@@ -253,6 +273,7 @@ impl State {
         self.views.clear();
         self.view_revisions.clear();
         self.placements.clear();
+        self.rasters.clear();
         self.backdrops.clear();
         self.tile_placements.clear();
         self.routing.advance();
@@ -267,6 +288,7 @@ impl State {
                 old.id != new.id
                     || old.source != new.source
                     || old.overlay_capacity != new.overlay_capacity
+                    || old.raster_parameters.len() != new.raster_parameters.len()
                     || !tiles::same_routing(old, new)
             });
         if routing_changed {
@@ -275,6 +297,7 @@ impl State {
         if self.viewport != Some(viewport) {
             self.view_revisions.clear();
             self.placements.clear();
+            self.rasters.clear();
             self.backdrops.clear();
             self.tile_placements.clear();
         } else {
@@ -308,6 +331,24 @@ impl State {
             });
         }
         for view in &views {
+            if view.raster_parameters.is_empty()
+                || self.views.iter().any(|old| {
+                    old.id == view.id
+                        && (old.source != view.source || old.raster_parameters.len() != view.raster_parameters.len())
+                })
+            {
+                self.rasters.remove(&view.id);
+            }
+            if !view.raster_parameters.is_empty() {
+                self.rasters
+                    .entry(view.id)
+                    .and_modify(|raster| {
+                        assert!(raster.replace(&view.raster_parameters));
+                    })
+                    .or_insert_with(|| {
+                        crate::plan::RasterParameters::new(&view.raster_parameters).expect("checked preview parameters")
+                    });
+            }
             if self.placements.get(&view.id).is_some_and(|placement| {
                 placement.overlay_capacity() != view.overlay_capacity
                     || placement.tile_capacity() != usize::from(view.tile_groups.is_some())
@@ -336,6 +377,7 @@ impl State {
                 .or_insert_with(|| create_placement(view));
         }
         self.placements.retain(|id, _| views.iter().any(|view| view.id == *id));
+        self.rasters.retain(|id, _| views.iter().any(|view| view.id == *id));
         self.backdrops.retain(|id, _| views.iter().any(|view| view.id == *id));
         tiles::update(&mut self.tile_placements, &views);
         self.views = views;
@@ -434,6 +476,7 @@ impl PreviewController {
                 revision: RevisionSource::default(),
                 routing: RevisionSource::default(),
                 placements: HashMap::new(),
+                rasters: HashMap::new(),
                 backdrops: HashMap::new(),
                 tile_placements: HashMap::new(),
                 view_revisions: HashMap::new(),
@@ -737,6 +780,7 @@ impl PreviewReceiver {
             routing_generation: state.routing.reader().current(),
             routing_guard: state.routing.reader().guard_at(state.routing.reader().current()),
             placements: state.placements.clone(),
+            rasters: state.rasters.clone(),
             backdrops: state.backdrops.clone(),
             tile_placements: state.tile_placements.clone(),
             view_guards: state
