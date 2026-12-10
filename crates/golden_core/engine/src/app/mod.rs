@@ -644,9 +644,9 @@ mod sparse;
 pub use project_io::{
     capture_sparse_project_file_with_ui_state, capture_sparse_subtree_file, from_sparse_project_json,
     from_sparse_project_json_with_ui_state, from_sparse_project_json_with_ui_state_recovering,
-    insert_sparse_subtree_json, load_sparse_project_file, load_sparse_project_file_with_ui_state,
-    load_sparse_project_file_with_ui_state_recovering, to_sparse_project_json_pretty,
-    to_sparse_project_json_pretty_with_ui_state, to_sparse_subtree_json_pretty,
+    insert_sparse_subtree_json, load_sparse_project_file, load_sparse_project_file_skipping_unreadable_nodes,
+    load_sparse_project_file_with_ui_state, load_sparse_project_file_with_ui_state_recovering,
+    to_sparse_project_json_pretty, to_sparse_project_json_pretty_with_ui_state, to_sparse_subtree_json_pretty,
 };
 #[cfg(test)]
 mod tests;

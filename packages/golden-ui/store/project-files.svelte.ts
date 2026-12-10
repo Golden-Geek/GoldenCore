@@ -9,7 +9,11 @@ import { hasDesktopHost, openDesktopFileDialog, saveDesktopFileDialog } from '..
 import type { DesktopFileDialogOptions } from '../host/desktop';
 import { requestConfirmation } from './confirmation-dialog.svelte';
 import { captureProjectUiState, restoreProjectUiState } from './project-ui-state';
-import { loadPersistedLastProjectPath, savePersistedLastProjectPath } from './ui-persistence';
+import {
+	loadPersistedRecentProjectPaths,
+	RECENT_PROJECT_LIMIT,
+	savePersistedRecentProjectPaths
+} from './ui-persistence';
 import {
 	normalizeProjectFilePath,
 	projectFileDialogExtensions,
@@ -92,7 +96,7 @@ export const hasPendingProjectChanges = (historyStateId: number | null | undefin
 
 export const projectFileState = $state({
 	currentPath: null as string | null,
-	lastOpenedPath: null as string | null,
+	recentPaths: [] as string[],
 	busy: false,
 	savedHistoryStateId: 0,
 	lastRecovery: null as UiProjectLoadRecovery | null
@@ -105,7 +109,7 @@ export const initializeProjectFileState = (): void => {
 	if (identity === undefined || identity === projectFileApplicationId) return;
 	projectFileApplicationId = identity;
 	projectFileState.currentPath = null;
-	projectFileState.lastOpenedPath = normalizeProjectPath(loadPersistedLastProjectPath());
+	projectFileState.recentPaths = loadPersistedRecentProjectPaths();
 	projectFileState.busy = false;
 	projectFileState.savedHistoryStateId = 0;
 	projectFileState.lastRecovery = null;
@@ -115,17 +119,22 @@ const setCurrentProjectPath = (path: string | null): void => {
 	projectFileState.currentPath = normalizeProjectPath(path);
 };
 
-const rememberLastOpenedPath = (path: string | null): void => {
+const rememberRecentProjectPath = (path: string): void => {
 	const normalized = normalizeProjectPath(path);
-	projectFileState.lastOpenedPath = normalized;
-	savePersistedLastProjectPath(normalized);
+	if (!normalized || projectFileState.recentPaths[0] === normalized) return;
+	const paths = [
+		normalized,
+		...projectFileState.recentPaths.filter((entry) => entry !== normalized)
+	];
+	projectFileState.recentPaths = paths.slice(0, RECENT_PROJECT_LIMIT);
+	savePersistedRecentProjectPaths(projectFileState.recentPaths);
 };
 
 export const syncProjectFilePathFromSnapshot = (path: string | null | undefined): void => {
 	const normalized = normalizeProjectPath(path);
 	setCurrentProjectPath(normalized);
 	if (normalized) {
-		rememberLastOpenedPath(normalized);
+		rememberRecentProjectPath(normalized);
 	}
 };
 
@@ -278,6 +287,59 @@ const appendRecoveryDiagnostics = (
 	);
 };
 
+const skippedProjectNodes = (recovery: UiProjectLoadRecovery | null | undefined) =>
+	recovery?.problems.filter((problem) => problem.stage === 'node_decode') ?? [];
+
+const finishLoadedProject = async (
+	session: WorkbenchSession,
+	loadResult: UiProjectFileLoadResult,
+	loading: WorkbenchLoadingOperation,
+	markRuntimeGraphReplaced: () => void
+): Promise<boolean> => {
+	const { path, recovery } = loadResult;
+	const name = projectFileDisplayName(path);
+	const skipped = skippedProjectNodes(recovery);
+	restoreProjectUiState(loadResult.ui_state);
+	loading.finish({
+		title: recovery ? 'Project loaded with recovery' : 'Project loaded',
+		message: name,
+		detail: path
+	});
+
+	if (skipped.length > 0) {
+		const details = skipped.slice(0, 6).map(({ message }) => message);
+		if (skipped.length > details.length) {
+			details.push(`See the project log for ${skipped.length - details.length} more problems.`);
+		}
+		const action = await requestConfirmation({
+			title: 'Project opened with warnings',
+			message: `Some content in "${name}" could not be loaded. Do you want to keep the recovered project open? Keeping it open won't overwrite the file.`,
+			errorMessage: details.join('\n'),
+			includeCancel: false,
+			actions: [
+				{ id: 'discard', label: 'Discard and Open New', tone: 'neutral' },
+				{ id: 'keep', label: 'Keep Recovered Project', tone: 'primary', defaultFocus: true }
+			]
+		});
+		if (action === 'discard') {
+			await session.client.projectNew();
+			markRuntimeGraphReplaced();
+			if (!(await session.refreshSnapshotAfterCurrentSynchronization())) {
+				throw new Error('Could not refresh the workspace after discarding the recovered project.');
+			}
+			setCurrentProjectPath(null);
+			projectFileState.lastRecovery = null;
+			markProjectStateClean(0);
+			return false;
+		}
+	}
+
+	setCurrentProjectPath(path);
+	rememberRecentProjectPath(path);
+	markProjectStateClean(0);
+	return true;
+};
+
 const loadWithRecoveryPrompt = async (
 	session: WorkbenchSession,
 	displayName: string,
@@ -394,6 +456,22 @@ const saveProjectAtPath = async (
 	const normalizedPath = normalizeProjectFilePath(path);
 	const startedAt = nowMs();
 	try {
+		if (
+			skippedProjectNodes(projectFileState.lastRecovery).length > 0 &&
+			normalizedPath === projectFileState.currentPath
+		) {
+			const action = await requestConfirmation({
+				title: 'Overwrite the original project?',
+				message:
+					'Some content was skipped when this project opened. Saving here will overwrite the original with the recovered version.',
+				includeCancel: false,
+				actions: [
+					{ id: 'overwrite', label: 'Overwrite Original', tone: 'danger' },
+					{ id: 'cancel', label: 'Cancel', tone: 'neutral', defaultFocus: true }
+				]
+			});
+			if (action !== 'overwrite') return projectFileActionCancelled();
+		}
 		const savedHistoryId = await session.runEditBarrier(async () => {
 			if (appState.session !== session) throw new Error('Project session changed before saving');
 			const stateId = session.currentHistoryStateId;
@@ -409,7 +487,8 @@ const saveProjectAtPath = async (
 			return stateId;
 		});
 		setCurrentProjectPath(normalizedPath);
-		rememberLastOpenedPath(normalizedPath);
+		rememberRecentProjectPath(normalizedPath);
+		projectFileState.lastRecovery = null;
 		markProjectStateClean(savedHistoryId);
 		recordPerformanceSample('info', 'project.save', `Saved project: ${normalizedPath}`, {
 			path: normalizedPath,
@@ -478,7 +557,6 @@ const loadProjectAtPath = async (session: WorkbenchSession, path: string): Promi
 				});
 				return false;
 			}
-			restoreProjectUiState(loadResult.ui_state);
 			loading.update({
 				activeStep: 'workspace',
 				title: 'Rebuilding workspace',
@@ -486,9 +564,13 @@ const loadProjectAtPath = async (session: WorkbenchSession, path: string): Promi
 				detail: displayName,
 				progress: 0.86
 			});
-			setCurrentProjectPath(loadedPath);
-			rememberLastOpenedPath(loadedPath);
-			markProjectStateClean(0);
+			const kept = await finishLoadedProject(
+				session,
+				loadResult,
+				loading,
+				markRuntimeGraphReplaced
+			);
+			if (!kept) return false;
 			recordPerformanceSample('info', 'project.open', `Opened project: ${loadedPath}`, {
 				path: loadedPath,
 				loadMs,
@@ -496,11 +578,6 @@ const loadProjectAtPath = async (session: WorkbenchSession, path: string): Promi
 				totalMs: nowMs() - startedAt
 			});
 			appendProjectFileLog(session, 'info', `Opened project: ${loadedPath}`);
-			loading.finish({
-				title: loadResult.recovery ? 'Project loaded with recovery' : 'Project loaded',
-				message: displayName,
-				detail: loadedPath
-			});
 			return true;
 		});
 	} catch (error) {
@@ -629,7 +706,7 @@ const attemptSaveProjectFileAs = async (): Promise<ProjectFileActionResult> => {
 			return projectFileActionCancelled();
 		}
 
-		return saveProjectAtPath(operation.session, path);
+		return await saveProjectAtPath(operation.session, path);
 	} finally {
 		finishProjectFileOperation();
 	}
@@ -651,7 +728,7 @@ export const attemptSaveProjectFile = async (): Promise<ProjectFileActionResult>
 	}
 
 	try {
-		return saveProjectAtPath(operation.session, currentPath);
+		return await saveProjectAtPath(operation.session, currentPath);
 	} finally {
 		finishProjectFileOperation();
 	}
@@ -678,28 +755,31 @@ export const openProjectFile = async (): Promise<boolean> => {
 		if (!path) {
 			return false;
 		}
-		return loadProjectAtPath(operation.session, path);
+		return await loadProjectAtPath(operation.session, path);
 	} finally {
 		finishProjectFileOperation();
 	}
 };
 
-export const reopenLastProjectFile = async (): Promise<boolean> => {
-	const preferredPath = projectFileState.currentPath ?? projectFileState.lastOpenedPath;
-	if (!preferredPath) {
+export const openRecentProjectFile = async (path: string): Promise<boolean> => {
+	if (!projectFileState.recentPaths.includes(path) && path !== projectFileState.currentPath) {
 		return false;
 	}
-
 	const operation = startProjectFileOperation('Open project');
 	if (!operation.ok) {
 		return false;
 	}
 
 	try {
-		return loadProjectAtPath(operation.session, preferredPath);
+		return await loadProjectAtPath(operation.session, path);
 	} finally {
 		finishProjectFileOperation();
 	}
+};
+
+export const reopenLastProjectFile = (): Promise<boolean> => {
+	const path = projectFileState.currentPath ?? projectFileState.recentPaths[0];
+	return path ? openRecentProjectFile(path) : Promise.resolve(false);
 };
 
 export const uploadProjectFileAndLoad = async (file: File): Promise<boolean> => {
@@ -763,7 +843,6 @@ export const uploadProjectFileAndLoad = async (file: File): Promise<boolean> => 
 				});
 				return false;
 			}
-			restoreProjectUiState(loadResult.ui_state);
 			loading.update({
 				activeStep: 'workspace',
 				title: 'Rebuilding workspace',
@@ -771,15 +850,7 @@ export const uploadProjectFileAndLoad = async (file: File): Promise<boolean> => 
 				detail: projectFileDisplayName(path),
 				progress: 0.86
 			});
-			setCurrentProjectPath(path);
-			rememberLastOpenedPath(path);
-			markProjectStateClean(0);
-			loading.finish({
-				title: loadResult.recovery ? 'Project loaded with recovery' : 'Project loaded',
-				message: projectFileDisplayName(path),
-				detail: path
-			});
-			return true;
+			return finishLoadedProject(session, loadResult, loading, markRuntimeGraphReplaced);
 		});
 	} catch (error) {
 		const message = toProjectFileErrorMessage(

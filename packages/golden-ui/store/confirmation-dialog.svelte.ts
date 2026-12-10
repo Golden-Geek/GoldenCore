@@ -10,6 +10,7 @@ export interface ConfirmationRequest {
 	title: string;
 	message: string;
 	errorMessage?: string | null;
+	includeCancel?: boolean;
 	actions: ConfirmationRequestAction[];
 }
 
@@ -22,6 +23,7 @@ export const confirmationDialogState = $state<ConfirmationDialogState>({
 	title: '',
 	message: '',
 	errorMessage: null,
+	includeCancel: true,
 	actions: []
 });
 
@@ -48,6 +50,7 @@ export const requestConfirmation = (request: ConfirmationRequest): Promise<strin
 	confirmationDialogState.title = request.title;
 	confirmationDialogState.message = request.message;
 	confirmationDialogState.errorMessage = request.errorMessage ?? null;
+	confirmationDialogState.includeCancel = request.includeCancel ?? true;
 	confirmationDialogState.actions = request.actions;
 	confirmationDialogState.open = true;
 	return new Promise((resolve) => {

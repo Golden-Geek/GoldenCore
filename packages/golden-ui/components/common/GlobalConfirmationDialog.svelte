@@ -17,10 +17,7 @@
 			...action,
 			action: () => resolveConfirmation(action.id)
 		})),
-		{
-			id: 'cancel',
-			label: 'Cancel',
-			shortcut: 'Escape',
-			action: cancelConfirmation
-		}
+		...(confirmationDialogState.includeCancel
+			? [{ id: 'cancel', label: 'Cancel', shortcut: 'Escape', action: cancelConfirmation }]
+			: [])
 	]} />

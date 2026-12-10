@@ -8,6 +8,7 @@ use crate::node::{Folder, Node, NodeId};
 
 use super::sparse::{
     SparseEncodeCache, collect_referenced_uuids, encode_sparse_node_record, expand_sparse_project_file,
+    expand_sparse_project_file_with_report,
 };
 use super::{ProjectLifecycle, ProjectNode};
 
@@ -88,7 +89,8 @@ pub fn from_sparse_project_json_with_ui_state<T>(
 where
     T: ProjectLifecycle,
 {
-    from_sparse_project_json_with_ui_state_inner(json, false, None).map(|(engine, ui_state, _)| (engine, ui_state))
+    from_sparse_project_json_with_ui_state_inner(json, false, false, None)
+        .map(|(engine, ui_state, _)| (engine, ui_state))
 }
 
 /// Loads one sparse project JSON document, skipping user-approved recoverable rebuild problems.
@@ -98,11 +100,12 @@ pub fn from_sparse_project_json_with_ui_state_recovering<T>(
 where
     T: ProjectLifecycle,
 {
-    from_sparse_project_json_with_ui_state_inner(json, true, None)
+    from_sparse_project_json_with_ui_state_inner(json, true, true, None)
 }
 
 fn from_sparse_project_json_with_ui_state_inner<T>(
     json: &str,
+    skip_unreadable_nodes: bool,
     recover: bool,
     path: Option<&Path>,
 ) -> Result<(Engine<T>, Option<serde_json::Value>, ProjectLoadRecoveryReport), ProjectPersistenceError>
@@ -119,7 +122,7 @@ where
     let ui_state = project.ui_state.clone();
     let expand_started = std::time::Instant::now();
     let limits = T::project_lifecycle_limits();
-    let expanded = expand_sparse_project_file::<T>(project, limits)?;
+    let (expanded, mut recovery) = expand_sparse_project_file_with_report::<T>(project, limits, skip_unreadable_nodes)?;
     let expand_elapsed = expand_started.elapsed();
     let build_started = std::time::Instant::now();
     let engine = Engine::<T>::from_project_file_with_options_at(
@@ -137,7 +140,10 @@ where
         expand_elapsed.as_millis(),
         build_started.elapsed().as_millis()
     );
-    engine.map(|(engine, recovery)| (engine, ui_state, recovery))
+    engine.map(|(engine, rebuild)| {
+        recovery.problems.extend(rebuild.problems);
+        (engine, ui_state, recovery)
+    })
 }
 
 /// Loads one sparse project file by first expanding declared deltas against the
@@ -158,11 +164,34 @@ where
     T: ProjectLifecycle,
     P: AsRef<Path>,
 {
+    load_sparse_project_file_with_report(path, false).map(|(engine, ui_state, _)| (engine, ui_state))
+}
+
+/// Loads the primary project file, reporting unreadable nodes that were skipped or
+/// replaced with declared defaults. File, root and lifecycle failures remain fatal.
+pub fn load_sparse_project_file_skipping_unreadable_nodes<T, P>(
+    path: P,
+) -> Result<(Engine<T>, Option<serde_json::Value>, ProjectLoadRecoveryReport), ProjectPersistenceError>
+where
+    T: ProjectLifecycle,
+    P: AsRef<Path>,
+{
+    load_sparse_project_file_with_report(path, true)
+}
+
+fn load_sparse_project_file_with_report<T, P>(
+    path: P,
+    skip_unreadable_nodes: bool,
+) -> Result<(Engine<T>, Option<serde_json::Value>, ProjectLoadRecoveryReport), ProjectPersistenceError>
+where
+    T: ProjectLifecycle,
+    P: AsRef<Path>,
+{
     let path = path.as_ref();
     let json = fs::read_to_string(path)?;
-    let (engine, ui_state, _) = from_sparse_project_json_with_ui_state_inner(&json, false, Some(path))?;
+    let loaded = from_sparse_project_json_with_ui_state_inner(&json, skip_unreadable_nodes, false, Some(path))?;
     let _ = golden_persistence::clear_recovery_journal(path);
-    Ok((engine, ui_state))
+    Ok(loaded)
 }
 
 /// Loads one sparse project file, skipping user-approved recoverable rebuild problems.
@@ -179,7 +208,7 @@ where
 
     if let Some(primary) = candidates.primary.as_deref() {
         match std::str::from_utf8(primary) {
-            Ok(json) => match from_sparse_project_json_with_ui_state_inner(json, true, Some(path)) {
+            Ok(json) => match from_sparse_project_json_with_ui_state_inner(json, true, true, Some(path)) {
                 Ok(loaded) => {
                     let _ = golden_persistence::clear_recovery_journal(path);
                     return Ok(loaded);
@@ -216,12 +245,14 @@ where
             primary_failure.as_deref().unwrap_or("unknown error")
         ),
     })?;
-    let (engine, ui_state, mut recovery) = from_sparse_project_json_with_ui_state_inner(backup_json, true, Some(path))
-        .map_err(|backup_error| ProjectPersistenceError::Recovery {
-            message: format!(
-                "primary failed ({}); backup failed ({backup_error})",
-                primary_failure.as_deref().unwrap_or("unknown error")
-            ),
+    let (engine, ui_state, mut recovery) =
+        from_sparse_project_json_with_ui_state_inner(backup_json, true, true, Some(path)).map_err(|backup_error| {
+            ProjectPersistenceError::Recovery {
+                message: format!(
+                    "primary failed ({}); backup failed ({backup_error})",
+                    primary_failure.as_deref().unwrap_or("unknown error")
+                ),
+            }
         })?;
     golden_persistence::restore_primary_from_backup(&candidates.paths, backup)?;
     let journal_diagnostic = candidates

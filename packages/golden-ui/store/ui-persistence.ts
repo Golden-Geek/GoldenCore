@@ -4,8 +4,10 @@ import { applicationStorageKey } from './application.svelte';
 
 const layoutKey = (): string | null => applicationStorageKey('layout.v1');
 const selectionKey = (): string | null => applicationStorageKey('selection.v1');
-const projectPathKey = (): string | null => applicationStorageKey('project-path.v1');
+const legacyProjectPathKey = (): string | null => applicationStorageKey('project-path.v1');
+const recentProjectPathsKey = (): string | null => applicationStorageKey('recent-projects.v1');
 const PERSISTENCE_VERSION = 1;
+export const RECENT_PROJECT_LIMIT = 10;
 
 interface PersistedEnvelope<T> {
 	version: number;
@@ -50,18 +52,6 @@ const writeStoredJson = (key: string | null, payload: unknown): void => {
 		window.localStorage.setItem(key, JSON.stringify(envelope));
 	} catch (error) {
 		console.warn(`[ui-persistence] Unable to write "${key}".`, error);
-	}
-};
-
-const removeStoredValue = (key: string | null): void => {
-	if (key === null || !hasLocalStorage()) {
-		return;
-	}
-
-	try {
-		window.localStorage.removeItem(key);
-	} catch (error) {
-		console.warn(`[ui-persistence] Unable to remove "${key}".`, error);
 	}
 };
 
@@ -129,19 +119,23 @@ export const savePersistedSelection = (nodeIds: NodeId[]): void => {
 	writeStoredJson(selectionKey(), nodeIds);
 };
 
-export const loadPersistedLastProjectPath = (): string | null => {
-	const payload = readStoredPayload(projectPathKey());
-	return asStoredProjectPath(payload);
+export const loadPersistedRecentProjectPaths = (): string[] => {
+	const payload = readStoredPayload(recentProjectPathsKey());
+	if (!Array.isArray(payload)) {
+		const legacyPath = asStoredProjectPath(readStoredPayload(legacyProjectPathKey()));
+		return legacyPath === null ? [] : [legacyPath];
+	}
+	const paths = new Set<string>();
+	for (const value of payload) {
+		const path = asStoredProjectPath(value);
+		if (path !== null) paths.add(path);
+		if (paths.size === RECENT_PROJECT_LIMIT) break;
+	}
+	return [...paths];
 };
 
-export const savePersistedLastProjectPath = (path: string | null): void => {
-	const normalized = asStoredProjectPath(path);
-	if (normalized === null) {
-		removeStoredValue(projectPathKey());
-		return;
-	}
-
-	writeStoredJson(projectPathKey(), normalized);
+export const savePersistedRecentProjectPaths = (paths: readonly string[]): void => {
+	writeStoredJson(recentProjectPathsKey(), paths);
 };
 
 export const clearPersistedUiState = (): void => {
@@ -150,7 +144,12 @@ export const clearPersistedUiState = (): void => {
 	}
 
 	try {
-		for (const key of [layoutKey(), selectionKey(), projectPathKey()]) {
+		for (const key of [
+			layoutKey(),
+			selectionKey(),
+			legacyProjectPathKey(),
+			recentProjectPathsKey()
+		]) {
 			if (key !== null) window.localStorage.removeItem(key);
 		}
 	} catch (error) {

@@ -11,7 +11,9 @@ mod encode;
 mod expand;
 
 pub(super) use encode::{SparseEncodeCache, encode_sparse_node_record};
-pub(super) use expand::{expand_sparse_project_file, sparse_baseline_child_identity_count};
+pub(super) use expand::{
+    expand_sparse_project_file, expand_sparse_project_file_with_report, sparse_baseline_child_identity_count,
+};
 
 pub(super) fn find_declared_child_baseline<'a>(
     children: &'a [ProjectNodeRecord],

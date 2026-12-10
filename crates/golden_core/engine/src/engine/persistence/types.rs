@@ -330,6 +330,8 @@ pub struct ProjectLoadRecoveryProblem {
 pub enum ProjectLoadRecoveryStage {
     /// Primary file corruption or interruption required the last complete backup.
     ProjectFile,
+    /// A saved node could not be decoded during sparse expansion.
+    NodeDecode,
     /// Load-time lifecycle replay emitted invalid rebuild edits.
     LifecycleReplay,
     /// Host runtime startup emitted invalid edits or failed to resolve.
@@ -341,6 +343,7 @@ impl ProjectLoadRecoveryStage {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ProjectFile => "project_file",
+            Self::NodeDecode => "node_decode",
             Self::LifecycleReplay => "lifecycle_replay",
             Self::RuntimeStartup => "runtime_startup",
         }

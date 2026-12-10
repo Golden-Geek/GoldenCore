@@ -162,6 +162,10 @@
 	}
 
 	.gc-confirmation-error {
+		max-block-size: 30vh;
+		overflow: auto;
+		overflow-wrap: anywhere;
+		white-space: pre-line;
 		padding: 0.7rem 0.8rem;
 		border-radius: 0.7rem;
 		border: 0.06rem solid rgb(214 120 96 / 38%);

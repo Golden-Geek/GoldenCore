@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use golden_engine::app::{
     ProjectFileSpec, ProjectLifecycle, configure_loaded_engine, create_new_project_engine, ensure_preferences_defaults,
-    insert_sparse_preferences_json, load_sparse_project_file_with_ui_state,
+    insert_sparse_preferences_json, load_sparse_project_file_skipping_unreadable_nodes,
     load_sparse_project_file_with_ui_state_recovering,
 };
 use golden_engine::application::{
@@ -313,9 +313,8 @@ fn load_project_with_options<T: ProjectLifecycle>(
         load_sparse_project_file_with_ui_state_recovering::<T, _>(path.as_str())
             .map_err(ProjectLoadError::from_persistence)?
     } else {
-        let (next_engine, ui_state) = load_sparse_project_file_with_ui_state::<T, _>(path.as_str())
-            .map_err(ProjectLoadError::from_persistence)?;
-        (next_engine, ui_state, ProjectLoadRecoveryReport::default())
+        load_sparse_project_file_skipping_unreadable_nodes::<T, _>(path.as_str())
+            .map_err(ProjectLoadError::from_persistence)?
     };
     let load_elapsed = load_started.elapsed();
     let node_count = next_engine.nodes.iter().count();

@@ -4,6 +4,8 @@
 	import type { ContextMenuAnchor, ContextMenuItem } from '../common/context-menu';
 	import {
 		browserProjectDirectoryLabel,
+		openRecentProjectFile,
+		projectFileDisplayName,
 		projectFileState,
 		uploadProjectFileAndLoad
 	} from '../../store/project-files.svelte';
@@ -64,7 +66,7 @@
 	});
 
 	const canOpenLast = $derived(
-		Boolean(projectFileState.currentPath ?? projectFileState.lastOpenedPath)
+		Boolean(projectFileState.currentPath ?? projectFileState.recentPaths[0])
 	);
 	const canBrowserSave = $derived(Boolean(projectFileState.currentPath));
 	const formatReady = $derived(isProjectFileFormatReady());
@@ -89,6 +91,23 @@
 	});
 
 	let menuItems = $derived.by((): ContextMenuItem[] => {
+		const recentPaths = projectFileState.recentPaths;
+		const recentNames = recentPaths.map(projectFileDisplayName);
+		const openRecent: ContextMenuItem = {
+			label: 'Open Recent...',
+			disabled: fileActionsBlocked || recentPaths.length === 0,
+			submenu: recentPaths.map((path, index) => {
+				const label = recentNames[index];
+				return {
+					label,
+					title: path,
+					hint: recentNames.some((name, other) => other !== index && name === label)
+						? path.slice(0, path.length - label.length - 1)
+						: undefined,
+					action: () => void openRecentProjectFile(path)
+				};
+			})
+		};
 		const settings = [commandMenuItem('file.preferences', false)];
 		if (hasProjectSettings)
 			settings.unshift(commandMenuItem('file.projectSettings', fileActionsBlocked));
@@ -96,6 +115,7 @@
 			return [
 				commandMenuItem('file.new', fileActionsBlocked),
 				commandMenuItem('file.open', fileActionsBlocked),
+				openRecent,
 				commandMenuItem('file.reopenLast', fileActionsBlocked || !canOpenLast),
 				{ separator: true },
 				commandMenuItem('file.save', fileActionsBlocked),
@@ -129,6 +149,7 @@
 					}
 				]
 			},
+			openRecent,
 			commandMenuItem('file.reopenLast', fileActionsBlocked || !canOpenLast, 'Open Last'),
 			{ separator: true },
 			commandMenuItem('file.save', fileActionsBlocked || !canBrowserSave),

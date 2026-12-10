@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use crate::engine::{Engine, ProjectFile, ProjectNodeRecord, ProjectPersistenceError};
+use crate::engine::{
+    Engine, ProjectFile, ProjectLoadRecoveryProblem, ProjectLoadRecoveryReport, ProjectLoadRecoveryStage,
+    ProjectNodeRecord, ProjectPersistenceError,
+};
 use crate::node::{Folder, NodeMeta, NodeUuid, UserNodeRole};
 
 use super::super::ProjectNode;
@@ -15,25 +18,64 @@ pub(in crate::app) fn expand_sparse_project_file<T>(
 where
     T: ProjectNode + From<Folder>,
 {
+    let (project, recovery) = expand_sparse_project_file_with_report::<T>(project, limits, true)?;
+    for problem in recovery.problems {
+        crate::logwarning!(problem.message);
+    }
+    Ok(project)
+}
+
+pub(in crate::app) fn expand_sparse_project_file_with_report<T>(
+    project: ProjectFile,
+    limits: crate::engine::LifecycleLimits,
+    skip_unreadable: bool,
+) -> Result<(ProjectFile, ProjectLoadRecoveryReport), ProjectPersistenceError>
+where
+    T: ProjectNode + From<Folder>,
+{
     let mut cache = SparseExpansionCache {
         limits,
+        skip_unreadable,
         ..Default::default()
     };
-    Ok(ProjectFile {
+    let project = ProjectFile {
         version: project.version,
         ui_state: project.ui_state,
         root: expand_sparse_node_record::<T>(&project.root, None, None, None, &mut cache)?,
-    })
+    };
+    Ok((project, cache.recovery))
 }
 
 #[derive(Default)]
 struct SparseExpansionCache {
     limits: crate::engine::LifecycleLimits,
+    skip_unreadable: bool,
+    recovery: ProjectLoadRecoveryReport,
     structural_baselines: HashMap<String, ProjectNodeRecord>,
     declaration_inputs: HashMap<NodeUuid, super::declarations::DeclarationInputs>,
 }
 
 impl SparseExpansionCache {
+    fn report_unreadable_child(
+        &mut self,
+        child: &ProjectNodeRecord,
+        error: ProjectPersistenceError,
+        fallback: &str,
+    ) -> Result<(), ProjectPersistenceError> {
+        if !self.skip_unreadable {
+            return Err(error);
+        }
+        let label = child.meta.label.as_deref().filter(|label| !label.is_empty());
+        let node_type = &child.node_type;
+        let description = label.map_or_else(|| format!("'{node_type}'"), |label| format!("'{label}' ({node_type})"));
+        let message = format!("Could not load {description}: {error}. {fallback}");
+        self.recovery.problems.push(ProjectLoadRecoveryProblem {
+            stage: ProjectLoadRecoveryStage::NodeDecode,
+            message,
+        });
+        Ok(())
+    }
+
     fn structural_baseline_from_expanded_record<T>(
         &mut self,
         record: &ProjectNodeRecord,
@@ -346,11 +388,7 @@ where
                     // A saved overlay could not be restored onto its declared baseline
                     // (e.g. stale/renamed node type or corrupt data). Keep the declared
                     // default so the rest of the project still loads, and warn the user.
-                    let overlay_child = &records[index];
-                    crate::logwarning!(format!(
-                        "Project load: could not restore saved node '{}' (uuid {}): {}. Falling back to declared defaults; edits under it were skipped.",
-                        overlay_child.node_type, overlay_child.uuid.0, err
-                    ));
+                    cache.report_unreadable_child(&records[index], err, "Used declared defaults instead.")?;
                     expanded_children.push(baseline_child.clone());
                 }
             }
@@ -370,10 +408,7 @@ where
                 // A saved node has no matching declared baseline and could not be decoded
                 // (typically an unknown/removed node type from an older or newer project).
                 // Skip it and its subtree rather than failing the whole load.
-                crate::logwarning!(format!(
-                    "Project load: skipping unknown or unreadable node '{}' (uuid {}) and its children: {}. The rest of the project was loaded.",
-                    child.node_type, child.uuid.0, err
-                ));
+                cache.report_unreadable_child(child, err, "Skipped this node and its children.")?;
             }
         }
     }
