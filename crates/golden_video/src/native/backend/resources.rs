@@ -224,6 +224,7 @@ pub(super) fn prepare(
     let mut source_routes = Vec::new();
     native.textures.prune();
     native.shaders.prune();
+    native.procedures.prune();
     let mut resources = D3d11Resources {
         render_cache: std::cell::RefCell::new(super::cache::Cache::new(plan)),
         presentation: std::cell::RefCell::new(super::presentation::Presentation::new(plan, notify)),
@@ -232,6 +233,7 @@ pub(super) fn prepare(
         textures: Default::default(),
         scratch: Default::default(),
         shaders: Default::default(),
+        procedures: Default::default(),
         history: Default::default(),
         outputs: Default::default(),
         conversion_slots: (0..plan.outputs().len()).collect(),
@@ -364,6 +366,14 @@ pub(super) fn prepare(
                 .shaders
                 .pass(generation.identity.project, *clock, program, device)?;
             resources.shaders.insert(pass.id, shader);
+        }
+        if let RenderOperation::Procedure(procedure) = &pass.operation {
+            resources.procedures.insert(
+                pass.id,
+                native
+                    .procedures
+                    .prepare(device, generation.identity.project, pass.id, procedure)?,
+            );
         }
     }
     let mut conversions = HashMap::new();

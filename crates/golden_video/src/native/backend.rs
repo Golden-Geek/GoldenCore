@@ -41,6 +41,7 @@ struct NativeState {
     copy_tap: Option<tests::copy_tap::Tap>,
     textures: resources::TextureCache,
     shaders: resources::ShaderCache,
+    procedures: super::pipeline::ProcedureCache,
     gpu_uses: Vec<(u64, super::frames::ReadLease)>,
     timing: Option<GpuTiming>,
     inputs: SourcePool,
@@ -87,6 +88,7 @@ pub(crate) struct D3d11Resources {
     textures: BTreeMap<TextureId, Rc<Texture>>,
     scratch: BTreeMap<PassId, Rc<Texture>>,
     shaders: BTreeMap<PassId, Rc<super::pipeline::ShaderPass>>,
+    procedures: BTreeMap<PassId, super::pipeline::ProcedureDraw>,
     history: BTreeMap<TextureId, (usize, Rc<history::History>)>,
     outputs: BTreeMap<OutputId, Rc<Texture>>,
     conversion_slots: Vec<usize>,
@@ -258,6 +260,7 @@ impl D3d11Backend {
                 copy_tap: tests::copy_tap::Tap::new(&device, self.control.copy_tap.clone())?,
                 textures: resources::TextureCache::new(self.control.texture_allocations.clone()),
                 shaders: Default::default(),
+                procedures: Default::default(),
                 gpu_uses: Vec::new(),
                 timing,
                 inputs,
@@ -424,6 +427,13 @@ impl Backend for D3d11Backend {
     fn resource_bytes(&self, plan: &CompiledPlan) -> Result<u64, BackendError> {
         self.validate(plan)?;
         let mut total = plan.footprint().total_texture_bytes;
+        for pass in plan.passes() {
+            if let crate::plan::RenderOperation::Procedure(procedure) = &pass.operation {
+                total = total
+                    .checked_add(procedure.gpu_bytes())
+                    .ok_or(BackendError::ResourceSizeOverflow)?;
+            }
+        }
         for mesh in plan.passes().iter().flat_map(|pass| pass.operation.warp_meshes()) {
             total = total
                 .checked_add(mesh.byte_len())
@@ -488,6 +498,7 @@ impl Backend for D3d11Backend {
                 }
             });
             native.textures.prune();
+            native.procedures.prune();
             prepared
         })();
         let cache_entries = self.native.as_ref().map_or(0, |native| native.textures.len());

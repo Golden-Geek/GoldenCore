@@ -29,7 +29,9 @@ impl Cache {
                 .map(|pass| {
                     let dynamic = match &pass.operation {
                         // Placement and visibility may change independently of a plan install.
-                        RenderOperation::Regions { .. } | RenderOperation::Shader { .. } => true,
+                        RenderOperation::Regions { .. }
+                        | RenderOperation::Shader { .. }
+                        | RenderOperation::Procedure(_) => true,
                         RenderOperation::Composite { layers } => layers.iter().any(|layer| {
                             layer.opacity_envelope.is_some()
                                 || matches!(layer.source, LayerSource::Pattern(Pattern::Canvas(_)))

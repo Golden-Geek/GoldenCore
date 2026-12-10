@@ -104,6 +104,9 @@ pub enum ShaderTexture {
 pub enum RenderOperation {
     /// Fill the output with a finite linear premultiplied color.
     Clear(LinearColor),
+    /// Advance a structured GPU buffer and render its instances to a compositing target.
+    #[cfg(all(windows, feature = "d3d11"))]
+    Procedure(crate::native::Procedure),
     /// Draw a compiled fragment program over the entire target on each demanded frame.
     #[cfg(all(windows, feature = "d3d11"))]
     Shader {
@@ -169,6 +172,8 @@ impl RenderOperation {
         match self {
             #[cfg(all(windows, feature = "d3d11"))]
             Self::Shader { inputs, .. } => 1 + inputs.iter().flatten().count(),
+            #[cfg(all(windows, feature = "d3d11"))]
+            Self::Procedure(_) => 1,
             Self::Clear(_) | Self::Retain => 0,
             Self::Sample { .. } => 1,
             Self::Composite { layers } => layers.iter().fold(0_usize, |count, layer| {
@@ -185,7 +190,7 @@ impl RenderOperation {
     pub(crate) fn sources(&self) -> impl Iterator<Item = TextureId> + '_ {
         let (sample, layers, regions) = match self {
             #[cfg(all(windows, feature = "d3d11"))]
-            Self::Shader { .. } => (None, &[][..], &[][..]),
+            Self::Shader { .. } | Self::Procedure(_) => (None, &[][..], &[][..]),
             Self::Clear(_) | Self::Retain => (None, &[][..], &[][..]),
             Self::Sample { source, .. } => (Some(*source), &[][..], &[][..]),
             Self::Composite { layers } => (None, layers.as_slice(), &[][..]),

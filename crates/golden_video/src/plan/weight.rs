@@ -10,6 +10,8 @@ impl RenderPlan {
         let mut images = std::collections::HashSet::new();
         #[cfg(all(windows, feature = "d3d11"))]
         let mut shaders = std::collections::HashSet::new();
+        #[cfg(all(windows, feature = "d3d11"))]
+        let mut procedures = std::collections::HashSet::new();
         let mut bytes = size_of::<Self>()
             .checked_add(
                 self.external_textures
@@ -27,6 +29,12 @@ impl RenderPlan {
                 }
             }
             match &pass.operation {
+                #[cfg(all(windows, feature = "d3d11"))]
+                RenderOperation::Procedure(procedure) => {
+                    if procedures.insert(procedure.program_identity()) {
+                        bytes = bytes.checked_add(procedure.retained_bytes())?;
+                    }
+                }
                 #[cfg(all(windows, feature = "d3d11"))]
                 RenderOperation::Shader { program: shader, .. } => {
                     if shaders.insert(shader.bytecode().as_ptr()) {

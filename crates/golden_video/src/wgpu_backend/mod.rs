@@ -271,6 +271,10 @@ impl Backend for WgpuBackend {
                 .ok_or(BackendError::ResourceSizeOverflow)?;
         }
         for pass in plan.passes() {
+            #[cfg(all(windows, feature = "d3d11"))]
+            if matches!(pass.operation, crate::plan::RenderOperation::Procedure(_)) {
+                return Err(BackendError::UnsupportedPlan);
+            }
             for mesh in pass.operation.warp_meshes() {
                 if mesh.byte_len() > limits.max_buffer_size {
                     return Err(BackendError::UnsupportedPlan);
