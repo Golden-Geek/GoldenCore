@@ -20,7 +20,7 @@ mod procedure;
 mod shader;
 use crate::{AlphaMode, ColorEncoding, LinearColor, PixelFormat};
 use pattern::PatternParameters;
-pub use procedure::{PROCEDURE_PARAMETERS, Procedure, ProcedureLayout, ProcedureProgram};
+pub use procedure::{MAX_PROCEDURE_PARAMETERS, PROCEDURE_PARAMETERS, Procedure, ProcedureLayout, ProcedureProgram};
 pub(in crate::native) use procedure::{ProcedureCache, ProcedureDraw, ProcedureFrame};
 pub(super) use shader::{ShaderClock, ShaderDraw, ShaderPass};
 use std::cell::Cell;

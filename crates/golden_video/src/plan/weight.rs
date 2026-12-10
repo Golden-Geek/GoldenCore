@@ -31,6 +31,7 @@ impl RenderPlan {
             match &pass.operation {
                 #[cfg(all(windows, feature = "d3d11"))]
                 RenderOperation::Procedure(procedure) => {
+                    bytes = bytes.checked_add(procedure.parameter_bytes())?;
                     if procedures.insert(procedure.program_identity()) {
                         bytes = bytes.checked_add(procedure.retained_bytes())?;
                     }

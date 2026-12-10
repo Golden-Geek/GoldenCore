@@ -33,10 +33,28 @@ fn procedure_admits_only_bounded_layout_and_finite_constants() {
     let layout = ProcedureLayout::new(768, 16, 3).unwrap();
     let mut constants = [[0.0; 4]; PROCEDURE_PARAMETERS];
     let pass = Procedure::new(program.clone(), layout, constants).unwrap();
-    assert_eq!(pass.gpu_bytes(), 768 * 16 + u64::from(CONSTANT_BYTES));
+    assert_eq!(pass.gpu_bytes(), 768 * 16 + 160);
     assert!(pass.retained_bytes() > 0);
     constants[1][2] = f32::NAN;
     assert!(Procedure::new(program, layout, constants).is_none());
+}
+
+#[test]
+fn procedure_variable_blocks_have_bounded_cpu_and_gpu_charges() {
+    let program = ProcedureProgram::compile_hlsl(FIXTURE).unwrap();
+    let layout = ProcedureLayout::new(1, 16, 3).unwrap();
+    let new = |len| Procedure::with_parameter_block(program.clone(), layout, vec![[0.0; 4]; len].into());
+    let short = new(0).unwrap();
+    let long = new(MAX_PROCEDURE_PARAMETERS).unwrap();
+    assert_eq!(
+        long.gpu_bytes() - short.gpu_bytes(),
+        16 * MAX_PROCEDURE_PARAMETERS as u64
+    );
+    assert_eq!(
+        long.parameter_bytes() - short.parameter_bytes(),
+        16 * MAX_PROCEDURE_PARAMETERS
+    );
+    assert!(new(MAX_PROCEDURE_PARAMETERS + 1).is_none());
 }
 
 #[derive(Default)]

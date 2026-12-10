@@ -53,7 +53,7 @@ pub use memory::{
 pub use observation::{
     D3d11Control, D3d11Snapshot, NativeFailure, OutputSnapshot, OutputState, SourceObservationSnapshot,
 };
-pub use pipeline::{PROCEDURE_PARAMETERS, Procedure, ProcedureLayout, ProcedureProgram};
+pub use pipeline::{MAX_PROCEDURE_PARAMETERS, PROCEDURE_PARAMETERS, Procedure, ProcedureLayout, ProcedureProgram};
 #[cfg(feature = "qualification")]
 pub use probe::ProbePixels;
 pub use probe::{SpoutProbe, SpoutProbeSnapshot};

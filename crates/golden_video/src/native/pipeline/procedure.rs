@@ -17,10 +17,11 @@ use crate::PassId;
 use crate::native::timing::{DiagnosticEvent, ProcedureStorageTrace, ProcedureTrace, Recorder};
 use crate::runtime::{CompletionToken, ProjectEpoch};
 
-/// Number of float4 values supplied by the app following the two host constants.
+/// Default number of float4 values following the two host constants.
 pub const PROCEDURE_PARAMETERS: usize = 8;
+/// Largest supported app parameter block, in float4 values.
+pub const MAX_PROCEDURE_PARAMETERS: usize = 128;
 const WORKGROUP: u32 = 64;
-const CONSTANT_BYTES: u32 = (16 * (2 + PROCEDURE_PARAMETERS)) as u32;
 
 mod clock;
 #[cfg(test)]
@@ -138,7 +139,7 @@ fn compile(source: &str, entry: PCSTR, target: PCSTR) -> std::result::Result<Vec
 pub struct Procedure {
     program: ProcedureProgram,
     layout: ProcedureLayout,
-    parameters: [[f32; 4]; PROCEDURE_PARAMETERS],
+    parameters: Arc<[[f32; 4]]>,
     paused: bool,
     reset_revision: u64,
 }
@@ -150,10 +151,17 @@ impl Procedure {
         layout: ProcedureLayout,
         parameters: [[f32; 4]; PROCEDURE_PARAMETERS],
     ) -> Option<Self> {
-        parameters
-            .iter()
-            .flatten()
-            .all(|value| value.is_finite())
+        Self::with_parameter_block(program, layout, Arc::from(parameters))
+    }
+
+    /// Bind an immutable block matching the compiled shader's constant layout. Keep the
+    /// block length stable across edits to preserve state and reuse the GPU allocation.
+    pub fn with_parameter_block(
+        program: ProcedureProgram,
+        layout: ProcedureLayout,
+        parameters: Arc<[[f32; 4]]>,
+    ) -> Option<Self> {
+        (parameters.len() <= MAX_PROCEDURE_PARAMETERS && parameters.iter().flatten().all(|value| value.is_finite()))
             .then_some(Self {
                 program,
                 layout,
@@ -185,7 +193,15 @@ impl Procedure {
     }
 
     pub(crate) fn gpu_bytes(&self) -> u64 {
-        u64::from(self.layout.bytes() + CONSTANT_BYTES)
+        u64::from(self.layout.bytes() + self.constant_bytes())
+    }
+
+    fn constant_bytes(&self) -> u32 {
+        (16 * (2 + self.parameters.len())) as u32
+    }
+
+    pub(crate) fn parameter_bytes(&self) -> usize {
+        size_of_val(self.parameters.as_ref()) + 2 * size_of::<usize>()
     }
 }
 
@@ -242,7 +258,7 @@ pub(in crate::native) struct ProcedureDraw {
 #[derive(Default)]
 pub(in crate::native) struct ProcedureCache {
     stages: HashMap<usize, Weak<Program>>,
-    storage: HashMap<(ProjectEpoch, PassId, u32, u32), Weak<Storage>>,
+    storage: HashMap<(ProjectEpoch, PassId, u32, u32, u32), Weak<Storage>>,
 }
 
 impl ProcedureCache {
@@ -289,11 +305,12 @@ impl ProcedureCache {
             program
         };
         let layout = procedure.layout;
-        let key = (project, pass, layout.elements, layout.stride);
+        let constant_bytes = procedure.constant_bytes();
+        let key = (project, pass, layout.elements, layout.stride, constant_bytes);
         let storage = if let Some(storage) = self.storage.get(&key).and_then(Weak::upgrade) {
             storage
         } else {
-            let mut storage = Storage::new(device, layout)?;
+            let mut storage = Storage::new(device, layout, constant_bytes)?;
             if let Some(recorder) = recorder {
                 let row = ProcedureStorageTrace {
                     storage: uuid::Uuid::new_v4(),
@@ -316,7 +333,7 @@ impl ProcedureCache {
 }
 
 impl Storage {
-    fn new(device: &ID3D11Device, layout: ProcedureLayout) -> Result<Self> {
+    fn new(device: &ID3D11Device, layout: ProcedureLayout, constant_bytes: u32) -> Result<Self> {
         let (mut buffer, mut rw, mut read, mut constants) = (None, None, None, None);
         // SAFETY: layout bounds ensure valid storage sizes. Both views span the same buffer.
         unsafe {
@@ -366,7 +383,7 @@ impl Storage {
             )?;
             device.CreateBuffer(
                 &D3D11_BUFFER_DESC {
-                    ByteWidth: CONSTANT_BYTES,
+                    ByteWidth: constant_bytes,
                     Usage: D3D11_USAGE_DEFAULT,
                     BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
                     ..Default::default()
@@ -412,7 +429,7 @@ impl Pipeline {
         let reset = work == clock::Work::Reset;
         let extent = output.descriptor.extent;
         let (width, height) = (extent.width() as f32, extent.height() as f32);
-        let mut constants = [[0.0f32; 4]; 2 + PROCEDURE_PARAMETERS];
+        let mut constants = [[0.0f32; 4]; 2 + MAX_PROCEDURE_PARAMETERS];
         constants[0] = [width, height, step_ns as f32 * 1.0e-9, u32::from(reset) as f32];
         constants[1] = [
             procedure.layout.elements as f32,
@@ -420,7 +437,7 @@ impl Pipeline {
             clock.elapsed_ns() as f32 * 1.0e-9,
             0.0,
         ];
-        constants[2..].copy_from_slice(&procedure.parameters);
+        constants[2..2 + procedure.parameters.len()].copy_from_slice(&procedure.parameters);
         let binding = [Some(storage.constants.clone())];
         // SAFETY: all resources belong to this worker's immediate context. The buffer is
         // explicitly unbound for write/read transitions. The submission fence owns GPU use.
