@@ -401,6 +401,10 @@ pub enum DiagnosticEvent {
     Schedule(ScheduleTrace),
     /// Inclusive renderer CPU phases.
     FrameCpu(FrameCpuTrace),
+    /// State work issued by a structured-buffer procedure before its instanced draw.
+    Procedure(ProcedureTrace),
+    /// Actual allocation or last-owner release of one completion-retained procedure pool.
+    ProcedureStorage(ProcedureStorageTrace),
     /// Per-consumer CPU brackets and acceptance.
     Output(OutputTrace),
     /// Exact retained source publication used by a renderer batch.
@@ -413,6 +417,40 @@ pub enum DiagnosticEvent {
     SourceCpu(SourceCpuTrace),
     /// Context-local GPU timing and explicit coverage status.
     Gpu(GpuTrace),
+}
+
+/// A metadata-only observation of one procedure draw. No buffer is read by this trace.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ProcedureTrace {
+    /// Batch token, for joining the draw to its content schedule and all accepted consumers.
+    pub token: CompletionToken,
+    /// Logical render pass identity.
+    pub pass: crate::PassId,
+    /// Physical structured buffer incarnation.
+    pub storage: uuid::Uuid,
+    /// Content snapshot used by the pass, even when presenting cached content.
+    pub monotonic_ns: u64,
+    /// Whether this draw followed the cached presentation path.
+    pub presentation_only: bool,
+    /// Actual state initialization work, distinct from time advancement.
+    pub reset: bool,
+    /// Step length submitted to the compute pipeline. Zero for reset and draw-only work.
+    pub step_ns: u64,
+    /// Simulated time since reset, excluding time held and any clamped excess.
+    pub elapsed_ns: u64,
+}
+
+/// Exact metadata for one native procedure buffer and its constants, excluding driver padding.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ProcedureStorageTrace {
+    /// Stable identity from successful preparation through final release.
+    pub storage: uuid::Uuid,
+    /// Logical render pass identity.
+    pub pass: crate::PassId,
+    /// True on allocation and false when the last plan generation releases the pool.
+    pub allocated: bool,
+    /// Structured buffer and constant-buffer payload.
+    pub bytes: u64,
 }
 
 /// One CPU plan lifecycle observation. This is not GPU execution or presentation age.

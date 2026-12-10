@@ -14,13 +14,15 @@ use windows::core::{PCSTR, Result, s};
 
 use super::{Pipeline, Texture, missing_output};
 use crate::PassId;
-use crate::runtime::ProjectEpoch;
+use crate::native::timing::{DiagnosticEvent, ProcedureStorageTrace, ProcedureTrace, Recorder};
+use crate::runtime::{CompletionToken, ProjectEpoch};
 
 /// Number of float4 values supplied by the app following the two host constants.
 pub const PROCEDURE_PARAMETERS: usize = 8;
 const WORKGROUP: u32 = 64;
 const CONSTANT_BYTES: u32 = (16 * (2 + PROCEDURE_PARAMETERS)) as u32;
 
+mod clock;
 #[cfg(test)]
 mod tests;
 
@@ -53,11 +55,12 @@ impl ProcedureLayout {
     }
 }
 
-/// Three compiled D3D11 shader stages for an app-owned trusted GPU procedure.
+/// Compiled D3D11 shader stages for an app-owned trusted GPU procedure.
 #[derive(Clone)]
 pub struct ProcedureProgram(Arc<Bytecode>);
 
 struct Bytecode {
+    setup: Option<Vec<u8>>,
     compute: Vec<u8>,
     vertex: Vec<u8>,
     pixel: Vec<u8>,
@@ -69,12 +72,23 @@ impl ProcedureProgram {
     /// and writes each element without reading it on reset. It accesses the structured buffer
     /// at u0. `vertex` reads the same layout at t0. `pixel` writes linear premultiplied RGBA.
     /// All stages may read b0: float4(width, height, step seconds, reset flag), then
-    /// float4(element count, show seconds, 0, 0), then the app float4 values.
+    /// float4(element count, show seconds, procedure elapsed seconds, 0), then the app values.
     pub fn compile_hlsl(source: &'static str) -> std::result::Result<Self, String> {
+        Self::compile(source, false)
+    }
+
+    /// Compile the same trusted program with an extra `setup` compute entry point. Its one
+    /// workgroup runs before `advance` on a simulation tick, with the same constants and UAV.
+    pub fn compile_hlsl_with_setup(source: &'static str) -> std::result::Result<Self, String> {
+        Self::compile(source, true)
+    }
+
+    fn compile(source: &'static str, setup: bool) -> std::result::Result<Self, String> {
         if source.is_empty() || source.len() > crate::shader::MAX_SOURCE_BYTES {
             return Err("GPU procedure source is empty or too large".into());
         }
         Ok(Self(Arc::new(Bytecode {
+            setup: setup.then(|| compile(source, s!("setup"), s!("cs_5_0"))).transpose()?,
             compute: compile(source, s!("advance"), s!("cs_5_0"))?,
             vertex: compile(source, s!("vertex"), s!("vs_5_0"))?,
             pixel: compile(source, s!("pixel"), s!("ps_5_0"))?,
@@ -125,6 +139,8 @@ pub struct Procedure {
     program: ProcedureProgram,
     layout: ProcedureLayout,
     parameters: [[f32; 4]; PROCEDURE_PARAMETERS],
+    paused: bool,
+    reset_revision: u64,
 }
 
 impl Procedure {
@@ -142,12 +158,26 @@ impl Procedure {
                 program,
                 layout,
                 parameters,
+                paused: false,
+                reset_revision: 0,
             })
+    }
+
+    /// Hold simulation state without holding its rendered output. A changed revision resets
+    /// this procedure once on a content tick, even while held. Neither requires recompilation.
+    pub fn with_transport(mut self, paused: bool, reset_revision: u64) -> Self {
+        self.paused = paused;
+        self.reset_revision = reset_revision;
+        self
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
         let code = &self.program.0;
-        size_of::<Bytecode>() + code.compute.len() + code.vertex.len() + code.pixel.len()
+        size_of::<Bytecode>()
+            + code.setup.as_ref().map_or(0, Vec::len)
+            + code.compute.len()
+            + code.vertex.len()
+            + code.pixel.len()
     }
 
     pub(crate) fn program_identity(&self) -> usize {
@@ -169,6 +199,7 @@ impl std::fmt::Debug for Procedure {
 }
 
 struct Program {
+    setup: Option<ID3D11ComputeShader>,
     compute: ID3D11ComputeShader,
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
@@ -179,7 +210,27 @@ struct Storage {
     rw: ID3D11UnorderedAccessView,
     read: ID3D11ShaderResourceView,
     constants: ID3D11Buffer,
-    time: Cell<Option<TimeSnapshot>>,
+    clock: Cell<clock::ProcedureClock>,
+    trace: Option<TraceStorage>,
+}
+
+struct TraceStorage {
+    recorder: Recorder,
+    row: ProcedureStorageTrace,
+}
+
+impl Drop for TraceStorage {
+    fn drop(&mut self) {
+        self.row.allocated = false;
+        self.recorder.push(DiagnosticEvent::ProcedureStorage(self.row));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::native) struct ProcedureFrame {
+    pub time: TimeSnapshot,
+    pub token: CompletionToken,
+    pub presentation_only: bool,
 }
 
 pub(in crate::native) struct ProcedureDraw {
@@ -206,20 +257,29 @@ impl ProcedureCache {
         project: ProjectEpoch,
         pass: PassId,
         procedure: &Procedure,
+        recorder: Option<&Recorder>,
     ) -> Result<ProcedureDraw> {
         let bytes = &procedure.program.0;
         let identity = procedure.program_identity();
         let stages = if let Some(program) = self.stages.get(&identity).and_then(Weak::upgrade) {
             program
         } else {
-            let (mut compute, mut vertex, mut pixel) = (None, None, None);
+            let (mut setup, mut compute, mut vertex, mut pixel) = (None, None, None, None);
             // SAFETY: FXC produced these stage-specific bytecode slices.
             unsafe {
+                if let Some(setup_code) = &bytes.setup {
+                    device.CreateComputeShader(setup_code, None, Some(&mut setup))?;
+                }
                 device.CreateComputeShader(&bytes.compute, None, Some(&mut compute))?;
                 device.CreateVertexShader(&bytes.vertex, None, Some(&mut vertex))?;
                 device.CreatePixelShader(&bytes.pixel, None, Some(&mut pixel))?;
             }
             let program = Rc::new(Program {
+                setup: if bytes.setup.is_some() {
+                    Some(setup.ok_or_else(missing_output)?)
+                } else {
+                    None
+                },
                 compute: compute.ok_or_else(missing_output)?,
                 vertex: vertex.ok_or_else(missing_output)?,
                 pixel: pixel.ok_or_else(missing_output)?,
@@ -233,7 +293,21 @@ impl ProcedureCache {
         let storage = if let Some(storage) = self.storage.get(&key).and_then(Weak::upgrade) {
             storage
         } else {
-            let storage = Rc::new(Storage::new(device, layout)?);
+            let mut storage = Storage::new(device, layout)?;
+            if let Some(recorder) = recorder {
+                let row = ProcedureStorageTrace {
+                    storage: uuid::Uuid::new_v4(),
+                    pass,
+                    allocated: true,
+                    bytes: procedure.gpu_bytes(),
+                };
+                recorder.push(DiagnosticEvent::ProcedureStorage(row));
+                storage.trace = Some(TraceStorage {
+                    recorder: recorder.clone(),
+                    row,
+                });
+            }
+            let storage = Rc::new(storage);
             self.storage.insert(key, Rc::downgrade(&storage));
             storage
         };
@@ -305,7 +379,8 @@ impl Storage {
             rw: rw.ok_or_else(missing_output)?,
             read: read.ok_or_else(missing_output)?,
             constants: constants.ok_or_else(missing_output)?,
-            time: Cell::new(None),
+            clock: Cell::new(clock::ProcedureClock::default()),
+            trace: None,
         })
     }
 }
@@ -317,38 +392,55 @@ impl Pipeline {
         output: &Texture,
         draw: &ProcedureDraw,
         procedure: &Procedure,
-        time: TimeSnapshot,
+        frame: ProcedureFrame,
     ) {
         let storage = &draw.storage;
-        let previous = storage.time.get();
-        let now = time.show_position().as_nanos();
-        let reset = previous.is_none_or(|old| old.epoch() != time.epoch() || old.show_position().as_nanos() > now);
-        let dt = if reset {
-            0.0
+        let mut clock = storage.clock.get();
+        let work = if frame.presentation_only {
+            // A cached publication never initializes or advances an undrawn dependency.
+            if !clock.ready() {
+                self.clear(context, output, crate::LinearColor::TRANSPARENT);
+                return;
+            }
+            clock::Work::Hold
         } else {
-            (now.saturating_sub(previous.expect("initialized clock").show_position().as_nanos()) as f32 * 1.0e-9)
-                .min(0.1)
+            let work = clock.sample(frame.time, procedure.paused, procedure.reset_revision);
+            storage.clock.set(clock);
+            work
         };
+        let step_ns = if let clock::Work::Step(step) = work { step } else { 0 };
+        let reset = work == clock::Work::Reset;
         let extent = output.descriptor.extent;
         let (width, height) = (extent.width() as f32, extent.height() as f32);
         let mut constants = [[0.0f32; 4]; 2 + PROCEDURE_PARAMETERS];
-        constants[0] = [width, height, dt, u32::from(reset) as f32];
-        constants[1] = [procedure.layout.elements as f32, now as f32 * 1.0e-9, 0.0, 0.0];
+        constants[0] = [width, height, step_ns as f32 * 1.0e-9, u32::from(reset) as f32];
+        constants[1] = [
+            procedure.layout.elements as f32,
+            frame.time.show_position().as_nanos() as f32 * 1.0e-9,
+            clock.elapsed_ns() as f32 * 1.0e-9,
+            0.0,
+        ];
         constants[2..].copy_from_slice(&procedure.parameters);
         let binding = [Some(storage.constants.clone())];
         // SAFETY: all resources belong to this worker's immediate context. The buffer is
         // explicitly unbound for write/read transitions. The submission fence owns GPU use.
         unsafe {
             context.UpdateSubresource(&storage.constants, 0, None, constants.as_ptr().cast(), 0, 0);
-            if reset || dt > 0.0 {
-                context.CSSetShader(&draw.stages.compute, None);
+            if work != clock::Work::Hold {
                 context.CSSetConstantBuffers(0, Some(&binding));
-                context.CSSetUnorderedAccessViews(0, 1, Some([Some(storage.rw.clone())].as_ptr()), None);
+                let uav = [Some(storage.rw.clone())];
+                context.CSSetUnorderedAccessViews(0, 1, Some(uav.as_ptr()), None);
+                if let Some(setup) = &draw.stages.setup {
+                    context.CSSetShader(setup, None);
+                    context.Dispatch(1, 1, 1);
+                    context.CSSetUnorderedAccessViews(0, 1, Some([None].as_ptr()), None);
+                    context.CSSetUnorderedAccessViews(0, 1, Some(uav.as_ptr()), None);
+                }
+                context.CSSetShader(&draw.stages.compute, None);
                 context.Dispatch(procedure.layout.elements.div_ceil(WORKGROUP), 1, 1);
                 context.CSSetUnorderedAccessViews(0, 1, Some([None].as_ptr()), None);
                 context.CSSetConstantBuffers(0, Some(&[None]));
                 context.CSSetShader(None, None);
-                storage.time.set(Some(time));
             }
             context.ClearRenderTargetView(&output.rtv, &[0.0; 4]);
             context.IASetInputLayout(None);
@@ -381,7 +473,21 @@ impl Pipeline {
             context.VSSetShaderResources(0, Some(&[None]));
             context.VSSetConstantBuffers(0, Some(&[None]));
             context.PSSetConstantBuffers(0, Some(&[None]));
+            context.VSSetShader(None, None);
+            context.PSSetShader(None, None);
             context.OMSetRenderTargets(None, None);
+        }
+        if let Some(trace) = &storage.trace {
+            trace.recorder.push(DiagnosticEvent::Procedure(ProcedureTrace {
+                token: frame.token,
+                pass: trace.row.pass,
+                storage: trace.row.storage,
+                monotonic_ns: frame.time.monotonic().as_nanos(),
+                presentation_only: frame.presentation_only,
+                reset,
+                step_ns,
+                elapsed_ns: clock.elapsed_ns(),
+            }));
         }
     }
 }

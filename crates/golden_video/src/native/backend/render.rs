@@ -1,14 +1,12 @@
 //! Execute demanded passes, retaining unchanged targets without changing presentation cadence.
-use golden_time::TimeSnapshot;
 use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext;
 
 use crate::LinearColor;
 use crate::plan::{BlendMode, CompiledPlan, RenderOperation, ShaderTexture};
-use crate::runtime::CompletionToken;
 
 use super::D3d11Resources;
 use super::presentation::Presentation;
-use crate::native::pipeline::{Backdrop, Pipeline};
+use crate::native::pipeline::{Backdrop, Pipeline, ProcedureFrame};
 
 #[derive(Default)]
 pub(super) struct Work {
@@ -19,12 +17,12 @@ pub(super) struct Work {
 pub(super) fn execute(
     resources: &D3d11Resources,
     plan: &CompiledPlan,
-    token: CompletionToken,
-    time: TimeSnapshot,
+    frame: ProcedureFrame,
     context: &ID3D11DeviceContext,
     pipeline: &Pipeline,
     presentation: &Presentation,
 ) -> Work {
+    let ProcedureFrame { token, time, .. } = frame;
     let mut cache = resources.render_cache.borrow_mut();
     let mut work = Work::default();
     for (index, history) in resources.history.values() {
@@ -49,7 +47,7 @@ pub(super) fn execute(
         match &pass.operation {
             RenderOperation::Clear(color) => pipeline.clear(context, output, *color),
             RenderOperation::Procedure(procedure) => {
-                pipeline.draw_procedure(context, output, &resources.procedures[&pass.id], procedure, time);
+                pipeline.draw_procedure(context, output, &resources.procedures[&pass.id], procedure, frame);
             }
             RenderOperation::Shader {
                 inputs,

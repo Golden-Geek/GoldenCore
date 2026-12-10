@@ -372,7 +372,7 @@ pub(super) fn prepare(
                 pass.id,
                 native
                     .procedures
-                    .prepare(device, generation.identity.project, pass.id, procedure)?,
+                    .prepare(device, generation.identity.project, pass.id, procedure, recorder)?,
             );
         }
     }
