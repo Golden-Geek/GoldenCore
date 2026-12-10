@@ -54,7 +54,7 @@
 				range: { kind: 'uniform', min: 0, max: 10 },
 				step: 0.0001
 			}),
-			node(4, 'Bounded', { kind: 'float', value: 2 }, 'time_slider', 's', {
+			node(4, 'Bounded', { kind: 'float', value: 2.2 }, 'time_slider', 's', {
 				range: { kind: 'uniform', min: 0, max: 10 },
 				step: 0.5
 			}),

@@ -9,7 +9,11 @@
 	import { auditCurveBridge } from '../curve-bridge.svelte';
 	import { executeCommand } from '../../../../../store/commands.svelte';
 	const fixture = createFixtureSession();
-	const nodes: UiNodeDto[] = [fixtureNode(0, 'Project', [1, 20, 40]), fixtureNode(40, 'Unrelated')];
+	const nodes: UiNodeDto[] = [
+		fixtureNode(0, 'Project', [20, 40, 50]),
+		fixtureNode(40, 'Unrelated'),
+		fixtureNode(50, 'Curve container', [1])
+	];
 	const references = new Map<string, UiNodeDto>();
 	function param(id: number, label: string, declaration: string, value: ParamValue) {
 		const node = fixtureNode(id, label, [], 'parameter');
@@ -363,6 +367,7 @@
 	{#each ['Curve A', 'Curve A key 0', 'Curve A key 1', 'Curve B', 'Curve B key 0'] as label}<button
 			onclick={() => select(label)}>Select {label}</button
 		>{/each}
+	<button onclick={() => fixture.session.selectNode(50, 'REPLACE')}>Select Curve container</button>
 	<button onclick={() => fixture.session.selectNodes([2, 8], 'REPLACE')}>Select both keys</button>
 	<button onclick={() => fixture.session.selectNode(4, 'REPLACE')}>Select key value</button>
 	<button

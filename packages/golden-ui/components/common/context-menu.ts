@@ -31,6 +31,7 @@ export type ContextMenuAnchor = ContextMenuPointAnchor | ContextMenuElementAncho
 export interface ContextMenuItem {
 	id?: string;
 	label?: string;
+	title?: string;
 	icon?: string;
 	hint?: string;
 	commandId?: CommandId;

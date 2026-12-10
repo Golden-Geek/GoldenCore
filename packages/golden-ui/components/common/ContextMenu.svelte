@@ -614,14 +614,8 @@
 		}
 
 		if (hasSubmenu(item)) {
-			if (submenuPath[depth] === index) {
-				submenuPath = submenuPath.slice(0, depth);
-			} else {
-				const nextPath = submenuPath.slice(0, depth);
-				nextPath[depth] = index;
-				submenuPath = nextPath;
-			}
-			scheduleLayout();
+			// A pointer click may follow the hover that already opened this submenu.
+			handleItemPointerEnter(depth, index, item);
 			return;
 		}
 
@@ -772,6 +766,9 @@
 							<button
 								type="button"
 								role="menuitem"
+								aria-haspopup={hasChildren ? 'menu' : undefined}
+								aria-expanded={hasChildren ? submenuOpen : undefined}
+								title={item.title}
 								data-menu-item-id={item.id}
 								class={`gc-context-item ${itemClassName} ${item.className ?? ''} ${item.disabled ? 'is-disabled' : ''} ${submenuOpen ? 'submenu-open' : ''}`}
 								style={`--gc-context-item-color:${item.color ?? 'inherit'};--gc-context-item-hover:${item.hoverColor ?? 'color-mix(in srgb, var(--gc-color-selection) 19%, transparent)'};`}

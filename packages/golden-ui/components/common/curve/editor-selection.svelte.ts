@@ -244,9 +244,12 @@ export function createCurveEditorSelection(context: Context) {
 		);
 		publish_input_selection();
 	};
-	const clear_canvas_selection = (): void => {
+	const deselect_canvas_items = (): void => {
 		clear_selected_keys();
 		clear_selected_curve_owner_keys();
+	};
+	const clear_canvas_selection = (): void => {
+		deselect_canvas_items();
 		context.bindings.onselectionclear?.();
 	};
 	const selected_key_ids_ordered = (): NodeId[] => {
@@ -288,6 +291,7 @@ export function createCurveEditorSelection(context: Context) {
 		collect_key_ids_in_screen_rect,
 		collect_curve_owner_key_ids_in_screen_rect,
 		complete_box_selection,
+		deselect_canvas_items,
 		clear_canvas_selection,
 		selected_key_ids_ordered,
 		set_all_keys_selected

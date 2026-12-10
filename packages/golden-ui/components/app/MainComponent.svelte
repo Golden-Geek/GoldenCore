@@ -20,6 +20,7 @@
 	import { goldenDockviewTheme } from '../../dockview/goldenDockviewTheme';
 	import { createGoldenTabRenderer } from '../../dockview/createGoldenTabRenderer';
 	import { PanelContentBindings } from '../../dockview/panel-content-binding';
+	import { observeDockSashDrag } from '../../dockview/sash-drag';
 	import {
 		createPanelVisibility,
 		panelVisibilityContext
@@ -685,6 +686,7 @@
 			createLeftHeaderActionComponent: (group) => createGroupAddRenderer(group),
 			theme: goldenDockviewTheme
 		});
+		const stopObservingSashDrag = observeDockSashDrag(containerElement);
 		appState.panels = panelController;
 
 		const projectUiStateHostCleanup = registerProjectUiStateHost({
@@ -781,6 +783,7 @@
 
 		return () => {
 			isUnmounted = true;
+			stopObservingSashDrag();
 			clearPersistLayoutTimer();
 			projectUiStateHostCleanup();
 			for (const disposable of dockviewDisposables) {

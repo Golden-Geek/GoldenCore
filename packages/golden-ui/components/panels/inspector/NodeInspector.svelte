@@ -120,7 +120,9 @@
 	let CustomInspectorComponent = $derived(customInspectorEntry?.component ?? null);
 
 	let defaultCollapsed = $derived(
-		Boolean(node?.meta.presentation?.collapsed ?? (level > 3 && !isParameter))
+		node?.meta.presentation?.collapsed ??
+			customInspectorEntry?.collapsedByDefault ??
+			(level > 3 && !isParameter)
 	);
 	let collapsedOverride = $state<boolean | null>(null);
 	let collapsedOverrideNodeId = $state<NodeId | null>(null);

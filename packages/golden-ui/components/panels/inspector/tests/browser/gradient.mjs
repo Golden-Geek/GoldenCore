@@ -294,4 +294,24 @@ export async function checkGradient(page, url) {
 	await waitSelected('Gradient B');
 	await page.keyboard.press('Escape');
 	await waitSelected('Gradient A');
+
+	await page.goto(`${url}/?gradient`);
+	await editor.waitFor();
+	await page.getByRole('button', { name: 'Select Gradient container', exact: true }).click();
+	const nested = primary.locator('.node-inspector[data-node-id="51"]');
+	const header = nested.locator('.node-header');
+	await header.getByText('Nested Gradient', { exact: true }).waitFor();
+	assert.equal(await header.getByText('2 stops', { exact: true }).count(), 0);
+	assert.equal(await header.getByTitle('Select Node in Outliner').count(), 0);
+	const gradientDisclosure = header.locator('.node-title');
+	const nestedCurve = primary.locator('.node-inspector[data-node-id="65"]');
+	const curveDisclosure = nestedCurve.locator('.node-title');
+	await curveDisclosure.waitFor();
+	for (const disclosure of [gradientDisclosure, curveDisclosure]) {
+		assert.equal(await disclosure.getAttribute('aria-checked'), 'false');
+		await disclosure.press('Enter');
+		assert.equal(await disclosure.getAttribute('aria-checked'), 'true');
+	}
+	assert.equal(await nested.locator('.gradient-stop-handle').count(), 2);
+	await nestedCurve.locator('canvas.curve-canvas').waitFor();
 }

@@ -16,7 +16,6 @@
 	import type { NodeId, ParamValue, UiNodeDto } from '../../../../types';
 	import type { NodeInspectorComponentProps } from '../node-inspector-registry';
 	import NodeInspector from '../NodeInspector.svelte';
-	import SelectNodeButton from '../../../common/SelectNodeButton.svelte';
 	import ColorPicker from '../../../common/ColorPicker.svelte';
 	import { ColorUtil, type Color } from '../../../common/Color.svelte';
 
@@ -213,7 +212,6 @@
 		return graphNodesById?.get(selected_stop_id) ?? null;
 	});
 
-	let stop_count_label = $derived(`${stops.length} stop${stops.length === 1 ? '' : 's'}`);
 
 	const cssColor = (color: Rgba): string => {
 		const r = Math.round(clamp01(color[0]) * 255);
@@ -610,13 +608,6 @@
 	});
 </script>
 
-{#snippet gradientHeaderExtra()}
-	<span class="gradient-stop-pill">{stop_count_label}</span>
-	{#if level > 0}
-		<SelectNodeButton {node} />
-	{/if}
-{/snippet}
-
 {#snippet gradientContent()}
 	<!-- The composite editing surface owns keyboard navigation and captured input. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -721,7 +712,7 @@
 {/snippet}
 
 {#if liveNode.node_type === GRADIENT_NODE_TYPE}
-	{@render defaultHeader?.(gradientHeaderExtra)}
+	{@render defaultHeader?.()}
 	{@render defaultContent?.(gradientContent)}
 {/if}
 
@@ -839,17 +830,6 @@
 		flex-direction: column;
 		min-inline-size: 0;
 		overflow: auto;
-	}
-
-	.gradient-stop-pill {
-		display: inline-flex;
-		align-items: center;
-		height: 1.02rem;
-		padding: 0 0.42rem;
-		border-radius: 999rem;
-		font-size: 0.6rem;
-		background: rgba(119, 196, 255, 0.15);
-		border: solid 0.06rem rgba(106, 178, 255, 0.34);
 	}
 
 	.empty-state {

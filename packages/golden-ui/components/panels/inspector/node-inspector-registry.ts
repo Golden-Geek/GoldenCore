@@ -33,6 +33,8 @@ export interface NodeInspectorPanelHeaderComponentProps {
 export interface NodeInspectorEntry {
 	/** Keep this editor mounted while its descendants drive the workbench/embedded Inspector. */
 	anchorSelection?: boolean;
+	/** Initial foldout state when embedded and no explicit presentation state is saved. */
+	collapsedByDefault?: boolean;
 	component?: any;
 	panelHeaderComponent?: any;
 	/** Filter ordinary child rendering without replacing the generic Inspector. */
@@ -54,8 +56,12 @@ interface NodeInspectorMatcherEntry {
 
 const builtinNodeInspectorRegistry: NodeInspectorRegistry = {
 	script: { component: ScriptNodeInspector },
-	animation_curve: { component: AnimationCurveNodeInspector, anchorSelection: true },
-	gradient: { component: GradientNodeInspector, anchorSelection: true }
+	animation_curve: {
+		component: AnimationCurveNodeInspector,
+		anchorSelection: true,
+		collapsedByDefault: true
+	},
+	gradient: { component: GradientNodeInspector, anchorSelection: true, collapsedByDefault: true }
 };
 
 const customNodeInspectorRegistry = new Map<string, NodeInspectorEntry>();

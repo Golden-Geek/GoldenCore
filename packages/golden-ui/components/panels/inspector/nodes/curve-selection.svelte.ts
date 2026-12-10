@@ -4,6 +4,7 @@ import {
 	createInspectorEditorSelection,
 	type InspectorEditorSelectionHost
 } from '../editor-selection.svelte';
+import { createInspectorSelectionOwner } from '../selection-owner';
 import {
 	createCurveSelectionProjection,
 	curveSelectionNodes,
@@ -17,6 +18,9 @@ export function createCurveInspectorSelection(context: {
 	write(selection: CurveSelection): void;
 }) {
 	const projection = createCurveSelectionProjection();
+	const selectionOwner = createInspectorSelectionOwner(
+		(node) => node.node_type === 'animation_curve'
+	);
 	return createInspectorEditorSelection({
 		get session() {
 			return context.session;
@@ -29,7 +33,15 @@ export function createCurveInspectorSelection(context: {
 		empty: () => ({ key: null, keys: [], segments: [] }),
 		signature: curveSelectionSignature,
 		project: (graph, ids, owner) => projection.read(graph, ids, owner.node_id, owner.uuid),
-		resolve: curveSelectionNodes,
+		resolve: (graph, owner, selected) => {
+			if (selected.keys.length === 0 && selected.segments.length === 0) {
+				// An empty canvas gesture can dismiss curve sub-selection, but must not take over a parent Inspector.
+				const ids = context.session?.selectedNodesIds ?? [];
+				if (!ids.some((id) => id !== owner) || selectionOwner.read(graph, ids) !== owner)
+					return null;
+			}
+			return curveSelectionNodes(graph, owner, selected);
+		},
 		retainPrimary: (selected, current) => ({
 			...selected,
 			key: current.key !== null && selected.keys.includes(current.key) ? current.key : selected.key

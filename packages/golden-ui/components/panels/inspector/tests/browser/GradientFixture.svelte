@@ -7,10 +7,16 @@
 	import { createFixtureSession, fixtureNode } from '../../../../../tests/browser/fixture/session';
 	import InspectorPanel from '../../InspectorPanel.svelte';
 	const fixture = createFixtureSession();
-	const nodes: UiNodeDto[] = [fixtureNode(0, 'Project', [1, 20, 40]), fixtureNode(40, 'Other')];
+	const nodes: UiNodeDto[] = [
+		fixtureNode(0, 'Project', [1, 20, 40, 50]),
+		fixtureNode(40, 'Other'),
+		fixtureNode(50, 'Gradient container', [51, 65]),
+		fixtureNode(65, 'Nested Curve', [], 'animation_curve')
+	];
 	for (const [base, label, count] of [
 		[1, 'Gradient A', 3],
-		[20, 'Gradient B', 2]
+		[20, 'Gradient B', 2],
+		[51, 'Nested Gradient', 2]
 	] as const) {
 		const owner = fixtureNode(base, label, [], 'gradient');
 		nodes.push(owner);
@@ -128,6 +134,7 @@
 	<button onclick={() => select(1)}>Select Gradient A</button>
 	<button onclick={() => select(2)}>Select Gradient stop A</button>
 	<button onclick={() => select(3)}>Select Gradient position</button>
+	<button onclick={() => select(50)}>Select Gradient container</button>
 	<button onclick={() => select(21)}>Select Gradient stop B</button>
 	<button onclick={() => select(40)}>Select other Gradient object</button>
 	<button onclick={disablePosition}>Disable Gradient position</button>

@@ -457,7 +457,8 @@ export function createCurveEditorPointer(context: Context) {
 		}
 		const mode: SelectionMode = additive_selection ? 'add' : 'replace';
 		if (!event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-			context.selection.clear_canvas_selection();
+			context.selection.deselect_canvas_items();
+			context.selection.publish_input_selection();
 		}
 		context.state.active_box_selection = {
 			pointer_id: event.pointerId,

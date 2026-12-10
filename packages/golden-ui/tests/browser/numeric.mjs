@@ -84,16 +84,65 @@ try {
 	assert(bounds);
 	const x = bounds.x + bounds.width / 2;
 	const y = bounds.y + bounds.height / 2;
+	await unbounded.evaluate((element) => {
+		const request = element.requestPointerLock.bind(element);
+		element.dataset.lockRequests = '';
+		element.requestPointerLock = (options) => {
+			element.dataset.lockRequests += options?.unadjustedMovement ? 'raw ' : 'adjusted ';
+			if (options?.unadjustedMovement) {
+				document.dispatchEvent(new Event('pointerlockerror'));
+				return Promise.reject(new DOMException('Raw mouse input unavailable', 'NotSupportedError'));
+			}
+			return request();
+		};
+	});
 	await page.mouse.move(x, y);
 	await page.mouse.down();
 	await waitForUnboundedLock();
+	assert.equal(await unbounded.getAttribute('data-lock-requests'), 'raw adjusted ');
 	assert.equal(await unbounded.evaluate((element) => getComputedStyle(element).cursor), 'none');
+	assert.equal((await state()).values[3].value, 3.5);
+	await page.mouse.move(x + 4, y);
+	assert.equal((await state()).values[3].value, 4.5);
 	await page.mouse.move(x + 1500, y, { steps: 5 });
 	await page.mouse.up();
 	await waitForDragEnd();
 	assert.equal((await state()).values[3].value, 378.5);
 	assert.notEqual(await unbounded.evaluate((element) => getComputedStyle(element).cursor), 'none');
+	await unbounded.evaluate((element) => delete element.requestPointerLock);
+	checks.push('raw pointer lock is preferred and adjusted fallback retains the first movement');
 	checks.push('locked drag continues beyond the viewport and restores the cursor on release');
+	await reset();
+	const offGrid = region('Bounded').getByRole('slider');
+	const offGridBounds = await offGrid.boundingBox();
+	assert(offGridBounds);
+	await offGrid.evaluate((element) =>
+		element.addEventListener(
+			'pointerdown',
+			(event) => {
+				element.dataset.testPointer = String(event.pointerId);
+			},
+			{ once: true }
+		)
+	);
+	await page.mouse.move(
+		offGridBounds.x + offGridBounds.width / 2,
+		offGridBounds.y + offGridBounds.height / 2
+	);
+	await page.mouse.down();
+	await page.waitForFunction(
+		() => document.pointerLockElement?.getAttribute('aria-label') === 'Adjust Bounded'
+	);
+	await offGrid.dispatchEvent('pointermove', {
+		pointerId: Number(await offGrid.getAttribute('data-test-pointer')),
+		movementX: 0,
+		movementY: 0
+	});
+	assert.equal((await state()).values[2].value, 2.2);
+	assert(!(await state()).records.some((intent) => intent.kind === 'setParam'));
+	await page.mouse.up();
+	await waitForDragEnd();
+	checks.push('stationary lock event does not snap an off-grid parameter');
 	await reset();
 	await page.keyboard.down('Alt');
 	await drag('Milliseconds', 20);

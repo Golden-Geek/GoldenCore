@@ -117,13 +117,34 @@
 			},
 			{ signal: listeners.signal }
 		);
-		const lockFailed = () => listeners.abort();
-		doc.addEventListener('pointerlockerror', lockFailed, { signal: listeners.signal });
-		try {
-			element.requestPointerLock()?.catch(lockFailed);
-		} catch {
-			lockFailed();
+		function requestLock(options?: PointerLockOptions) {
+			function lockFailed(error?: unknown) {
+				if (
+					options?.unadjustedMovement &&
+					error instanceof DOMException &&
+					error.name === 'NotSupportedError' &&
+					releaseMouse === release
+				) {
+					requestLock();
+				} else {
+					listeners.abort();
+				}
+			}
+			try {
+				const request = element.requestPointerLock(options);
+				if (request) {
+					void request.catch(lockFailed);
+				} else {
+					// Legacy browsers return void and report failure only through the event.
+					doc.addEventListener('pointerlockerror', lockFailed, { signal: listeners.signal });
+				}
+			} catch (error) {
+				lockFailed(error);
+			}
 		}
+		// Chromium on Windows can reposition the cursor for adjusted pointer lock.
+		// Raw input keeps the slider's movement independent of that repositioning.
+		requestLock({ unadjustedMovement: true });
 	}
 	function startDrag(event: PointerEvent) {
 		if (disabled || readOnly || event.button !== 0 || isDragging) return;
@@ -145,6 +166,8 @@
 		const movement = isHorizontal ? event.movementX : -event.movementY;
 		const delta =
 			owner?.ownerDocument.pointerLockElement === owner ? movement : position - lastPosition;
+		lastPosition = position;
+		if (delta === 0) return;
 		const bounds = sliderDiv?.getBoundingClientRect();
 		rawValue += sliderDragDelta(delta, {
 			min,
@@ -155,7 +178,6 @@
 			relative: infiniteMode,
 			sensitivity: sensitivity * (event.altKey ? 0.1 : event.shiftKey ? 10 : 1)
 		});
-		lastPosition = position;
 		// Clamp the accumulator at bounds while retaining fractional steps between moves.
 		rawValue = Math.max(min ?? -Infinity, Math.min(max ?? Infinity, rawValue));
 		publish(rawValue);
