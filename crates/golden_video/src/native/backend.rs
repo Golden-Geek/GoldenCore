@@ -794,7 +794,18 @@ impl D3d11Backend {
         let render_begin = recorder.and_then(Recorder::stamp);
         // Every fallible native allocation/view lookup completed during preparation. From the
         // first command onward, output errors are observations and this token is always marked.
-        let pass_work = render::execute(resources, plan, token, time, context, pipeline, &presentation);
+        let pass_work = render::execute(
+            resources,
+            plan,
+            super::pipeline::ProcedureFrame {
+                token,
+                time,
+                presentation_only,
+            },
+            context,
+            pipeline,
+            &presentation,
+        );
         if let Some(gpu) = &mut gpu {
             gpu.render_complete();
         }

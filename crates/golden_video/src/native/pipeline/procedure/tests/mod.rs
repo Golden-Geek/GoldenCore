@@ -1,9 +1,14 @@
 use super::*;
+use golden_time::{Clock, MonotonicTime, PlaybackRate, ShowPosition, TimeAuthority, TimeError};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const FIXTURE: &str = r#"
 RWStructuredBuffer<float4> state : register(u0);
 StructuredBuffer<float4> raster : register(t0);
 cbuffer Frame : register(b0) { float4 frame; float4 work; };
+
+[numthreads(1, 1, 1)]
+void setup() { state[0] = 0.0; }
 
 [numthreads(64, 1, 1)]
 void advance(uint3 tid : SV_DispatchThreadID) {
@@ -19,7 +24,8 @@ float4 pixel() : SV_Target { return float4(1, 0, 0, 1); }
 
 #[test]
 fn procedure_admits_only_bounded_layout_and_finite_constants() {
-    let program = ProcedureProgram::compile_hlsl(FIXTURE).expect("valid compute, vertex and pixel stages");
+    let program =
+        ProcedureProgram::compile_hlsl_with_setup(FIXTURE).expect("valid setup, compute, vertex and pixel stages");
     assert!(ProcedureProgram::compile_hlsl("not a shader").is_err());
     for (count, stride, vertices) in [(0, 32, 6), (262_145, 32, 6), (1, 3, 6), (1, 260, 6), (1, 32, 4)] {
         assert!(ProcedureLayout::new(count, stride, vertices).is_none());
@@ -31,4 +37,66 @@ fn procedure_admits_only_bounded_layout_and_finite_constants() {
     assert!(pass.retained_bytes() > 0);
     constants[1][2] = f32::NAN;
     assert!(Procedure::new(program, layout, constants).is_none());
+}
+
+#[derive(Default)]
+struct TestClock(AtomicU64);
+
+impl Clock for TestClock {
+    fn now(&self) -> std::result::Result<MonotonicTime, TimeError> {
+        Ok(MonotonicTime::from_nanos(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+#[test]
+fn procedure_clock_fences_seeks_and_deduplicates_content_without_backfilling_pause() {
+    use clock::Work::*;
+    let ticks = Arc::new(TestClock::default());
+    let mut time = TimeAuthority::new(ticks.clone(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL).unwrap();
+    let mut pool = clock::ProcedureClock::default();
+    let mut other = clock::ProcedureClock::default();
+    let advance = |ms: u64| {
+        ticks.0.store(ms * 1_000_000, Ordering::Relaxed);
+    };
+
+    assert!(!pool.ready());
+    assert_eq!(pool.sample(time.sample().unwrap(), false, 0), Reset);
+    advance(20);
+    let tick = time.sample().unwrap();
+    assert_eq!(pool.sample(tick, false, 0), Step(20_000_000));
+    assert_eq!(pool.sample(tick, false, 0), Hold);
+    assert_eq!(
+        other.sample(tick, false, 0),
+        Reset,
+        "distinct pools see their own first tick"
+    );
+    advance(40);
+    let tick = time.sample().unwrap();
+    assert_eq!(pool.sample(tick, true, 0), Hold);
+    assert_eq!(other.sample(tick, false, 0), Step(20_000_000));
+    advance(4040);
+    assert_eq!(pool.sample(time.sample().unwrap(), false, 0), Hold);
+    assert_eq!(pool.elapsed_ns(), 20_000_000);
+    advance(4060);
+    assert_eq!(pool.sample(time.sample().unwrap(), false, 0), Step(20_000_000));
+    advance(5000);
+    assert_eq!(pool.sample(time.sample().unwrap(), false, 0), Step(100_000_000));
+    advance(5020);
+    assert_eq!(pool.sample(time.sample().unwrap(), true, 1), Reset);
+    advance(5040);
+    assert_eq!(pool.sample(time.sample().unwrap(), true, 1), Hold);
+    time.discontinuity(ShowPosition::from_nanos(50_000_000_000), PlaybackRate::NORMAL)
+        .unwrap();
+    assert_eq!(
+        pool.sample(time.sample().unwrap(), false, 1),
+        Reset,
+        "seek does not integrate a gap"
+    );
+    advance(5060);
+    assert_eq!(pool.sample(time.sample().unwrap(), false, 1), Step(20_000_000));
+    time.discontinuity(ShowPosition::from_nanos(100), PlaybackRate::PAUSED)
+        .unwrap();
+    assert_eq!(pool.sample(time.sample().unwrap(), false, 1), Reset);
+    advance(5080);
+    assert_eq!(pool.sample(time.sample().unwrap(), false, 1), Hold);
 }
