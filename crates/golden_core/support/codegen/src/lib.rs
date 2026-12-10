@@ -15,9 +15,10 @@ use golden_protocol::{
     UiBrowserPreviewRequest, UiClientMessage, UiContextCandidatesRequest, UiDiscoveryDto, UiEditIntent,
     UiErrorResponse, UiEventBatch, UiOscAddressDto, UiOscAddressRequest, UiParamControlInfoDto,
     UiParamControlInfoRequest, UiProjectLoadProblemDto, UiProjectLoadRecoveryDto, UiProjectPathDto,
-    UiProjectPathRequest, UiProjectUploadRequest, UiReferenceTargetsDto, UiReferenceTargetsRequest, UiReplayRequest,
-    UiReplayResponse, UiScriptConfigRequest, UiScriptReloadRequest, UiScriptStateRequest, UiServerMessage,
-    UiSessionCapabilities, UiSessionRequest, UiSessionResponse, UiSnapshot, UiSnapshotRequest,
+    UiProjectPathRequest, UiProjectUploadRequest, UiReferenceDropDto, UiReferenceDropRequest, UiReferenceTargetsDto,
+    UiReferenceTargetsRequest, UiReplayRequest, UiReplayResponse, UiScriptConfigRequest, UiScriptReloadRequest,
+    UiScriptStateRequest, UiServerMessage, UiSessionCapabilities, UiSessionRequest, UiSessionResponse, UiSnapshot,
+    UiSnapshotRequest,
 };
 use golden_script_contract::{ScriptAppOperationReply, ScriptUiState};
 use ts_rs::{Config, TS};
@@ -180,6 +181,7 @@ pub fn generate_ui_protocol_bindings(out_dir: &Path) {
     export_binding::<UiAck>(&config, "UiAck");
     export_binding::<UiEditIntent>(&config, "UiEditIntent");
     export_binding::<UiReferenceTargetsDto>(&config, "UiReferenceTargetsDto");
+    export_binding::<UiReferenceDropDto>(&config, "UiReferenceDropDto");
     export_binding::<UiParamControlInfoDto>(&config, "UiParamControlInfoDto");
     export_binding::<ScriptUiState>(&config, "ScriptUiState");
     export_binding::<ScriptAppOperationReply>(&config, "ScriptAppOperationReply");
@@ -192,6 +194,7 @@ pub fn generate_ui_protocol_bindings(out_dir: &Path) {
     export_binding::<UiSessionCapabilities>(&config, "UiSessionCapabilities");
     export_binding::<UiReplayRequest>(&config, "UiReplayRequest");
     export_binding::<UiReferenceTargetsRequest>(&config, "UiReferenceTargetsRequest");
+    export_binding::<UiReferenceDropRequest>(&config, "UiReferenceDropRequest");
     export_binding::<UiOscAddressRequest>(&config, "UiOscAddressRequest");
     export_binding::<UiOscAddressDto>(&config, "UiOscAddressDto");
     export_binding::<UiContextCandidatesRequest>(&config, "UiContextCandidatesRequest");

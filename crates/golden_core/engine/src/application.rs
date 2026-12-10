@@ -462,6 +462,16 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         self.call_engine(move |engine| engine.ui_reference_targets_for_param(param))
     }
 
+    /// Preflight a dragged reference using the ordinary parameter authoring rules.
+    pub fn check_reference_drop(
+        &self,
+        request: golden_protocol::UiReferenceDropRequest,
+    ) -> Result<golden_protocol::UiReferenceDropDto, ApplicationError> {
+        self.call_engine(move |engine| golden_protocol::UiReferenceDropDto {
+            refusal: engine.ui_check_reference_drop(request.parameter, request.target).err(),
+        })
+    }
+
     /// Returns lexical context candidates for one parameter.
     pub fn context_candidates(&self, param: NodeId) -> Result<UiUserContextCandidatesDto, ApplicationError> {
         self.call_engine(move |engine| engine.ui_context_candidates_for_param(param))

@@ -351,6 +351,22 @@ pub struct UiReferenceTargetsRequest {
     pub param: NodeId,
 }
 
+/// Read-only check of one dragged node against one reference parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UiReferenceDropRequest {
+    /// Persistent identity of the field being edited.
+    pub parameter: NodeUuid,
+    /// Persistent identity of the dragged node.
+    pub target: NodeUuid,
+}
+
+/// A successful check has no refusal message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UiReferenceDropDto {
+    /// Human-readable reason the reference cannot be assigned.
+    pub refusal: Option<String>,
+}
+
 /// Lookup for the current OSC address of a node in a specific project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UiOscAddressRequest {

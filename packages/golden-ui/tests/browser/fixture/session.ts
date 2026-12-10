@@ -75,6 +75,7 @@ export function createFixtureSession() {
 		sendIntents: async (intents) => Promise.all(intents.map((intent) => client.sendIntent(intent))),
 		replay: unused,
 		referenceTargets: unused,
+		checkReferenceDrop: unused,
 		paramControlInfo: unused,
 		scriptState: unused,
 		setScriptConfig: unused,

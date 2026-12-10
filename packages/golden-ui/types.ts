@@ -6,6 +6,8 @@ import type { UiDataPlane } from './generated/rust_protocol/UiDataPlane';
 import type { UiGraphOp as GeneratedUiGraphOp } from './generated/rust_protocol/UiGraphOp';
 import type { UiSnapshot as RustUiSnapshot } from './generated/rust_protocol/UiSnapshot';
 import type { UiReplayCursor } from './generated/rust_protocol/UiReplayCursor';
+import type { UiReferenceDropDto } from './generated/rust_protocol/UiReferenceDropDto';
+import type { UiReferenceDropRequest } from './generated/rust_protocol/UiReferenceDropRequest';
 import type { ParameterConstraints as RustParameterConstraints } from './generated/rust_protocol/ParameterConstraints';
 export type { UiReplayCursor } from './generated/rust_protocol/UiReplayCursor';
 export type { UiApplicationInfoDto } from './generated/rust_protocol/UiApplicationInfoDto';
@@ -822,6 +824,10 @@ export interface UiClient {
 	): Promise<UiAck[]>;
 	replay(scope: UiSubscriptionScope, from?: UiReplayCursor): Promise<UiTransportBatch>;
 	referenceTargets(paramNodeId: NodeId): Promise<UiReferenceTargets>;
+	checkReferenceDrop(
+		request: UiReferenceDropRequest,
+		signal?: AbortSignal
+	): Promise<UiReferenceDropDto>;
 	oscAddress?(
 		request: import('./generated/rust_protocol/UiOscAddressRequest').UiOscAddressRequest,
 		signal?: AbortSignal

@@ -13,6 +13,7 @@ pub(super) enum HttpRoute {
     Snapshot,
     Replay,
     ReferenceTargets,
+    ReferenceDrop,
     OscAddress,
     ContextCandidates,
     ParamControlInfo,
@@ -41,6 +42,7 @@ impl HttpRoute {
             ("POST", "/api/ui/snapshot") => Self::Snapshot,
             ("POST", "/api/ui/replay") => Self::Replay,
             ("POST", "/api/ui/reference-targets") => Self::ReferenceTargets,
+            ("POST", "/api/ui/reference-drop") => Self::ReferenceDrop,
             ("POST", "/api/ui/osc-address") => Self::OscAddress,
             ("POST", "/api/ui/context-candidates") => Self::ContextCandidates,
             ("POST", "/api/ui/param-control-info") => Self::ParamControlInfo,
@@ -67,6 +69,7 @@ impl HttpRoute {
             | Self::Snapshot
             | Self::Replay
             | Self::ReferenceTargets
+            | Self::ReferenceDrop
             | Self::OscAddress
             | Self::ContextCandidates
             | Self::ParamControlInfo => Some(Capability::Observe),

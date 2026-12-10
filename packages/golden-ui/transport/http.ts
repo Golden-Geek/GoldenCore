@@ -19,6 +19,8 @@ import type { UiProjectPathRequest as RustProjectPathRequest } from '../generate
 import type { UiProjectUploadRequest as RustProjectUploadRequest } from '../generated/rust_protocol/UiProjectUploadRequest';
 import type { UiReferenceTargetsDto as RustReferenceTargetsResponse } from '../generated/rust_protocol/UiReferenceTargetsDto';
 import type { UiReferenceTargetsRequest as RustReferenceTargetsRequest } from '../generated/rust_protocol/UiReferenceTargetsRequest';
+import type { UiReferenceDropDto } from '../generated/rust_protocol/UiReferenceDropDto';
+import type { UiReferenceDropRequest } from '../generated/rust_protocol/UiReferenceDropRequest';
 import type { UiScriptConfigRequest as RustScriptConfigRequest } from '../generated/rust_protocol/UiScriptConfigRequest';
 import type { UiScriptReloadRequest as RustScriptReloadRequest } from '../generated/rust_protocol/UiScriptReloadRequest';
 import type { UiScriptStateRequest as RustScriptStateRequest } from '../generated/rust_protocol/UiScriptStateRequest';
@@ -80,6 +82,10 @@ interface PostJsonOptions {
 export interface UiHttpAuxiliaryClient {
 	browserPreview: UiBrowserPreview;
 	referenceTargets(paramNodeId: number): Promise<UiReferenceTargets>;
+	checkReferenceDrop(
+		request: UiReferenceDropRequest,
+		signal?: AbortSignal
+	): Promise<UiReferenceDropDto>;
 	oscAddress(request: UiOscAddressRequest, signal?: AbortSignal): Promise<UiOscAddressDto>;
 	paramControlInfo(paramNodeId: number): Promise<UiParamControlInfo>;
 	scriptState(nodeId: number): Promise<UiScriptState>;
@@ -211,6 +217,9 @@ export const createHttpAuxiliaryClient = (
 			const request: RustReferenceTargetsRequest = { param: paramNodeId };
 			const response = await postJson<RustReferenceTargetsResponse>('/reference-targets', request);
 			return fromRustReferenceTargets(response);
+		},
+		checkReferenceDrop(request, signal) {
+			return postJson<UiReferenceDropDto>('/reference-drop', request, { signal });
 		},
 
 		async paramControlInfo(paramNodeId: number): Promise<UiParamControlInfo> {

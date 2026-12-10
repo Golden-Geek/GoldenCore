@@ -242,6 +242,60 @@ impl<T: Node> Engine<T> {
         }
     }
 
+    /// Validate one live reference assignment, including owner rules and companion writes,
+    /// without changing parameters, history, or events.
+    pub(crate) fn ui_check_reference_drop(
+        &self,
+        parameter: crate::node::NodeUuid,
+        target: crate::node::NodeUuid,
+    ) -> Result<(), String>
+    where
+        T: crate::app::ProjectLifecycle,
+    {
+        let param_id = self
+            .node_id_by_uuid(parameter)
+            .ok_or("The reference field no longer exists")?;
+        let parameter = self.nodes.get(param_id).ok_or("The reference field no longer exists")?;
+        let snapshot = parameter
+            .engine_param_snapshot()
+            .ok_or("The destination is not a parameter")?;
+        if !matches!(snapshot.value, ParamValue::Reference(_)) {
+            return Err("The destination is not a reference field".into());
+        }
+        if snapshot.read_only || !parameter.node_data().meta.enabled {
+            return Err("The reference field is read-only or disabled".into());
+        }
+        let candidate = self
+            .node_id_by_uuid(target)
+            .and_then(|id| self.nodes.get(id))
+            .ok_or("The dragged node no longer exists")?;
+        let constraints = snapshot.constraints.reference;
+        if !constraints.allowed_node_types.is_empty()
+            && !constraints
+                .allowed_node_types
+                .iter()
+                .any(|kind| kind == candidate.get_type())
+        {
+            return Err(format!(
+                "This field does not accept nodes of type '{}'",
+                candidate.get_type()
+            ));
+        }
+        let value = ParamValue::Reference(NodeReference::new(target));
+        T::validate_ui_intent(
+            self,
+            &UiEditIntent::SetParam {
+                node: param_id,
+                value: value.clone(),
+                behaviour: snapshot.event_behaviour,
+            },
+        )?;
+        self.check_parameter_edit(param_id, value).map_err(|error| match error {
+            crate::engine::EngineEditError::ParamConstraintViolation { message, .. } => message,
+            error => error.to_string(),
+        })
+    }
+
     /// Resolves custom-filter reference picker targets for one parameter node.
     ///
     /// Returns empty vectors when the parameter cannot be resolved or is not a reference parameter.

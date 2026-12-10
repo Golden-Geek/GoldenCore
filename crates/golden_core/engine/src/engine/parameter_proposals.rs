@@ -11,6 +11,11 @@ pub(super) enum ParameterWriteEffects {
     Atomic(Vec<SetParamEffect>),
 }
 
+enum PreparedParameterEdit {
+    Scalar(ParamValue),
+    Atomic(Vec<(NodeId, ParamValue)>),
+}
+
 impl ParameterWriteEffects {
     pub(super) fn values(&self) -> &[SetParamEffect] {
         match self {
@@ -57,21 +62,39 @@ impl<T: Node> Engine<T> {
         value: ParamValue,
         source: Option<NodeId>,
     ) -> Result<ParameterWriteEffects, EngineEditError> {
+        match self.prepare_parameter_edit(edit_index, node, value)? {
+            PreparedParameterEdit::Scalar(value) => self
+                .commit_prepared_param_value(edit_index, node, value, source)
+                .map(ParameterWriteEffects::Scalar),
+            PreparedParameterEdit::Atomic(prepared) => self
+                .commit_prepared_proposal(edit_index, prepared, ParameterEventBehaviour::Append, source)
+                .map(ParameterWriteEffects::Atomic),
+        }
+    }
+
+    pub(crate) fn check_parameter_edit(&self, node: NodeId, value: ParamValue) -> Result<(), EngineEditError> {
+        self.prepare_parameter_edit(0, node, value).map(|_| ())
+    }
+
+    fn prepare_parameter_edit(
+        &self,
+        edit_index: usize,
+        node: NodeId,
+        value: ParamValue,
+    ) -> Result<PreparedParameterEdit, EngineEditError> {
         let original = (node, self.prepare_set_param_leaf(edit_index, node, value)?);
         let companions = self.gather_param_companions(edit_index, std::slice::from_ref(&original), None)?;
         if companions.is_empty() {
             let (value, _) = self.normalize_param_owners(edit_index, node, original.1, None)?;
             self.validate_param_owners(edit_index, node, &value, None)?;
-            return self
-                .commit_prepared_param_value(edit_index, node, value, source)
-                .map(ParameterWriteEffects::Scalar);
+            return Ok(PreparedParameterEdit::Scalar(value));
         }
         self.require_atomic_parameter(edit_index, node)?;
         let mut prepared = Vec::with_capacity(companions.len() + 1);
         prepared.push(original);
         prepared.extend(companions);
-        self.commit_param_proposal(edit_index, prepared, ParameterEventBehaviour::Append, source)
-            .map(ParameterWriteEffects::Atomic)
+        self.prepare_param_proposal(edit_index, prepared)
+            .map(PreparedParameterEdit::Atomic)
     }
 
     pub(crate) fn apply_set_params_atomic(
@@ -93,7 +116,8 @@ impl<T: Node> Engine<T> {
         }
         let companions = self.gather_param_companions(edit_index, &prepared, Some(&proposed))?;
         prepared.extend(companions);
-        self.commit_param_proposal(edit_index, prepared, behaviour, source)
+        let prepared = self.prepare_param_proposal(edit_index, prepared)?;
+        self.commit_prepared_proposal(edit_index, prepared, behaviour, source)
     }
 
     fn gather_param_companions(
@@ -142,13 +166,11 @@ impl<T: Node> Engine<T> {
         Ok(companions)
     }
 
-    fn commit_param_proposal(
-        &mut self,
+    fn prepare_param_proposal(
+        &self,
         edit_index: usize,
         prepared: Vec<(NodeId, ParamValue)>,
-        behaviour: ParameterEventBehaviour,
-        source: Option<NodeId>,
-    ) -> Result<Vec<SetParamEffect>, EngineEditError> {
+    ) -> Result<Vec<(NodeId, ParamValue)>, EngineEditError> {
         let mut proposed = prepared.iter().cloned().collect::<HashMap<_, _>>();
         let mut normalized = Vec::with_capacity(prepared.len());
         let mut replacements = Vec::new();
@@ -165,8 +187,18 @@ impl<T: Node> Engine<T> {
         for (node, value) in &normalized {
             self.validate_param_owners(edit_index, *node, value, Some(&proposed))?;
         }
-        let mut effects = Vec::with_capacity(normalized.len());
-        for (node, value) in normalized {
+        Ok(normalized)
+    }
+
+    fn commit_prepared_proposal(
+        &mut self,
+        edit_index: usize,
+        prepared: Vec<(NodeId, ParamValue)>,
+        behaviour: ParameterEventBehaviour,
+        source: Option<NodeId>,
+    ) -> Result<Vec<SetParamEffect>, EngineEditError> {
+        let mut effects = Vec::with_capacity(prepared.len());
+        for (node, value) in prepared {
             if let Some(mut effect) = self.commit_prepared_param_value(edit_index, node, value, source)? {
                 effect.behaviour = behaviour;
                 effects.push(effect);
