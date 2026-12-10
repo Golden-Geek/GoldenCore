@@ -18,6 +18,8 @@ pub mod ndi;
 mod ndi_name;
 pub mod plan;
 pub mod preview;
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+pub mod procedure;
 pub mod qualification;
 pub mod readback;
 mod resource;

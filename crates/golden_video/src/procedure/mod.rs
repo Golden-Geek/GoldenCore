@@ -1,0 +1,179 @@
+//! Backend-neutral invocation and resource bounds for engine-owned GPU procedures.
+
+use std::sync::Arc;
+
+pub(crate) mod clock;
+#[cfg(feature = "wgpu-backend")]
+mod wgsl;
+#[cfg(feature = "wgpu-backend")]
+pub(crate) use wgsl::Wgsl;
+
+/// Default number of float4 values following the two host constants.
+pub const PROCEDURE_PARAMETERS: usize = 8;
+/// Largest supported app parameter block, in float4 values.
+pub const MAX_PROCEDURE_PARAMETERS: usize = 128;
+pub(crate) const WORKGROUP: u32 = 64;
+
+/// Fixed layout of a structured buffer and its instanced triangle draw.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ProcedureLayout {
+    pub(crate) elements: u32,
+    pub(crate) stride: u32,
+    pub(crate) vertices: u32,
+}
+
+impl ProcedureLayout {
+    /// Bounds for one dispatch and draw. Stride is the structured element size in bytes.
+    pub fn new(elements: u32, stride: u32, vertices: u32) -> Option<Self> {
+        (elements > 0
+            && elements <= 262_144
+            && (4..=256).contains(&stride)
+            && stride.is_multiple_of(4)
+            && (3..=24).contains(&vertices)
+            && vertices.is_multiple_of(3))
+        .then_some(Self {
+            elements,
+            stride,
+            vertices,
+        })
+    }
+
+    pub(crate) fn bytes(self) -> u32 {
+        self.elements * self.stride
+    }
+}
+
+/// Validated GPU procedure program for one backend, separate from instance state.
+#[derive(Clone)]
+pub struct ProcedureProgram(pub(crate) Arc<Code>);
+
+pub(crate) enum Code {
+    #[cfg(all(windows, feature = "d3d11"))]
+    D3d11(Bytecode),
+    #[cfg(feature = "wgpu-backend")]
+    Wgsl(Wgsl),
+}
+
+#[cfg(all(windows, feature = "d3d11"))]
+pub(crate) struct Bytecode {
+    pub(crate) setup: Option<Vec<u8>>,
+    pub(crate) compute: Vec<u8>,
+    pub(crate) vertex: Vec<u8>,
+    pub(crate) pixel: Vec<u8>,
+}
+
+/// Render-plan invocation. Buffer ownership is scoped to the current project, pass and device.
+#[derive(Clone)]
+pub struct Procedure {
+    pub(crate) program: ProcedureProgram,
+    pub(crate) layout: ProcedureLayout,
+    pub(crate) parameters: Arc<[[f32; 4]]>,
+    pub(crate) paused: bool,
+    pub(crate) reset_revision: u64,
+}
+
+impl Procedure {
+    /// Bind the fixed GPU layout and finite app constants to a compiled program.
+    pub fn new(
+        program: ProcedureProgram,
+        layout: ProcedureLayout,
+        parameters: [[f32; 4]; PROCEDURE_PARAMETERS],
+    ) -> Option<Self> {
+        Self::with_parameter_block(program, layout, Arc::from(parameters))
+    }
+
+    /// Bind an immutable block matching the compiled shader's constant layout. Keep the
+    /// block length stable across edits to preserve state and reuse the GPU allocation.
+    pub fn with_parameter_block(
+        program: ProcedureProgram,
+        layout: ProcedureLayout,
+        parameters: Arc<[[f32; 4]]>,
+    ) -> Option<Self> {
+        (parameters.len() <= MAX_PROCEDURE_PARAMETERS
+            && parameters.iter().flatten().all(|value| value.is_finite())
+            && match program.0.as_ref() {
+                #[cfg(all(windows, feature = "d3d11"))]
+                Code::D3d11(_) => true,
+                #[cfg(feature = "wgpu-backend")]
+                Code::Wgsl(code) => code.stride == layout.stride && code.parameters == parameters.len(),
+            })
+        .then_some(Self {
+            program,
+            layout,
+            parameters,
+            paused: false,
+            reset_revision: 0,
+        })
+    }
+
+    /// Hold simulation state without holding its rendered output. A changed revision resets
+    /// this procedure once on a content tick, even while held. Neither requires recompilation.
+    pub fn with_transport(mut self, paused: bool, reset_revision: u64) -> Self {
+        self.paused = paused;
+        self.reset_revision = reset_revision;
+        self
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        size_of::<Code>()
+            + match self.program.0.as_ref() {
+                #[cfg(all(windows, feature = "d3d11"))]
+                Code::D3d11(bytes) => {
+                    bytes.setup.as_ref().map_or(0, Vec::len)
+                        + bytes.compute.len()
+                        + bytes.vertex.len()
+                        + bytes.pixel.len()
+                }
+                #[cfg(feature = "wgpu-backend")]
+                Code::Wgsl(source) => source.text.len(),
+            }
+    }
+
+    pub(crate) fn program_identity(&self) -> usize {
+        Arc::as_ptr(&self.program.0) as usize
+    }
+
+    pub(crate) fn gpu_bytes(&self) -> u64 {
+        u64::from(self.layout.bytes() + self.constant_bytes())
+    }
+
+    pub(crate) fn constant_bytes(&self) -> u32 {
+        (16 * (2 + self.parameters.len())) as u32
+    }
+
+    pub(crate) fn parameter_bytes(&self) -> usize {
+        size_of_val(self.parameters.as_ref()) + 2 * size_of::<usize>()
+    }
+
+    pub(crate) fn parameter_count(&self) -> usize {
+        self.parameters.len()
+    }
+}
+
+impl std::fmt::Debug for Procedure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Procedure")
+            .field("layout", &self.layout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Procedure {
+    #[cfg(all(windows, feature = "d3d11"))]
+    pub(crate) fn d3d11(&self) -> Option<&Bytecode> {
+        #[allow(unreachable_patterns)]
+        match self.program.0.as_ref() {
+            Code::D3d11(code) => Some(code),
+            _ => None,
+        }
+    }
+    #[cfg(feature = "wgpu-backend")]
+    pub(crate) fn wgsl(&self) -> Option<&Wgsl> {
+        #[allow(unreachable_patterns)]
+        match self.program.0.as_ref() {
+            Code::Wgsl(code) => Some(code),
+            _ => None,
+        }
+    }
+}

@@ -107,11 +107,11 @@ pub enum RenderOperation {
     /// Fill the output with a finite linear premultiplied color.
     Clear(LinearColor),
     /// Advance a structured GPU buffer and render its instances to a compositing target.
-    #[cfg(all(windows, feature = "d3d11"))]
-    Procedure(crate::native::Procedure),
+    #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+    Procedure(crate::procedure::Procedure),
     /// Render a second view of a procedure after its sole update pass. This never updates
     /// its clock, allocates a simulation buffer or dispatches compute.
-    #[cfg(all(windows, feature = "d3d11"))]
+    #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
     ProcedureView {
         /// Target of the owning Procedure pass, used as an ordering and demand edge.
         source: TextureId,
@@ -184,7 +184,7 @@ impl RenderOperation {
         match self {
             #[cfg(all(windows, feature = "d3d11"))]
             Self::Shader { inputs, .. } => 1 + inputs.iter().flatten().count(),
-            #[cfg(all(windows, feature = "d3d11"))]
+            #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
             Self::Procedure(_) | Self::ProcedureView { .. } => 1,
             Self::Clear(_) | Self::Retain => 0,
             Self::Sample { .. } => 1,
@@ -202,8 +202,10 @@ impl RenderOperation {
     pub(crate) fn sources(&self) -> impl Iterator<Item = TextureId> + '_ {
         let (sample, layers, regions) = match self {
             #[cfg(all(windows, feature = "d3d11"))]
-            Self::Shader { .. } | Self::Procedure(_) => (None, &[][..], &[][..]),
-            #[cfg(all(windows, feature = "d3d11"))]
+            Self::Shader { .. } => (None, &[][..], &[][..]),
+            #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+            Self::Procedure(_) => (None, &[][..], &[][..]),
+            #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
             Self::ProcedureView { source, .. } => (Some(*source), &[][..], &[][..]),
             Self::Clear(_) | Self::Retain => (None, &[][..], &[][..]),
             Self::Sample { source, .. } => (Some(*source), &[][..], &[][..]),

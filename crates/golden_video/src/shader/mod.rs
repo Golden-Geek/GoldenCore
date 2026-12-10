@@ -79,7 +79,7 @@ pub fn inspect_uniforms(format: FragmentFormat, source: &str) -> Result<Vec<Frag
 mod compiler;
 #[cfg(all(windows, feature = "d3d11"))]
 mod effect;
-#[cfg(all(windows, feature = "d3d11"))]
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
 mod functions;
 #[cfg(all(windows, feature = "d3d11"))]
 pub use compiler::FragmentProgram;
@@ -87,6 +87,8 @@ pub use compiler::FragmentProgram;
 pub use effect::FragmentEffect;
 #[cfg(all(windows, feature = "d3d11"))]
 pub use functions::lower_glsl_functions_hlsl;
+#[cfg(feature = "wgpu-backend")]
+pub use functions::lower_glsl_functions_wgsl;
 #[cfg(all(windows, feature = "d3d11"))]
 pub use stages::{FragmentInput, FragmentStage};
 

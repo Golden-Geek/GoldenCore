@@ -1,11 +1,103 @@
 use super::{CompileError, MAX_SOURCE_BYTES};
-use naga::{Block, Module, ShaderStage, Statement, back::hlsl, front::glsl, proc::Layouter, valid};
+#[cfg(all(windows, feature = "d3d11"))]
+use naga::back::hlsl;
+#[cfg(feature = "wgpu-backend")]
+use naga::back::wgsl;
+use naga::{Block, Module, ShaderStage, Statement, front::glsl, proc::Layouter, valid};
 
 /// Lower a bounded, resource-free GLSL function library to shader-model 5 HLSL. The caller
 /// supplies GLSL 450 source without an entry point and owns the ABI and eventual dispatch.
 /// The returned source contains only declarations and functions, so callers may namespace it.
 /// Recursion, loops and resource access are not supported in these per-invocation hooks.
+#[cfg(all(windows, feature = "d3d11"))]
 pub fn lower_glsl_functions_hlsl(source: &str) -> Result<String, CompileError> {
+    let (module, info) = library(source)?;
+    let options = hlsl::Options {
+        shader_model: hlsl::ShaderModel::V5_0,
+        fake_missing_bindings: false,
+        restrict_indexing: true,
+        ..Default::default()
+    };
+    let mut lowered = String::new();
+    hlsl::Writer::new(&mut lowered, &options, &Default::default())
+        .write(&module, &info, None)
+        .map_err(|error| CompileError::Invalid(error.to_string()))?;
+    bounded_output(lowered)
+}
+
+/// Lower a bounded, resource-free GLSL function library to WGSL. The requested GLSL `export`
+/// must name exactly one function. It is emitted as `<prefix>_entry`, and other module-level
+/// declarations are isolated in the same prefix. Callers should use a different prefix for
+/// every library in one trusted shader and avoid the prefix in their own declarations.
+#[cfg(feature = "wgpu-backend")]
+pub fn lower_glsl_functions_wgsl(source: &str, prefix: &str, export: &str) -> Result<String, CompileError> {
+    if prefix.len() > 32
+        || !prefix.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !prefix.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        || prefix.contains("__")
+        || prefix.ends_with('_')
+    {
+        return Err(CompileError::Invalid("invalid GPU function library prefix".into()));
+    }
+    let (mut module, info) = library(source)?;
+    let name = |namespace: &str, index| Some(format!("{prefix}_{namespace}_{index}"));
+    let mut exported = false;
+    for (handle, function) in module.functions.iter_mut() {
+        function.name = if function.name.as_deref() == Some(export) {
+            if std::mem::replace(&mut exported, true) {
+                return Err(CompileError::Invalid("GPU function library export is ambiguous".into()));
+            }
+            Some(format!("{prefix}_entry"))
+        } else {
+            name("function", handle.index())
+        };
+        // Avoid user locals claiming a public generated symbol before the writer names it.
+        for argument in &mut function.arguments {
+            if argument.name.as_ref().is_some_and(|name| name.starts_with(prefix)) {
+                argument.name = None;
+            }
+        }
+        for (_, local) in function.local_variables.iter_mut() {
+            if local.name.as_ref().is_some_and(|name| name.starts_with(prefix)) {
+                local.name = None;
+            }
+        }
+    }
+    if !exported {
+        return Err(CompileError::Invalid(
+            "GPU function library export was not found".into(),
+        ));
+    }
+    let types = module
+        .types
+        .iter()
+        .filter_map(|(handle, ty)| matches!(ty.inner, naga::TypeInner::Struct { .. }).then(|| (handle, ty.clone())))
+        .collect::<Vec<_>>();
+    for (handle, mut ty) in types {
+        ty.name = name("type", handle.index());
+        if let naga::TypeInner::Struct { members, .. } = &mut ty.inner {
+            for member in members {
+                if member.name.as_ref().is_some_and(|name| name.starts_with(prefix)) {
+                    member.name = None;
+                }
+            }
+        }
+        module.types.replace(handle, ty);
+    }
+    for (handle, constant) in module.constants.iter_mut() {
+        constant.name = name("constant", handle.index());
+    }
+    let lowered = wgsl::write_string(&module, &info, wgsl::WriterFlags::empty())
+        .map_err(|error| CompileError::Invalid(error.to_string()))?;
+    if !lowered.contains(&format!("fn {prefix}_entry(")) {
+        return Err(CompileError::Invalid(
+            "GPU function library writer lost its export".into(),
+        ));
+    }
+    bounded_output(lowered)
+}
+
+fn library(source: &str) -> Result<(Module, valid::ModuleInfo), CompileError> {
     let invalid = |message: &str| CompileError::Invalid(message.to_owned());
     if source.trim().is_empty() || source.len() > MAX_SOURCE_BYTES / 8 {
         return Err(CompileError::Size);
@@ -38,16 +130,10 @@ pub fn lower_glsl_functions_hlsl(source: &str) -> Result<String, CompileError> {
             return Err(invalid("GLSL hook value types may occupy at most 1024 bytes"));
         }
     }
-    let options = hlsl::Options {
-        shader_model: hlsl::ShaderModel::V5_0,
-        fake_missing_bindings: false,
-        restrict_indexing: true,
-        ..Default::default()
-    };
-    let mut lowered = String::new();
-    hlsl::Writer::new(&mut lowered, &options, &Default::default())
-        .write(&module, &info, None)
-        .map_err(|error| CompileError::Invalid(error.to_string()))?;
+    Ok((module, info))
+}
+
+fn bounded_output(lowered: String) -> Result<String, CompileError> {
     if lowered.len() > MAX_SOURCE_BYTES / 4 {
         return Err(CompileError::Size);
     }

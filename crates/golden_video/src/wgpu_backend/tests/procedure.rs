@@ -1,0 +1,284 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use golden_time::{Clock, MonotonicTime, PlaybackRate, ShowPosition, TimeAuthority, TimeError};
+
+use super::super::*;
+use crate::plan::{PlanError, PlanLimits, PlanOutput, RasterParameters, RenderPass, RenderPlan};
+use crate::procedure::{Procedure, ProcedureLayout, ProcedureProgram};
+use crate::readback::readback_channel;
+use crate::runtime::{GenerationId, PlanRevision, ProjectEpoch};
+use crate::shader::lower_glsl_functions_wgsl;
+use crate::{LinearColor, PassId, TextureId};
+
+const FIXTURE: &str = r#"
+@group(0) @binding(0) var<uniform> uniforms: array<vec4f, 3>;
+@group(0) @binding(1) var<storage, read_write> pool: array<vec4f>;
+@group(0) @binding(2) var<storage, read> display: array<vec4f>;
+@compute @workgroup_size(1) fn setup() { pool[0].y = 0.125; }
+@compute @workgroup_size(64) fn advance(@builtin(global_invocation_id) tid: vec3u) {
+    if tid.x >= u32(uniforms[1].x) { return; }
+    if uniforms[0].w > 0.0 { pool[tid.x].x = 0.25; }
+    else { pool[tid.x].x += 0.125; }
+}
+@vertex fn vertex(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f {
+    let triangle = array<vec2f, 3>(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+    return vec4f(triangle[id], 0.5, 1.0);
+}
+@fragment fn pixel() -> @location(0) vec4f { return vec4f(display[0].x, uniforms[2].x, display[0].y, 1.0); }
+"#;
+
+fn extent() -> Extent2D {
+    Extent2D::new(8, 8).unwrap()
+}
+
+fn invocation(program: ProcedureProgram, paused: bool, reset: u64) -> Procedure {
+    Procedure::with_parameter_block(
+        program,
+        ProcedureLayout::new(1, 16, 3).unwrap(),
+        [[0.125, 0., 0., 0.]].into(),
+    )
+    .unwrap()
+    .with_transport(paused, reset)
+}
+
+fn plan(owner: RenderOperation, override_prefix: RasterParameters) -> Result<CompiledPlan, PlanError> {
+    let pass = |id, operation| RenderPass {
+        id: PassId::new(id).unwrap(),
+        output: TextureId::new(id).unwrap(),
+        descriptor: TextureDescriptor {
+            extent: extent(),
+            format: PixelFormat::Rgba8Unorm,
+            color_encoding: ColorEncoding::Linear,
+            alpha_mode: AlphaMode::Premultiplied,
+        },
+        operation,
+    };
+    RenderPlan {
+        // The view is first in public input. The plan must demand and sort its owner before it.
+        passes: vec![
+            pass(
+                2,
+                RenderOperation::ProcedureView {
+                    source: TextureId::new(1).unwrap(),
+                    parameters: override_prefix,
+                },
+            ),
+            pass(1, owner),
+        ],
+        outputs: (1..=2)
+            .map(|id| PlanOutput {
+                id: OutputId::new(id).unwrap(),
+                source: TextureId::new(id).unwrap(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+    .compile(&PlanLimits {
+        max_passes: 4,
+        max_external_textures: 2,
+        max_outputs: 4,
+        max_dependencies: 4,
+        max_texture_dimension: 16,
+        max_texture_bytes: 4096,
+    })
+}
+
+#[test]
+fn portable_procedure_validates_abi_and_view_owner_without_a_device() {
+    let program = ProcedureProgram::compile_wgsl(FIXTURE).unwrap();
+    let atomic_alias = FIXTURE
+        .replace(
+            "@group(0) @binding(1)",
+            "struct WriteSlot { x: f32, y: f32, z: f32, claims: atomic<u32> }\n@group(0) @binding(1)",
+        )
+        .replace("pool: array<vec4f>", "pool: array<WriteSlot>")
+        .replace(
+            "pool[0].y = 0.125;",
+            "atomicStore(&pool[0].claims, 0u); pool[0].y = 0.125;",
+        );
+    ProcedureProgram::compile_wgsl(&atomic_alias).unwrap();
+    assert!(
+        ProcedureProgram::compile_wgsl(&atomic_alias.replace("display: array<vec4f>", "display: array<vec2f>"))
+            .is_err()
+    );
+    assert!(ProcedureProgram::compile_wgsl(&FIXTURE.replace("workgroup_size(64)", "workgroup_size(32)")).is_err());
+    assert!(ProcedureProgram::compile_wgsl(&FIXTURE.replace("@binding(2)", "@binding(3)")).is_err());
+    assert!(
+        ProcedureProgram::compile_wgsl(&FIXTURE.replace("@group(0) @binding(2)", "@group(1) @binding(2)")).is_err()
+    );
+    assert!(
+        Procedure::with_parameter_block(
+            program.clone(),
+            ProcedureLayout::new(1, 32, 3).unwrap(),
+            [[0.; 4]].into()
+        )
+        .is_none()
+    );
+    assert!(
+        Procedure::with_parameter_block(
+            program.clone(),
+            ProcedureLayout::new(1, 16, 3).unwrap(),
+            [[0.; 4]; 2].into()
+        )
+        .is_none()
+    );
+    assert!(matches!(
+        plan(
+            RenderOperation::Clear(LinearColor::TRANSPARENT),
+            RasterParameters::new(&[]).unwrap()
+        ),
+        Err(PlanError::InvalidProcedureView { .. })
+    ));
+    assert!(matches!(
+        plan(
+            RenderOperation::Procedure(invocation(program.clone(), false, 0)),
+            RasterParameters::new(&[[0.; 4]; 2]).unwrap()
+        ),
+        Err(PlanError::InvalidProcedureView { .. })
+    ));
+    let compiled = plan(
+        RenderOperation::Procedure(invocation(program, false, 0)),
+        RasterParameters::new(&[[0.; 4]]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        compiled.passes().iter().map(|pass| pass.id.get()).collect::<Vec<_>>(),
+        [1, 2]
+    );
+}
+
+#[derive(Default)]
+struct ManualTime(AtomicU64);
+impl Clock for ManualTime {
+    fn now(&self) -> Result<MonotonicTime, TimeError> {
+        Ok(MonotonicTime::from_nanos(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+#[test]
+#[ignore = "requires a compute-capable portable adapter, including software Vulkan"]
+fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
+    let runtime = uuid::Uuid::new_v4();
+    let device = DeviceGeneration::new(runtime, 1);
+    let project = ProjectEpoch::new(runtime, 1);
+    let mut receivers = Vec::new();
+    let outputs = (1..=2)
+        .map(|id| {
+            let (frames, receiver) = readback_channel();
+            receivers.push(receiver);
+            ReadbackOutput {
+                id: OutputId::new(id).unwrap(),
+                extent: extent(),
+                frames,
+            }
+        })
+        .collect();
+    let mut backend = WgpuBackend::new(
+        WgpuConfig {
+            outputs,
+            windows: None,
+            #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+            dma_buf: None,
+            #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+            io_surface: None,
+        },
+        device,
+        WorkerNotifier::new(|| {}),
+        NonZeroUsize::new(2).unwrap(),
+    );
+    backend.initialize().unwrap();
+    let adapter = backend.device.as_ref().unwrap().adapter.get_info();
+    eprintln!(
+        "procedure fixture adapter: {} ({:?}, {:?})",
+        adapter.name, adapter.backend, adapter.device_type
+    );
+    let clock = Arc::new(ManualTime::default());
+    let mut time = TimeAuthority::new(clock.clone(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL).unwrap();
+    let percent = |value: f32| ((1.055 * value.powf(1.0 / 2.4) - 0.055) * 255.).round() as u8;
+    let library = lower_glsl_functions_wgsl(
+        "float increment(float old) { return old + 0.125; }",
+        "gTest",
+        "increment",
+    )
+    .unwrap();
+    let linked = format!(
+        "{library}\n{}",
+        FIXTURE.replace("pool[tid.x].x += 0.125;", "pool[tid.x].x = gTest_entry(pool[tid.x].x);")
+    );
+    let program = ProcedureProgram::compile_wgsl(&linked).unwrap();
+    let prefix = RasterParameters::new(&[[0.75, 0., 0., 0.]]).unwrap();
+    let first = plan(
+        RenderOperation::Procedure(invocation(program.clone(), false, 0)),
+        prefix.clone(),
+    )
+    .unwrap();
+    let prepare = |backend: &mut WgpuBackend, plan: &CompiledPlan, project, revision| {
+        let identity = PlanIdentity {
+            project,
+            revision: PlanRevision::new(revision),
+        };
+        let bytes = backend.resource_bytes(plan).unwrap();
+        // Two output image textures and their readback staging, one 16-byte pool, two 48-byte uniform blocks.
+        assert_eq!(bytes, 2 * (8 * 8 * 4 + Capture::resource_bytes(extent())) + 16 + 2 * 48);
+        backend
+            .prepare(
+                plan,
+                GenerationInfo {
+                    generation: GenerationId::new(revision),
+                    identity,
+                    device,
+                    bytes,
+                    output_count: 2,
+                },
+            )
+            .unwrap()
+    };
+    let mut serial = 0;
+    let mut submit =
+        |backend: &mut WgpuBackend, plan: &CompiledPlan, resources: &Resources, ms: u64, expected: [f32; 3]| {
+            clock.0.store(ms * 1_000_000, Ordering::Relaxed);
+            serial += 1;
+            let token = CompletionToken { device, serial };
+            backend.submit(resources, plan, token, time.sample().unwrap()).unwrap();
+            backend.wait_for_completion(Duration::from_secs(10)).unwrap();
+            assert_eq!(backend.completion().unwrap(), token);
+            for (index, receiver) in receivers.iter().enumerate() {
+                let frame = receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+                assert_eq!(frame.plan, resources.plan);
+                let actual: [u8; 4] = frame.pixels[..4].try_into().unwrap();
+                let green = if index == 0 { 0.125 } else { expected[1] };
+                let expected = [percent(expected[2]), percent(green), percent(expected[0]), 255];
+                assert!(
+                    actual.into_iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+                    "{actual:?} != {expected:?}"
+                );
+            }
+        };
+    let initial = prepare(&mut backend, &first, project, 1);
+    submit(&mut backend, &first, &initial, 0, [0.25, 0.75, 0.125]);
+    submit(&mut backend, &first, &initial, 20, [0.375, 0.75, 0.125]);
+    assert!(prefix.replace(&[[0.5, 0., 0., 0.]]));
+    // Same admitted timestamp and a live camera register change must not step the pool.
+    submit(&mut backend, &first, &initial, 20, [0.375, 0.5, 0.125]);
+
+    let swapped =
+        ProcedureProgram::compile_wgsl(&linked.replace("display[0].y, 1.0", "display[0].y + 0.125, 1.0")).unwrap();
+    let paused = plan(
+        RenderOperation::Procedure(invocation(swapped.clone(), true, 0)),
+        prefix.clone(),
+    )
+    .unwrap();
+    let held = prepare(&mut backend, &paused, project, 2);
+    drop(initial);
+    // New pipeline and plan preserve live state. View reads it without a second dispatch.
+    submit(&mut backend, &paused, &held, 40, [0.375, 0.5, 0.25]);
+    let reset = plan(RenderOperation::Procedure(invocation(swapped, true, 1)), prefix.clone()).unwrap();
+    let reset_pool = prepare(&mut backend, &reset, project, 3);
+    drop(held);
+    submit(&mut backend, &reset, &reset_pool, 60, [0.25, 0.5, 0.25]);
+    drop(reset_pool);
+
+    // No plan generation retains the storage, so even a same-project/same-pass reappearance resets.
+    let fresh = prepare(&mut backend, &first, project, 4);
+    submit(&mut backend, &first, &fresh, 80, [0.25, 0.5, 0.125]);
+}

@@ -172,8 +172,9 @@ pub(super) fn compile(
     }
     let ordered = topological_order(&plan, &pass_indices, &resources)?;
     #[cfg(all(windows, feature = "d3d11"))]
+    validate_shader_bindings(&plan, &resources)?;
+    #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
     {
-        validate_shader_bindings(&plan, &resources)?;
         for pass in &plan.passes {
             if let RenderOperation::ProcedureView { source, parameters } = &pass.operation {
                 let owner = resources.get(source).and_then(|resource| match resource.writer {

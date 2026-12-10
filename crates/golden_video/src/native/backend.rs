@@ -429,6 +429,9 @@ impl Backend for D3d11Backend {
         let mut total = plan.footprint().total_texture_bytes;
         for pass in plan.passes() {
             if let crate::plan::RenderOperation::Procedure(procedure) = &pass.operation {
+                if procedure.d3d11().is_none() {
+                    return Err(BackendError::UnsupportedPlan);
+                }
                 total = total
                     .checked_add(procedure.gpu_bytes())
                     .ok_or(BackendError::ResourceSizeOverflow)?;

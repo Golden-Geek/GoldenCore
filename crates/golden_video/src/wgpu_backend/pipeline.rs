@@ -297,6 +297,7 @@ pub(super) enum Draw {
         source: wgpu::BindGroup,
     },
     Composite(CompositeDraw),
+    Procedure(super::procedure::Draw),
 }
 
 impl Draw {
@@ -309,6 +310,7 @@ impl Draw {
                 source,
             } => sample(encoder, target, pipeline, source),
             Self::Composite(composite) => composite.encode(encoder, queue, now),
+            Self::Procedure(procedure) => procedure.encode(encoder, queue, now),
         }
     }
 }

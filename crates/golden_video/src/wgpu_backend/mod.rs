@@ -24,7 +24,10 @@ mod image;
 mod io_surface;
 mod output_windows;
 mod pipeline;
+mod procedure;
 mod stream;
+#[cfg(test)]
+mod tests;
 #[cfg(any(
     all(target_os = "linux", feature = "web-linux-import"),
     all(target_os = "macos", feature = "web-macos-import")
@@ -96,6 +99,7 @@ struct Device {
     gpu: wgpu::Device,
     queue: wgpu::Queue,
     pipelines: Pipelines,
+    procedures: procedure::Cache,
     completed: Arc<AtomicU64>,
     lost: Arc<AtomicBool>,
     #[cfg(any(
@@ -193,6 +197,7 @@ impl Backend for WgpuBackend {
         });
         self.device = Some(Device {
             pipelines: Pipelines::new(&gpu),
+            procedures: procedure::Cache::default(),
             adapter,
             gpu,
             queue,
@@ -270,14 +275,11 @@ impl Backend for WgpuBackend {
                 .checked_add(ImageTexture::resource_bytes(extent, uploads_in_flight))
                 .ok_or(BackendError::ResourceSizeOverflow)?;
         }
+        let procedure_flags = wgpu::DownlevelFlags::COMPUTE_SHADERS
+            | wgpu::DownlevelFlags::VERTEX_STORAGE
+            | wgpu::DownlevelFlags::FRAGMENT_STORAGE;
+        let mut procedure_uniforms = HashMap::new();
         for pass in plan.passes() {
-            #[cfg(all(windows, feature = "d3d11"))]
-            if matches!(
-                pass.operation,
-                crate::plan::RenderOperation::Procedure(_) | crate::plan::RenderOperation::ProcedureView { .. }
-            ) {
-                return Err(BackendError::UnsupportedPlan);
-            }
             for mesh in pass.operation.warp_meshes() {
                 if mesh.byte_len() > limits.max_buffer_size {
                     return Err(BackendError::UnsupportedPlan);
@@ -296,6 +298,32 @@ impl Backend for WgpuBackend {
                 .map_err(|_| BackendError::ResourceSizeOverflow)?;
             let (layers, scratch) = match &pass.operation {
                 RenderOperation::Clear(_) | RenderOperation::Sample { .. } => (0, 0),
+                RenderOperation::Procedure(invocation) => {
+                    if invocation.wgsl().is_none()
+                        || !device
+                            .adapter
+                            .get_downlevel_capabilities()
+                            .flags
+                            .contains(procedure_flags)
+                        || u64::from(invocation.layout.bytes()) > limits.max_buffer_size
+                        || u64::from(invocation.layout.bytes()) > limits.max_storage_buffer_binding_size
+                    {
+                        return Err(BackendError::UnsupportedPlan);
+                    }
+                    procedure_uniforms.insert(pass.output, u64::from(invocation.constant_bytes()));
+                    bytes = bytes
+                        .checked_add(invocation.gpu_bytes())
+                        .ok_or(BackendError::ResourceSizeOverflow)?;
+                    (0, 0)
+                }
+                RenderOperation::ProcedureView { source, .. } => {
+                    let uniforms = procedure_uniforms
+                        .get(source)
+                        .copied()
+                        .ok_or(BackendError::UnsupportedPlan)?;
+                    bytes = bytes.checked_add(uniforms).ok_or(BackendError::ResourceSizeOverflow)?;
+                    (0, 0)
+                }
                 RenderOperation::Composite { layers }
                     if layers.iter().all(|layer| layer.source.texture().is_some()) =>
                 {
@@ -348,7 +376,8 @@ impl Backend for WgpuBackend {
     }
 
     fn prepare(&mut self, plan: &CompiledPlan, generation: GenerationInfo) -> Result<Resources, BackendError> {
-        let device = self.device.as_ref().ok_or(BackendError::DeviceLost)?;
+        let device = self.device.as_mut().ok_or(BackendError::DeviceLost)?;
+        device.procedures.prune();
         let mut textures = HashMap::with_capacity(plan.passes().len() + plan.external_textures().len());
         let mut uploads = Vec::new();
         let mut streams = Vec::new();
@@ -387,6 +416,7 @@ impl Backend for WgpuBackend {
             textures.insert(external.id, view);
         }
         let mut draws = Vec::with_capacity(plan.passes().len());
+        let mut procedures = HashMap::new();
         for pass in plan.passes() {
             let format = texture_format(pass.descriptor).ok_or(BackendError::UnsupportedPlan)?;
             let target = pipeline::texture(
@@ -398,6 +428,31 @@ impl Backend for WgpuBackend {
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
             let draw = match &pass.operation {
                 RenderOperation::Clear(color) => Draw::Clear(view.clone(), pipeline::to_wgpu_color(*color)),
+                RenderOperation::Procedure(invocation) => {
+                    let owner = device
+                        .procedures
+                        .owner(&device.gpu, generation.identity.project, pass.id, invocation);
+                    procedures.insert(pass.output, owner.clone());
+                    Draw::Procedure(device.procedures.draw(
+                        &device.gpu,
+                        owner,
+                        format,
+                        pass.descriptor.extent,
+                        view.clone(),
+                        None,
+                    )?)
+                }
+                RenderOperation::ProcedureView { source, parameters } => {
+                    let owner = procedures.get(source).cloned().ok_or(BackendError::UnsupportedPlan)?;
+                    Draw::Procedure(device.procedures.draw(
+                        &device.gpu,
+                        owner,
+                        format,
+                        pass.descriptor.extent,
+                        view.clone(),
+                        Some(parameters.clone()),
+                    )?)
+                }
                 RenderOperation::Sample { source, filter } => Draw::Sample {
                     target: view.clone(),
                     pipeline: device.pipelines.sample_for(format).clone(),

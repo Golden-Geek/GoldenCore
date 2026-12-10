@@ -10,7 +10,7 @@ impl RenderPlan {
         let mut images = std::collections::HashSet::new();
         #[cfg(all(windows, feature = "d3d11"))]
         let mut shaders = std::collections::HashSet::new();
-        #[cfg(all(windows, feature = "d3d11"))]
+        #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
         let mut procedures = std::collections::HashSet::new();
         let mut bytes = size_of::<Self>()
             .checked_add(
@@ -29,14 +29,14 @@ impl RenderPlan {
                 }
             }
             match &pass.operation {
-                #[cfg(all(windows, feature = "d3d11"))]
+                #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
                 RenderOperation::Procedure(procedure) => {
                     bytes = bytes.checked_add(procedure.parameter_bytes())?;
                     if procedures.insert(procedure.program_identity()) {
                         bytes = bytes.checked_add(procedure.retained_bytes())?;
                     }
                 }
-                #[cfg(all(windows, feature = "d3d11"))]
+                #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
                 RenderOperation::ProcedureView { parameters, .. } => {
                     bytes = bytes.checked_add(parameters.retained_bytes())?;
                 }

@@ -47,12 +47,12 @@ impl RasterParameters {
         self.values.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    #[cfg(all(windows, feature = "d3d11"))]
+    #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
     pub(crate) fn apply(&self, destination: &mut [[f32; 4]]) {
         destination[..self.len].copy_from_slice(&self.lock());
     }
 
-    #[cfg(all(windows, feature = "d3d11"))]
+    #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
     pub(crate) fn retained_bytes(&self) -> usize {
         size_of::<Mutex<Box<[[f32; 4]]>>>() + 2 * size_of::<usize>() + self.len * size_of::<[f32; 4]>()
     }

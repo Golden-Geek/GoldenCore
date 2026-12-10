@@ -17,55 +17,13 @@ use crate::PassId;
 use crate::native::timing::{DiagnosticEvent, ProcedureStorageTrace, ProcedureTrace, Recorder};
 use crate::runtime::{CompletionToken, ProjectEpoch};
 
-/// Default number of float4 values following the two host constants.
-pub const PROCEDURE_PARAMETERS: usize = 8;
-/// Largest supported app parameter block, in float4 values.
-pub const MAX_PROCEDURE_PARAMETERS: usize = 128;
-const WORKGROUP: u32 = 64;
+use crate::procedure::{Bytecode, Code, WORKGROUP, clock};
+pub use crate::procedure::{
+    MAX_PROCEDURE_PARAMETERS, PROCEDURE_PARAMETERS, Procedure, ProcedureLayout, ProcedureProgram,
+};
 
-mod clock;
 #[cfg(test)]
 mod tests;
-
-/// Fixed layout of a structured buffer and its instanced triangle draw.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct ProcedureLayout {
-    elements: u32,
-    stride: u32,
-    vertices: u32,
-}
-
-impl ProcedureLayout {
-    /// Bounds for one dispatch and draw. Stride is the structured element size in bytes.
-    pub fn new(elements: u32, stride: u32, vertices: u32) -> Option<Self> {
-        (elements > 0
-            && elements <= 262_144
-            && (4..=256).contains(&stride)
-            && stride.is_multiple_of(4)
-            && (3..=24).contains(&vertices)
-            && vertices.is_multiple_of(3))
-        .then_some(Self {
-            elements,
-            stride,
-            vertices,
-        })
-    }
-
-    fn bytes(self) -> u32 {
-        self.elements * self.stride
-    }
-}
-
-/// Compiled D3D11 shader stages for an app-owned trusted GPU procedure.
-#[derive(Clone)]
-pub struct ProcedureProgram(Arc<Bytecode>);
-
-struct Bytecode {
-    setup: Option<Vec<u8>>,
-    compute: Vec<u8>,
-    vertex: Vec<u8>,
-    pixel: Vec<u8>,
-}
 
 impl ProcedureProgram {
     /// Compile trusted HLSL, not raw user text. The application supplies `advance`, `vertex`,
@@ -88,12 +46,12 @@ impl ProcedureProgram {
         if source.is_empty() || source.len() > crate::shader::MAX_SOURCE_BYTES {
             return Err("GPU procedure source is empty or too large".into());
         }
-        Ok(Self(Arc::new(Bytecode {
+        Ok(Self(Arc::new(Code::D3d11(Bytecode {
             setup: setup.then(|| compile(source, s!("setup"), s!("cs_5_0"))).transpose()?,
             compute: compile(source, s!("advance"), s!("cs_5_0"))?,
             vertex: compile(source, s!("vertex"), s!("vs_5_0"))?,
             pixel: compile(source, s!("pixel"), s!("ps_5_0"))?,
-        })))
+        }))))
     }
 }
 
@@ -132,90 +90,6 @@ fn compile(source: &str, entry: PCSTR, target: PCSTR) -> std::result::Result<Vec
         .filter(|code| !code.is_empty() && code.len() <= 256 * 1024)
         .ok_or("Missing or oversized GPU procedure bytecode")?;
     Ok(bytes.to_vec())
-}
-
-/// Render-plan invocation. Buffer ownership is scoped to the current project, pass and device.
-#[derive(Clone)]
-pub struct Procedure {
-    program: ProcedureProgram,
-    layout: ProcedureLayout,
-    parameters: Arc<[[f32; 4]]>,
-    paused: bool,
-    reset_revision: u64,
-}
-
-impl Procedure {
-    /// Bind the fixed GPU layout and finite app constants to a compiled program.
-    pub fn new(
-        program: ProcedureProgram,
-        layout: ProcedureLayout,
-        parameters: [[f32; 4]; PROCEDURE_PARAMETERS],
-    ) -> Option<Self> {
-        Self::with_parameter_block(program, layout, Arc::from(parameters))
-    }
-
-    /// Bind an immutable block matching the compiled shader's constant layout. Keep the
-    /// block length stable across edits to preserve state and reuse the GPU allocation.
-    pub fn with_parameter_block(
-        program: ProcedureProgram,
-        layout: ProcedureLayout,
-        parameters: Arc<[[f32; 4]]>,
-    ) -> Option<Self> {
-        (parameters.len() <= MAX_PROCEDURE_PARAMETERS && parameters.iter().flatten().all(|value| value.is_finite()))
-            .then_some(Self {
-                program,
-                layout,
-                parameters,
-                paused: false,
-                reset_revision: 0,
-            })
-    }
-
-    /// Hold simulation state without holding its rendered output. A changed revision resets
-    /// this procedure once on a content tick, even while held. Neither requires recompilation.
-    pub fn with_transport(mut self, paused: bool, reset_revision: u64) -> Self {
-        self.paused = paused;
-        self.reset_revision = reset_revision;
-        self
-    }
-
-    pub(crate) fn retained_bytes(&self) -> usize {
-        let code = &self.program.0;
-        size_of::<Bytecode>()
-            + code.setup.as_ref().map_or(0, Vec::len)
-            + code.compute.len()
-            + code.vertex.len()
-            + code.pixel.len()
-    }
-
-    pub(crate) fn program_identity(&self) -> usize {
-        Arc::as_ptr(&self.program.0) as usize
-    }
-
-    pub(crate) fn gpu_bytes(&self) -> u64 {
-        u64::from(self.layout.bytes() + self.constant_bytes())
-    }
-
-    fn constant_bytes(&self) -> u32 {
-        (16 * (2 + self.parameters.len())) as u32
-    }
-
-    pub(crate) fn parameter_bytes(&self) -> usize {
-        size_of_val(self.parameters.as_ref()) + 2 * size_of::<usize>()
-    }
-
-    pub(crate) fn parameter_count(&self) -> usize {
-        self.parameters.len()
-    }
-}
-
-impl std::fmt::Debug for Procedure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Procedure")
-            .field("layout", &self.layout)
-            .finish_non_exhaustive()
-    }
 }
 
 struct Program {
@@ -279,7 +153,9 @@ impl ProcedureCache {
         procedure: &Procedure,
         recorder: Option<&Recorder>,
     ) -> Result<ProcedureDraw> {
-        let bytes = &procedure.program.0;
+        let bytes = procedure
+            .d3d11()
+            .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
         let identity = procedure.program_identity();
         let stages = if let Some(program) = self.stages.get(&identity).and_then(Weak::upgrade) {
             program

@@ -4,7 +4,7 @@ const MAX_STEP_NS: u64 = 100_000_000;
 
 /// A state machine for one physical pool. Sampling uses only admitted content timestamps.
 #[derive(Clone, Copy, Default)]
-pub(super) struct ProcedureClock {
+pub(crate) struct ProcedureClock {
     last: Option<TimeSnapshot>,
     paused: bool,
     reset_revision: u64,
@@ -12,22 +12,22 @@ pub(super) struct ProcedureClock {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Work {
+pub(crate) enum Work {
     Reset,
     Step(u64),
     Hold,
 }
 
 impl ProcedureClock {
-    pub(super) fn ready(self) -> bool {
+    pub(crate) fn ready(self) -> bool {
         self.last.is_some()
     }
 
-    pub(super) fn elapsed_ns(self) -> u64 {
+    pub(crate) fn elapsed_ns(self) -> u64 {
         self.elapsed_ns
     }
 
-    pub(super) fn sample(&mut self, time: TimeSnapshot, paused: bool, reset_revision: u64) -> Work {
+    pub(crate) fn sample(&mut self, time: TimeSnapshot, paused: bool, reset_revision: u64) -> Work {
         let last = self.last;
         let same_epoch = last.is_some_and(|last| last.epoch() == time.epoch());
         if same_epoch && last.is_some_and(|last| time.monotonic() <= last.monotonic()) {
