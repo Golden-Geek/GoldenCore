@@ -193,6 +193,9 @@ fn place_desktop_output<R: Runtime>(window: &Window<R>, bounds: NativeOutputBoun
         .and_then(|()| window.set_size(size))
         .map_err(io::Error::other)?;
 
+    #[cfg(target_os = "linux")]
+    set_linux_initial_output_size(window, size)?;
+
     // Even a borderless window can retain an invisible frame. Place the actual client
     // origin, using the insets reported after the window reaches its intended monitor.
     let inner = window.inner_position().map_err(io::Error::other)?;
@@ -209,6 +212,27 @@ fn place_desktop_output<R: Runtime>(window: &Window<R>, bounds: NativeOutputBoun
         window.set_position(adjusted).map_err(io::Error::other)?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn set_linux_initial_output_size<R: Runtime>(window: &Window<R>, size: PhysicalSize<u32>) -> io::Result<()> {
+    use gtk::prelude::{GtkWindowExt, WidgetExt};
+    use std::{sync::mpsc, time::Duration};
+
+    let (send, receive) = mpsc::sync_channel(1);
+    let output = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result = output.gtk_window().map_err(io::Error::other).map(|widget| {
+                let logical = size.to_logical::<i32>(f64::from(widget.scale_factor().max(1)));
+                // GTK uses its default size on first map. A queued resize of a hidden
+                // window alone can leave Tao's 800x600 default in place.
+                widget.set_default_size(logical.width.max(1), logical.height.max(1));
+            });
+            let _ = send.send(result);
+        })
+        .map_err(io::Error::other)?;
+    receive.recv_timeout(Duration::from_secs(2)).map_err(io::Error::other)?
 }
 
 /// Host-owned, borderless, topmost output window with no initial focus activation or user resize/close.
