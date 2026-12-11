@@ -9,14 +9,24 @@ import { curveParametersWritable } from './admission';
 
 interface Scope {
 	host: WorkbenchSession;
-	project: number | null;
+	project: number;
 	snapshot: number;
 	owner: string;
 	selection: string;
 	parameters: ParamNodeRef[];
+	label: string;
+	prefix: string;
+	origin: { x: number; y: number };
+	moved: boolean;
+	released: boolean;
+	cancelled: boolean;
+	edit: UiEditSession | null;
+	opening: Promise<void> | null;
+	keys: Map<NodeId, DragPreview> | null;
+	bezier: Map<NodeId, BezierEasingPreview> | null;
 }
 
-/** One admitted edit owns its scope, latest frame samples and pending writes through closure. */
+/** Pointer ownership starts on press. History ownership starts only when there is a drag sample. */
 export function createCurveEditGesture(context: {
 	readonly session: WorkbenchSession | null;
 	readonly nodes: CurveNodes | null;
@@ -27,43 +37,52 @@ export function createCurveEditGesture(context: {
 	cancel(): void;
 }) {
 	let scope = $state.raw<Scope | null>(null);
-	let edit: UiEditSession | null = null;
-	let beginning: Promise<void> | null = null;
-	let keys: Map<NodeId, DragPreview> | null = null;
-	let bezier: Map<NodeId, BezierEasingPreview> | null = null;
+	let closing: Promise<void> | null = null;
 	let frame = 0;
-	const current = () => {
+	const current = (value: Scope) => {
 		const session = context.session;
 		return (
-			!!scope &&
-			session === scope.host &&
+			!value.cancelled &&
+			session === value.host &&
 			session.status === 'connected' &&
 			!session.loading.visible &&
-			session.projectGeneration === scope.project &&
-			session.snapshotGeneration === scope.snapshot &&
-			context.owner.uuid === scope.owner &&
-			context.selection === scope.selection &&
-			context.nodes?.get(context.owner.node_id)?.uuid === scope.owner &&
-			curveParametersWritable(context.nodes, scope.parameters)
+			session.projectGeneration === value.project &&
+			session.snapshotGeneration === value.snapshot &&
+			context.owner.uuid === value.owner &&
+			(value.released || context.selection === value.selection) &&
+			context.nodes?.get(context.owner.node_id)?.uuid === value.owner &&
+			curveParametersWritable(context.nodes, value.parameters)
 		);
 	};
-	const discard = () => {
-		if (frame !== 0 && typeof window !== 'undefined') window.cancelAnimationFrame(frame);
-		frame = 0;
-		keys = null;
-		bezier = null;
+	const flush = (value: Scope) => {
+		if (!current(value) || !value.edit?.active) return;
+		if (value.keys?.size) context.writer.keys(value.keys);
+		if (value.bezier?.size) context.writer.bezier(value.bezier);
+		value.keys = null;
+		value.bezier = null;
 	};
-	const flush = () => {
-		if (current() && keys?.size) context.writer.keys(keys);
-		keys = null;
-		if (current() && bezier?.size) context.writer.bezier(bezier);
-		bezier = null;
+	const submit = (value: Scope) => {
+		if (value.opening) {
+			flush(value);
+			return;
+		}
+		if ((!value.keys?.size && !value.bezier?.size) || !current(value)) return;
+		const previous = closing;
+		const edit = createUiEditSession(value.label, value.prefix, value.host);
+		value.edit = edit;
+		value.opening = (async () => {
+			if (previous) await previous;
+			if (!current(value)) return;
+			await edit.begin();
+			if (current(value) && edit.active) flush(value);
+			else if (scope === value) context.cancel();
+		})();
 	};
 	const schedule = () => {
 		if (frame !== 0 || typeof window === 'undefined') return;
 		frame = window.requestAnimationFrame(() => {
 			frame = 0;
-			flush();
+			if (scope) submit(scope);
 		});
 	};
 	$effect(() => {
@@ -79,13 +98,18 @@ export function createCurveEditGesture(context: {
 		if (!accessible) untrack(() => context.cancel());
 	});
 	return {
-		begin(label: string, prefix: string, parameters: ParamNodeRef[]): boolean {
+		begin(
+			label: string,
+			prefix: string,
+			parameters: ParamNodeRef[],
+			origin: { x: number; y: number }
+		): boolean {
 			const session = context.session;
 			if (
 				!session ||
 				session.status !== 'connected' ||
 				session.loading.visible ||
-				session.hasActiveEditSession ||
+				(session.hasActiveEditSession && !closing) ||
 				context.busy ||
 				session.projectGeneration === null ||
 				context.nodes?.get(context.owner.node_id)?.uuid !== context.owner.uuid ||
@@ -98,30 +122,64 @@ export function createCurveEditGesture(context: {
 				snapshot: session.snapshotGeneration,
 				owner: context.owner.uuid,
 				selection: context.selection,
-				parameters
+				parameters,
+				label,
+				prefix,
+				origin,
+				moved: false,
+				released: false,
+				cancelled: false,
+				edit: null,
+				opening: null,
+				keys: null,
+				bezier: null
 			};
-			edit = createUiEditSession(label, prefix, session);
-			beginning = edit.begin();
 			return true;
 		},
+		moved(point: { x: number; y: number }) {
+			if (!scope) return false;
+			scope.moved ||= Math.hypot(point.x - scope.origin.x, point.y - scope.origin.y) >= 2;
+			return scope.moved;
+		},
 		queueKeys(targets: Map<NodeId, DragPreview>) {
-			keys = targets;
+			if (!scope) return;
+			scope.keys = targets;
 			schedule();
 		},
 		queueBezier(targets: Map<NodeId, BezierEasingPreview>) {
-			bezier = targets;
+			if (!scope) return;
+			scope.bezier = targets;
 			schedule();
 		},
-		flush,
-		discard,
-		take() {
-			const result = edit
-				? { session: edit, begin: beginning, pending: context.writer.pending() }
-				: null;
-			edit = null;
-			beginning = null;
+		finish(commit: boolean): Promise<void> | null {
+			const value = scope;
+			if (!value) return null;
+			if (frame !== 0) window.cancelAnimationFrame(frame);
+			frame = 0;
+			if (commit && current(value)) {
+				value.released = true;
+				submit(value);
+			} else {
+				value.cancelled = true;
+				value.keys = null;
+				value.bezier = null;
+			}
 			scope = null;
-			return result;
+			if (!value.opening) return null;
+			const finished = (async () => {
+				try {
+					await value.opening;
+					await Promise.allSettled(context.writer.pending());
+				} finally {
+					await value.edit?.end();
+				}
+			})();
+			closing = finished.catch((error) => console.error('Curve edit closure failed', error));
+			const task = closing;
+			void task.then(() => {
+				if (closing === task) closing = null;
+			});
+			return task;
 		}
 	};
 }

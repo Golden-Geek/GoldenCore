@@ -125,19 +125,22 @@ export function createCurveEditorPointer(context: Context) {
 		context.commands.open_curve_context_menu({ kind: 'all' }, event.clientX, event.clientY);
 	};
 	const on_canvas_pointer_down = (event: PointerEvent): void => {
-		if (
-			context.services.input.active ||
-			!context.state.interaction_transform ||
-			!context.state.canvas_element
-		) {
-			return;
+		const canvas = context.state.canvas_element;
+		if (!context.state.interaction_transform || !canvas) return;
+		if (context.services.input.active) {
+			if (
+				!context.services.input.owns(event.pointerId) ||
+				canvas.hasPointerCapture(event.pointerId)
+			)
+				return;
+			context.services.input.cancel(event.pointerId);
 		}
 		const point = context.hits.canvas_local_point(event);
 		if (!point) {
 			return;
 		}
 		blur_active_editable_element();
-		context.state.canvas_element.focus();
+		canvas.focus();
 		context.state.is_canvas_focused = true;
 		context.state.hover_curve_position = context.hits.screen_to_curve_point(point.x, point.y);
 		if (event.button === 1) {
@@ -154,7 +157,7 @@ export function createCurveEditorPointer(context: Context) {
 				start_bounds
 			};
 			context.camera.apply_view_bounds(start_bounds);
-			context.state.canvas_element.setPointerCapture(event.pointerId);
+			canvas.setPointerCapture(event.pointerId);
 			event.preventDefault();
 			return;
 		}
@@ -231,7 +234,7 @@ export function createCurveEditorPointer(context: Context) {
 			context.state.hover_curve_owner_key_id = null;
 			context.state.hover_bezier_handle = null;
 			context.state.active_box_selection = null;
-			context.state.canvas_element.setPointerCapture(event.pointerId);
+			canvas.setPointerCapture(event.pointerId);
 			event.preventDefault();
 			return;
 		}
@@ -289,7 +292,7 @@ export function createCurveEditorPointer(context: Context) {
 			);
 			if (
 				!parameters ||
-				!context.services.editGesture.begin('Move Curve Key', 'curve-key-drag', parameters)
+				!context.services.editGesture.begin('Move Curve Key', 'curve-key-drag', parameters, point)
 			)
 				return;
 			context.state.active_drag = {
@@ -302,7 +305,7 @@ export function createCurveEditorPointer(context: Context) {
 				bezier_alignment_constraints,
 				touched_bezier_key_ids: new Set<NodeId>()
 			};
-			context.state.canvas_element.setPointerCapture(event.pointerId);
+			canvas.setPointerCapture(event.pointerId);
 			context.state.hover_curve_owner_key_id = null;
 			event.preventDefault();
 			return;
@@ -353,7 +356,8 @@ export function createCurveEditorPointer(context: Context) {
 				!context.services.editGesture.begin(
 					'Adjust Curve Bezier Handle',
 					'curve-bezier-drag',
-					parameters
+					parameters,
+					point
 				)
 			)
 				return;
@@ -364,7 +368,7 @@ export function createCurveEditorPointer(context: Context) {
 				opposite_length,
 				touched_key_ids: new Set<NodeId>([bezier_handle.key_id])
 			};
-			context.state.canvas_element.setPointerCapture(event.pointerId);
+			canvas.setPointerCapture(event.pointerId);
 			event.preventDefault();
 			return;
 		}
@@ -427,7 +431,8 @@ export function createCurveEditorPointer(context: Context) {
 				!context.services.editGesture.begin(
 					'Sculpt Curve Segment',
 					'curve-segment-drag',
-					parameters
+					parameters,
+					point
 				)
 			)
 				return;
@@ -449,7 +454,7 @@ export function createCurveEditorPointer(context: Context) {
 				end_opposite_alignment,
 				touched_key_ids: new Set<NodeId>([curve_selection])
 			};
-			context.state.canvas_element.setPointerCapture(event.pointerId);
+			canvas.setPointerCapture(event.pointerId);
 			context.state.hover_curve_owner_key_id = curve_selection;
 			context.state.hover_key_id = null;
 			event.preventDefault();
@@ -471,10 +476,17 @@ export function createCurveEditorPointer(context: Context) {
 		context.state.hover_key_id = null;
 		context.state.hover_curve_owner_key_id = null;
 		context.state.hover_bezier_handle = null;
-		context.state.canvas_element.setPointerCapture(event.pointerId);
+		canvas.setPointerCapture(event.pointerId);
 		event.preventDefault();
 	};
 	const on_canvas_pointer_move = (event: PointerEvent): void => {
+		if (
+			context.services.input.owns(event.pointerId) &&
+			!context.state.canvas_element?.hasPointerCapture(event.pointerId)
+		) {
+			context.services.input.cancel(event.pointerId);
+			return;
+		}
 		const point = context.hits.canvas_local_point(event);
 		if (!point) {
 			return;
@@ -539,6 +551,7 @@ export function createCurveEditorPointer(context: Context) {
 			context.state.active_bezier_handle_drag &&
 			context.state.active_bezier_handle_drag.pointer_id === event.pointerId
 		) {
+			if (!context.services.editGesture.moved(point)) return;
 			const curve_point = context.hits.screen_to_curve_point(point.x, point.y);
 			if (!curve_point) {
 				return;
@@ -570,6 +583,7 @@ export function createCurveEditorPointer(context: Context) {
 			context.state.active_curve_drag &&
 			context.state.active_curve_drag.pointer_id === event.pointerId
 		) {
+			if (!context.services.editGesture.moved(point)) return;
 			const curve_point = context.hits.screen_to_curve_point(point.x, point.y);
 			if (!curve_point) {
 				return;
@@ -603,6 +617,7 @@ export function createCurveEditorPointer(context: Context) {
 			return;
 		}
 		if (context.state.active_drag && context.state.active_drag.pointer_id === event.pointerId) {
+			if (!context.services.editGesture.moved(point)) return;
 			const curve_point = context.hits.screen_to_curve_point(point.x, point.y);
 			if (!curve_point) {
 				return;

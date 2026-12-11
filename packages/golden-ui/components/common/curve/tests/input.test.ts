@@ -31,26 +31,13 @@ function fixture() {
 		easingPreviews: new Map([
 			[2, { out_position: 0.2, out_value: 0.3, in_position: -0.2, in_value: -0.3 }]
 		]),
-		flush() {
-			calls.push('flush');
-		},
-		discard() {
-			calls.push('discard');
-		},
-		takeEdit() {
+		finishEdit(commit) {
+			calls.push(commit ? 'flush' : 'discard');
 			if (!edit) return null;
 			edit = false;
-			return {
-				session: {
-					active: true,
-					begin: async () => {},
-					end: async () => {
-						calls.push('end');
-					}
-				},
-				begin: Promise.resolve(),
-				pending: [pending]
-			};
+			return pending.then(() => {
+				calls.push('end');
+			});
 		},
 		clearPreviews(keys, easing) {
 			previews.push(keys, easing);
@@ -116,7 +103,7 @@ test('normal release flushes once and closes its edit after submitted work', asy
 	assert.deepEqual(f.calls, ['flush', 'release']);
 	f.resolveWrite();
 	await new Promise((resolve) => setTimeout(resolve, 0));
-	assert.deepEqual(f.calls, ['flush', 'release', 'clear', 'end']);
+	assert.deepEqual(f.calls, ['flush', 'release', 'end', 'clear']);
 });
 
 for (const mode of ['replace', 'add', 'toggle'] as const) {

@@ -13,7 +13,7 @@ fn descriptor() -> TextureDescriptor {
     }
 }
 #[test]
-fn gpu_stream_withdrawal_and_contention_are_distinct() {
+fn gpu_stream_sampling_sees_the_last_publication_during_a_writer_turn() {
     let stream = GpuFrameStream::new(descriptor(), AdapterId { low: 1, high: 0 });
     assert_eq!(stream.id(), stream.clone().id());
     assert_ne!(
@@ -25,8 +25,9 @@ fn gpu_stream_withdrawal_and_contention_are_distinct() {
     let sample = stream.sample().unwrap();
     assert_eq!(sample.sequence, 1);
     assert!(sample.image.is_none());
-    let _guard = stream.state.lock().unwrap();
-    assert!(stream.sample().is_none());
+    let _guard = stream.publication.writer.lock().unwrap();
+    assert_eq!(stream.sample().unwrap().sequence, 1);
+    assert!(stream.sample().unwrap().image.is_none());
 }
 #[test]
 fn gpu_budget_includes_retained_lease_observers() {

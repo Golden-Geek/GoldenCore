@@ -62,7 +62,7 @@ pub(crate) struct Bytecode {
     pub(crate) pixel: Vec<u8>,
 }
 
-/// How premultiplied procedure fragments are accumulated. Both modes retain alpha coverage.
+/// How premultiplied procedure fragments are accumulated. All modes retain alpha coverage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ProcedureBlend {
     /// Composite each fragment over the accumulated color.
@@ -70,6 +70,9 @@ pub enum ProcedureBlend {
     Alpha,
     /// Sum RGB light and composite only the alpha coverage.
     AdditiveLight,
+    /// Screen RGB (`src + dst * (1 - src)`) and composite alpha coverage as source-over.
+    /// The fragment shader supplies RGB components in [0, 1].
+    Screen,
 }
 
 /// Render-plan invocation. Buffer ownership is scoped to the current project, pass and device.

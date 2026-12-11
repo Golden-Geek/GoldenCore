@@ -75,7 +75,7 @@ fn hardware_intel_input_observation_survives_window_eviction_before_upload() {
         source: Some(ExternalSource::GpuFrames(stream.clone())),
     }];
     let instant = origin + Duration::from_nanos(5);
-    let mut observed = capture(&external, instant);
+    let mut observed = capture(&external, instant, |_| None);
     // Simulate another input's work letting the publisher retire the due old window.
     assert!(matches!(
         stream.replace_scheduled(green, window(10, 20), at(10)).unwrap(),

@@ -230,6 +230,11 @@ export async function checkCurveInput(page, canvas, selected, points) {
 	await page.mouse.up();
 	await settle();
 	assert.equal(await writes(), initial, 'replaced scope cannot receive old input');
+	const edits = () => page.getByLabel('Curve edits').textContent().then(Number);
+	const beforeClick = await edits();
+	await page.mouse.click(points[1].x, points[1].y);
+	await settle();
+	assert.equal(await edits(), beforeClick, 'selecting a key does not open a history group');
 	await beginKey();
 	await page
 		.getByRole('button', { name: 'Refresh Curve loading metadata', exact: true })
@@ -256,6 +261,29 @@ export async function checkCurveInput(page, canvas, selected, points) {
 	assert(
 		(await writes()) > firstWrite,
 		'one captured gesture continues across live graph publications'
+	);
+	await page.getByRole('button', { name: 'Hold Curve End', exact: true }).dispatchEvent('click');
+	await page.mouse.up();
+	await page.waitForFunction(
+		() => document.querySelector('[aria-label="Curve pending end"]').textContent === 'true'
+	);
+	const beforeHandoff = await writes();
+	await page.mouse.move(points[1].x, points[1].y);
+	await page.mouse.down();
+	assert.equal(await selected.textContent(), 'Curve A key 1');
+	assert(
+		await canvas.evaluate((element) =>
+			element.hasPointerCapture(Number(element.dataset.inputPointer))
+		),
+		'the next key captures while the previous group is closing'
+	);
+	await page.mouse.move(points[1].x - 15, points[1].y + 20);
+	await settle();
+	assert.equal(await writes(), beforeHandoff, 'the second drag cannot write into the first group');
+	await page.getByRole('button', { name: 'Release Curve End', exact: true }).dispatchEvent('click');
+	await page.waitForFunction(
+		(before) => Number(document.querySelector('[aria-label="Curve writes"]').textContent) > before,
+		beforeHandoff
 	);
 	await page.mouse.up();
 	await settle();

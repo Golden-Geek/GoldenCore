@@ -6,18 +6,13 @@
 	import type { PanelProps, PanelState } from '../../../dockview/panel-types';
 	import type { NodeId, UiNodeDto } from '../../../types';
 	import { appState } from '../../../store/workbench.svelte';
-	import { sendMoveNodeIntent } from '../../../store/ui-intents';
 	import { tick, untrack } from 'svelte';
 	import OutlinerItem from './OutlinerItem.svelte';
 	import { collectOutlinerAncestorNodeIds } from './navigation';
 	import TreeRows from './TreeRows.svelte';
 	import type { NodeSelectionInput } from './node-selection';
-	import {
-		canDragOutlinerNode,
-		resolveOutlinerDropTarget,
-		type OutlinerDropTarget,
-		type OutlinerDropZone
-	} from './drag-drop';
+	import { canDragOutlinerNode } from './drag-drop';
+	import { createOutlinerHierarchyDrag } from './hierarchy-drag.svelte';
 	import { createOutlinerProjection } from './visible-rows';
 
 	let { panelApi, panelId, panelType, title, params }: PanelProps = $props();
@@ -132,9 +127,6 @@
 		virtualRows?.navigate(key, input);
 	export const enterTree = () => virtualRows?.enter();
 	export const focusTreeNode = (id: NodeId) => virtualRows?.focusNode(id);
-	let activeDragNodeId = $state<NodeId | null>(null);
-	let dropTarget = $state<OutlinerDropTarget | null>(null);
-	let moveInFlight = $state(false);
 
 	let rootNode = $derived(mainGraphState?.nodesById.get(mainGraphState?.rootId ?? 0) ?? null);
 	let normalizedQuery = $derived(query.trim().toLowerCase());
@@ -162,104 +154,15 @@
 	const canDragNode = (candidate: UiNodeDto): boolean =>
 		canDragOutlinerNode(mainGraphState ?? null, candidate);
 
-	const clearDragState = (): void => {
-		activeDragNodeId = null;
-		dropTarget = null;
-	};
-
-	const resolveDropZone = (event: DragEvent, hoverNodeId: NodeId): OutlinerDropZone => {
-		if (mainGraphState?.rootId === hoverNodeId) {
-			return 'inside';
-		}
-		const row = event.currentTarget;
-		if (!(row instanceof HTMLElement)) {
-			return 'inside';
-		}
-		const bounds = row.getBoundingClientRect();
-		const offsetY = event.clientY - bounds.top;
-		const upperThreshold = bounds.height * 0.3;
-		const lowerThreshold = bounds.height * 0.7;
-		if (offsetY <= upperThreshold) {
-			return 'before';
-		}
-		if (offsetY >= lowerThreshold) {
-			return 'after';
-		}
-		return 'inside';
-	};
-
-	const handleNodeDragStart = (node: UiNodeDto): void => {
-		if (!canDragNode(node) || moveInFlight) {
-			clearDragState();
-			return;
-		}
-		activeDragNodeId = node.node_id;
-		dropTarget = null;
-	};
-
-	const handleNodeDragEnd = (): void => {
-		if (moveInFlight) {
-			return;
-		}
-		clearDragState();
-	};
-
-	const handleNodeDragOver = (hoverNode: UiNodeDto, event: DragEvent): void => {
-		if (moveInFlight || activeDragNodeId === null) {
-			dropTarget = null;
-			return;
-		}
-		const nextDropTarget = resolveOutlinerDropTarget(
-			mainGraphState ?? null,
-			activeDragNodeId,
-			hoverNode.node_id,
-			resolveDropZone(event, hoverNode.node_id)
-		);
-		if (!nextDropTarget) {
-			dropTarget = null;
-			return;
-		}
-		event.preventDefault();
-		if (event.dataTransfer) {
-			event.dataTransfer.dropEffect = 'move';
-		}
-		dropTarget = nextDropTarget;
-	};
-
-	const handleNodeDrop = async (hoverNode: UiNodeDto, event: DragEvent): Promise<void> => {
-		const sourceNodeId = activeDragNodeId;
-		if (moveInFlight || sourceNodeId === null) {
-			clearDragState();
-			return;
-		}
-		const nextDropTarget = resolveOutlinerDropTarget(
-			mainGraphState ?? null,
-			sourceNodeId,
-			hoverNode.node_id,
-			resolveDropZone(event, hoverNode.node_id)
-		);
-		clearDragState();
-		if (!nextDropTarget) {
-			return;
-		}
-		event.preventDefault();
-		event.stopPropagation();
-		moveInFlight = true;
-		try {
-			await sendMoveNodeIntent(
-				sourceNodeId,
-				nextDropTarget.newParentId,
-				nextDropTarget.newPrevSiblingId ?? undefined
-			);
-		} finally {
-			moveInFlight = false;
-			clearDragState();
-		}
-	};
+	const drag = createOutlinerHierarchyDrag({
+		session: () => appState.session,
+		root: () => mainGraphState?.rootId ?? null,
+		rows: () => visibleRows,
+		canDrag: canDragNode
+	});
 
 	$effect(() => {
 		if (!mainGraphState || mainGraphState.rootId === null) {
-			clearDragState();
 			return;
 		}
 
@@ -315,6 +218,8 @@
 	});
 </script>
 
+<svelte:window ondragend={drag.end} />
+
 {#if rootNode}
 	<div class="outliner-panel">
 		<div class="outliner-header">
@@ -358,12 +263,11 @@
 							onNodeOpennessChange={setNodeExpanded}
 							{nodeFilter}
 							nodeDraggable={canDragNode}
-							{activeDragNodeId}
-							{dropTarget}
-							onNodeDragStart={handleNodeDragStart}
-							onNodeDragOver={handleNodeDragOver}
-							onNodeDrop={handleNodeDrop}
-							onNodeDragEnd={handleNodeDragEnd} />
+							activeDragNodeIds={drag.sourceIds}
+							dropTarget={drag.target}
+							onNodeDragStart={drag.start}
+							onNodeDragOver={drag.over}
+							onNodeDrop={drag.drop} />
 					</div>
 				{/snippet}
 			</TreeRows>

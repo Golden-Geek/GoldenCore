@@ -35,9 +35,8 @@ interface CommandHandlerEntry {
 }
 
 interface Shortcut {
-	key?: string;
+	key: string;
 	code?: string;
-	displayKey?: string;
 	mod?: boolean;
 	shift?: boolean;
 	alt?: boolean;
@@ -136,12 +135,16 @@ const commandDefinitions: CommandDefinition[] = [
 	{
 		id: 'file.projectSettings',
 		label: 'Project Settings',
-		shortcuts: []
+		// AZERTY places the comma on KeyM and its right neighbor on Comma.
+		shortcuts: [
+			{ key: '.', code: 'Period', mod: true },
+			{ key: ';', code: 'Comma', mod: true }
+		]
 	},
 	{
 		id: 'file.preferences',
 		label: 'Preferences',
-		shortcuts: [{ key: ',', code: 'Comma', displayKey: ',', mod: true }]
+		shortcuts: [{ key: ',', mod: true }]
 	}
 ];
 
@@ -173,16 +176,11 @@ const keyDisplayLabel = (key: string): string => {
 	}
 };
 
-const isShortcutKeyMatch = (event: KeyboardEvent, shortcut: Shortcut): boolean => {
-	const matchesKey =
-		shortcut.key !== undefined && normalizeKey(event.key) === normalizeKey(shortcut.key);
-	const matchesCode =
-		shortcut.code !== undefined && normalizeCode(event.code) === normalizeCode(shortcut.code);
-	return matchesKey || matchesCode;
-};
-
 const isShortcutMatch = (event: KeyboardEvent, shortcut: Shortcut): boolean => {
-	if (!isShortcutKeyMatch(event, shortcut)) {
+	if (normalizeKey(event.key) !== normalizeKey(shortcut.key)) {
+		return false;
+	}
+	if (shortcut.code !== undefined && normalizeCode(event.code) !== normalizeCode(shortcut.code)) {
 		return false;
 	}
 
@@ -302,10 +300,7 @@ const shortcutLabel = (shortcut: Shortcut): string => {
 	if (shortcut.alt) {
 		parts.push('Alt');
 	}
-	const displayKey = shortcut.displayKey ?? shortcut.key ?? shortcut.code;
-	if (displayKey) {
-		parts.push(keyDisplayLabel(normalizeKey(displayKey)));
-	}
+	parts.push(keyDisplayLabel(normalizeKey(shortcut.key)));
 	return parts.join('+');
 };
 

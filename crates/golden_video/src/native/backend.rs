@@ -339,6 +339,12 @@ impl Backend for D3d11Backend {
         }
     }
 
+    fn reset_output_cadence(&mut self, origin: TimeSnapshot) {
+        if let Some(native) = &mut self.native {
+            native.outputs.reset_cadence(origin);
+        }
+    }
+
     fn observes_schedule(&self) -> bool {
         self.diagnostics.is_some()
     }

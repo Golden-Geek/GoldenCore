@@ -358,6 +358,7 @@ impl Pipeline {
             let blend = match procedure.blend {
                 ProcedureBlend::Alpha => &self.source_over,
                 ProcedureBlend::AdditiveLight => &self.additive_light,
+                ProcedureBlend::Screen => &self.screen,
             };
             context.OMSetBlendState(blend, None, u32::MAX);
             context.OMSetRenderTargets(Some(&[Some(output.rtv.clone())]), None);

@@ -14,6 +14,7 @@ import {
 export function createCurveInspectorSelection(context: {
 	readonly session: InspectorEditorSelectionHost | null;
 	readonly owner: UiNodeDto;
+	readonly publishToWorkbench?: boolean;
 	read(): CurveSelection;
 	write(selection: CurveSelection): void;
 }) {
@@ -27,6 +28,9 @@ export function createCurveInspectorSelection(context: {
 		},
 		get owner() {
 			return context.owner;
+		},
+		get publishToWorkbench() {
+			return context.publishToWorkbench;
 		},
 		read: context.read,
 		write: context.write,

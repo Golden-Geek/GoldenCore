@@ -112,9 +112,7 @@ impl GpuFramePublisher {
         clock: Arc<dyn super::GpuFrameClock>,
         sampling: super::GpuFrameSampling,
     ) -> Result<(), GpuFrameError> {
-        if Arc::strong_count(&self.stream.state) != 1
-            || self.stream.state.lock().map_err(|_| GpuFrameError::Layout)?.sequence != 0
-        {
+        if Arc::strong_count(&self.stream.publication) != 1 || self.stream.publication.current.load().sequence != 0 {
             return Err(GpuFrameError::Layout);
         }
         self.stream.clock = Some(clock);

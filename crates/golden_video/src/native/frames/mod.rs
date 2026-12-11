@@ -63,7 +63,7 @@ impl GpuImage {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct State {
     sequence: u64,
     image: Option<GpuImage>,
@@ -73,6 +73,7 @@ struct State {
     withheld: bool,
 }
 
+#[derive(Clone)]
 struct RecentFrame {
     max_age: Duration,
     max_sample_gap: Duration,
@@ -152,11 +153,19 @@ pub struct GpuFrameStream {
     id: uuid::Uuid,
     descriptor: TextureDescriptor,
     adapter: AdapterId,
-    state: Arc<Mutex<State>>,
+    publication: Arc<Publication>,
     clock: Option<Arc<dyn GpuFrameClock>>,
     sampling: GpuFrameSampling,
     timing: Option<super::timing::Clock>,
 }
+
+/// Writers serialize their bounded update, but a renderer can always read the last
+/// complete publication without contending with the next one.
+struct Publication {
+    writer: Mutex<()>,
+    current: arc_swap::ArcSwap<State>,
+}
+
 impl std::fmt::Debug for GpuFrameStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GpuFrameStream")
@@ -175,7 +184,10 @@ impl GpuFrameStream {
             id: uuid::Uuid::new_v4(),
             descriptor,
             adapter,
-            state: Arc::new(Mutex::new(state)),
+            publication: Arc::new(Publication {
+                writer: Mutex::new(()),
+                current: arc_swap::ArcSwap::from_pointee(state),
+            }),
             clock: None,
             sampling: GpuFrameSampling::default(),
             timing: None,
@@ -219,7 +231,12 @@ impl GpuFrameStream {
     /// Existing renderers retain their copied pixels; this is not an explicit withdrawal.
     /// Dispose the returned immutable images after releasing any outer owner lock.
     pub fn begin_epoch(&self, epoch: golden_time::TimeEpoch) -> Result<[Option<GpuImage>; 3], &'static str> {
-        let mut state = self.state.lock().map_err(|_| "GPU image stream poisoned")?;
+        let _writer = self
+            .publication
+            .writer
+            .lock()
+            .map_err(|_| "GPU image stream poisoned")?;
+        let mut state = self.publication.current.load().as_ref().clone();
         if state.epoch == Some(epoch) {
             return Ok([None, None, None]);
         }
@@ -227,7 +244,7 @@ impl GpuFrameStream {
         state.withheld = true;
         let old = state.image.take();
         let [a, b] = state.retire_pending();
-        drop(state);
+        self.publication.current.store(Arc::new(state));
         Ok([old, a, b])
     }
     /// Publish only a completed image, or withdraw. Dispose displaced storage outside locks.
@@ -243,7 +260,12 @@ impl GpuFrameStream {
         {
             return Err("GPU stream image contract changed");
         }
-        let mut state = self.state.lock().map_err(|_| "GPU image stream poisoned")?;
+        let _writer = self
+            .publication
+            .writer
+            .lock()
+            .map_err(|_| "GPU image stream poisoned")?;
+        let mut state = self.publication.current.load().as_ref().clone();
         let prior = state.sequence;
         let sequence = prior.checked_add(1).ok_or("GPU stream sequence exhausted")?;
         let publishing = image.is_some();
@@ -257,7 +279,7 @@ impl GpuFrameStream {
         };
         state.sequence = sequence;
         state.withheld = false;
-        drop(state);
+        self.publication.current.store(Arc::new(state));
         Ok(retired)
     }
     /// Queue a completed frame without making it visible before its presentation window.
@@ -270,7 +292,12 @@ impl GpuFrameStream {
         if self.clock.is_none() || image.descriptor() != self.descriptor || image.adapter != self.adapter {
             return Err("scheduled GPU stream contract changed");
         }
-        let mut state = self.state.lock().map_err(|_| "GPU image stream poisoned")?;
+        let _writer = self
+            .publication
+            .writer
+            .lock()
+            .map_err(|_| "GPU image stream poisoned")?;
+        let mut state = self.publication.current.load().as_ref().clone();
         let sequence = state.sequence.checked_add(1).ok_or("GPU stream sequence exhausted")?;
         let published = self.timing.and_then(|clock| clock.stamp());
         let result = match state.scheduled.publish(window, (sequence, image, published), now) {
@@ -278,15 +305,12 @@ impl GpuFrameStream {
                 state.sequence = sequence;
                 state.withheld = false;
                 let [a, b] = retired;
-                GpuFramePublication::Published([
-                    state.image.take(),
-                    a.map(|(_, image, _)| image),
-                    b.map(|(_, image, _)| image),
-                ])
+                let old = state.image.take();
+                self.publication.current.store(Arc::new(state));
+                GpuFramePublication::Published([old, a.map(|(_, image, _)| image), b.map(|(_, image, _)| image)])
             }
             Err((_, image, _)) => GpuFramePublication::Busy(image),
         };
-        drop(state);
         Ok(result)
     }
     #[cfg(test)]
@@ -297,27 +321,12 @@ impl GpuFrameStream {
         self.sample_after(instant, None)
     }
     pub(super) fn sample_after(&self, instant: Instant, last: Option<(u64, Instant)>) -> Option<Sample> {
-        // A stationary/immediate image has no presentation deadline or clock dependency.
-        {
-            let state = self.state.try_lock().ok()?;
-            if state.withheld {
-                return None;
-            }
-            if state.scheduled.is_empty() {
-                return Some(state.immediate(instant, last));
-            }
-        }
-        // Query the app-neutral clock before the stream lock: publishers fence in the opposite order.
-        let position = match &self.clock {
-            Some(clock) => Some(clock.position_at(instant)?),
-            None => None,
-        };
-        let state = self.state.try_lock().ok()?;
+        let state = self.publication.current.load();
         if state.withheld {
             return None;
         }
         if !state.scheduled.is_empty() {
-            let now = position?;
+            let now = self.clock.as_ref()?.position_at(instant)?;
             let (window, (sequence, image, published)) = match self.sampling {
                 GpuFrameSampling::Due => state.scheduled.sample(now),
                 GpuFrameSampling::ForwardHold => state.scheduled.sample_or_forward_hold(now),
@@ -325,7 +334,7 @@ impl GpuFrameStream {
             return Some(Sample {
                 sequence: *sequence,
                 image: Some(image.clone()),
-                position,
+                position: Some(now),
                 frame: Some(super::TimedFrameTrace {
                     pts_nanos: window.pts().as_nanos(),
                     start_nanos: window.start().as_nanos(),
@@ -337,7 +346,7 @@ impl GpuFrameStream {
         Some(state.immediate(instant, last))
     }
     pub(crate) fn retained_bytes(&self) -> usize {
-        size_of::<State>() + 2 * size_of::<usize>()
+        size_of::<Publication>() + size_of::<State>() + 4 * size_of::<usize>()
     }
 }
 

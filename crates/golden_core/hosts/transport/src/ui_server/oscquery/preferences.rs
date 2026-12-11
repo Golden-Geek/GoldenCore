@@ -5,11 +5,12 @@ use golden_engine::{
     parameter::{ParamValue, Parameter, ParameterChangeCheck, RangeConstraint},
     ui_read_model::UiSnapshotCapture,
 };
-use golden_protocol::UiNodeDataDto;
+use golden_protocol::{UiNodeDataDto, UiNodeDto};
 
 const CATEGORY: &str = "oscquery";
 const PORT: &str = "port";
 const ALLOW_LAN: &str = "allow_lan";
+const NICE_NAME_IN_DESCRIPTION: &str = "nice_name_in_description";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Settings {
@@ -49,12 +50,24 @@ pub(crate) fn preferences(port: u16) -> NodeTree {
     metadata.tags.push(PREFERENCES_APP_DATA_TAG.into());
     metadata.description = Some("Advertise OSCQuery and allow devices on the local network to browse and edit this app. Enable on a trusted network.".into());
     allow_lan.control_modes_enabled = false;
+    let mut nice_name_in_description = Parameter::new(
+        "Use Nice Names in Description",
+        ParamValue::Bool(false),
+        ParameterChangeCheck::ValueChange,
+    );
+    let metadata = &mut nice_name_in_description.node_data_mut().meta;
+    metadata.decl_id = DeclId(NICE_NAME_IN_DESCRIPTION.into());
+    metadata.tags.push(PREFERENCES_APP_DATA_TAG.into());
+    metadata.description =
+        Some("Send node display names instead of descriptions to OSCQuery clients such as Chataigne.".into());
+    nice_name_in_description.control_modes_enabled = false;
     NodeTree::new(folder)
         .with_child(NodeTree::new(port))
         .with_child(NodeTree::new(allow_lan))
+        .with_child(NodeTree::new(nice_name_in_description))
 }
 
-pub(super) fn enabled_settings(snapshot: &UiSnapshotCapture) -> Option<Settings> {
+fn enabled_category(snapshot: &UiSnapshotCapture) -> Option<&UiNodeDto> {
     let mut node = snapshot.node(snapshot.root()).filter(|root| root.meta.enabled)?;
     for declaration in [PREFERENCES_DECL_ID, CATEGORY] {
         node = node
@@ -63,23 +76,39 @@ pub(super) fn enabled_settings(snapshot: &UiSnapshotCapture) -> Option<Settings>
             .filter_map(|id| snapshot.node(*id))
             .find(|child| child.decl_id.0 == declaration && child.meta.enabled)?;
     }
-    let parameter = |declaration| {
-        node.children
-            .iter()
-            .filter_map(|id| snapshot.node(*id))
-            .find_map(|child| {
-                let UiNodeDataDto::Parameter { param } = &child.data else {
-                    return None;
-                };
-                (child.decl_id.0 == declaration && child.meta.enabled).then_some(&param.value)
-            })
-    };
-    let ParamValue::Int(port) = parameter(PORT)? else {
+    Some(node)
+}
+
+fn parameter<'a>(snapshot: &'a UiSnapshotCapture, category: &UiNodeDto, declaration: &str) -> Option<&'a ParamValue> {
+    category
+        .children
+        .iter()
+        .filter_map(|id| snapshot.node(*id))
+        .find_map(|child| {
+            let UiNodeDataDto::Parameter { param } = &child.data else {
+                return None;
+            };
+            (child.decl_id.0 == declaration && child.meta.enabled).then_some(&param.value)
+        })
+}
+
+pub(super) fn enabled_settings(snapshot: &UiSnapshotCapture) -> Option<Settings> {
+    let category = enabled_category(snapshot)?;
+    let ParamValue::Int(port) = parameter(snapshot, category, PORT)? else {
         return None;
     };
     let port = u16::try_from(*port).ok().filter(|port| *port != 0)?;
     Some(Settings {
         port,
-        allow_lan: matches!(parameter(ALLOW_LAN), Some(ParamValue::Bool(true))),
+        allow_lan: matches!(parameter(snapshot, category, ALLOW_LAN), Some(ParamValue::Bool(true))),
+    })
+}
+
+pub(super) fn use_nice_names(snapshot: &UiSnapshotCapture) -> bool {
+    enabled_category(snapshot).is_some_and(|category| {
+        matches!(
+            parameter(snapshot, category, NICE_NAME_IN_DESCRIPTION),
+            Some(ParamValue::Bool(true))
+        )
     })
 }

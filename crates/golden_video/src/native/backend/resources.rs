@@ -182,7 +182,15 @@ pub(super) fn composite_scratch(plan: &CompiledPlan, pass: &RenderPass) -> Optio
     }
     let additive =
         pass.descriptor.is_compositing_target() && layers.iter().all(|layer| layer.blend == BlendMode::AdditiveLight);
+    // Float targets do not clamp the shader output before fixed-function source-over.
+    // Keep mixtures of both supported equations in-target rather than allocating a second FP16 canvas.
+    let float_blend = pass.descriptor.format == PixelFormat::Rgba16Float
+        && pass.descriptor.is_compositing_target()
+        && layers
+            .iter()
+            .all(|layer| matches!(layer.blend, BlendMode::Normal | BlendMode::AdditiveLight));
     let can_blend_in_target = additive
+        || float_blend
         || (pass.descriptor.format == PixelFormat::Rgba8Unorm
             && pass.descriptor.is_compositing_target()
             && layers.iter().all(|layer| {

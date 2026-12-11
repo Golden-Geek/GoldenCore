@@ -11,16 +11,21 @@ impl Pacing {
     pub fn new(rate: Option<RationalRate>) -> Self {
         Self { rate, phase: None }
     }
+    pub fn reset(&mut self, origin: TimeSnapshot) {
+        self.phase = self
+            .rate
+            .map(|rate| (origin.epoch(), Cadence::new(rate, origin.monotonic())));
+    }
     pub fn due(&mut self, now: TimeSnapshot) -> bool {
-        let Some(rate) = self.rate else {
+        if self.rate.is_none() {
             return true;
-        };
+        }
         if self
             .phase
             .as_ref()
             .is_none_or(|(epoch, _)| !epoch.same_authority(now.epoch()))
         {
-            self.phase = Some((now.epoch(), Cadence::new(rate, now.monotonic())));
+            self.reset(now);
         }
         self.phase
             .as_mut()

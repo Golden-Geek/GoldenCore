@@ -43,6 +43,15 @@ pub(super) const ADDITIVE_LIGHT: wgpu::BlendState = wgpu::BlendState {
     alpha: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING.alpha,
 };
 
+pub(super) const SCREEN: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrc,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING.alpha,
+};
+
 impl Pipelines {
     pub fn new(device: &wgpu::Device) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -152,14 +161,6 @@ impl Pipelines {
                 ..Default::default()
             })
         };
-        let screen = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING.alpha,
-        };
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::One,
@@ -196,13 +197,13 @@ impl Pipelines {
                 "composite",
                 wgpu::TextureFormat::Rgba8Unorm,
                 &composite_layout,
-                Some(screen),
+                Some(SCREEN),
             ),
             screen_f16: create(
                 "composite",
                 wgpu::TextureFormat::Rgba16Float,
                 &composite_layout,
-                Some(screen),
+                Some(SCREEN),
             ),
             add_u8: create(
                 "composite",
@@ -216,8 +217,8 @@ impl Pipelines {
             mesh_fixed: [
                 (Rgba8Unorm, normal),
                 (Rgba16Float, normal),
-                (Rgba8Unorm, screen),
-                (Rgba16Float, screen),
+                (Rgba8Unorm, SCREEN),
+                (Rgba16Float, SCREEN),
                 (Rgba8Unorm, plus),
                 (Rgba8Unorm, ADDITIVE_LIGHT),
                 (Rgba16Float, ADDITIVE_LIGHT),

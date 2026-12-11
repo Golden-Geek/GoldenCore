@@ -500,6 +500,10 @@ impl<B: Backend> RenderCore<B> {
         self.backend.observes_schedule()
     }
 
+    pub(crate) fn reset_output_cadence(&mut self, origin: TimeSnapshot) {
+        self.backend.reset_output_cadence(origin);
+    }
+
     pub(crate) fn observe_schedule(&mut self, schedule: super::FrameSchedule, admission: super::FrameAdmission) {
         self.backend.observe_schedule(self.device, schedule, admission);
     }

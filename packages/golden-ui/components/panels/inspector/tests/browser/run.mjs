@@ -6,6 +6,7 @@ import { checkCurveInput } from './input.mjs';
 import { checkCurvePermissions } from './permissions.mjs';
 import { checkCurvePaint } from './paint.mjs';
 import { checkCurveOperations, checkCurveDisposal } from './operations.mjs';
+import { checkCurveResize } from './resize.mjs';
 import { checkGradient } from './gradient.mjs';
 const configFile = fileURLToPath(new URL('./vite.config.ts', import.meta.url));
 await build({ configFile, logLevel: 'warn' });
@@ -24,10 +25,21 @@ try {
 	const primary = page.getByLabel('Primary curve Inspector', { exact: true });
 	const canvas = primary.locator('canvas.curve-canvas');
 	const selected = page.getByLabel('Selected curve nodes');
+	const plot = primary.locator('.curve-canvas-shell');
+	const plotHeight = () => plot.evaluate((element) => element.clientHeight);
 	await canvas.waitFor();
+	const defaults = await page.evaluate(() => {
+		const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+		return {
+			standalone: Math.round(Math.min(32 * rem, innerHeight * 0.5)),
+			nested: Math.round(Math.min(11 * rem, innerHeight * 0.24))
+		};
+	});
+	assert.equal(await plotHeight(), defaults.standalone, 'root Inspector opens a taller curve');
 	await page.getByRole('button', { name: 'Select Curve container', exact: true }).click();
 	await primary.locator('[data-node-id="1"] > .node-header .node-title').press('Enter');
 	await canvas.waitFor();
+	assert.equal(await plotHeight(), defaults.nested, 'nested Inspector opens a compact curve');
 	await canvas.scrollIntoViewIfNeeded();
 	await page.waitForFunction(() => {
 		const bounds = document.querySelector('.curve-bounds-readout')?.textContent;
@@ -54,8 +66,64 @@ try {
 	await page.mouse.move(x + 50, y + 15, { steps: 3 });
 	await page.mouse.up();
 	await expectContainer();
+	const nestedCanvas = await canvas.elementHandle();
+	const size = await canvas.boundingBox();
+	const edits = page.getByLabel('Curve edits');
+	const priorEdits = await edits.textContent();
+	await canvas.click({ position: { x: size.width * 0.5, y: size.height * 0.5 } });
+	await primary.locator('.selected-curve-node-inspector').waitFor();
+	await expectContainer();
+	assert.equal(
+		await edits.textContent(),
+		priorEdits,
+		'segment selection does not open a history group'
+	);
+	await page.waitForFunction(() => {
+		const element = document.querySelector('canvas.curve-canvas');
+		const pixels = element.getContext('2d').getImageData(0, 0, element.width, element.height).data;
+		return pixels.some((channel, i) => i % 4 === 0 && channel === 253 && pixels[i + 2] === 253);
+	});
+	const handle = await canvas.evaluate((element) => {
+		const box = element.getBoundingClientRect();
+		const pixels = element.getContext('2d').getImageData(0, 0, element.width, element.height).data;
+		let x = 0,
+			y = 0,
+			count = 0;
+		for (let i = 0; i < pixels.length; i += 4) {
+			if (pixels[i] === 253 && pixels[i + 1] === 0 && pixels[i + 2] === 253) {
+				x += (i / 4) % element.width;
+				y += Math.floor(i / 4 / element.width);
+				count++;
+			}
+		}
+		return {
+			x: (x * box.width) / (count * element.width),
+			y: (y * box.height) / (count * element.height)
+		};
+	});
+	await canvas.click({ position: handle, trial: true });
+	const handleBox = await canvas.boundingBox();
+	const beforeHandle = Number(await page.getByLabel('Curve writes').textContent());
+	await page.mouse.move(handleBox.x + handle.x, handleBox.y + handle.y);
+	await page.mouse.down();
+	await expectContainer();
+	await page.mouse.move(handleBox.x + handle.x + 22, handleBox.y + handle.y - 17, { steps: 4 });
+	await page.waitForFunction(
+		(before) => Number(document.querySelector('[aria-label="Curve writes"]').textContent) > before,
+		beforeHandle
+	);
+	await page.mouse.up();
+	await expectContainer();
+	assert(await canvas.evaluate((element, old) => element === old, nestedCanvas));
+	await canvas.press('Escape');
+	await primary.locator('.selected-curve-node-inspector').waitFor({ state: 'detached' });
+	await expectContainer();
+	await checkCurveResize(page, primary, canvas, selected);
+	await page.getByRole('button', { name: 'Replace Curve snapshot', exact: true }).click();
+	const initialWrites = await page.getByLabel('Curve writes').textContent();
 	await page.getByRole('button', { name: 'Select Curve A', exact: true }).click();
 	await canvas.waitFor();
+	assert.equal(await plotHeight(), defaults.standalone, 'a nested resize does not affect the root');
 	await page.evaluate(() => document.fonts.ready);
 	const original = await canvas.elementHandle();
 	assert(original);
@@ -156,7 +224,7 @@ try {
 		'pressing an already projected key selects its exact node before release'
 	);
 	assert(await canvas.evaluate((current, old) => current === old, original));
-	assert.equal(await page.getByLabel('Curve writes').textContent(), '0');
+	assert.equal(await page.getByLabel('Curve writes').textContent(), initialWrites);
 	await page.mouse.up();
 	await page.keyboard.down('Shift');
 	await page.mouse.move(points[1].x, points[1].y);
@@ -166,7 +234,7 @@ try {
 	await page.keyboard.up('Shift');
 	assert.equal(
 		await page.getByLabel('Curve writes').textContent(),
-		'0',
+		initialWrites,
 		'selection does not mutate Parameters'
 	);
 	await checkCurvePermissions(page, canvas, selected, points);

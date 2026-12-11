@@ -62,6 +62,7 @@ impl FrameWindow {
 }
 
 /// Exactly two retained images/observations. Full admission returns ownership to the caller.
+#[derive(Clone)]
 pub struct FrameBuffer<T> {
     entries: [Option<(FrameWindow, T)>; 2],
 }

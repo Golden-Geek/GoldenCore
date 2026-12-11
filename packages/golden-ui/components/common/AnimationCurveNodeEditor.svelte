@@ -45,6 +45,7 @@
 		horizontalView,
 		horizontalGuides,
 		positionStep,
+		selectCreatedInWorkbench = true,
 		onselectionclear,
 		onselectioninput
 	}: {
@@ -59,6 +60,7 @@
 		fill?: boolean;
 		canvasHeight?: string;
 		positionStep?: number;
+		selectCreatedInWorkbench?: boolean;
 		horizontalView?: { start: number; end: number };
 		horizontalGuides?: readonly { value: number; label: string }[];
 		onselectionclear?: () => void;
@@ -272,8 +274,10 @@
 		select(scope, key) {
 			if (!scope.selectionCurrent()) return;
 			selection.set_single_selected_key(key.node_id);
-			const node = scope.host.graph.state.nodesById.get(key.node_id);
-			if (node) scope.host.requestNodeSelection([{ node_id: node.node_id, uuid: node.uuid }]);
+			if (selectCreatedInWorkbench) {
+				const node = scope.host.graph.state.nodesById.get(key.node_id);
+				if (node) scope.host.requestNodeSelection([{ node_id: node.node_id, uuid: node.uuid }]);
+			}
 		}
 	});
 	$effect(() => {
@@ -462,12 +466,7 @@
 		get easingPreviews() {
 			return state.easing_drag_preview_by_key_id;
 		},
-		flush() {
-			editGesture.flush();
-			editGesture.discard();
-		},
-		discard: editGesture.discard,
-		takeEdit: editGesture.take,
+		finishEdit: editGesture.finish,
 		clearPreviews(keys, easing) {
 			previews.clear_drag_previews_if_unchanged(keys);
 			previews.clear_easing_drag_previews_if_unchanged(easing);
@@ -601,7 +600,6 @@
 	});
 	const observeInputScope = createEditorScopeObserver(() => {
 		input.cancel();
-		editGesture.discard();
 		camera.cancel_view_bounds_animation();
 		pointer.on_canvas_pointer_leave();
 	});
@@ -629,7 +627,6 @@
 		return () => {
 			curveOperations.dispose();
 			input.cancel();
-			editGesture.discard();
 			camera.cancel_view_bounds_animation();
 		};
 	});

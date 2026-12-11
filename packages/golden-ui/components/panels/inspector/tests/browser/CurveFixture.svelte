@@ -94,6 +94,9 @@
 	let holdBegin = false;
 	let pendingBegins = $state(0);
 	const beginReleases: Array<() => void> = [];
+	let holdEnd = false;
+	let pendingEnd = $state(false);
+	let releaseEnd: (() => void) | null = null;
 	let fitOwners = $state<string[]>([]);
 	let createOwners = $state<string[]>([]),
 		pendingCreates = $state(0),
@@ -244,6 +247,11 @@
 			if (generation !== fixture.session.snapshotGeneration)
 				return { success: true, status: 'applied' };
 		}
+		if (intent.kind === 'endEdit' && holdEnd) {
+			pendingEnd = true;
+			await new Promise<void>((resolve) => (releaseEnd = resolve));
+			pendingEnd = false;
+		}
 		if (intent.kind === 'fitAnimationCurvePath')
 			fitOwners = [
 				...fitOwners,
@@ -306,6 +314,7 @@
 	<output aria-label="Curve guard checks">{guardResult}</output>
 	<output aria-label="Curve removal intents">{removals}</output>
 	<output aria-label="Curve pending begins">{pendingBegins}</output>
+	<output aria-label="Curve pending end">{String(pendingEnd)}</output>
 	<output aria-label="Curve fit owners">{fitOwners.join('|')}</output>
 	<output aria-label="Curve create owners">{createOwners.join('|')}</output>
 	<output aria-label="Curve pending creates">{pendingCreates}</output>
@@ -345,6 +354,13 @@
 			holdBegin = false;
 			for (const release of beginReleases.splice(0)) release();
 		}}>Release Curve Begin</button>
+	<button onclick={() => (holdEnd = true)}>Hold Curve End</button>
+	<button
+		onclick={() => {
+			holdEnd = false;
+			releaseEnd?.();
+			releaseEnd = null;
+		}}>Release Curve End</button>
 	<output aria-label="Curve access mode">{accessMode}</output>
 	<output aria-label="Curve access revision">{accessRevision}</output>
 	{#each ['manual', 'readonly', 'disabled', 'controlled', 'mixed', 'protected'] as mode}

@@ -1,3 +1,4 @@
+mod composite_precision;
 #[cfg(feature = "qualification")]
 pub(in crate::native) mod copy_tap;
 mod envelope;

@@ -240,6 +240,34 @@ export const sendMoveNodeIntent = async (
 	});
 };
 
+/** Move an ordered block with one history entry, using the existing node move contract. */
+export const sendMoveNodesIntent = async (
+	nodes: readonly NodeId[],
+	new_parent: NodeId,
+	firstPrevSibling: NodeId | undefined,
+	session: WorkbenchSession
+): Promise<boolean> => {
+	const moves = nodes.map((node, index): UiEditIntent => ({
+		kind: 'moveNode',
+		node,
+		new_parent,
+		new_prev_sibling: index === 0 ? firstPrevSibling : nodes[index - 1]
+	}));
+	if (moves.length === 0) return true;
+	if (moves.length === 1) return sendUiIntentToSession(session, moves[0]);
+
+	const client_edit_id = nextIntentId('move-nodes');
+	const result = await sendUiIntentBatch(
+		[
+			{ kind: 'beginEdit', client_edit_id, label: 'Move nodes' },
+			...moves,
+			{ kind: 'endEdit', client_edit_id }
+		],
+		session
+	);
+	return result.success;
+};
+
 export const sendDuplicateNodeIntent = async (
 	source: NodeId,
 	new_parent: NodeId,

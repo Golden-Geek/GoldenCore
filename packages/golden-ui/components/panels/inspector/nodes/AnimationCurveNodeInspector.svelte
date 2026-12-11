@@ -15,6 +15,73 @@
 	const DECL_EASING = 'easing';
 	const DECL_RANGE = 'range';
 
+	const canvasId = $props.id();
+	const minCanvasHeight = 96;
+	let viewportHeight = $state(0);
+	let canvasHost = $state<HTMLDivElement>();
+	let canvasHeight = $state(0);
+	let resizedHeight = $state<number | null>(null);
+	let resizeDrag = $state<{ pointerId: number; y: number; height: number } | null>(null);
+	let maxCanvasHeight = $derived(Math.max(minCanvasHeight, Math.floor(viewportHeight * 0.75)));
+	let displayedHeight = $derived(
+		Math.max(minCanvasHeight, Math.min(canvasHeight, maxCanvasHeight))
+	);
+	let defaultCanvasHeight = $derived(level === 0 ? 'min(32rem, 50vh)' : 'min(11rem, 24vh)');
+	let canvasSize = $derived(
+		`clamp(${minCanvasHeight}px, ${resizedHeight === null ? defaultCanvasHeight : `${resizedHeight}px`}, max(${minCanvasHeight}px, 75vh))`
+	);
+
+	function resizeTo(height: number) {
+		resizedHeight = Math.min(maxCanvasHeight, Math.max(minCanvasHeight, Math.round(height)));
+	}
+
+	function startResize(event: PointerEvent & { currentTarget: HTMLDivElement }) {
+		if (!event.isPrimary || event.button !== 0) return;
+		event.preventDefault();
+		event.currentTarget.focus({ preventScroll: true });
+		event.currentTarget.setPointerCapture(event.pointerId);
+		resizeDrag = {
+			pointerId: event.pointerId,
+			y: event.clientY,
+			height: canvasHost?.clientHeight ?? canvasHeight
+		};
+	}
+
+	function moveResize(event: PointerEvent) {
+		if (resizeDrag?.pointerId === event.pointerId)
+			resizeTo(resizeDrag.height + event.clientY - resizeDrag.y);
+	}
+
+	function endResize(event: PointerEvent) {
+		if (resizeDrag?.pointerId === event.pointerId) resizeDrag = null;
+	}
+
+	function resizeWithKeys(event: KeyboardEvent) {
+		const step = event.shiftKey ? 48 : 16;
+		const height = Math.min(
+			maxCanvasHeight,
+			resizedHeight ?? canvasHost?.clientHeight ?? canvasHeight
+		);
+		switch (event.key) {
+			case 'ArrowUp':
+				resizeTo(height + step);
+				break;
+			case 'ArrowDown':
+				resizeTo(height - step);
+				break;
+			case 'Home':
+				resizeTo(minCanvasHeight);
+				break;
+			case 'End':
+				resizeTo(maxCanvasHeight);
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+	}
+
 	let session = $derived(appState.session);
 	let graphNodesById = $derived(session?.graph.state.nodesById ?? null);
 	let liveNode: UiNodeDto = $derived(session?.graph.state.nodesById.get(node.node_id) ?? node);
@@ -28,6 +95,9 @@
 		},
 		get owner() {
 			return liveNode;
+		},
+		get publishToWorkbench() {
+			return level === 0;
 		},
 		read: () => ({
 			key: selected_key_id,
@@ -122,24 +192,50 @@
 	});
 </script>
 
+<svelte:window bind:innerHeight={viewportHeight} />
+
 {#snippet curveContent()}
 	<div class="animation-curve-node-inspector">
-		<div
-			class="curve-editor"
-			onpointerdowncapture={selection.arm}
-			onkeydowncapture={selection.arm}
-			oncontextmenucapture={selection.arm}>
-			<AnimationCurveNodeEditor
-				curveNode={liveNode}
-				onselectionclear={selection.clear}
-				onselectioninput={selection.select}
-				bind:selected_key_id
-				bind:selected_key_ids
-				bind:selected_curve_owner_key_ids
-				showGrid={true}
-				showNumbers={true}
-				showBounds={true}
-				canvasHeight="min(24rem, 36vh)" />
+		<div class="curve-editor">
+			<div
+				id={canvasId}
+				bind:this={canvasHost}
+				bind:clientHeight={canvasHeight}
+				onpointerdowncapture={selection.arm}
+				onkeydowncapture={selection.arm}
+				oncontextmenucapture={selection.arm}>
+				<AnimationCurveNodeEditor
+					curveNode={liveNode}
+					selectCreatedInWorkbench={level === 0}
+					onselectionclear={selection.clear}
+					onselectioninput={selection.select}
+					bind:selected_key_id
+					bind:selected_key_ids
+					bind:selected_curve_owner_key_ids
+					showGrid={true}
+					showNumbers={true}
+					showBounds={true}
+					canvasHeight={canvasSize} />
+			</div>
+			<div
+				class="curve-resize-grip"
+				class:resizing={resizeDrag !== null}
+				role="slider"
+				tabindex="0"
+				aria-label="Resize curve editor"
+				aria-orientation="vertical"
+				aria-controls={canvasId}
+				aria-valuemin={minCanvasHeight}
+				aria-valuemax={maxCanvasHeight}
+				aria-valuenow={displayedHeight}
+				aria-valuetext={`${displayedHeight} pixels`}
+				onpointerdown={startResize}
+				onpointermove={moveResize}
+				onpointerup={endResize}
+				onpointercancel={endResize}
+				onlostpointercapture={endResize}
+				onkeydown={resizeWithKeys}>
+			</div>
 		</div>
 		<div class="curve-params-editor">
 			{#if selected_key_node}
@@ -195,6 +291,34 @@
 		max-inline-size: 100%;
 		min-inline-size: 0;
 		overflow: hidden;
+	}
+
+	.curve-resize-grip {
+		display: grid;
+		place-items: center;
+		block-size: 0.875rem;
+		cursor: ns-resize;
+		touch-action: none;
+		user-select: none;
+	}
+
+	.curve-resize-grip::after {
+		content: '';
+		inline-size: 2rem;
+		block-size: 0.1875rem;
+		border-radius: 1rem;
+		background: var(--gc-color-text, currentColor);
+		opacity: 0.4;
+	}
+
+	.curve-resize-grip:hover::after,
+	.curve-resize-grip:focus-visible::after,
+	.curve-resize-grip.resizing::after {
+		opacity: 0.9;
+	}
+
+	.curve-resize-grip:focus-visible {
+		outline-offset: -2px;
 	}
 
 	.curve-params-editor {

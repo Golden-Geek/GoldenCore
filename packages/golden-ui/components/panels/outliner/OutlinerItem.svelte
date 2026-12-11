@@ -45,6 +45,7 @@
 		nodeDraggable = (_candidate: UiNodeDto) => false,
 		nodeSourceDraggable = null,
 		activeDragNodeId = null,
+		activeDragNodeIds = null,
 		dropTarget = null,
 		onNodeOpennessChange = null,
 		showSessionSelection = null,
@@ -79,6 +80,7 @@
 		/** Reference dragging is independent of structural move permissions. */
 		nodeSourceDraggable?: ((candidate: UiNodeDto) => boolean) | null;
 		activeDragNodeId?: NodeId | null;
+		activeDragNodeIds?: ReadonlySet<NodeId> | null;
 		dropTarget?: OutlinerDropTarget | null;
 		onNodeOpennessChange?: ((nodeId: NodeId, expanded: boolean) => void) | null;
 		showSessionSelection?: boolean | null;
@@ -336,7 +338,9 @@
 	let isCurrentReference = $derived(
 		focusedNodeId !== null && node !== null && node.node_id === focusedNodeId
 	);
-	let isDragSource = $derived(Boolean(node && activeDragNodeId === node.node_id));
+	let isDragSource = $derived(
+		Boolean(node && (activeDragNodeId === node.node_id || activeDragNodeIds?.has(node.node_id)))
+	);
 	let activeDropZone = $derived.by(() => {
 		if (!node || dropTarget?.hoverNodeId !== node.node_id) {
 			return null;
@@ -513,6 +517,7 @@
 						{nodeDraggable}
 						{nodeSourceDraggable}
 						{activeDragNodeId}
+						{activeDragNodeIds}
 						{dropTarget}
 						{onNodeOpennessChange}
 						{showSessionSelection}

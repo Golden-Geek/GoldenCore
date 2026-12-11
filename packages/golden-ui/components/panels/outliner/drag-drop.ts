@@ -1,5 +1,6 @@
 import type { GraphState } from '../../../store/graph.svelte';
 import type { NodeId, UiNodeDto } from '../../../types';
+import type { OutlinerRow } from './visible-rows';
 
 export type OutlinerDropZone = 'before' | 'inside' | 'after';
 
@@ -13,29 +14,17 @@ export interface OutlinerDropTarget {
 const getNode = (graphState: GraphState | null, nodeId: NodeId): UiNodeDto | null =>
 	graphState?.nodesById.get(nodeId) ?? null;
 
-const getChildIds = (
-	graphState: GraphState | null,
-	parentId: NodeId,
-	excludedNodeId?: NodeId
-): NodeId[] => {
-	const parent = getNode(graphState, parentId);
-	if (!parent) {
-		return [];
-	}
-	return parent.children.filter((childId) => childId !== excludedNodeId);
-};
-
-const isDescendantOf = (
-	graphState: GraphState | null,
+const hasAncestorIn = (
+	graphState: GraphState,
 	nodeId: NodeId,
-	ancestorNodeId: NodeId
+	ancestors: ReadonlySet<NodeId>
 ): boolean => {
-	let current: NodeId | undefined = nodeId;
+	let current = graphState.parentById.get(nodeId);
 	while (current !== undefined) {
-		if (current === ancestorNodeId) {
+		if (ancestors.has(current)) {
 			return true;
 		}
-		current = graphState?.parentById.get(current);
+		current = graphState.parentById.get(current);
 	}
 	return false;
 };
@@ -43,22 +32,6 @@ const isDescendantOf = (
 const currentParentIdForNode = (graphState: GraphState | null, nodeId: NodeId): NodeId | null => {
 	const parentId = graphState?.parentById.get(nodeId);
 	return parentId === undefined ? null : parentId;
-};
-
-const currentPrevSiblingIdForNode = (
-	graphState: GraphState | null,
-	nodeId: NodeId
-): NodeId | null => {
-	const parentId = currentParentIdForNode(graphState, nodeId);
-	if (parentId === null) {
-		return null;
-	}
-	const siblings = getChildIds(graphState, parentId);
-	const nodeIndex = siblings.findIndex((candidateId) => candidateId === nodeId);
-	if (nodeIndex <= 0) {
-		return null;
-	}
-	return siblings[nodeIndex - 1] ?? null;
 };
 
 interface MovedItemRootDescriptor {
@@ -192,43 +165,6 @@ const parentAcceptsMovedNode = (
 	});
 };
 
-const prevSiblingIdBeforeNode = (
-	graphState: GraphState | null,
-	parentId: NodeId,
-	targetNodeId: NodeId,
-	excludedNodeId: NodeId
-): NodeId | null => {
-	const siblingIds = getChildIds(graphState, parentId, excludedNodeId);
-	const targetIndex = siblingIds.findIndex((candidateId) => candidateId === targetNodeId);
-	if (targetIndex < 0) {
-		return null;
-	}
-	return targetIndex === 0 ? null : (siblingIds[targetIndex - 1] ?? null);
-};
-
-const prevSiblingIdAfterNode = (
-	graphState: GraphState | null,
-	parentId: NodeId,
-	targetNodeId: NodeId,
-	excludedNodeId: NodeId
-): NodeId | null => {
-	const siblingIds = getChildIds(graphState, parentId, excludedNodeId);
-	const targetIndex = siblingIds.findIndex((candidateId) => candidateId === targetNodeId);
-	if (targetIndex < 0) {
-		return null;
-	}
-	return siblingIds[targetIndex] ?? null;
-};
-
-const lastChildIdForParent = (
-	graphState: GraphState | null,
-	parentId: NodeId,
-	excludedNodeId: NodeId
-): NodeId | null => {
-	const siblingIds = getChildIds(graphState, parentId, excludedNodeId);
-	return siblingIds.at(-1) ?? null;
-};
-
 export const canDragOutlinerNode = (
 	graphState: GraphState | null,
 	node: UiNodeDto | null
@@ -242,64 +178,62 @@ export const canDragOutlinerNode = (
 	return node.user_role === 'itemRoot' && node.meta.user_permissions.can_remove_and_duplicate;
 };
 
-export const resolveOutlinerDropTarget = (
-	graphState: GraphState | null,
-	sourceNodeId: NodeId,
-	hoverNodeId: NodeId,
-	zone: OutlinerDropZone
-): OutlinerDropTarget | null => {
-	const sourceNode = getNode(graphState, sourceNodeId);
-	const hoverNode = getNode(graphState, hoverNodeId);
-	if (!graphState || !sourceNode || !hoverNode) {
-		return null;
+/** Scope the shared selection to this tree's projection, including unmounted rows. */
+export function collectOutlinerDragRoots(
+	graph: GraphState,
+	rows: readonly OutlinerRow[],
+	selectedNodeIds: readonly NodeId[],
+	grabbedNode: UiNodeDto,
+	canDrag: (node: UiNodeDto) => boolean
+): NodeId[] {
+	const selected = new Set(selectedNodeIds);
+	if (!selected.has(grabbedNode.node_id)) return [grabbedNode.node_id];
+	const local: NodeId[] = [];
+	for (const { nodeId } of rows) {
+		if (!selected.has(nodeId)) continue;
+		const node = graph.nodesById.get(nodeId);
+		if (node && canDragOutlinerNode(graph, node) && canDrag(node)) local.push(nodeId);
 	}
-	if (!canDragOutlinerNode(graphState, sourceNode)) {
-		return null;
-	}
+	const dragged = new Set(local);
+	return local.filter((id) => !hasAncestorIn(graph, id, dragged));
+}
 
+export const resolveOutlinerGroupDropTarget = (
+	graphState: GraphState | null,
+	sourceNodeIds: readonly NodeId[],
+	hoverNodeId: NodeId,
+	zone: OutlinerDropZone,
+	canDrag: (node: UiNodeDto) => boolean
+): OutlinerDropTarget | null => {
+	if (!graphState || !sourceNodeIds.length || !getNode(graphState, hoverNodeId)) return null;
+	const dragged = new Set(sourceNodeIds);
+	if (dragged.has(hoverNodeId) || hasAncestorIn(graphState, hoverNodeId, dragged)) return null;
 	const effectiveZone =
 		graphState.rootId !== null && hoverNodeId === graphState.rootId ? 'inside' : zone;
-
-	let newParentId: NodeId;
-	let newPrevSiblingId: NodeId | null;
-
-	if (effectiveZone === 'inside') {
-		if (hoverNodeId === sourceNodeId) {
+	const newParentId =
+		effectiveZone === 'inside' ? hoverNodeId : currentParentIdForNode(graphState, hoverNodeId);
+	if (newParentId === null) return null;
+	for (const id of sourceNodeIds) {
+		const node = getNode(graphState, id);
+		if (
+			!node ||
+			!canDragOutlinerNode(graphState, node) ||
+			!canDrag(node) ||
+			hasAncestorIn(graphState, id, dragged) ||
+			!parentAcceptsMovedNode(graphState, id, newParentId)
+		)
 			return null;
-		}
-		newParentId = hoverNodeId;
-		if (!parentAcceptsMovedNode(graphState, sourceNodeId, newParentId)) {
-			return null;
-		}
-		newPrevSiblingId = lastChildIdForParent(graphState, newParentId, sourceNodeId);
-	} else {
-		if (hoverNodeId === sourceNodeId) {
-			return null;
-		}
-		const parentId = currentParentIdForNode(graphState, hoverNodeId);
-		if (parentId === null) {
-			return null;
-		}
-		newParentId = parentId;
-		if (!parentAcceptsMovedNode(graphState, sourceNodeId, newParentId)) {
-			return null;
-		}
-		newPrevSiblingId =
-			effectiveZone === 'before'
-				? prevSiblingIdBeforeNode(graphState, newParentId, hoverNodeId, sourceNodeId)
-				: prevSiblingIdAfterNode(graphState, newParentId, hoverNodeId, sourceNodeId);
 	}
 
-	if (newParentId === sourceNodeId || isDescendantOf(graphState, newParentId, sourceNodeId)) {
-		return null;
-	}
-
-	if (
-		currentParentIdForNode(graphState, sourceNodeId) === newParentId &&
-		currentPrevSiblingIdForNode(graphState, sourceNodeId) === newPrevSiblingId
-	) {
-		return null;
-	}
+	const children = getNode(graphState, newParentId)?.children ?? [];
+	const stationary = children.filter((id) => !dragged.has(id));
+	const hoverIndex = stationary.indexOf(hoverNodeId);
+	if (effectiveZone !== 'inside' && hoverIndex < 0) return null;
+	const insertionIndex =
+		effectiveZone === 'inside' ? stationary.length : hoverIndex + Number(effectiveZone === 'after');
+	const newPrevSiblingId = stationary[insertionIndex - 1] ?? null;
+	const originalIndex = newPrevSiblingId === null ? 0 : children.indexOf(newPrevSiblingId) + 1;
+	if (sourceNodeIds.every((id, index) => children[originalIndex + index] === id)) return null;
 
 	return {
 		hoverNodeId,
@@ -308,3 +242,20 @@ export const resolveOutlinerDropTarget = (
 		newPrevSiblingId
 	};
 };
+
+export const resolveOutlinerDropTarget = (
+	graphState: GraphState | null,
+	sourceNodeId: NodeId,
+	hoverNodeId: NodeId,
+	zone: OutlinerDropZone
+): OutlinerDropTarget | null =>
+	resolveOutlinerGroupDropTarget(graphState, [sourceNodeId], hoverNodeId, zone, () => true);
+
+export function outlinerRowDropZone(event: DragEvent): OutlinerDropZone {
+	if (!(event.currentTarget instanceof HTMLElement)) return 'inside';
+	const bounds = event.currentTarget.getBoundingClientRect();
+	const offset = event.clientY - bounds.top;
+	if (offset <= bounds.height * 0.3) return 'before';
+	if (offset >= bounds.height * 0.7) return 'after';
+	return 'inside';
+}

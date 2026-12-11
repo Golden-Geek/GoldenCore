@@ -46,6 +46,9 @@ pub(crate) trait Backend {
     /// Actual atomic installation, including rebuilds without a new publication request.
     fn observe_install(&mut self, _generation: GenerationInfo) {}
 
+    /// Align any rate-limited output gates with the worker's absolute cadence origin.
+    fn reset_output_cadence(&mut self, _origin: TimeSnapshot) {}
+
     /// Enables optional scheduler telemetry. Disabled backends need no per-frame metadata.
     fn observes_schedule(&self) -> bool {
         false

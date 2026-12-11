@@ -9,7 +9,7 @@ description = "App-neutral video render plans and worker-owned resource foundati
 
 [features]
 ffmpeg = ["dep:ffmpeg-next", "dep:snap", "dep:cc", "dep:bindgen"]
-d3d11 = ["dep:windows", "dep:spout2-sys", "dep:concurrent-queue", "dep:naga", "naga/glsl-in", "naga/hlsl-out", "windows/Win32_Graphics_Direct3D_Fxc"]
+d3d11 = ["dep:windows", "dep:spout2-sys", "dep:arc-swap", "dep:concurrent-queue", "dep:naga", "naga/glsl-in", "naga/hlsl-out", "windows/Win32_Graphics_Direct3D_Fxc"]
 ndi = ["dep:libloading", "dep:ndi-sdk"]
 qualification = ["d3d11", "spout2-sys/qualification"]
 browser-preview = ["dep:image_codec"]
@@ -68,6 +68,7 @@ ndi-sdk = { version = "=0.2.0", optional = true }
 windows = { version = "=0.61.3", features = ["Win32_Graphics_Direct3D_Fxc"] }
 
 [target.'cfg(windows)'.dependencies]
+arc-swap = { workspace = true, optional = true }
 wgpu = { version = "=30.0.2", default-features = false, features = ["dx12"], optional = true }
 concurrent-queue = { version = "=2.5.0", optional = true }
 spout2-sys = { version = "=0.1.1", default-features = false, features = ["dx"], optional = true }

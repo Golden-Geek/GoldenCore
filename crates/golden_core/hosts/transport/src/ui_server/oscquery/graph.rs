@@ -63,6 +63,7 @@ pub(super) fn describe(
     snapshot: &UiSnapshotCapture,
     path: &str,
     query: Option<&str>,
+    use_nice_names: bool,
 ) -> Result<Option<Vec<u8>>, QueryError> {
     let selected = query
         .filter(|query| !query.is_empty())
@@ -91,6 +92,7 @@ pub(super) fn describe(
         node,
         path,
         selected: selected.as_deref(),
+        use_nice_names,
         depth: 0,
     };
     if selected.as_ref().is_some_and(|attrs| attrs.as_slice() == ["VALUE"])
@@ -197,6 +199,7 @@ struct Document<'a> {
     node: &'a UiNodeDto,
     path: &'a str,
     selected: Option<&'a [&'a str]>,
+    use_nice_names: bool,
     depth: usize,
 }
 
@@ -206,6 +209,9 @@ impl Document<'_> {
     }
     fn description(&self) -> &str {
         let meta = &self.node.meta;
+        if self.use_nice_names {
+            return &meta.label;
+        }
         meta.description
             .as_deref()
             .or_else(|| {
@@ -302,6 +308,7 @@ impl Serialize for Children<'_> {
                     node: child,
                     path: &path,
                     selected: None,
+                    use_nice_names: parent.use_nice_names,
                     depth: parent.depth + 1,
                 },
             )?;

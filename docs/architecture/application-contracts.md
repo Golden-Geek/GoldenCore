@@ -5,6 +5,16 @@ graph-editing, runtime-value, observation, module-I/O, persistence, and host-lif
 `ApplicationFacades` composes those concerns independently so applications and hosts do not depend
 on engine internals.
 
+**Container enablement is opt-in in every Golden app.** Folders and settings groups that only
+organize their contents stay non-disableable. Creating a container for hierarchy, Inspector layout,
+or future parameters does not imply an on/off switch. Set `can_be_disabled = true` only where
+turning the whole container and its contents off has a meaningful product behavior. Then use
+the node's built-in `enabled` state and standard enable control as the single source of truth,
+and respect effective enabled state where disabled ancestors matter. When migrating a genuine
+container toggle, move its value, UI, and runtime consumers to the node and remove the duplicate
+Boolean Parameter or custom UI state. A typed Boolean is appropriate when a setting switches a
+feature or signal without disabling a container. Do not create an empty container to hold a switch.
+
 Golden's user-item catalog owns complete detached creation for every manager, Inspector add button
 and Outliner context menu. `Node::create_user_item_tree` remains intrinsic and safe during decode.
 Fresh catalog requests use `create_user_item_tree_with_context`; its borrowed

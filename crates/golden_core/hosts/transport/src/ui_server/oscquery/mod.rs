@@ -248,7 +248,12 @@ fn respond<T: ProjectLifecycle>(
             }),
         );
     }
-    match graph::describe(&snapshot, &request.path, request.query.as_deref()) {
+    match graph::describe(
+        &snapshot,
+        &request.path,
+        request.query.as_deref(),
+        preferences::use_nice_names(&snapshot),
+    ) {
         Ok(Some(bytes)) => write_response(&mut response, "200 OK", "application/json", &bytes),
         Ok(None) => write_response(&mut response, "204 No Content", "application/json", &[]),
         Err(error) => write_json_error(&mut response, error.status(), error.message()),

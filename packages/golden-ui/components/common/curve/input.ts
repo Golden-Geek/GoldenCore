@@ -1,5 +1,4 @@
 import type { NodeId } from '../../../types';
-import type { UiEditSession } from '../../../store/ui-intents';
 import { clearViewportSelection } from '../../viewport/selection';
 import type {
 	ActiveKeyDrag,
@@ -24,13 +23,7 @@ interface Context {
 	box: ActiveBoxSelection | null;
 	readonly keyPreviews: Map<NodeId, DragPreview>;
 	readonly easingPreviews: Map<NodeId, BezierEasingPreview>;
-	flush(): void;
-	discard(): void;
-	takeEdit(): {
-		session: UiEditSession;
-		begin: Promise<void> | null;
-		pending: Promise<void>[];
-	} | null;
+	finishEdit(commit: boolean): Promise<void> | null;
 	clearPreviews(keys: Map<NodeId, DragPreview>, easing: Map<NodeId, BezierEasingPreview>): void;
 	completeBox(box: ActiveBoxSelection): void;
 	completeDraw(points: RecordedCurveDrawPoint[]): void;
@@ -68,21 +61,13 @@ export function createCurveInput(context: Context) {
 		if (key) context.key = null;
 		if (bezier) context.bezier = null;
 		if (curve) context.curve = null;
-		if (commit) context.flush();
-		else context.discard();
-		const edit = context.takeEdit();
+		const finished = context.finishEdit(commit);
 		for (const tool of [key, bezier, curve]) if (tool) release(tool.pointer_id);
 		context.clearHover();
-		if (!commit) context.clearPreviews(keys, easing);
-		if (edit) {
-			// Submitted writes keep their original history group; a later gesture owns new previews.
-			void (async () => {
-				if (edit.begin) await edit.begin;
-				await Promise.allSettled(edit.pending);
-				if (commit) context.clearPreviews(keys, easing);
-				await edit.session.end();
-			})();
-		} else if (commit) context.clearPreviews(keys, easing);
+		if (commit && finished) {
+			// A later gesture may have replaced these previews while the original group closes.
+			void finished.then(() => context.clearPreviews(keys, easing));
+		} else context.clearPreviews(keys, easing);
 		return true;
 	}
 	function pan(pointer?: number, commit = true): boolean {
@@ -110,6 +95,16 @@ export function createCurveInput(context: Context) {
 		return true;
 	}
 	return {
+		owns(pointer: number) {
+			return (
+				matches(context.key, pointer) ||
+				matches(context.bezier, pointer) ||
+				matches(context.curve, pointer) ||
+				matches(context.pan, pointer) ||
+				matches(context.draw, pointer) ||
+				matches(context.box, pointer)
+			);
+		},
 		get active() {
 			return !!(
 				context.key ||

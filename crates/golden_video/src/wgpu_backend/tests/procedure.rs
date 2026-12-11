@@ -4,7 +4,7 @@ use golden_time::{Clock, MonotonicTime, PlaybackRate, ShowPosition, TimeAuthorit
 
 use super::super::*;
 use crate::plan::{PlanError, PlanLimits, PlanOutput, RasterParameters, RenderPass, RenderPlan};
-use crate::procedure::{Procedure, ProcedureLayout, ProcedureProgram};
+use crate::procedure::{Procedure, ProcedureBlend, ProcedureLayout, ProcedureProgram};
 use crate::readback::readback_channel;
 use crate::runtime::{GenerationId, PlanRevision, ProjectEpoch};
 use crate::shader::lower_glsl_functions_wgsl;
@@ -235,7 +235,7 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
     };
     let mut serial = 0;
     let mut submit =
-        |backend: &mut WgpuBackend, plan: &CompiledPlan, resources: &Resources, ms: u64, expected: [f32; 3]| {
+        |backend: &mut WgpuBackend, plan: &CompiledPlan, resources: &Resources, ms: u64, expected: [f32; 4]| {
             clock.0.store(ms * 1_000_000, Ordering::Relaxed);
             serial += 1;
             let token = CompletionToken { device, serial };
@@ -246,8 +246,12 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
                 let frame = receiver.recv_timeout(Duration::from_secs(3)).unwrap();
                 assert_eq!(frame.plan, resources.plan);
                 let actual: [u8; 4] = frame.pixels[..4].try_into().unwrap();
-                let green = if index == 0 { 0.125 } else { expected[1] };
-                let expected = [percent(expected[2]), percent(green), percent(expected[0]), 255];
+                let expected = [
+                    percent(expected[3]),
+                    percent(expected[1 + index]),
+                    percent(expected[0]),
+                    255,
+                ];
                 assert!(
                     actual.into_iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
                     "{actual:?} != {expected:?}"
@@ -255,11 +259,11 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
             }
         };
     let initial = prepare(&mut backend, &first, project, 1);
-    submit(&mut backend, &first, &initial, 0, [0.25, 0.75, 0.125]);
-    submit(&mut backend, &first, &initial, 20, [0.375, 0.75, 0.125]);
+    submit(&mut backend, &first, &initial, 0, [0.25, 0.125, 0.75, 0.125]);
+    submit(&mut backend, &first, &initial, 20, [0.375, 0.125, 0.75, 0.125]);
     assert!(prefix.replace(&[[0.5, 0., 0., 0.]]));
     // Same admitted timestamp and a live camera register change must not step the pool.
-    submit(&mut backend, &first, &initial, 20, [0.375, 0.5, 0.125]);
+    submit(&mut backend, &first, &initial, 20, [0.375, 0.125, 0.5, 0.125]);
 
     let swapped =
         ProcedureProgram::compile_wgsl(&linked.replace("display[0].y, 1.0", "display[0].y + 0.125, 1.0")).unwrap();
@@ -271,14 +275,34 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
     let held = prepare(&mut backend, &paused, project, 2);
     drop(initial);
     // New pipeline and plan preserve live state. View reads it without a second dispatch.
-    submit(&mut backend, &paused, &held, 40, [0.375, 0.5, 0.25]);
+    submit(&mut backend, &paused, &held, 40, [0.375, 0.125, 0.5, 0.25]);
     let reset = plan(RenderOperation::Procedure(invocation(swapped, true, 1)), prefix.clone()).unwrap();
     let reset_pool = prepare(&mut backend, &reset, project, 3);
     drop(held);
-    submit(&mut backend, &reset, &reset_pool, 60, [0.25, 0.5, 0.25]);
+    submit(&mut backend, &reset, &reset_pool, 60, [0.25, 0.125, 0.5, 0.25]);
     drop(reset_pool);
 
     // No plan generation retains the storage, so even a same-project/same-pass reappearance resets.
     let fresh = prepare(&mut backend, &first, project, 4);
-    submit(&mut backend, &first, &fresh, 80, [0.25, 0.5, 0.125]);
+    submit(&mut backend, &first, &fresh, 80, [0.25, 0.125, 0.5, 0.125]);
+
+    // Two overlapping triangles screen their light in both the procedure and its raster-only view.
+    let screen = ProcedureProgram::compile_wgsl(&FIXTURE.replace("triangle[id]", "triangle[id % 3u]")).unwrap();
+    let screen = Procedure::with_parameter_block(
+        screen,
+        ProcedureLayout::new(1, 16, 6).unwrap(),
+        [[0.125, 0., 0., 0.]].into(),
+    )
+    .unwrap()
+    .with_blend(ProcedureBlend::Screen)
+    .with_transport(true, 1);
+    let overlap = plan(RenderOperation::Procedure(screen), prefix).unwrap();
+    let resources = prepare(&mut backend, &overlap, project, 5);
+    submit(
+        &mut backend,
+        &overlap,
+        &resources,
+        100,
+        [0.4375, 0.234375, 0.75, 0.234375],
+    );
 }

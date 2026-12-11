@@ -77,13 +77,11 @@
 		const clipWidth = Math.max(0, (width * value.length) / (view.end - view.start) - 2);
 		const size = Math.min(12, clipWidth / 2);
 		const grip = Math.min(10, size);
-		// These are the lower tips of the mirrored grip paths in the 10 × 10 viewBox.
-		const inTip = (size - grip) / 2 + 0.1 * grip;
-		const outTip = (size - grip) / 2 + 0.9 * grip;
-		const leftAt = (fraction: number, tip: number) =>
-			Math.max(0, Math.min(clipWidth - size, (clipWidth * fraction) / 100 - tip));
-		let a = leftAt(fadeIn, inTip);
-		let b = leftAt(100 - fadeOut, outTip);
+		const center = size / 2;
+		const leftAt = (fraction: number) =>
+			Math.max(0, Math.min(clipWidth - size, (clipWidth * fraction) / 100 - center));
+		let a = leftAt(fadeIn);
+		let b = leftAt(100 - fadeOut);
 		if (Math.abs(a - b) < size) {
 			// Keep both hit areas draggable when the two fades meet.
 			const left = Math.max(0, Math.min(clipWidth - size * 2, (a + b - size) / 2));
@@ -95,9 +93,9 @@
 			size,
 			grip,
 			clipWidth,
-			inX: a + inTip,
-			outX: b + outTip,
-			y: gripInset + 0.9 * grip
+			inX: a + center,
+			outX: b + center,
+			y: gripInset + grip / 2
 		};
 	});
 
@@ -275,9 +273,7 @@
 					style:top={gripInset + 'px'}
 					width={fadeHandles.grip}
 					height={fadeHandles.grip}>
-					<path
-						d="M1 1H9L1 9Z"
-						transform={handle === 'fadeOut' ? 'translate(10 0) scale(-1 1)' : undefined} />
+					<circle cx="5" cy="5" r="4" />
 				</svg>
 			{/if}
 		</button>
@@ -392,7 +388,6 @@
 		bottom: auto;
 		z-index: 2;
 		cursor: ew-resize;
-		border-radius: 3px;
 	}
 	.fade-grip {
 		position: absolute;
@@ -401,16 +396,11 @@
 		pointer-events: none;
 		color: #e7eef0;
 		fill: currentColor;
-		stroke: currentColor;
-		stroke-width: 1.25;
-		stroke-linejoin: round;
 	}
 	:is(.fadeIn, .fadeOut):is(:hover, :focus-visible, .dragging) {
-		background: rgb(18 21 24 / 80%);
-		outline: 1px solid var(--accent-color, #edc680);
-		outline-offset: -1px;
+		outline: none;
 	}
 	:is(.fadeIn, .fadeOut):is(:hover, :focus-visible, .dragging) .fade-grip {
-		color: var(--accent-color, #edc680);
+		color: #ffe34d;
 	}
 </style>

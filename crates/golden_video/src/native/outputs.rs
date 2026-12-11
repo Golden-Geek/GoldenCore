@@ -358,6 +358,12 @@ impl OutputPool {
         self.bindings.get(&id).map(|binding| binding.config.descriptor())
     }
 
+    pub(super) fn reset_cadence(&mut self, origin: golden_time::TimeSnapshot) {
+        for binding in self.bindings.values_mut() {
+            binding.pacing.reset(origin);
+        }
+    }
+
     /// Latch demand once before building the batch's render mask.
     /// Clock replacement and device recovery begin a fresh phase; stalls never catch up.
     pub(super) fn demand(&mut self, id: OutputId, now: golden_time::TimeSnapshot) -> OutputDemand {

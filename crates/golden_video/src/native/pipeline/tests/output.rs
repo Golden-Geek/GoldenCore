@@ -23,43 +23,62 @@ fn hardware_straight_srgb_output_matches_generic_color_and_alpha() {
         })
         .collect();
     let image = crate::image::ImageData::new(descriptor, pixels).unwrap();
+    let float_descriptor = TextureDescriptor {
+        format: PixelFormat::Rgba16Float,
+        ..descriptor
+    };
+    // Include a subnormal, shadow levels, partial alpha and overbright premultiplied RGB.
+    let half: [u16; 8] = [0x0000, 0x0008, 0x1400, 0x1c00, 0x2400, 0x3800, 0x3c00, 0x4000];
+    let wide_pixels = (0..8)
+        .flat_map(|y| {
+            (0..8).flat_map(move |x| {
+                [half[x], half[(x + 3) % 8], half[(x + 5) % 8], half[y].min(0x3c00)]
+                    .into_iter()
+                    .flat_map(u16::to_le_bytes)
+            })
+        })
+        .collect();
+    let float_image = crate::image::ImageData::new(float_descriptor, wide_pixels).unwrap();
     for adapter in adapters().unwrap().into_iter().filter(|adapter| !adapter.software) {
         let gpu = Device::new(adapter.id).unwrap();
-        let source = Texture::from_image(&gpu.device, &image).unwrap();
         let mut pipeline = Pipeline::new(&gpu.device).unwrap();
         let specialized = pipeline.straight_srgb_pixel.clone();
-        for format in [PixelFormat::Rgba8Unorm, PixelFormat::Bgra8Unorm] {
-            let target = Texture::new(
-                &gpu.device,
-                TextureDescriptor {
-                    format,
-                    color_encoding: ColorEncoding::Srgb,
-                    alpha_mode: AlphaMode::Straight,
-                    ..descriptor
-                },
-            )
-            .unwrap();
-            let draw = |pipeline: &Pipeline| {
-                pipeline.draw(
-                    &gpu.context,
-                    &source,
-                    None,
-                    (&target).into(),
-                    1.0,
-                    BlendMode::Normal,
-                    SampleFilter::Nearest,
+        for image in [&image, &float_image] {
+            let source = Texture::from_image(&gpu.device, image).unwrap();
+            for format in [PixelFormat::Rgba8Unorm, PixelFormat::Bgra8Unorm] {
+                let target = Texture::new(
+                    &gpu.device,
+                    TextureDescriptor {
+                        format,
+                        color_encoding: ColorEncoding::Srgb,
+                        alpha_mode: AlphaMode::Straight,
+                        ..descriptor
+                    },
+                )
+                .unwrap();
+                let draw = |pipeline: &Pipeline| {
+                    pipeline.draw(
+                        &gpu.context,
+                        &source,
+                        None,
+                        (&target).into(),
+                        1.0,
+                        BlendMode::Normal,
+                        SampleFilter::Nearest,
+                    );
+                    readback(&gpu, &target)
+                };
+                pipeline.straight_srgb_pixel = pipeline.pixel.clone();
+                let expected = draw(&pipeline);
+                pipeline.straight_srgb_pixel = specialized.clone();
+                let actual = draw(&pipeline);
+                assert!(
+                    actual == expected,
+                    "{}: {:?} to straight sRGB {format:?} color and alpha",
+                    adapter.description,
+                    image.descriptor().format,
                 );
-                readback(&gpu, &target)
-            };
-            pipeline.straight_srgb_pixel = pipeline.pixel.clone();
-            let expected = draw(&pipeline);
-            pipeline.straight_srgb_pixel = specialized.clone();
-            let actual = draw(&pipeline);
-            assert!(
-                actual == expected,
-                "{}: straight sRGB {format:?} color and alpha",
-                adapter.description
-            );
+            }
         }
         eprintln!("Exact straight sRGB output on {}", adapter.description);
     }

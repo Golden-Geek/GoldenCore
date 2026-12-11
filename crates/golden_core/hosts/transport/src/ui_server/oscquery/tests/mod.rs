@@ -143,6 +143,8 @@ fn websocket_commands_share_manager_catalog_metadata_permissions_and_history() {
     let prefs = chosen(&initial, initial.root(), "preferences");
     let category = chosen(&initial, prefs.node_id, "oscquery");
     let port = chosen(&initial, category.node_id, "port");
+    let nice_names = chosen(&initial, category.node_id, "nice_name_in_description");
+    assert_eq!(graph::parameter(nice_names).unwrap().value, ParamValue::Bool(false));
     let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = reserved.local_addr().unwrap();
     drop(reserved);
@@ -233,6 +235,22 @@ fn websocket_commands_share_manager_catalog_metadata_permissions_and_history() {
     assert_eq!(meta["tags"], json!(["Live"]));
     assert_eq!(meta["description"], "Test cue");
     assert_eq!(meta["collapsed"], true);
+    let description = || http(endpoint, &format!("{second}?DESCRIPTION")).unwrap();
+    assert_eq!(description(), (200, json!({"DESCRIPTION": "Test cue"})));
+    host.set(nice_names.node_id, ParamValue::Bool(true));
+    assert_eq!(description(), (200, json!({"DESCRIPTION": "Live Beta"})));
+    assert_eq!(read_meta(second)["description"], "Test cue");
+    let subtree = http(endpoint, "/preferences/oscquery?CONTENTS").unwrap().1;
+    assert_eq!(subtree["CONTENTS"]["port"]["DESCRIPTION"], "Port");
+    assert_eq!(subtree["CONTENTS"]["port"]["FULL_PATH"], "/preferences/oscquery/port");
+    request(
+        "PATCH_META",
+        json!({"address": second, "meta": { "description": "Updated cue" }}),
+        true,
+    );
+    assert_eq!(description(), (200, json!({"DESCRIPTION": "Live Beta"})));
+    host.set(nice_names.node_id, ParamValue::Bool(false));
+    assert_eq!(description(), (200, json!({"DESCRIPTION": "Updated cue"})));
     request(
         "PATCH_META",
         json!({"address": second, "meta": { "color": null, "description": null }}),

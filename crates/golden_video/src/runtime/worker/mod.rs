@@ -254,11 +254,16 @@ impl<B: Backend> Runner<B> {
 
     fn reset_cadence(&mut self, time: TimeSnapshot) {
         self.close_schedule(time);
+        self.start_cadence(time);
+    }
+
+    fn start_cadence(&mut self, time: TimeSnapshot) {
         self.cadence = Cadence::new(
             self.config.frame_rate,
             &self.config.additional_frame_rates,
             time.monotonic(),
         );
+        self.core.reset_output_cadence(time);
     }
     fn run_loop(&mut self) {
         self.publish_snapshot();

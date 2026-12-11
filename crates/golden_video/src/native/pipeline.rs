@@ -151,6 +151,7 @@ pub(super) struct Pipeline {
     overlay_constants: ID3D11Buffer,
     source_over: ID3D11BlendState,
     additive_light: ID3D11BlendState,
+    screen: ID3D11BlendState,
     constants: ID3D11Buffer,
     pattern_data: pattern::PatternBuffer,
     rasterizer: ID3D11RasterizerState,
@@ -233,6 +234,7 @@ impl Pipeline {
             overlay_constants,
             source_over: blend_state(device, D3D11_BLEND_INV_SRC_ALPHA)?,
             additive_light: blend_state(device, D3D11_BLEND_ONE)?,
+            screen: blend_state(device, D3D11_BLEND_INV_SRC_COLOR)?,
             vertex: vertex.ok_or_else(missing_output)?,
             mesh_vertex: mesh_vertex.ok_or_else(missing_output)?,
             mesh_layout: mesh_layout.ok_or_else(missing_output)?,
@@ -380,7 +382,10 @@ impl Pipeline {
                 debug_assert!(target.descriptor.is_compositing_target());
                 let state = match blend {
                     BlendMode::Normal => {
-                        debug_assert_eq!(target.descriptor.format, PixelFormat::Rgba8Unorm);
+                        debug_assert!(matches!(
+                            target.descriptor.format,
+                            PixelFormat::Rgba8Unorm | PixelFormat::Rgba16Float
+                        ));
                         &self.source_over
                     }
                     BlendMode::AdditiveLight => &self.additive_light,
@@ -414,7 +419,10 @@ impl Pipeline {
             )
             && source.is_some_and(|source| {
                 source.descriptor.extent == target.descriptor.extent
-                    && source.descriptor.format == PixelFormat::Rgba8Unorm
+                    && matches!(
+                        source.descriptor.format,
+                        PixelFormat::Rgba8Unorm | PixelFormat::Rgba16Float
+                    )
                     && source.descriptor.color_encoding == ColorEncoding::Linear
                     && source.descriptor.alpha_mode == AlphaMode::Premultiplied
             });

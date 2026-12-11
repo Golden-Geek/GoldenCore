@@ -225,6 +225,7 @@ impl Stages {
                     blend: Some(match invocation.blend {
                         ProcedureBlend::Alpha => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
                         ProcedureBlend::AdditiveLight => super::pipeline::ADDITIVE_LIGHT,
+                        ProcedureBlend::Screen => super::pipeline::SCREEN,
                     }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
