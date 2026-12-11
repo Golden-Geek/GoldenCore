@@ -112,6 +112,36 @@ try {
 	await unbounded.evaluate((element) => delete element.requestPointerLock);
 	checks.push('raw pointer lock is preferred and adjusted fallback retains the first movement');
 	checks.push('locked drag continues beyond the viewport and restores the cursor on release');
+	await page.evaluate(() => {
+		window.__PLATFORM__ = 'windows';
+		window.isTauri = true;
+	});
+	await reset();
+	await unbounded.evaluate((element) => {
+		element.dataset.lockRequests = '0';
+		element.requestPointerLock = () => {
+			element.dataset.lockRequests = '1';
+			return Promise.reject(new Error('WebView2 slider should use pointer capture'));
+		};
+	});
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	assert.equal(await unbounded.evaluate((element) => getComputedStyle(element).cursor), 'none');
+	await page.mouse.move(x + 1500, y, { steps: 5 });
+	await page.mouse.up();
+	await waitForDragEnd();
+	assert.equal((await state()).values[3].value, 378.5);
+	assert.notEqual(await unbounded.evaluate((element) => getComputedStyle(element).cursor), 'none');
+	await drag('Unbounded', 12, { cancel: true });
+	assert.equal((await state()).values[3].value, 378.5);
+	assert.notEqual(await unbounded.evaluate((element) => getComputedStyle(element).cursor), 'none');
+	assert.equal(await unbounded.getAttribute('data-lock-requests'), '0');
+	await unbounded.evaluate((element) => delete element.requestPointerLock);
+	await page.evaluate(() => {
+		delete window.__PLATFORM__;
+		delete window.isTauri;
+	});
+	checks.push('Windows desktop drag hides the cursor without pointer lock and supports Escape');
 	await reset();
 	const offGrid = region('Bounded').getByRole('slider');
 	const offGridBounds = await offGrid.boundingBox();

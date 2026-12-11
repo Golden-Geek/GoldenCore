@@ -119,9 +119,9 @@
 	}
 
 	.add-item-trigger {
-		inline-size: 1.45rem;
-		block-size: 1.45rem;
-		padding: 0.15rem;
+		inline-size: var(--gc-item-action-size, 1.45rem);
+		block-size: var(--gc-item-action-size, 1.45rem);
+		padding: var(--gc-item-action-padding, 0.15rem);
 		border: 0;
 		border-radius: 0.35rem;
 		background: transparent;

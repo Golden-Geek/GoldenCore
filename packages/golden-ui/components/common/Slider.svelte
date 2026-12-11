@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { hasDesktopHost } from '../../host/desktop';
+	import { platform } from '../../store/platform.svelte';
 	import { constrainSliderValue, sliderDragDelta } from './slider-value';
 	let {
 		value = $bindable(),
@@ -82,18 +84,24 @@
 	function dragPosition(event: PointerEvent) {
 		return isHorizontal ? event.clientX : -event.clientY;
 	}
-	function lockMouse(element: HTMLElement) {
+	function hideMouse(element: HTMLElement) {
 		const doc = element.ownerDocument;
-		const listeners = new AbortController();
 		const cursorClasses = doc.documentElement.classList;
 		cursorClasses.add('slider-hide-cursor');
+		const showCursor = () => cursorClasses.remove('slider-hide-cursor');
+		// WebView2 shows a native prompt for pointer lock. Keep the existing pointer capture there.
+		if ((platform.isWindows && hasDesktopHost()) || !element.requestPointerLock) {
+			releaseMouse = showCursor;
+			return;
+		}
+		const listeners = new AbortController();
 		let acquired = false;
 		function unlock() {
 			listeners.abort();
 			doc.exitPointerLock();
 		}
 		function release() {
-			cursorClasses.remove('slider-hide-cursor');
+			showCursor();
 			if (doc.pointerLockElement === element) {
 				unlock();
 			} else if (acquired) {
@@ -102,7 +110,6 @@
 			// A pending request can still succeed after mouseup. Keep listening until it settles.
 		}
 		releaseMouse = release;
-		if (!element.requestPointerLock) return;
 
 		doc.addEventListener(
 			'pointerlockchange',
@@ -158,7 +165,7 @@
 		lastPosition = dragPosition(event);
 		begin();
 		element.setPointerCapture(pointer);
-		if (event.pointerType === 'mouse') lockMouse(element);
+		if (event.pointerType === 'mouse') hideMouse(element);
 	}
 	function dragUpdate(event: PointerEvent) {
 		if (!isDragging || event.pointerId !== pointer) return;

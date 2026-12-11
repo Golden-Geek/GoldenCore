@@ -259,7 +259,7 @@
 		style="--container-color: {color}"
 		onpointerenter={handlePointerEnter}
 		onpointerleave={handlePointerLeave}>
-		{#snippet builtInHeader(headerExtra?: Snippet)}
+		{#snippet builtInHeader(actions?: Snippet, trailingExtra?: Snippet)}
 			{#if !isRoot}
 				<div class="node-header">
 					<span
@@ -351,21 +351,24 @@
 
 						<NodeWarningBadge {warnings} />
 					</span>
-					{#if headerExtra}
-						{@render headerExtra()}
-					{/if}
-
 					<span class="spacer"></span>
-					{#if showAddButton}
-						<div class="node-add-button-wrapper">
-							<NodeAddButton
-								{node}
-								selectionPolicy={layoutMode === 'dashboard' ? 'created' : 'catalog'} />
+					{@render trailingExtra?.()}
+					{#if actions || showAddButton}
+						<div class="node-header-actions" class:node-add-button-wrapper={showAddButton}>
+							{@render actions?.()}
+							{#if showAddButton}
+								<NodeAddButton
+									{node}
+									selectionPolicy={layoutMode === 'dashboard' ? 'created' : 'catalog'} />
+							{/if}
 						</div>
 					{/if}
 				</div>
-			{:else if headerExtra}
-				<div class="root-actions">{@render headerExtra()}</div>
+			{:else if actions || trailingExtra}
+				<div class="root-actions">
+					{@render trailingExtra?.()}
+					{@render actions?.()}
+				</div>
 			{/if}
 		{/snippet}
 
@@ -418,7 +421,7 @@
 		{/snippet}
 
 		{#snippet builtInContent(content?: Snippet, extraClass: String = '')}
-			<div class="node-inspector-content {extraClass} {showAddButton ? 'with-add-button' : ''}">
+			<div class="node-inspector-content {extraClass}">
 				{#if !collapsed}
 					<div class="node-inspector-custom-content-wrapper" transition:slide={{ duration: 200 }}>
 						{@render content?.()}
@@ -455,8 +458,8 @@
 				{hasChildren}
 				{toggleCollapsed}
 				{setCollapsed}>
-				{#snippet defaultHeader(headerExtra?: Snippet)}
-					{@render builtInHeader(headerExtra)}
+				{#snippet defaultHeader(actions?: Snippet, trailingExtra?: Snippet)}
+					{@render builtInHeader(actions, trailingExtra)}
 				{/snippet}
 				{#snippet defaultContent(content?: Snippet, extraClass: String = '')}
 					{@render builtInContent(content, extraClass)}
@@ -467,7 +470,7 @@
 			</CustomInspectorComponent>
 		{:else}
 			{@render builtInHeader()}
-			<div class="node-inspector-content {showAddButton ? 'with-add-button' : ''}">
+			<div class="node-inspector-content">
 				{@render builtInChildren()}
 			</div>
 		{/if}
@@ -475,11 +478,16 @@
 {/if}
 
 <style>
-	.root-actions {
+	.root-actions,
+	.node-header-actions {
 		display: flex;
+		align-items: center;
+	}
+	.root-actions {
 		justify-content: flex-end;
 	}
-	.root-actions:empty {
+	.root-actions:empty,
+	.node-header-actions:not(:has(> *)) {
 		display: none;
 	}
 	.node-inspector {
@@ -554,7 +562,6 @@
 	}
 
 	.node-inspector.layout-dashboard .node-title-input {
-		min-width: 0;
 		width: 100%;
 	}
 
@@ -596,6 +603,7 @@
 			display: inline-flex;
 			align-items: center;
 			gap: 0.25rem;
+			min-inline-size: 0;
 			background-color: rgb(from var(--container-color) r g b / 30%);
 			border-radius: 0.5rem 0.5rem 0 0;
 			padding: 0.2rem;
@@ -611,11 +619,13 @@
 
 		.node-title .title-text {
 			padding: 0 0.15rem;
+			overflow-wrap: anywhere;
 			/* line-height: 0.5rem; */
 			vertical-align: text-top;
 		}
 
-		.node-add-button-wrapper {
+		.node-header-actions {
+			flex: none;
 			border-radius: 0.5rem 0.5rem 0 0;
 			padding: 0 0.25rem;
 			background-color: rgb(from var(--container-color) r g b / 5%);
@@ -631,8 +641,8 @@
 			box-sizing: border-box;
 		}
 
-		:global(.node-inspector-content).with-add-button {
-			border-radius: 0 0 0.5rem 0.5rem;
+		.node-header:has(> .node-header-actions > :global(*)) ~ :global(.node-inspector-content) {
+			border-top-right-radius: 0;
 		}
 	}
 
@@ -656,7 +666,8 @@
 
 	.node-title-input {
 		height: 0.9rem;
-		min-width: 8rem;
+		width: 8rem;
+		min-width: 0;
 		background-color: var(--bg-color);
 		color: var(--text-color);
 		font-size: 0.7rem;

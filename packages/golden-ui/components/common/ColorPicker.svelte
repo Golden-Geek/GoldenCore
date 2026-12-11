@@ -1,22 +1,43 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { type Color, ColorUtil } from './Color.svelte';
 	import { slide } from 'svelte/transition';
+	import IconButton from './IconButton.svelte';
+	import pipetteIcon from '../../style/icons/parameter/pipette.svg';
+
+	type EyeDropperConstructor = new () => {
+		open(options: { signal: AbortSignal }): Promise<{ sRGBHex: string }>;
+	};
+	const EyeDropper =
+		typeof window === 'undefined'
+			? undefined
+			: (window as Window & { EyeDropper?: EyeDropperConstructor }).EyeDropper;
 
 	let {
 		color = $bindable(),
 		onchange = undefined,
 		onStartEdit = undefined,
 		onEndEdit = undefined,
+		onExpanded = undefined as (() => void) | undefined,
 		previewIsSwitch = false,
 		forceExpanded = false,
 		showHex = true,
 		showRgbaFields = true,
-		layoutMode = 'default'
+		layoutMode = 'default',
+		screenPickTarget = null as object | null
 	} = $props();
 
 	let isSwitch = $derived(previewIsSwitch);
 	let userPreviewOnly = $state(true);
 	let previewOnly = $derived(forceExpanded ? false : isSwitch ? userPreviewOnly : true);
+	let screenPick = $state.raw<{ target: object; controller: AbortController } | null>(null);
+
+	$effect(() => {
+		if (screenPick && (previewOnly || screenPick.target !== screenPickTarget)) {
+			screenPick.controller.abort();
+		}
+	});
+	onDestroy(() => screenPick?.controller.abort());
 
 	// --- State ---
 	// Interaction Mode: 0 = Sat/Val (Standard), 1 = Hue/Val, 2 = Hue/Sat
@@ -84,9 +105,10 @@
 		};
 	}
 
-	function setColor(next: Color): void {
+	function setColor(next: Color, singleEdit = false): void {
 		const prev = ColorUtil.fromAny(color);
 		const normalized = normalizeColor(next);
+		if (next.a === prev.a) normalized.a = prev.a;
 		if (colorsCloseEnough(prev, normalized)) {
 			return;
 		}
@@ -98,12 +120,13 @@
 		if (nextS > HSV_EPS && nextV > HSV_EPS) lastHue = nextHue;
 		if (nextV > HSV_EPS) lastSat = nextS;
 
-		if (onchange === undefined) {
-			color = normalized;
-			return;
+		if (singleEdit) notifyStartEdit();
+		try {
+			if (onchange === undefined) color = normalized;
+			else onchange?.(normalized);
+		} finally {
+			if (singleEdit) notifyEndEdit();
 		}
-
-		onchange && onchange(normalized);
 	}
 
 	function notifyStartEdit(): void {
@@ -112,6 +135,29 @@
 
 	function notifyEndEdit(): void {
 		onEndEdit && onEndEdit();
+	}
+
+	async function pickScreenColor(): Promise<void> {
+		const target = screenPickTarget;
+		if (!EyeDropper || !target || previewOnly || screenPick) return;
+		const controller = new AbortController();
+		screenPick = { target, controller };
+		let hex: string;
+		try {
+			({ sRGBHex: hex } = await new EyeDropper().open({ signal: controller.signal }));
+		} catch (error) {
+			if (
+				!controller.signal.aborted &&
+				!(error instanceof DOMException && error.name === 'AbortError')
+			) {
+				console.warn('Could not pick a screen color', error);
+			}
+			return;
+		} finally {
+			screenPick = null;
+		}
+		if (controller.signal.aborted || previewOnly || screenPickTarget !== target) return;
+		setColor({ ...ColorUtil.fromHex(hex), a: current.a }, true);
 	}
 
 	// Dynamic Styles for the 2D Area
@@ -254,19 +300,34 @@
 					>HS</button>
 			</div>
 		{/if}
-		<button
-			class="cp-preview"
-			style="--color: {ColorUtil.toCSSRGBA(current)}; 
+		<div class="cp-preview-actions">
+			{#if !previewOnly && EyeDropper && screenPickTarget}
+				<IconButton
+					icon={pipetteIcon}
+					label="Pick screen color"
+					title="Pick screen color (pipette)"
+					disabled={screenPick !== null}
+					onclick={pickScreenColor} />
+			{/if}
+			<button
+				class="cp-preview"
+				style="--color: {ColorUtil.toCSSRGBA(current)};
 			--alpha: {a}; 
 			--checker-color: rgba(220,220,220, {1 - a});"
-			onclick={() => {
-				if (previewIsSwitch) userPreviewOnly = !userPreviewOnly;
-			}}
-			title={previewOnly ? 'Switch to Full Picker' : 'Switch to Preview Only'}></button>
+				onclick={() => {
+					if (previewIsSwitch) userPreviewOnly = !userPreviewOnly;
+				}}
+				title={previewOnly ? 'Switch to Full Picker' : 'Switch to Preview Only'}></button>
+		</div>
 	</div>
 
 	{#if !previewOnly}
-		<div class="color-picker-content" transition:slide={{ duration: animTime }}>
+		<div
+			class="color-picker-content"
+			transition:slide={{ duration: animTime }}
+			onintroend={() => {
+				if (previewIsSwitch && !forceExpanded) onExpanded?.();
+			}}>
 			<div
 				bind:this={areaRef}
 				class="cp-area {dragging ? 'dragging' : ''}"
@@ -502,6 +563,12 @@
 	.cp-modes button.active {
 		background: #3f3f46;
 		color: white;
+	}
+
+	.cp-preview-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
 	}
 
 	.cp-preview {

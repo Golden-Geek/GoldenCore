@@ -48,6 +48,8 @@
 	import UnknownPanel from '../panels/UnknownPanel.svelte';
 	import Outliner from '../panels/outliner/OutlinerPanel.svelte';
 	import InspectorPanel from '../panels/inspector/InspectorPanel.svelte';
+	import TextEditorPanel from '../panels/text-editor/TextEditorPanel.svelte';
+	import { TEXT_EDITOR_PANEL } from '../panels/text-editor/text-parameter';
 	import LoggerPanel from '../panels/logger/LoggerPanel.svelte';
 	import WarningsPanel from '../panels/warnings/WarningsPanel.svelte';
 	import DashboardPanel from '../panels/dashboard/DashboardPanel.svelte';
@@ -57,6 +59,7 @@
 	import dashboardIcon from '../../style/icons/node/dashboard.svg';
 	import loggerIcon from '../../style/icons/panels/logger.svg';
 	import warningsIcon from '../../style/icons/warning.svg';
+	import textEditorIcon from '../../style/icons/node/script.svg';
 
 	let { userPanels, initialPanels, nodeIcons } = $props<{
 		userPanels?: UserPanelDefinitionMap;
@@ -79,6 +82,13 @@
 			title: 'Inspector',
 			icon: inspectorIcon,
 			component: InspectorPanel,
+			origin: 'golden'
+		},
+		[TEXT_EDITOR_PANEL]: {
+			panelType: TEXT_EDITOR_PANEL,
+			title: 'Text Editor',
+			icon: textEditorIcon,
+			component: TextEditorPanel,
 			origin: 'golden'
 		},
 

@@ -19,7 +19,8 @@ export interface NodeInspectorComponentProps {
 	hasChildren?: boolean;
 	toggleCollapsed?: () => void;
 	setCollapsed?: (collapsed: boolean) => void;
-	defaultHeader?: Snippet<[Snippet?]>;
+	/** The optional extra precedes the actions and add button at the end of the header. */
+	defaultHeader?: Snippet<[actions?: Snippet, trailingExtra?: Snippet]>;
 	defaultContent?: Snippet<[Snippet?, String?]>;
 	defaultChildren?: Snippet<[String?, NodeInspectorChildFilter?]>;
 	referencePickerViews?: NodePickerModalView[];
@@ -27,7 +28,7 @@ export interface NodeInspectorComponentProps {
 
 export interface NodeInspectorPanelHeaderComponentProps {
 	node: UiNodeDto;
-	defaultHeader?: Snippet<[Snippet?]>;
+	defaultHeader?: Snippet<[actions?: Snippet]>;
 }
 
 export interface NodeInspectorEntry {

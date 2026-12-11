@@ -218,7 +218,25 @@ fn create_main_window<R: Runtime>(
         .inner_size(75.0 * 16.0, 50.0 * 16.0);
     #[cfg(target_os = "windows")]
     let builder = {
-        let builder = builder.disable_drag_drop_handler();
+        let mut builder = builder.disable_drag_drop_handler();
+        let mut browser_args = webview_eyedropper_compat_args().unwrap_or_default().to_owned();
+        if cfg!(debug_assertions)
+            && let Some((port, sentinel)) = automation_webview
+        {
+            // Elevated WebView2 ignores environment overrides. Configure only this owned debug
+            // window through its public API; never change machine policy or accept arbitrary flags.
+            browser_args =
+                format!("{browser_args} --remote-debugging-port={port} --remote-debugging-address=127.0.0.1");
+            builder = builder.data_directory(
+                sentinel
+                    .parent()
+                    .expect("validated automation sentinel")
+                    .join("webview"),
+            );
+        }
+        if !browser_args.is_empty() {
+            builder = builder.additional_browser_args(browser_args.trim());
+        }
         if native_underlay {
             builder.transparent(true).background_color(Color(0, 0, 0, 0))
         } else {
@@ -226,26 +244,7 @@ fn create_main_window<R: Runtime>(
         }
     };
     #[cfg(not(target_os = "windows"))]
-    let _ = native_underlay;
-    #[cfg(all(target_os = "windows", debug_assertions))]
-    let builder = if let Some((port, sentinel)) = automation_webview {
-        // Elevated WebView2 ignores environment overrides. Configure only this owned debug
-        // window through its public API; never change machine policy or accept arbitrary flags.
-        builder
-            .additional_browser_args(&format!(
-                "--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
-            ))
-            .data_directory(
-                sentinel
-                    .parent()
-                    .expect("validated automation sentinel")
-                    .join("webview"),
-            )
-    } else {
-        builder
-    };
-    #[cfg(not(all(target_os = "windows", debug_assertions)))]
-    let _ = automation_webview;
+    let _ = (native_underlay, automation_webview);
     let window = builder
         .build()
         .map_err(|err| Error::other(format!("failed creating Tauri window: {err}")))?;
@@ -255,6 +254,25 @@ fn create_main_window<R: Runtime>(
     }
     restore_window_state(&window, window_state);
     Ok(window)
+}
+
+#[cfg(target_os = "windows")]
+fn webview_eyedropper_compat_args() -> Option<&'static str> {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString, take_pwstr};
+    use windows::core::{PCWSTR, PWSTR};
+
+    let mut version = PWSTR::null();
+    // SAFETY: WebView2 writes an allocated string to this out parameter. `take_pwstr` frees it.
+    unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) }.ok()?;
+    let version = take_pwstr(version);
+    // WebView2 157/158 can cancel the eyedropper immediately. Version 159 contains the fix.
+    // https://github.com/MicrosoftEdge/WebView2Feedback/issues/5825
+    // https://github.com/MicrosoftEdge/WebView2Feedback/issues/5810
+    // Custom arguments replace Wry's defaults, so include them alongside the workaround.
+    matches!(version.split('.').next(), Some("157" | "158")).then_some(concat!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msWebView2EnableMinimalWindow ",
+        "--autoplay-policy=no-user-gesture-required"
+    ))
 }
 
 fn dispatch_close_requested<R: Runtime>(window: &tauri::Window<R>) -> bool {

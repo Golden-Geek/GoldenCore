@@ -455,7 +455,7 @@
 	data-panel-id={panelId}
 	data-inspected-uuid={node?.uuid ?? ''}
 	data-catalog-creation-selection>
-	{#snippet builtInHeader(headerExtra?: Snippet)}
+	{#snippet builtInHeader(actions?: Snippet)}
 		<div
 			class="inspector-header"
 			role="group"
@@ -509,10 +509,6 @@
 					</span>
 				{/if}
 
-				{#if headerExtra}
-					{@render headerExtra()}
-					<!-- {:else} -->
-				{/if}
 				<div class="spacer"></div>
 
 				<!-- <div
@@ -538,6 +534,7 @@
 			{/if}
 
 			{#if node}
+				{@render actions?.()}
 				<NodeAddButton {node} selectionPolicy="catalog" />
 			{/if}
 
@@ -572,8 +569,8 @@
 
 	{#if node !== null && CustomPanelHeaderComponent}
 		<CustomPanelHeaderComponent {node}>
-			{#snippet defaultHeader(headerExtra?: Snippet)}
-				{@render builtInHeader(headerExtra)}
+			{#snippet defaultHeader(actions?: Snippet)}
+				{@render builtInHeader(actions)}
 			{/snippet}
 		</CustomPanelHeaderComponent>
 	{:else}

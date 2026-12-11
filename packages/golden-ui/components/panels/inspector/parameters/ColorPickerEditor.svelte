@@ -29,6 +29,10 @@
 	let param = $derived(liveNode.data.kind === 'parameter' ? liveNode.data.param : null);
 	let readOnly = $derived(Boolean(param?.read_only) || externalReadOnly);
 	let enabled = $derived(liveNode.meta.enabled);
+	let nodeId = $derived(liveNode.node_id);
+	let nodeUuid = $derived(liveNode.uuid);
+	let editOwner = $derived({ session, generation: session?.snapshotGeneration, nodeId, nodeUuid });
+	let editor = $state<HTMLDivElement>();
 	let value = $derived.by((): [number, number, number, number] => {
 		if (param?.value.kind !== 'color') {
 			return [0, 0, 0, 1];
@@ -46,18 +50,8 @@
 	let pendingWrite: Promise<boolean> = Promise.resolve(true);
 	let interaction = 0;
 	let disposed = false;
-	let owner: {
-		session: typeof session;
-		generation: number | undefined;
-		node: number;
-		uuid: string;
-	} | null = null;
-	const currentOwner = (candidate: typeof owner) =>
-		candidate !== null &&
-		session === candidate.session &&
-		session?.snapshotGeneration === candidate.generation &&
-		liveNode.node_id === candidate.node &&
-		liveNode.uuid === candidate.uuid;
+	let owner: typeof editOwner | null = null;
+	const currentOwner = (candidate: typeof owner) => candidate === editOwner;
 	const observeApplied = (candidate: typeof owner, acknowledgements: readonly UiAck[]) => {
 		if (disposed || !currentOwner(candidate)) return;
 		for (const ack of acknowledgements) {
@@ -117,12 +111,7 @@
 			return;
 		}
 		if (!currentOwner(owner)) {
-			owner = {
-				session,
-				generation: session?.snapshotGeneration,
-				node: liveNode.node_id,
-				uuid: liveNode.uuid
-			};
+			owner = editOwner;
 			boundary = undefined;
 		}
 		interaction++;
@@ -162,21 +151,43 @@
 				ended = true;
 		});
 	};
+
+	function revealPicker(): void {
+		const scroller = editor?.closest<HTMLElement>('.inspector-content');
+		if (!editor || !scroller) return;
+
+		const picker = editor.getBoundingClientRect();
+		const visibleTop = scroller.getBoundingClientRect().top + scroller.clientTop;
+		const visibleHeight = scroller.clientHeight;
+		const top = picker.top - visibleTop;
+		const bottom = picker.bottom - visibleTop;
+		if (top >= 0 && bottom <= visibleHeight) return;
+
+		const distance = top < 0 || picker.height > visibleHeight ? top : bottom - visibleHeight;
+		if (distance === 0) return;
+
+		scroller.scrollBy({
+			top: distance,
+			behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+		});
+	}
 </script>
 
-<div class="color-picker-editor" class:widget-layout={layoutMode === 'widget'}>
+<div bind:this={editor} class="color-picker-editor" class:widget-layout={layoutMode === 'widget'}>
 	<ColorPicker
 		previewIsSwitch={enabled && !readOnly}
 		forceExpanded={presentation.force_expanded === true}
 		showHex={presentation.show_hex !== false}
 		showRgbaFields={presentation.show_rgba_fields !== false}
+		screenPickTarget={enabled && !readOnly ? editOwner : null}
 		{layoutMode}
 		color={draftColor}
 		onchange={(nextColor: unknown) => {
 			updateValue(nextColor);
 		}}
 		onStartEdit={startEdit}
-		onEndEdit={endEdit}></ColorPicker>
+		onEndEdit={endEdit}
+		onExpanded={revealPicker}></ColorPicker>
 </div>
 
 <style>

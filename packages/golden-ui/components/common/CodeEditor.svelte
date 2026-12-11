@@ -1,13 +1,19 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { historyField } from '@codemirror/commands';
-	import { Compartment, EditorState, type Extension } from '@codemirror/state';
-	import { javascript } from '@codemirror/lang-javascript';
-	import { css } from '@codemirror/lang-css';
+	import {
+		Compartment,
+		EditorSelection,
+		EditorState,
+		Prec,
+		Transaction,
+		type Extension
+	} from '@codemirror/state';
 	import { oneDark } from '@codemirror/theme-one-dark';
 	import { EditorView, placeholder as codeMirrorPlaceholder } from '@codemirror/view';
 	import { basicSetup } from 'codemirror';
 
-	type CodeLanguage = 'javascript' | 'css' | 'plain';
+	import { codeLanguageExtension, type CodeLanguage } from './code-language';
 
 	interface PersistedEditorSession {
 		json: unknown;
@@ -45,6 +51,8 @@
 		fill = false,
 		persistKey = '',
 		commitOnBlur = false,
+		commitOnEnter = false,
+		label = 'Text editor',
 		onchange = undefined,
 		oncommit = undefined,
 		onfocus = undefined,
@@ -58,6 +66,8 @@
 		fill?: boolean;
 		persistKey?: string;
 		commitOnBlur?: boolean;
+		commitOnEnter?: boolean;
+		label?: string;
 		onchange?: ((nextValue: string) => void) | undefined;
 		oncommit?: ((nextValue: string) => void | Promise<void>) | undefined;
 		onfocus?: (() => void) | undefined;
@@ -65,22 +75,19 @@
 	}>();
 
 	let hostElement = $state<HTMLDivElement | null>(null);
-	let editorView: EditorView | null = null;
+	let editorView = $state.raw<EditorView | null>(null);
 	let applyingExternalValue = false;
 
 	const languageCompartment = new Compartment();
 	const editableCompartment = new Compartment();
 	const placeholderCompartment = new Compartment();
+	const labelCompartment = new Compartment();
 
-	const resolveLanguageExtension = (selected: CodeLanguage): Extension => {
-		if (selected === 'javascript') {
-			return javascript();
-		}
-		if (selected === 'css') {
-			return css();
-		}
-		return [];
-	};
+	const editableExtension = (locked: boolean): Extension => [
+		EditorView.editable.of(!locked),
+		EditorState.readOnly.of(locked),
+		EditorView.contentAttributes.of(locked ? { tabindex: '0' } : {})
+	];
 
 	const resolvePlaceholderExtension = (text: string): Extension => {
 		const normalized = text.trim();
@@ -91,7 +98,10 @@
 	};
 
 	const saveShortcutTriggered = (event: KeyboardEvent): boolean =>
-		!readonly && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's';
+		!readonly &&
+		!!oncommit &&
+		(event.ctrlKey || event.metaKey) &&
+		(event.key.toLowerCase() === 's' || (commitOnEnter && event.key === 'Enter'));
 
 	const commitCurrentValue = (options: { keepFocus?: boolean } = {}): void => {
 		const view = editorView;
@@ -144,17 +154,14 @@
 		if (!update.docChanged || applyingExternalValue) {
 			return;
 		}
-		const nextValue = update.state.doc.toString();
-		if (nextValue === value) {
-			return;
-		}
-		onchange?.(nextValue);
+		onchange?.(update.state.doc.toString());
 	});
 
 	const buildExtensions = (): Extension[] => [
 		basicSetup,
 		oneDark,
-		interactionHandlers,
+		// CodeMirror's default keymap also binds Mod+Enter to inserting a blank line.
+		Prec.highest(interactionHandlers),
 		changeListener,
 		EditorView.lineWrapping,
 		EditorView.theme({
@@ -168,9 +175,10 @@
 				lineHeight: '1.35'
 			}
 		}),
-		languageCompartment.of(resolveLanguageExtension(language)),
-		editableCompartment.of(EditorView.editable.of(!readonly)),
-		placeholderCompartment.of(resolvePlaceholderExtension(placeholder))
+		languageCompartment.of(codeLanguageExtension(language)),
+		editableCompartment.of(editableExtension(readonly)),
+		placeholderCompartment.of(resolvePlaceholderExtension(placeholder)),
+		labelCompartment.of(EditorView.contentAttributes.of({ 'aria-label': label }))
 	];
 
 	const restorePersistedViewState = (
@@ -239,11 +247,11 @@
 
 	$effect(() => {
 		const host = hostElement;
-		if (!host || editorView) {
+		if (!host) {
 			return;
 		}
 
-		const view = buildEditor(host);
+		const view = untrack(() => buildEditor(host));
 		editorView = view;
 		return () => {
 			captureEditorSession(view);
@@ -264,7 +272,13 @@
 			return;
 		}
 		const hadFocus = view.hasFocus;
-		const preservedSelection = view.state.selection;
+		const { ranges, mainIndex } = view.state.selection;
+		const selection = EditorSelection.create(
+			ranges.map(({ anchor, head }) =>
+				EditorSelection.range(Math.min(anchor, value.length), Math.min(head, value.length))
+			),
+			mainIndex
+		);
 		const preservedScrollTop = view.scrollDOM.scrollTop;
 		const preservedScrollLeft = view.scrollDOM.scrollLeft;
 		applyingExternalValue = true;
@@ -275,7 +289,8 @@
 					to: view.state.doc.length,
 					insert: value
 				},
-				selection: preservedSelection
+				selection,
+				annotations: Transaction.addToHistory.of(false)
 			});
 			if (hadFocus) {
 				view.focus();
@@ -293,7 +308,7 @@
 			return;
 		}
 		view.dispatch({
-			effects: languageCompartment.reconfigure(resolveLanguageExtension(language))
+			effects: languageCompartment.reconfigure(codeLanguageExtension(language))
 		});
 	});
 
@@ -303,7 +318,7 @@
 			return;
 		}
 		view.dispatch({
-			effects: editableCompartment.reconfigure(EditorView.editable.of(!readonly))
+			effects: editableCompartment.reconfigure(editableExtension(readonly))
 		});
 	});
 
@@ -314,6 +329,14 @@
 		}
 		view.dispatch({
 			effects: placeholderCompartment.reconfigure(resolvePlaceholderExtension(placeholder))
+		});
+	});
+
+	$effect(() => {
+		editorView?.dispatch({
+			effects: labelCompartment.reconfigure(
+				EditorView.contentAttributes.of({ 'aria-label': label })
+			)
 		});
 	});
 </script>

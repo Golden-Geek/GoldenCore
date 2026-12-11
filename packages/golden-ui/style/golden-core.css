@@ -1,6 +1,11 @@
 @import './colors.css';
 @import './fonts.css';
 
+:root {
+	--gc-item-action-size: 1.45rem;
+	--gc-item-action-padding: 0.15rem;
+}
+
 body,
 html {
 	margin: 0;

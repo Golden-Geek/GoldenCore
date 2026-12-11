@@ -4,12 +4,19 @@
 		icon,
 		label,
 		title = label,
+		tone = 'neutral',
 		class: className = '',
 		...rest
-	}: HTMLButtonAttributes & { icon: string; label: string } = $props();
+	}: HTMLButtonAttributes & { icon: string; label: string; tone?: 'neutral' | 'danger' } = $props();
 </script>
 
-<button type="button" {...rest} class="gc-icon-button {className}" aria-label={label} {title}>
+<button
+	type="button"
+	{...rest}
+	class="gc-icon-button {className}"
+	class:is-danger={tone === 'danger'}
+	aria-label={label}
+	{title}>
 	<img src={icon} alt="" draggable="false" />
 </button>
 
@@ -38,6 +45,14 @@
 	.gc-icon-button:disabled {
 		opacity: 0.35;
 		cursor: default;
+	}
+	.gc-icon-button.is-danger {
+		inline-size: var(--gc-item-action-size, 1.45rem);
+		block-size: var(--gc-item-action-size, 1.45rem);
+		padding: var(--gc-item-action-padding, 0.15rem);
+	}
+	.gc-icon-button.is-danger:not(:hover, :focus-visible) img {
+		opacity: 0.55;
 	}
 	img {
 		inline-size: 100%;

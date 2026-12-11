@@ -435,23 +435,17 @@ impl Backend for WgpuBackend {
                         .procedures
                         .owner(&device.gpu, generation.identity.project, pass.id, invocation);
                     procedures.insert(pass.output, owner.clone());
-                    Draw::Procedure(device.procedures.draw(
-                        &device.gpu,
-                        owner,
-                        format,
-                        pass.descriptor.extent,
-                        view.clone(),
-                        None,
-                        &textures,
-                    )?)
+                    Draw::Procedure(
+                        device
+                            .procedures
+                            .draw(&device.gpu, owner, view.clone(), None, &textures)?,
+                    )
                 }
                 RenderOperation::ProcedureView { source, parameters } => {
                     let owner = procedures.get(source).cloned().ok_or(BackendError::UnsupportedPlan)?;
                     Draw::Procedure(device.procedures.draw(
                         &device.gpu,
                         owner,
-                        format,
-                        pass.descriptor.extent,
                         view.clone(),
                         Some(parameters.clone()),
                         &textures,

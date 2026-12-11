@@ -97,12 +97,13 @@ impl Cache {
         &mut self,
         device: &wgpu::Device,
         owner: Rc<Owner>,
-        format: wgpu::TextureFormat,
-        extent: Extent2D,
         target: wgpu::TextureView,
         override_prefix: Option<RasterParameters>,
         textures: &HashMap<TextureId, wgpu::TextureView>,
     ) -> Result<Draw, BackendError> {
+        let texture = target.texture();
+        let format = texture.format();
+        let extent = Extent2D::new(texture.width(), texture.height()).expect("valid procedure target extent");
         let invocation = &owner.invocation;
         let key = (invocation.program_identity(), format, invocation.blend);
         let stages = if let Some(stages) = self.stages.get(&key).and_then(Weak::upgrade) {
