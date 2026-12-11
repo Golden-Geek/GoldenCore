@@ -2,13 +2,14 @@ use std::sync::Arc;
 
 use naga::{AddressSpace, ArraySize, ScalarKind, ShaderStage, StorageAccess, TypeInner, VectorSize};
 
-use super::{Code, MAX_PROCEDURE_PARAMETERS, ProcedureProgram, WORKGROUP};
+use super::{Code, MAX_PROCEDURE_PARAMETERS, MAX_PROCEDURE_TEXTURES, ProcedureProgram, WORKGROUP};
 
 pub(crate) struct Wgsl {
     pub text: Box<str>,
     pub has_setup: bool,
     pub stride: u32,
     pub parameters: usize,
+    pub textures: u16,
 }
 
 impl ProcedureProgram {
@@ -18,7 +19,8 @@ impl ProcedureProgram {
     /// registers as the native backend. Binding 1 is the compute read/write pool, and binding 2
     /// aliases it as a read-only pool for raster. Both are runtime-sized arrays with the same
     /// element stride. For example, compute can use an atomic counter where raster uses a `u32`.
-    /// The caller owns padded-lane bounds, initial state on reset, and premultiplied RGBA output.
+    /// Bindings 3 through 18 optionally declare compute-only `texture_2d<f32>` loads. The caller
+    /// owns padded-lane bounds, initial state on reset, and premultiplied RGBA output.
     pub fn compile_wgsl(source: &str) -> Result<Self, String> {
         if source.trim().is_empty() || source.len() > crate::shader::MAX_SOURCE_BYTES {
             return Err("GPU procedure source is empty or too large".into());
@@ -48,6 +50,7 @@ impl ProcedureProgram {
         let mut constants = None;
         let mut rw = None;
         let mut ro = None;
+        let mut textures = 0u16;
         for (handle, global) in module.global_variables.iter() {
             use naga::Scalar;
             let Some(binding) = global.binding else { continue };
@@ -114,6 +117,24 @@ impl ProcedureProgram {
                 {
                     ro = Some(*stride);
                 }
+                (
+                    0,
+                    slot,
+                    AddressSpace::Handle,
+                    TypeInner::Image {
+                        dim: naga::ImageDimension::D2,
+                        arrayed: false,
+                        class:
+                            naga::ImageClass::Sampled {
+                                kind: ScalarKind::Float,
+                                multi: false,
+                            },
+                    },
+                ) if (3..3 + MAX_PROCEDURE_TEXTURES as u32).contains(&slot)
+                    && visibility(|stage| stage == ShaderStage::Compute) =>
+                {
+                    textures |= 1 << (slot - 3);
+                }
                 _ => {
                     return Err(format!(
                         "GPU procedure resource ABI mismatch at group {} binding {}",
@@ -133,6 +154,7 @@ impl ProcedureProgram {
             has_setup: setup,
             stride,
             parameters,
+            textures,
         }))))
     }
 }

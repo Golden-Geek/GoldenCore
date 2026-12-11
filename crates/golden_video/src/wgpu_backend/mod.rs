@@ -299,7 +299,9 @@ impl Backend for WgpuBackend {
             let (layers, scratch) = match &pass.operation {
                 RenderOperation::Clear(_) | RenderOperation::Sample { .. } => (0, 0),
                 RenderOperation::Procedure(invocation) => {
-                    if invocation.wgsl().is_none()
+                    if invocation
+                        .wgsl()
+                        .is_none_or(|code| code.textures.count_ones() > limits.max_sampled_textures_per_shader_stage)
                         || !device
                             .adapter
                             .get_downlevel_capabilities()
@@ -440,6 +442,7 @@ impl Backend for WgpuBackend {
                         pass.descriptor.extent,
                         view.clone(),
                         None,
+                        &textures,
                     )?)
                 }
                 RenderOperation::ProcedureView { source, parameters } => {
@@ -451,6 +454,7 @@ impl Backend for WgpuBackend {
                         pass.descriptor.extent,
                         view.clone(),
                         Some(parameters.clone()),
+                        &textures,
                     )?)
                 }
                 RenderOperation::Sample { source, filter } => Draw::Sample {

@@ -189,7 +189,9 @@ impl RenderOperation {
             #[cfg(all(windows, feature = "d3d11"))]
             Self::Shader { inputs, .. } => 1 + inputs.iter().flatten().count(),
             #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
-            Self::Procedure(_) | Self::ProcedureView { .. } => 1,
+            Self::Procedure(procedure) => 1 + procedure.compute_textures().iter().flatten().count(),
+            #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+            Self::ProcedureView { .. } => 1,
             Self::Clear(_) | Self::Retain => 0,
             Self::Sample { .. } => 1,
             Self::Composite { layers } => layers.iter().fold(0_usize, |count, layer| {
@@ -220,11 +222,19 @@ impl RenderOperation {
         let current = self.shader_sources(false);
         #[cfg(not(all(windows, feature = "d3d11")))]
         let current = std::iter::empty();
+        #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+        let procedure = match self {
+            Self::Procedure(procedure) => procedure.compute_textures().as_slice(),
+            _ => &[],
+        };
+        #[cfg(not(any(all(windows, feature = "d3d11"), feature = "wgpu-backend")))]
+        let procedure: &[Option<TextureId>] = &[];
         sample
             .into_iter()
             .chain(layers.iter().filter_map(|layer| layer.source.texture()))
             .chain(regions.iter().map(|region| region.source))
             .chain(current)
+            .chain(procedure.iter().flatten().copied())
     }
 
     pub(crate) fn history_sources(&self) -> impl Iterator<Item = TextureId> + '_ {

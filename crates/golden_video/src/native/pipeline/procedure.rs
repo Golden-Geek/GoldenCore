@@ -17,7 +17,7 @@ use crate::PassId;
 use crate::native::timing::{DiagnosticEvent, ProcedureStorageTrace, ProcedureTrace, Recorder};
 use crate::runtime::{CompletionToken, ProjectEpoch};
 
-use crate::procedure::{Bytecode, Code, ProcedureBlend, WORKGROUP, clock};
+use crate::procedure::{Bytecode, Code, MAX_PROCEDURE_TEXTURES, ProcedureBlend, WORKGROUP, clock};
 pub use crate::procedure::{
     MAX_PROCEDURE_PARAMETERS, PROCEDURE_PARAMETERS, Procedure, ProcedureLayout, ProcedureProgram,
 };
@@ -30,6 +30,7 @@ impl ProcedureProgram {
     /// and `pixel` entry points. `advance` uses [numthreads(64,1,1)], ignores padded lanes,
     /// and writes each element without reading it on reset. It accesses the structured buffer
     /// at u0. `vertex` reads the same layout at t0. `pixel` writes linear premultiplied RGBA.
+    /// Compute may load plan textures from t1 through t16.
     /// All stages may read b0: float4(width, height, step seconds, reset flag), then
     /// float4(element count, show seconds, procedure elapsed seconds, 0), then the app values.
     pub fn compile_hlsl(source: &str) -> std::result::Result<Self, String> {
@@ -291,6 +292,7 @@ impl Pipeline {
         procedure: &Procedure,
         frame: ProcedureFrame,
         raster_only: Option<(crate::TextureId, &crate::plan::RasterParameters)>,
+        inputs: &[Option<ID3D11ShaderResourceView>; MAX_PROCEDURE_TEXTURES],
     ) {
         let storage = &draw.storage;
         let mut clock = storage.clock.get();
@@ -329,6 +331,9 @@ impl Pipeline {
             context.UpdateSubresource(&storage.constants, 0, None, constants.as_ptr().cast(), 0, 0);
             if work != clock::Work::Hold {
                 context.CSSetConstantBuffers(0, Some(&binding));
+                if inputs.iter().any(Option::is_some) {
+                    context.CSSetShaderResources(1, Some(inputs));
+                }
                 let uav = [Some(storage.rw.clone())];
                 context.CSSetUnorderedAccessViews(0, 1, Some(uav.as_ptr()), None);
                 if let Some(setup) = &draw.stages.setup {
@@ -341,6 +346,9 @@ impl Pipeline {
                 context.Dispatch(procedure.layout.elements.div_ceil(WORKGROUP), 1, 1);
                 context.CSSetUnorderedAccessViews(0, 1, Some([None].as_ptr()), None);
                 context.CSSetConstantBuffers(0, Some(&[None]));
+                if inputs.iter().any(Option::is_some) {
+                    context.CSSetShaderResources(1, Some(&[const { None }; MAX_PROCEDURE_TEXTURES]));
+                }
                 context.CSSetShader(None, None);
             }
             context.ClearRenderTargetView(&output.rtv, &[0.0; 4]);

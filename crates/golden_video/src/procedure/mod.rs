@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use crate::TextureId;
+
 pub(crate) mod clock;
 #[cfg(feature = "wgpu-backend")]
 mod wgsl;
@@ -11,7 +13,9 @@ pub(crate) use wgsl::Wgsl;
 /// Default number of float4 values following the two host constants.
 pub const PROCEDURE_PARAMETERS: usize = 8;
 /// Largest supported app parameter block, in float4 values.
-pub const MAX_PROCEDURE_PARAMETERS: usize = 128;
+pub const MAX_PROCEDURE_PARAMETERS: usize = 160;
+/// Maximum number of sampled 2D textures in a procedure's compute stage.
+pub const MAX_PROCEDURE_TEXTURES: usize = 16;
 pub(crate) const WORKGROUP: u32 = 64;
 
 /// Fixed layout of a structured buffer and its instanced triangle draw.
@@ -84,6 +88,7 @@ pub struct Procedure {
     pub(crate) blend: ProcedureBlend,
     pub(crate) paused: bool,
     pub(crate) reset_revision: u64,
+    textures: [Option<TextureId>; MAX_PROCEDURE_TEXTURES],
 }
 
 impl Procedure {
@@ -118,6 +123,7 @@ impl Procedure {
             blend: ProcedureBlend::Alpha,
             paused: false,
             reset_revision: 0,
+            textures: [None; MAX_PROCEDURE_TEXTURES],
         })
     }
 
@@ -133,6 +139,18 @@ impl Procedure {
         self.paused = paused;
         self.reset_revision = reset_revision;
         self
+    }
+
+    /// Bind current-frame, float-sampleable plan textures for compute loads. Empty slots read
+    /// transparent black. The render graph orders and retains these sources for the owner;
+    /// raster-only views do not sample them or add any compute work.
+    pub fn with_compute_textures(mut self, textures: [Option<TextureId>; MAX_PROCEDURE_TEXTURES]) -> Self {
+        self.textures = textures;
+        self
+    }
+
+    pub(crate) fn compute_textures(&self) -> &[Option<TextureId>; MAX_PROCEDURE_TEXTURES] {
+        &self.textures
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {

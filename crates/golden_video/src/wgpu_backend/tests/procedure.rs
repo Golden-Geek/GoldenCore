@@ -42,6 +42,14 @@ fn invocation(program: ProcedureProgram, paused: bool, reset: u64) -> Procedure 
 }
 
 fn plan(owner: RenderOperation, override_prefix: RasterParameters) -> Result<CompiledPlan, PlanError> {
+    plan_with_texture(owner, override_prefix, false)
+}
+
+fn plan_with_texture(
+    owner: RenderOperation,
+    override_prefix: RasterParameters,
+    textured: bool,
+) -> Result<CompiledPlan, PlanError> {
     let pass = |id, operation| RenderPass {
         id: PassId::new(id).unwrap(),
         output: TextureId::new(id).unwrap(),
@@ -53,7 +61,7 @@ fn plan(owner: RenderOperation, override_prefix: RasterParameters) -> Result<Com
         },
         operation,
     };
-    RenderPlan {
+    let mut plan = RenderPlan {
         // The view is first in public input. The plan must demand and sort its owner before it.
         passes: vec![
             pass(
@@ -72,8 +80,14 @@ fn plan(owner: RenderOperation, override_prefix: RasterParameters) -> Result<Com
             })
             .collect(),
         ..Default::default()
+    };
+    if textured {
+        plan.passes.push(pass(
+            3,
+            RenderOperation::Clear(LinearColor::from_straight(0.375, 0.0, 0.0, 1.0).unwrap()),
+        ));
     }
-    .compile(&PlanLimits {
+    plan.compile(&PlanLimits {
         max_passes: 4,
         max_external_textures: 2,
         max_outputs: 4,
@@ -81,6 +95,46 @@ fn plan(owner: RenderOperation, override_prefix: RasterParameters) -> Result<Com
         max_texture_dimension: 16,
         max_texture_bytes: 4096,
     })
+}
+
+fn textured_fixture() -> String {
+    let source = "
+@group(0) @binding(3) var missing: texture_2d<f32>;
+@group(0) @binding(18) var current: texture_2d<f32>;";
+    format!(
+        "{source}\n{}",
+        FIXTURE.replace(
+            "pool[tid.x].x = 0.25;",
+            "pool[tid.x].x = textureLoad(current, vec2i(0), 0).r; pool[tid.x].y = textureLoad(missing, vec2i(0), 0).r;",
+        )
+    )
+}
+
+#[test]
+fn compute_texture_bindings_are_bounded_and_plan_ordered() {
+    let source = textured_fixture();
+    assert!(ProcedureProgram::compile_wgsl(&source.replace("@binding(18)", "@binding(19)")).is_err());
+    assert!(
+        ProcedureProgram::compile_wgsl(&source.replace(
+            "display[0].x, uniforms",
+            "textureLoad(current, vec2i(0), 0).r, uniforms"
+        ))
+        .is_err()
+    );
+    let program = ProcedureProgram::compile_wgsl(&source).unwrap();
+    let mut inputs = [None; crate::procedure::MAX_PROCEDURE_TEXTURES];
+    inputs[15] = TextureId::new(3);
+    let owner = RenderOperation::Procedure(invocation(program, false, 0).with_compute_textures(inputs));
+    let prefix = RasterParameters::new(&[]).unwrap();
+    assert!(matches!(
+        plan(owner.clone(), prefix.clone()),
+        Err(PlanError::MissingPassInput { .. })
+    ));
+    let compiled = plan_with_texture(owner, prefix, true).unwrap();
+    assert_eq!(
+        compiled.passes().iter().map(|pass| pass.id.get()).collect::<Vec<_>>(),
+        [3, 1, 2]
+    );
 }
 
 #[test]
@@ -219,7 +273,13 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
         };
         let bytes = backend.resource_bytes(plan).unwrap();
         // Two output image textures and their readback staging, one 16-byte pool, two 48-byte uniform blocks.
-        assert_eq!(bytes, 2 * (8 * 8 * 4 + Capture::resource_bytes(extent())) + 16 + 2 * 48);
+        assert_eq!(
+            bytes,
+            2 * (8 * 8 * 4 + Capture::resource_bytes(extent()))
+                + 16
+                + 2 * 48
+                + (plan.passes().len() as u64 - 2) * 8 * 8 * 4
+        );
         backend
             .prepare(
                 plan,
@@ -296,7 +356,7 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
     .unwrap()
     .with_blend(ProcedureBlend::Screen)
     .with_transport(true, 1);
-    let overlap = plan(RenderOperation::Procedure(screen), prefix).unwrap();
+    let overlap = plan(RenderOperation::Procedure(screen), prefix.clone()).unwrap();
     let resources = prepare(&mut backend, &overlap, project, 5);
     submit(
         &mut backend,
@@ -304,5 +364,21 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
         &resources,
         100,
         [0.4375, 0.234375, 0.75, 0.234375],
+    );
+
+    let program = ProcedureProgram::compile_wgsl(&textured_fixture()).unwrap();
+    let mut inputs = [None; crate::procedure::MAX_PROCEDURE_TEXTURES];
+    inputs[15] = TextureId::new(3);
+    let operation = RenderOperation::Procedure(invocation(program, true, 2).with_compute_textures(inputs));
+    let textured = plan_with_texture(operation, prefix, true).unwrap();
+    let resources = prepare(&mut backend, &textured, project, 6);
+    // Both views read the same compute result, including the transparent fallback sample.
+    // The source is RGBA8 and round-trips through that format before the compute load.
+    submit(
+        &mut backend,
+        &textured,
+        &resources,
+        120,
+        [96.0 / 255.0, 0.125, 0.5, 0.0],
     );
 }

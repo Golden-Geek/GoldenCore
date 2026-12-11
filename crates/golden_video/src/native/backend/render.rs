@@ -54,11 +54,22 @@ pub(super) fn execute(
                     procedure,
                     frame,
                     None,
+                    &procedure
+                        .compute_textures()
+                        .map(|id| id.map(|id| resources.textures[&id].srv.clone())),
                 );
             }
             RenderOperation::ProcedureView { source, parameters } => {
                 let (draw, procedure) = &resources.procedures[source];
-                pipeline.draw_procedure(context, output, draw, procedure, frame, Some((pass.output, parameters)));
+                pipeline.draw_procedure(
+                    context,
+                    output,
+                    draw,
+                    procedure,
+                    frame,
+                    Some((pass.output, parameters)),
+                    &[const { None }; crate::procedure::MAX_PROCEDURE_TEXTURES],
+                );
             }
             RenderOperation::Shader {
                 inputs,

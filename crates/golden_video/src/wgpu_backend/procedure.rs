@@ -6,11 +6,11 @@ use golden_time::TimeSnapshot;
 
 use crate::plan::RasterParameters;
 use crate::procedure::{
-    MAX_PROCEDURE_PARAMETERS, Procedure, ProcedureBlend, ProcedureProgram, WORKGROUP,
+    MAX_PROCEDURE_PARAMETERS, MAX_PROCEDURE_TEXTURES, Procedure, ProcedureBlend, ProcedureProgram, WORKGROUP,
     clock::{ProcedureClock, Work},
 };
 use crate::runtime::{ProjectEpoch, backend::BackendError};
-use crate::{Extent2D, PassId};
+use crate::{Extent2D, PassId, TextureId};
 
 type StorageKey = (ProjectEpoch, PassId, u32, u32, u32);
 type StageKey = (usize, wgpu::TextureFormat, ProcedureBlend);
@@ -20,6 +20,7 @@ type StageKey = (usize, wgpu::TextureFormat, ProcedureBlend);
 pub(super) struct Cache {
     storage: HashMap<StorageKey, Weak<Storage>>,
     stages: HashMap<StageKey, Weak<Stages>>,
+    empty_texture: Option<wgpu::TextureView>,
 }
 
 struct Storage {
@@ -100,6 +101,7 @@ impl Cache {
         extent: Extent2D,
         target: wgpu::TextureView,
         override_prefix: Option<RasterParameters>,
+        textures: &HashMap<TextureId, wgpu::TextureView>,
     ) -> Result<Draw, BackendError> {
         let invocation = &owner.invocation;
         let key = (invocation.program_identity(), format, invocation.blend);
@@ -118,24 +120,52 @@ impl Cache {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind = |layout, binding| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let mask = invocation.wgsl().ok_or(BackendError::UnsupportedPlan)?.textures;
+        if override_prefix.is_none() && mask != 0 && self.empty_texture.is_none() {
+            self.empty_texture = Some(
+                super::pipeline::texture(
+                    device,
+                    Extent2D::new(1, 1).expect("nonzero fallback extent"),
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            );
+        }
+        let bind = |layout, binding, mask: u16| {
+            let mut entries = vec![
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: constants.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding,
+                    resource: owner.storage.buffer.as_entire_binding(),
+                },
+            ];
+            for slot in 0..MAX_PROCEDURE_TEXTURES {
+                if mask & (1 << slot) != 0 {
+                    let view = match invocation.compute_textures()[slot] {
+                        Some(id) => textures.get(&id).ok_or(BackendError::UnsupportedPlan)?,
+                        None => self.empty_texture.as_ref().expect("textured procedure fallback"),
+                    };
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: slot as u32 + 3,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    });
+                }
+            }
+            Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Golden Video procedure draw"),
                 layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: constants.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding,
-                        resource: owner.storage.buffer.as_entire_binding(),
-                    },
-                ],
-            })
+                entries: &entries,
+            }))
         };
-        let raster = bind(&stages.raster_layout, 2);
-        let compute = override_prefix.is_none().then(|| bind(&stages.compute_layout, 1));
+        let raster = bind(&stages.raster_layout, 2, 0)?;
+        let compute = override_prefix
+            .is_none()
+            .then(|| bind(&stages.compute_layout, 1, mask))
+            .transpose()?;
         Ok(Draw {
             owner,
             stages,
@@ -153,35 +183,50 @@ impl Stages {
     fn new(device: &wgpu::Device, invocation: &Procedure, format: wgpu::TextureFormat) -> Result<Self, BackendError> {
         let code = invocation.wgsl().ok_or(BackendError::UnsupportedPlan)?;
         let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let make_layout = |visibility, binding, read_only| {
+        let make_layout = |visibility, binding, read_only, mask: u16| {
+            let mut entries = vec![
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility,
+                    count: None,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(u64::from(invocation.constant_bytes())),
+                    },
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility,
+                    count: None,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(u64::from(invocation.layout.stride)),
+                    },
+                },
+            ];
+            entries.extend(
+                (0..MAX_PROCEDURE_TEXTURES)
+                    .filter(|slot| mask & (1 << slot) != 0)
+                    .map(|slot| wgpu::BindGroupLayoutEntry {
+                        binding: slot as u32 + 3,
+                        visibility,
+                        count: None,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                    }),
+            );
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Golden Video procedure ABI"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility,
-                        count: None,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: wgpu::BufferSize::new(u64::from(invocation.constant_bytes())),
-                        },
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding,
-                        visibility,
-                        count: None,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only },
-                            has_dynamic_offset: false,
-                            min_binding_size: wgpu::BufferSize::new(u64::from(invocation.layout.stride)),
-                        },
-                    },
-                ],
+                entries: &entries,
             })
         };
-        let compute_layout = make_layout(wgpu::ShaderStages::COMPUTE, 1, false);
-        let raster_layout = make_layout(wgpu::ShaderStages::VERTEX_FRAGMENT, 2, true);
+        let compute_layout = make_layout(wgpu::ShaderStages::COMPUTE, 1, false, code.textures);
+        let raster_layout = make_layout(wgpu::ShaderStages::VERTEX_FRAGMENT, 2, true, 0);
         let pipeline = |layout| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Golden Video procedure"),
