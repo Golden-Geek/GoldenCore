@@ -2370,8 +2370,15 @@ fn sparse_load_skips_unknown_node_type_and_keeps_the_rest() {
     }));
     let mutated = serde_json::to_string(&project).expect("mutated json should encode");
 
-    let loaded = crate::app::from_sparse_project_json::<MacroTestNode>(&mutated)
-        .expect("project containing an unknown node type should still load");
+    let (loaded, _, recovery) =
+        crate::app::from_sparse_project_json_with_ui_state_recovering::<MacroTestNode>(&mutated)
+            .expect("project containing an unknown node type should still load");
+    assert_eq!(recovery.problems.len(), 1);
+    assert!(
+        recovery.problems[0]
+            .message
+            .contains("totally_unknown_removed_node_type")
+    );
 
     let mut child_types = Vec::new();
     let mut cursor = loaded

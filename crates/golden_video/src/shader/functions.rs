@@ -71,7 +71,8 @@ pub fn lower_glsl_functions_wgsl(source: &str, prefix: &str, export: &str) -> Re
     let types = module
         .types
         .iter()
-        .filter_map(|(handle, ty)| matches!(ty.inner, naga::TypeInner::Struct { .. }).then(|| (handle, ty.clone())))
+        .filter(|(_, ty)| matches!(ty.inner, naga::TypeInner::Struct { .. }))
+        .map(|(handle, ty)| (handle, ty.clone()))
         .collect::<Vec<_>>();
     for (handle, mut ty) in types {
         ty.name = name("type", handle.index());
