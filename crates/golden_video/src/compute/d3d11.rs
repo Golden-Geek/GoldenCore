@@ -104,7 +104,11 @@ impl NativeCompute {
         context: &ID3D11DeviceContext,
         invocation: &ComputeInvocation,
         time: TimeSnapshot,
+        primary: bool,
     ) -> ComputeProgress {
+        if invocation.uses_primary_ticks() && !primary && self.clock.ready() {
+            return ComputeProgress::Held;
+        }
         let resources = &self.resources;
         self.uniforms.update(invocation, |index, bytes| {
             let Resource::Uniform(buffer) = &resources[index] else {

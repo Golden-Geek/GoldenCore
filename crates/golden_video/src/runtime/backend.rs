@@ -108,6 +108,22 @@ pub(crate) trait Backend {
         time: TimeSnapshot,
     ) -> Result<(), BackendError>;
 
+    /// An admitted compute pass may need a primary content tick with no output due.
+    fn primary_compute_pending(&self, _resources: &Self::Resources) -> bool {
+        false
+    }
+
+    fn submit_tick(
+        &mut self,
+        resources: &Self::Resources,
+        plan: &CompiledPlan,
+        token: CompletionToken,
+        time: TimeSnapshot,
+        _primary: bool,
+    ) -> Result<(), BackendError> {
+        self.submit(resources, plan, token, time)
+    }
+
     /// Before claiming a completion slot, omit work with no due consumer. Cached
     /// presentation may consider only its dirty outputs; no GPU use occurs here.
     fn submission_due(

@@ -587,3 +587,157 @@ fn slime_render_plan_shares_its_d3d11_texture() {
         .unwrap()
     });
 }
+
+fn primary_tick_comparison(mut start: impl FnMut(bool, [ReadbackSink; 2]) -> VideoRuntime, native_rates: bool) {
+    let mut run = |mixed: bool| {
+        let (screen, screen_frames) = readback_channel();
+        let (recorder, recorder_frames) = readback_channel();
+        let mut runtime = start(mixed, [screen, recorder]);
+        let clock = Arc::new(TestClock::default());
+        let previous = runtime.read_time().unwrap().epoch();
+        runtime
+            .replace_clock(clock.clone(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL)
+            .unwrap();
+        wait_for(|| (runtime.read_time().unwrap().epoch() != previous).then_some(()));
+        let compute = invocation().on_primary_ticks();
+        let request = submit(&mut runtime, compute_plan(compute.clone(), false));
+        let mut identity = installed(&runtime, request).identity;
+        let seed = read_output(&screen_frames, identity, |_| true);
+        let mut screen_ticks = vec![seed.pixels];
+        // 120 subdivisions per second cover 60 Hz simulation, 30 Hz Screen and 24 Hz Recorder.
+        let mut joining = None;
+        for index in 1u64..=24 {
+            let primary = index.is_multiple_of(2);
+            let recording_active = mixed && index >= 5;
+            let recording_due = recording_active && index.is_multiple_of(5);
+            if !primary && !recording_due {
+                continue;
+            }
+            let previous = runtime.snapshot().frames_submitted;
+            clock.0.store((index * 1_000_000_000).div_ceil(120), Ordering::Release);
+            runtime.wake();
+            wait_for(|| (runtime.snapshot().frames_submitted > previous).then_some(()));
+            if let Some(request) = joining.take() {
+                identity = installed(&runtime, request).identity;
+            }
+            let screen = if !native_rates || index.is_multiple_of(4) {
+                Some(read_output(&screen_frames, identity, |_| true))
+            } else {
+                None
+            };
+            if recording_active && (!native_rates || recording_due) {
+                let recording = read_output(&recorder_frames, identity, |_| true);
+                if let Some(screen) = &screen {
+                    assert_eq!(recording.submission, screen.submission);
+                    assert_eq!(recording.pixels, screen.pixels);
+                }
+            }
+            if primary && let Some(screen) = screen {
+                screen_ticks.push(screen.pixels);
+            }
+            if mixed && index == 4 {
+                joining = Some(submit(&mut runtime, compute_plan(compute.clone(), true)));
+                wait_for(|| runtime.snapshot().prepared.then_some(()));
+            }
+        }
+        let retirement = runtime.retirement();
+        drop(runtime);
+        assert!(retirement.wait(WAIT));
+        assert!(screen_ticks.windows(2).all(|pair| pair[0] != pair[1]));
+        screen_ticks
+    };
+    assert_eq!(
+        run(false),
+        run(true),
+        "the additional cadence changed the simulation's state"
+    );
+}
+
+#[cfg(all(windows, feature = "d3d11"))]
+#[test]
+#[ignore = "requires a D3D11 hardware adapter"]
+fn slime_d3d11_keeps_its_steps_when_a_24hz_consumer_joins() {
+    use golden_time::RationalRate;
+    use golden_video::native::{D3d11Config, OutputBinding, preferred_adapters};
+    primary_tick_comparison(
+        |mixed, sinks| {
+            let adapter = preferred_adapters().unwrap().into_iter().next().unwrap();
+            let count = if mixed { 2 } else { 1 };
+            let outputs = sinks
+                .into_iter()
+                .take(count)
+                .enumerate()
+                .map(|(slot, frames)| OutputBinding::Readback {
+                    id: OutputId::new(slot as u64 + 1).unwrap(),
+                    extent: golden_video::Extent2D::new(SIDE, SIDE).unwrap(),
+                    frames,
+                })
+                .collect();
+            let mut config = runtime_config(4 * 1024 * 1024);
+            config.frame_rate = RationalRate::new(60, 1).unwrap();
+            VideoRuntime::spawn_d3d11(
+                config,
+                D3d11Config {
+                    adapter: adapter.id,
+                    outputs,
+                    output_rates: [30, 24]
+                        .into_iter()
+                        .take(count)
+                        .enumerate()
+                        .map(|(slot, fps)| {
+                            (
+                                OutputId::new(slot as u64 + 1).unwrap(),
+                                RationalRate::new(fps, 1).unwrap(),
+                            )
+                        })
+                        .collect(),
+                    diagnostics: None,
+                    inputs: Default::default(),
+                },
+            )
+            .unwrap()
+        },
+        true,
+    );
+}
+
+#[cfg(feature = "wgpu-backend")]
+#[test]
+#[ignore = "requires a portable GPU adapter, including software Vulkan"]
+fn slime_wgpu_keeps_its_steps_when_a_24hz_consumer_joins() {
+    use golden_time::RationalRate;
+    use golden_video::wgpu_backend::{ReadbackOutput, WgpuConfig};
+    primary_tick_comparison(
+        |mixed, sinks| {
+            let count = if mixed { 2 } else { 1 };
+            let outputs = sinks
+                .into_iter()
+                .take(count)
+                .enumerate()
+                .map(|(slot, frames)| ReadbackOutput {
+                    id: OutputId::new(slot as u64 + 1).unwrap(),
+                    extent: golden_video::Extent2D::new(SIDE, SIDE).unwrap(),
+                    frames,
+                })
+                .collect();
+            let mut config = runtime_config(4 * 1024 * 1024);
+            config.frame_rate = RationalRate::new(60, 1).unwrap();
+            if mixed {
+                config.additional_frame_rates.push(RationalRate::new(24, 1).unwrap());
+            }
+            VideoRuntime::spawn_wgpu(
+                config,
+                WgpuConfig {
+                    outputs,
+                    windows: None,
+                    #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+                    dma_buf: None,
+                    #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+                    io_surface: None,
+                },
+            )
+            .unwrap()
+        },
+        false,
+    );
+}

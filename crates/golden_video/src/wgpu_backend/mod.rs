@@ -638,9 +638,20 @@ impl Backend for WgpuBackend {
     fn submit(
         &mut self,
         resources: &Resources,
+        plan: &CompiledPlan,
+        token: CompletionToken,
+        now: TimeSnapshot,
+    ) -> Result<(), BackendError> {
+        self.submit_tick(resources, plan, token, now, true)
+    }
+
+    fn submit_tick(
+        &mut self,
+        resources: &Resources,
         _: &CompiledPlan,
         token: CompletionToken,
         now: TimeSnapshot,
+        primary: bool,
     ) -> Result<(), BackendError> {
         let device = self.device.as_ref().ok_or(BackendError::DeviceLost)?;
         if device.lost.load(Ordering::Acquire) {
@@ -687,7 +698,7 @@ impl Backend for WgpuBackend {
             }
         }
         for draw in &resources.draws {
-            draw.encode(&mut encoder, &device.queue, now);
+            draw.encode(&mut encoder, &device.queue, now, primary);
         }
         for output in &resources.outputs {
             output.encode(&mut encoder, &device.pipelines, resources.plan, token);

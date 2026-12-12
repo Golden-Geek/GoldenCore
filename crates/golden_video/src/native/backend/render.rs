@@ -21,6 +21,7 @@ pub(super) fn execute(
     context: &ID3D11DeviceContext,
     pipeline: &Pipeline,
     presentation: &Presentation,
+    primary: bool,
 ) -> Work {
     let ProcedureFrame { token, time, .. } = frame;
     let mut cache = resources.render_cache.borrow_mut();
@@ -49,7 +50,7 @@ pub(super) fn execute(
             RenderOperation::Compute(invocation) => {
                 let mut compute = resources.computes[&pass.id].compute.borrow_mut();
                 // SAFETY: this worker owns the device context and draws unbind their textures.
-                let progress = unsafe { compute.record_invocation(context, invocation, time) };
+                let progress = unsafe { compute.record_invocation(context, invocation, time, primary) };
                 if progress == crate::compute::ComputeProgress::Held {
                     work.reused += 1;
                     continue;

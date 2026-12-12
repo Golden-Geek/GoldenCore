@@ -37,6 +37,7 @@ pub(super) struct Presentation {
     watches: Vec<Watch>,
     outputs: Vec<Output>,
     passes: Vec<bool>,
+    primary_computes: Vec<usize>,
     dirty: Vec<bool>,
     current: Vec<bool>,
     notify: Option<WorkerNotifier>,
@@ -123,6 +124,15 @@ impl Presentation {
             watches,
             outputs,
             passes: vec![false; plan.passes().len()],
+            primary_computes: plan
+                .passes()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, pass)| match &pass.operation {
+                    RenderOperation::Compute(invocation) if invocation.uses_primary_ticks() => Some(index),
+                    _ => None,
+                })
+                .collect(),
             dirty: vec![false; plan.passes().len()],
             current: vec![false; plan.passes().len()],
             notify,
@@ -203,6 +213,16 @@ impl Presentation {
                     .as_ref()
                     .map(|notify| watch.reader.guard_at(watch.sampled).subscribe(notify.clone()));
             }
+        }
+    }
+
+    pub(super) fn has_primary_compute(&self) -> bool {
+        !self.primary_computes.is_empty()
+    }
+
+    pub(super) fn demand_primary_compute(&mut self) {
+        for &pass in &self.primary_computes {
+            self.passes[pass] = true;
         }
     }
 

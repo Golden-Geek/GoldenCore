@@ -670,7 +670,23 @@ impl Backend for D3d11Backend {
         token: CompletionToken,
         time: TimeSnapshot,
     ) -> Result<(), BackendError> {
-        self.submit_work(resources, plan, token, time, false)
+        self.submit_tick(resources, plan, token, time, true)
+    }
+
+    fn submit_tick(
+        &mut self,
+        resources: &Self::Resources,
+        plan: &CompiledPlan,
+        token: CompletionToken,
+        time: TimeSnapshot,
+        primary: bool,
+    ) -> Result<(), BackendError> {
+        self.submit_work(resources, plan, token, time, false, primary)
+    }
+
+    fn primary_compute_pending(&self, resources: &Self::Resources) -> bool {
+        self.native.as_ref().is_some_and(|native| !native.quiesced)
+            && resources.presentation.borrow().has_primary_compute()
     }
 
     fn presentation_pending(&self, resources: &Self::Resources) -> bool {
@@ -724,7 +740,7 @@ impl Backend for D3d11Backend {
         token: CompletionToken,
         time: TimeSnapshot,
     ) -> Result<(), BackendError> {
-        self.submit_work(resources, plan, token, time, true)
+        self.submit_work(resources, plan, token, time, true, false)
     }
 
     fn completion(&mut self) -> Result<CompletionToken, BackendError> {
@@ -748,6 +764,7 @@ impl D3d11Backend {
         token: CompletionToken,
         time: TimeSnapshot,
         presentation_only: bool,
+        primary: bool,
     ) -> Result<(), BackendError> {
         let output_time = time;
         let prior_content = resources.content_time.get();
@@ -767,6 +784,9 @@ impl D3d11Backend {
         let cpu = recorder.map(CpuScope::new);
         let mut presentation = resources.presentation.borrow_mut();
         presentation.begin(presentation_only, |id| native.outputs.demand(id, output_time));
+        if primary {
+            presentation.demand_primary_compute();
+        }
         let submission = native.completion.begin(&native.device, token);
         let context = &native.device.context;
         let mut gpu = native.timing.as_mut().map(|timing| timing.begin(context, token));
@@ -954,6 +974,7 @@ impl D3d11Backend {
             context,
             pipeline,
             &presentation,
+            primary,
         );
         if let Some(gpu) = &mut gpu {
             gpu.render_complete();

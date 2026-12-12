@@ -354,7 +354,7 @@ pub(super) enum Draw {
 }
 
 impl Draw {
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, now: TimeSnapshot) {
+    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, now: TimeSnapshot, primary: bool) {
         match self {
             Self::Clear(target, color) => clear(encoder, target, *color),
             Self::Sample {
@@ -364,7 +364,9 @@ impl Draw {
             } => sample(encoder, target, pipeline, source),
             Self::Composite(composite) => composite.encode(encoder, queue, now),
             Self::Procedure(procedure) => procedure.encode(encoder, queue, now),
-            Self::Compute(owner, invocation) => owner.borrow_mut().record_invocation(encoder, queue, invocation, now),
+            Self::Compute(owner, invocation) => owner
+                .borrow_mut()
+                .record_invocation(encoder, queue, invocation, now, primary),
         }
     }
 }

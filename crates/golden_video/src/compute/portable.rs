@@ -103,7 +103,11 @@ impl PortableCompute {
         queue: &wgpu::Queue,
         invocation: &ComputeInvocation,
         time: TimeSnapshot,
+        primary: bool,
     ) {
+        if invocation.uses_primary_ticks() && !primary && self.clock.ready() {
+            return;
+        }
         let resources = &self.resources;
         self.uniforms.update(invocation, |index, bytes| {
             let Resource::Buffer(buffer) = &resources[index] else {

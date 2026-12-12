@@ -248,10 +248,11 @@ impl<B: Backend> Runner<B> {
             return;
         }
         let submit_started = std::time::Instant::now();
+        let primary = self.cadence.primary_due();
         let submitted = if let Some(schedule) = schedule {
-            self.core.submit_scheduled(time, schedule)
+            self.core.submit_scheduled(time, schedule, primary)
         } else {
-            self.core.submit(time)
+            self.core.submit_tick(time, primary)
         };
         match submitted {
             Ok(Some(submission)) => {

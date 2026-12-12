@@ -445,12 +445,21 @@ impl<B: Backend> RenderCore<B> {
         Ok(info)
     }
 
+    #[cfg(test)]
     pub(crate) fn submit(&mut self, time: TimeSnapshot) -> Result<Option<SubmissionInfo>, CoreError> {
-        self.submit_work(time, false)
+        self.submit_tick(time, true)
+    }
+
+    pub(crate) fn submit_tick(
+        &mut self,
+        time: TimeSnapshot,
+        primary: bool,
+    ) -> Result<Option<SubmissionInfo>, CoreError> {
+        self.submit_work(time, false, primary)
     }
 
     pub(crate) fn submit_presentation(&mut self, time: TimeSnapshot) -> Result<Option<SubmissionInfo>, CoreError> {
-        self.submit_work(time, true)
+        self.submit_work(time, true, false)
     }
 
     pub(crate) fn presentation_retry_delay(&self) -> Option<Duration> {
@@ -458,7 +467,12 @@ impl<B: Backend> RenderCore<B> {
         self.backend.presentation_retry_delay(live.prepared.resources.as_ref()?)
     }
 
-    fn submit_work(&mut self, time: TimeSnapshot, presentation: bool) -> Result<Option<SubmissionInfo>, CoreError> {
+    fn submit_work(
+        &mut self,
+        time: TimeSnapshot,
+        presentation: bool,
+        primary: bool,
+    ) -> Result<Option<SubmissionInfo>, CoreError> {
         self.poll_completion()?;
         self.ensure_device()?;
         let Some(live) = self.live.as_ref() else {
@@ -467,12 +481,13 @@ impl<B: Backend> RenderCore<B> {
         if live.prepared.info.output_count == 0 {
             return Ok(None);
         }
-        if !self.backend.submission_due(
-            live.prepared.resources.as_ref().unwrap(),
-            live.prepared.plan(),
-            time,
-            presentation,
-        ) {
+        let resources = live.prepared.resources.as_ref().unwrap();
+        let advances_compute = primary && self.backend.primary_compute_pending(resources);
+        if !advances_compute
+            && !self
+                .backend
+                .submission_due(resources, live.prepared.plan(), time, presentation)
+        {
             return Ok(None);
         }
         if presentation
@@ -503,7 +518,8 @@ impl<B: Backend> RenderCore<B> {
         let submitted = if presentation {
             self.backend.present(resources, live.prepared.plan(), token, time)
         } else {
-            self.backend.submit(resources, live.prepared.plan(), token, time)
+            self.backend
+                .submit_tick(resources, live.prepared.plan(), token, time, primary)
         };
         if let Err(error) = submitted {
             self.in_flight.pop_back();
@@ -534,8 +550,9 @@ impl<B: Backend> RenderCore<B> {
         &mut self,
         time: TimeSnapshot,
         schedule: super::FrameSchedule,
+        primary: bool,
     ) -> Result<Option<SubmissionInfo>, CoreError> {
-        let result = self.submit(time);
+        let result = self.submit_tick(time, primary);
         let admission = match &result {
             Ok(Some(submission)) => super::FrameAdmission::Submitted(submission.token),
             Ok(None) => super::FrameAdmission::NoDemand,

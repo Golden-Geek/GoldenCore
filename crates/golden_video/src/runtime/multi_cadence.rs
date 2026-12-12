@@ -72,6 +72,10 @@ impl Cadences {
             tick
         }))
     }
+    pub fn primary_due(&self) -> bool {
+        self.due[0].is_some()
+    }
+
     pub fn schedule(&mut self, tick: CadenceTick, observed: TimeSnapshot) -> Result<FrameSchedule, TimeError> {
         self.clocks[self.selected].schedule(tick, observed)
     }

@@ -15,6 +15,7 @@ pub struct ComputeInvocation {
     pub(super) output: usize,
     descriptor: TextureDescriptor,
     uniforms: Uniforms,
+    primary_ticks: bool,
     /// Freeze step dispatches while allowing initial state and explicit resets.
     pub paused: bool,
     /// Advance this revision to reinitialize state at the next content tick.
@@ -61,9 +62,21 @@ impl ComputeInvocation {
                 alpha_mode: AlphaMode::Premultiplied,
             },
             uniforms: Arc::new(uniforms),
+            primary_ticks: false,
             paused: false,
             reset_revision: 0,
         })
+    }
+
+    /// Advance on the runtime's primary content ticks. Output-only cadences sample
+    /// the held result so subscribing at another rate cannot accelerate the simulation.
+    pub fn on_primary_ticks(mut self) -> Self {
+        self.primary_ticks = true;
+        self
+    }
+
+    pub(crate) fn uses_primary_ticks(&self) -> bool {
+        self.primary_ticks
     }
 
     /// Edit a full uniform block in this invocation. Cloned invocations preserve their values.
