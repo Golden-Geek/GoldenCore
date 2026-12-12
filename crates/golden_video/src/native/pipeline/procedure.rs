@@ -288,12 +288,12 @@ impl Pipeline {
         &self,
         context: &ID3D11DeviceContext,
         output: &Texture,
-        draw: &ProcedureDraw,
-        procedure: &Procedure,
+        prepared: &(ProcedureDraw, Procedure),
         frame: ProcedureFrame,
         raster_only: Option<(crate::TextureId, &crate::plan::RasterParameters)>,
         inputs: &[Option<ID3D11ShaderResourceView>; MAX_PROCEDURE_TEXTURES],
     ) {
+        let (draw, procedure) = prepared;
         let storage = &draw.storage;
         let mut clock = storage.clock.get();
         let work = if frame.presentation_only || raster_only.is_some() {

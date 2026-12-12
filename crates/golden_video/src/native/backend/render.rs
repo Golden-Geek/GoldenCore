@@ -50,8 +50,7 @@ pub(super) fn execute(
                 pipeline.draw_procedure(
                     context,
                     output,
-                    &resources.procedures[&pass.output].0,
-                    procedure,
+                    &resources.procedures[&pass.output],
                     frame,
                     None,
                     &procedure
@@ -60,12 +59,10 @@ pub(super) fn execute(
                 );
             }
             RenderOperation::ProcedureView { source, parameters } => {
-                let (draw, procedure) = &resources.procedures[source];
                 pipeline.draw_procedure(
                     context,
                     output,
-                    draw,
-                    procedure,
+                    &resources.procedures[source],
                     frame,
                     Some((pass.output, parameters)),
                     &[const { None }; crate::procedure::MAX_PROCEDURE_TEXTURES],
