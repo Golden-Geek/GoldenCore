@@ -24,6 +24,7 @@ mod pipeline;
 mod probe;
 mod process;
 mod provenance;
+pub(crate) mod raw_buffer;
 mod selection;
 mod spout_layout;
 mod texture;

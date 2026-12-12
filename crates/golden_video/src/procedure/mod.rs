@@ -5,10 +5,9 @@ use std::sync::Arc;
 use crate::TextureId;
 
 pub(crate) mod clock;
-#[cfg(feature = "wgpu-backend")]
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
 mod wgsl;
-#[cfg(feature = "wgpu-backend")]
-pub(crate) use wgsl::Wgsl;
+use wgsl::Wgsl;
 
 /// Default number of float4 values following the two host constants.
 pub const PROCEDURE_PARAMETERS: usize = 8;
@@ -47,14 +46,13 @@ impl ProcedureLayout {
     }
 }
 
-/// Validated GPU procedure program for one backend, separate from instance state.
+/// Validated GPU procedure program, independent of the render device and instance state.
 #[derive(Clone)]
 pub struct ProcedureProgram(pub(crate) Arc<Code>);
 
 pub(crate) enum Code {
     #[cfg(all(windows, feature = "d3d11"))]
     D3d11(Bytecode),
-    #[cfg(feature = "wgpu-backend")]
     Wgsl(Wgsl),
 }
 
@@ -64,6 +62,16 @@ pub(crate) struct Bytecode {
     pub(crate) compute: Vec<u8>,
     pub(crate) vertex: Vec<u8>,
     pub(crate) pixel: Vec<u8>,
+}
+
+#[cfg(all(windows, feature = "d3d11"))]
+impl Bytecode {
+    fn retained_bytes(&self) -> usize {
+        self.setup.as_ref().map_or(0, Vec::capacity)
+            + self.compute.capacity()
+            + self.vertex.capacity()
+            + self.pixel.capacity()
+    }
 }
 
 /// How premultiplied procedure fragments are accumulated. All modes retain alpha coverage.
@@ -113,7 +121,6 @@ impl Procedure {
             && match program.0.as_ref() {
                 #[cfg(all(windows, feature = "d3d11"))]
                 Code::D3d11(_) => true,
-                #[cfg(feature = "wgpu-backend")]
                 Code::Wgsl(code) => code.stride == layout.stride && code.parameters == parameters.len(),
             })
         .then_some(Self {
@@ -157,14 +164,8 @@ impl Procedure {
         size_of::<Code>()
             + match self.program.0.as_ref() {
                 #[cfg(all(windows, feature = "d3d11"))]
-                Code::D3d11(bytes) => {
-                    bytes.setup.as_ref().map_or(0, Vec::len)
-                        + bytes.compute.len()
-                        + bytes.vertex.len()
-                        + bytes.pixel.len()
-                }
-                #[cfg(feature = "wgpu-backend")]
-                Code::Wgsl(source) => source.text.len(),
+                Code::D3d11(bytes) => bytes.retained_bytes(),
+                Code::Wgsl(code) => code.retained_bytes(),
             }
     }
 
@@ -198,15 +199,30 @@ impl std::fmt::Debug for Procedure {
     }
 }
 
+#[cfg(all(windows, feature = "d3d11"))]
+impl ProcedureProgram {
+    pub(crate) fn d3d11(&self) -> Option<&Bytecode> {
+        match self.0.as_ref() {
+            Code::D3d11(code) => Some(code),
+            Code::Wgsl(code) => Some(&code.native),
+        }
+    }
+}
+
 impl Procedure {
     #[cfg(all(windows, feature = "d3d11"))]
     pub(crate) fn d3d11(&self) -> Option<&Bytecode> {
-        #[allow(unreachable_patterns)]
+        self.program.d3d11()
+    }
+
+    #[cfg(all(windows, feature = "d3d11"))]
+    pub(crate) fn wgsl_texture_mask(&self) -> Option<u16> {
         match self.program.0.as_ref() {
-            Code::D3d11(code) => Some(code),
-            _ => None,
+            Code::D3d11(_) => None,
+            Code::Wgsl(code) => Some(code.textures),
         }
     }
+
     #[cfg(feature = "wgpu-backend")]
     pub(crate) fn wgsl(&self) -> Option<&Wgsl> {
         #[allow(unreachable_patterns)]

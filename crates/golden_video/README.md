@@ -32,6 +32,11 @@ The implemented foundations are:
   The Slime fixture exercises agent movement, deposition, diffusion, decay, and reset on both
   backends. Run it on Windows with `cargo test-fast --locked -p golden_video --features
   d3d11,wgpu-backend --test compute_chain -- --include-ignored --test-threads=1`.
+- `ProcedureProgram::compile_wgsl` prepares one source for instanced rendering on native
+  D3D11 and portable wgpu. The compute stage updates a GPU instance pool that vertex and
+  fragment stages can read. A `RenderOperation::ProcedureView` shares that pool and
+  supplies its own raster parameters. The `wgsl_instances` fixture checks two instances,
+  a render-plan texture read, and a view with independent uniforms on both backends.
 - `plan::CanvasPattern` supplies ordered, bounded display lists to existing composite layers.
   Native D3D11 and wgpu draw geometry, brush dabs, bitmaps, and literal or tiled text in
   linear premultiplied color. Hardness controls a dab's edge, and its bounds and paint

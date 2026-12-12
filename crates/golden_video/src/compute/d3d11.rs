@@ -1,17 +1,8 @@
 //! Shader Model 5 compute dispatches on the native video worker's device and context.
 
-use std::ffi::CString;
-
 use golden_time::TimeSnapshot;
 use naga::{ResourceBinding, ShaderStage, back::hlsl};
-use windows::{
-    Win32::Graphics::{
-        Direct3D::{D3D_SRV_DIMENSION_BUFFEREX, Fxc::D3DCompile, ID3DBlob},
-        Direct3D11::*,
-        Dxgi::Common::*,
-    },
-    core::{PCSTR, s},
-};
+use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*};
 
 use super::{
     Access, Binding, ComputeError, ComputeFormat, ComputeInvocation, ComputeProgram, ComputeProgress, ComputeResource,
@@ -25,69 +16,20 @@ pub(super) fn compile_entry(
     entry: &str,
     bindings: &[(ResourceBinding, Binding)],
 ) -> Result<Box<[u8]>, ComputeError> {
-    let invalid = |message: &str| ComputeError::Backend(format!("{entry} (D3D11): {message}"));
-    let mut options = hlsl::Options {
-        shader_model: hlsl::ShaderModel::V5_0,
-        fake_missing_bindings: false,
-        ..Default::default()
-    };
-    options.binding_map.extend(bindings.iter().map(|(key, binding)| {
-        (
-            *key,
-            hlsl::BindTarget {
-                register: binding.register as u32,
-                ..Default::default()
-            },
-        )
-    }));
-    let options_entry = hlsl::PipelineOptions {
-        entry_point: Some((ShaderStage::Compute, entry.to_owned())),
-    };
-    let mut source = String::new();
-    let reflection = hlsl::Writer::new(&mut source, &options, &options_entry)
-        .write(module, info, None)
-        .map_err(|error| invalid(&error.to_string()))?;
-    let name = reflection
-        .entry_point_names
+    let binding_map = bindings
         .iter()
-        .find_map(|name| name.as_ref().ok())
-        .ok_or_else(|| invalid("missing HLSL entry point"))?;
-    let name = CString::new(name.as_str()).map_err(|error| invalid(&error.to_string()))?;
-    let mut bytecode = None;
-    let mut diagnostics = None;
-    // SAFETY: the source and nul-terminated entry outlive the call. FXC returns owned blobs.
-    unsafe {
-        D3DCompile(
-            source.as_ptr().cast(),
-            source.len(),
-            s!("golden-compute"),
-            None,
-            None,
-            PCSTR(name.as_ptr().cast()),
-            s!("cs_5_0"),
-            0,
-            0,
-            &mut bytecode,
-            Some(&mut diagnostics),
-        )
-    }
-    .map_err(|error| {
-        diagnostics.as_ref().map_or_else(
-            || invalid(&error.to_string()),
-            |blob| invalid(String::from_utf8_lossy(blob_bytes(blob)).trim_end_matches('\0')),
-        )
-    })?;
-    let bytecode = bytecode
-        .as_ref()
-        .map(blob_bytes)
-        .filter(|bytes| !bytes.is_empty() && bytes.len() <= 256 * 1024)
-        .ok_or_else(|| invalid("invalid compute shader bytecode size"))?;
-    Ok(bytecode.into())
-}
-
-fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
-    // SAFETY: the returned bytes borrow the live, immutable compiler blob.
-    unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
+        .map(|(key, binding)| {
+            (
+                *key,
+                hlsl::BindTarget {
+                    register: binding.register as u32,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    crate::shader::native_wgsl::compile(module, info, ShaderStage::Compute, entry, binding_map)
+        .map_err(ComputeError::Backend)
 }
 
 /// Device-owned state for one native compute instance.
@@ -256,65 +198,8 @@ impl Resource {
     fn allocate(device: &ID3D11Device, spec: ComputeResource) -> Result<Self, ComputeError> {
         match spec {
             ComputeResource::StorageBuffer { bytes } => {
-                let mut buffer = None;
-                let mut read = None;
-                let mut write = None;
-                // SAFETY: the resource dimensions were admitted and the view descriptors match
-                // a raw buffer on this device. The reset dispatch initializes authored state.
-                unsafe {
-                    device
-                        .CreateBuffer(
-                            &D3D11_BUFFER_DESC {
-                                ByteWidth: bytes,
-                                Usage: D3D11_USAGE_DEFAULT,
-                                BindFlags: (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS).0 as u32,
-                                MiscFlags: D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS.0 as u32,
-                                ..Default::default()
-                            },
-                            None,
-                            Some(&mut buffer),
-                        )
-                        .map_err(backend)?;
-                    let buffer = output(buffer)?;
-                    device
-                        .CreateShaderResourceView(
-                            &buffer,
-                            Some(&D3D11_SHADER_RESOURCE_VIEW_DESC {
-                                Format: DXGI_FORMAT_R32_TYPELESS,
-                                ViewDimension: D3D_SRV_DIMENSION_BUFFEREX,
-                                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
-                                    BufferEx: D3D11_BUFFEREX_SRV {
-                                        FirstElement: 0,
-                                        NumElements: bytes / 4,
-                                        Flags: D3D11_BUFFEREX_SRV_FLAG_RAW.0 as u32,
-                                    },
-                                },
-                            }),
-                            Some(&mut read),
-                        )
-                        .map_err(backend)?;
-                    device
-                        .CreateUnorderedAccessView(
-                            &buffer,
-                            Some(&D3D11_UNORDERED_ACCESS_VIEW_DESC {
-                                Format: DXGI_FORMAT_R32_TYPELESS,
-                                ViewDimension: D3D11_UAV_DIMENSION_BUFFER,
-                                Anonymous: D3D11_UNORDERED_ACCESS_VIEW_DESC_0 {
-                                    Buffer: D3D11_BUFFER_UAV {
-                                        FirstElement: 0,
-                                        NumElements: bytes / 4,
-                                        Flags: D3D11_BUFFER_UAV_FLAG_RAW.0 as u32,
-                                    },
-                                },
-                            }),
-                            Some(&mut write),
-                        )
-                        .map_err(backend)?;
-                }
-                Ok(Self::Buffer(Views {
-                    read: output(read)?,
-                    write: output(write)?,
-                }))
+                let (read, write) = crate::native::raw_buffer::views(device, bytes).map_err(backend)?;
+                Ok(Self::Buffer(Views { read, write }))
             }
             ComputeResource::UniformBuffer { bytes } => {
                 let mut buffer = None;

@@ -5,15 +5,34 @@ use naga::{AddressSpace, ArraySize, ScalarKind, ShaderStage, StorageAccess, Type
 use super::{Code, MAX_PROCEDURE_PARAMETERS, MAX_PROCEDURE_TEXTURES, ProcedureProgram, WORKGROUP};
 
 pub(crate) struct Wgsl {
+    #[cfg(feature = "wgpu-backend")]
     pub text: Box<str>,
+    #[cfg(feature = "wgpu-backend")]
     pub has_setup: bool,
+    #[cfg(all(windows, feature = "d3d11"))]
+    pub native: super::Bytecode,
     pub stride: u32,
     pub parameters: usize,
     pub textures: u16,
 }
 
+impl Wgsl {
+    pub(super) fn retained_bytes(&self) -> usize {
+        #[cfg(feature = "wgpu-backend")]
+        let portable_bytes = self.text.len();
+        #[cfg(not(feature = "wgpu-backend"))]
+        let portable_bytes = 0;
+        #[cfg(all(windows, feature = "d3d11"))]
+        let native_bytes = self.native.retained_bytes();
+        #[cfg(not(all(windows, feature = "d3d11")))]
+        let native_bytes = 0;
+        portable_bytes + native_bytes
+    }
+}
+
 impl ProcedureProgram {
-    /// Validate trusted WGSL and its resource ABI before creating device objects. The module
+    /// Prepare trusted WGSL and validate the resource ABI on the calling thread. The same
+    /// program can run on every compiled backend, including native D3D11. The module
     /// exports `advance` (compute, 64×1×1), `vertex`, `pixel`, and optionally `setup` (1×1×1).
     /// Group 0 binding 0 is an array of float4 uniforms, starting with the same two frame
     /// registers as the native backend. Binding 1 is the compute read/write pool, and binding 2
@@ -150,11 +169,49 @@ impl ProcedureProgram {
             return Err("GPU procedure pool aliases must share one bounded element stride".into());
         }
         Ok(Self(Arc::new(Code::Wgsl(Wgsl {
+            #[cfg(feature = "wgpu-backend")]
             text: source.into(),
+            #[cfg(feature = "wgpu-backend")]
             has_setup: setup,
+            #[cfg(all(windows, feature = "d3d11"))]
+            native: compile_native(&module, &info, setup)?,
             stride,
             parameters,
             textures,
         }))))
     }
+}
+
+#[cfg(all(windows, feature = "d3d11"))]
+fn compile_native(
+    module: &naga::Module,
+    info: &naga::valid::ModuleInfo,
+    setup: bool,
+) -> Result<super::Bytecode, String> {
+    use naga::back::hlsl;
+    let bindings: hlsl::BindingMap = module
+        .global_variables
+        .iter()
+        .filter_map(|(_, variable)| variable.binding)
+        .map(|binding| {
+            // Group zero uses b0 for uniforms, u0 for the writable pool, and t0
+            // for the raster alias. Plan textures follow the pool in t1..t16.
+            let register = binding.binding.saturating_sub(2);
+            (
+                binding,
+                hlsl::BindTarget {
+                    register,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let compile =
+        |stage, entry| crate::shader::native_wgsl::compile(module, info, stage, entry, bindings.clone()).map(Vec::from);
+    Ok(super::Bytecode {
+        setup: setup.then(|| compile(ShaderStage::Compute, "setup")).transpose()?,
+        compute: compile(ShaderStage::Compute, "advance")?,
+        vertex: compile(ShaderStage::Vertex, "vertex")?,
+        pixel: compile(ShaderStage::Fragment, "pixel")?,
+    })
 }

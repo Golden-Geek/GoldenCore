@@ -98,6 +98,7 @@ struct Program {
     compute: ID3D11ComputeShader,
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
+    wgsl_textures: Option<u16>,
     _code: ProcedureProgram,
 }
 
@@ -133,11 +134,21 @@ pub(in crate::native) struct ProcedureDraw {
     storage: Rc<Storage>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StorageKey {
+    project: ProjectEpoch,
+    pass: PassId,
+    elements: u32,
+    stride: u32,
+    constant_bytes: u32,
+    raw_pool: bool,
+}
+
 /// Index weak references only, so no pool can outlive its admitted plan generations.
 #[derive(Default)]
 pub(in crate::native) struct ProcedureCache {
     stages: HashMap<usize, Weak<Program>>,
-    storage: HashMap<(ProjectEpoch, PassId, u32, u32, u32), Weak<Storage>>,
+    storage: HashMap<StorageKey, Weak<Storage>>,
 }
 
 impl ProcedureCache {
@@ -180,6 +191,7 @@ impl ProcedureCache {
                 compute: compute.ok_or_else(missing_output)?,
                 vertex: vertex.ok_or_else(missing_output)?,
                 pixel: pixel.ok_or_else(missing_output)?,
+                wgsl_textures: procedure.wgsl_texture_mask(),
                 _code: procedure.program.clone(),
             });
             self.stages.insert(identity, Rc::downgrade(&program));
@@ -187,11 +199,19 @@ impl ProcedureCache {
         };
         let layout = procedure.layout;
         let constant_bytes = procedure.constant_bytes();
-        let key = (project, pass, layout.elements, layout.stride, constant_bytes);
+        let raw_pool = stages.wgsl_textures.is_some();
+        let key = StorageKey {
+            project,
+            pass,
+            elements: layout.elements,
+            stride: layout.stride,
+            constant_bytes,
+            raw_pool,
+        };
         let storage = if let Some(storage) = self.storage.get(&key).and_then(Weak::upgrade) {
             storage
         } else {
-            let mut storage = Storage::new(device, layout, constant_bytes)?;
+            let mut storage = Storage::new(device, layout, constant_bytes, raw_pool)?;
             if let Some(recorder) = recorder {
                 let row = ProcedureStorageTrace {
                     storage: uuid::Uuid::new_v4(),
@@ -214,54 +234,15 @@ impl ProcedureCache {
 }
 
 impl Storage {
-    fn new(device: &ID3D11Device, layout: ProcedureLayout, constant_bytes: u32) -> Result<Self> {
-        let (mut buffer, mut rw, mut read, mut constants) = (None, None, None, None);
-        // SAFETY: layout bounds ensure valid storage sizes. Both views span the same buffer.
+    fn new(device: &ID3D11Device, layout: ProcedureLayout, constant_bytes: u32, raw_pool: bool) -> Result<Self> {
+        let (read, rw) = if raw_pool {
+            crate::native::raw_buffer::views(device, layout.bytes())?
+        } else {
+            structured_views(device, layout)?
+        };
+        let mut constants = None;
+        // SAFETY: admission bounds the aligned constant block and its buffer is device-owned.
         unsafe {
-            device.CreateBuffer(
-                &D3D11_BUFFER_DESC {
-                    ByteWidth: layout.bytes(),
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: (D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE).0 as u32,
-                    MiscFlags: D3D11_RESOURCE_MISC_BUFFER_STRUCTURED.0 as u32,
-                    StructureByteStride: layout.stride,
-                    ..Default::default()
-                },
-                None,
-                Some(&mut buffer),
-            )?;
-            let buffer = buffer.ok_or_else(missing_output)?;
-            device.CreateUnorderedAccessView(
-                &buffer,
-                Some(&D3D11_UNORDERED_ACCESS_VIEW_DESC {
-                    Format: DXGI_FORMAT_UNKNOWN,
-                    ViewDimension: D3D11_UAV_DIMENSION_BUFFER,
-                    Anonymous: D3D11_UNORDERED_ACCESS_VIEW_DESC_0 {
-                        Buffer: D3D11_BUFFER_UAV {
-                            FirstElement: 0,
-                            NumElements: layout.elements,
-                            Flags: 0,
-                        },
-                    },
-                }),
-                Some(&mut rw),
-            )?;
-            device.CreateShaderResourceView(
-                &buffer,
-                Some(&D3D11_SHADER_RESOURCE_VIEW_DESC {
-                    Format: DXGI_FORMAT_UNKNOWN,
-                    ViewDimension: D3D_SRV_DIMENSION_BUFFER,
-                    Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
-                        Buffer: D3D11_BUFFER_SRV {
-                            Anonymous1: D3D11_BUFFER_SRV_0 { FirstElement: 0 },
-                            Anonymous2: D3D11_BUFFER_SRV_1 {
-                                NumElements: layout.elements,
-                            },
-                        },
-                    },
-                }),
-                Some(&mut read),
-            )?;
             device.CreateBuffer(
                 &D3D11_BUFFER_DESC {
                     ByteWidth: constant_bytes,
@@ -274,13 +255,68 @@ impl Storage {
             )?;
         }
         Ok(Self {
-            rw: rw.ok_or_else(missing_output)?,
-            read: read.ok_or_else(missing_output)?,
+            rw,
+            read,
             constants: constants.ok_or_else(missing_output)?,
             clock: Cell::new(clock::ProcedureClock::default()),
             trace: None,
         })
     }
+}
+
+fn structured_views(
+    device: &ID3D11Device,
+    layout: ProcedureLayout,
+) -> Result<(ID3D11ShaderResourceView, ID3D11UnorderedAccessView)> {
+    let (mut buffer, mut rw, mut read) = (None, None, None);
+    // SAFETY: layout bounds ensure valid storage sizes. Both views span the same buffer.
+    unsafe {
+        device.CreateBuffer(
+            &D3D11_BUFFER_DESC {
+                ByteWidth: layout.bytes(),
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+                MiscFlags: D3D11_RESOURCE_MISC_BUFFER_STRUCTURED.0 as u32,
+                StructureByteStride: layout.stride,
+                ..Default::default()
+            },
+            None,
+            Some(&mut buffer),
+        )?;
+        let buffer = buffer.ok_or_else(missing_output)?;
+        device.CreateUnorderedAccessView(
+            &buffer,
+            Some(&D3D11_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_UNKNOWN,
+                ViewDimension: D3D11_UAV_DIMENSION_BUFFER,
+                Anonymous: D3D11_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Buffer: D3D11_BUFFER_UAV {
+                        FirstElement: 0,
+                        NumElements: layout.elements,
+                        Flags: 0,
+                    },
+                },
+            }),
+            Some(&mut rw),
+        )?;
+        device.CreateShaderResourceView(
+            &buffer,
+            Some(&D3D11_SHADER_RESOURCE_VIEW_DESC {
+                Format: DXGI_FORMAT_UNKNOWN,
+                ViewDimension: D3D_SRV_DIMENSION_BUFFER,
+                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Buffer: D3D11_BUFFER_SRV {
+                        Anonymous1: D3D11_BUFFER_SRV_0 { FirstElement: 0 },
+                        Anonymous2: D3D11_BUFFER_SRV_1 {
+                            NumElements: layout.elements,
+                        },
+                    },
+                },
+            }),
+            Some(&mut read),
+        )?;
+    }
+    Ok((read.ok_or_else(missing_output)?, rw.ok_or_else(missing_output)?))
 }
 
 impl Pipeline {
@@ -296,6 +332,7 @@ impl Pipeline {
         let (draw, procedure) = prepared;
         let storage = &draw.storage;
         let mut clock = storage.clock.get();
+        let initialize_raw = !clock.ready() && draw.stages.wgsl_textures.is_some();
         let work = if frame.presentation_only || raster_only.is_some() {
             // A cached publication never initializes or advances an undrawn dependency.
             if !clock.ready() {
@@ -330,7 +367,20 @@ impl Pipeline {
         unsafe {
             context.UpdateSubresource(&storage.constants, 0, None, constants.as_ptr().cast(), 0, 0);
             if work != clock::Work::Hold {
+                if initialize_raw {
+                    context.ClearUnorderedAccessViewUint(&storage.rw, &[0; 4]);
+                }
                 context.CSSetConstantBuffers(0, Some(&binding));
+                let wgsl_inputs;
+                let inputs = if let Some(mask) = draw.stages.wgsl_textures {
+                    wgsl_inputs = std::array::from_fn(|slot| {
+                        (mask & (1 << slot) != 0)
+                            .then(|| inputs[slot].as_ref().unwrap_or(&self.empty_procedure_input).clone())
+                    });
+                    &wgsl_inputs
+                } else {
+                    inputs
+                };
                 if inputs.iter().any(Option::is_some) {
                     context.CSSetShaderResources(1, Some(inputs));
                 }
@@ -361,6 +411,9 @@ impl Pipeline {
             context.VSSetConstantBuffers(0, Some(&binding));
             context.VSSetShaderResources(0, Some(&[Some(storage.read.clone())]));
             context.PSSetShader(&draw.stages.pixel, None);
+            if draw.stages.wgsl_textures.is_some() {
+                context.PSSetShaderResources(0, Some(&[Some(storage.read.clone())]));
+            }
             context.PSSetConstantBuffers(0, Some(&binding));
             context.OMSetDepthStencilState(None, 0);
             let blend = match procedure.blend {
@@ -385,6 +438,9 @@ impl Pipeline {
             }]));
             context.DrawInstanced(procedure.layout.vertices, procedure.layout.elements, 0, 0);
             context.VSSetShaderResources(0, Some(&[None]));
+            if draw.stages.wgsl_textures.is_some() {
+                context.PSSetShaderResources(0, Some(&[None]));
+            }
             context.VSSetConstantBuffers(0, Some(&[None]));
             context.PSSetConstantBuffers(0, Some(&[None]));
             context.VSSetShader(None, None);

@@ -82,7 +82,7 @@ struct Parameters {
 
 const _: () = assert!(size_of::<Parameters>() == 112);
 pub(super) const FIXED_BUFFER_BYTES: u64 =
-    (size_of::<Parameters>() + size_of::<PatternParameters>() + overlay::CONSTANT_BYTES) as u64;
+    (size_of::<Parameters>() + size_of::<PatternParameters>() + overlay::CONSTANT_BYTES) as u64 + 4;
 
 struct DrawSettings<'a> {
     opacity: f32,
@@ -151,6 +151,7 @@ pub(super) struct Pipeline {
     overlay_constants: ID3D11Buffer,
     source_over: ID3D11BlendState,
     additive_light: ID3D11BlendState,
+    empty_procedure_input: ID3D11ShaderResourceView,
     screen: ID3D11BlendState,
     constants: ID3D11Buffer,
     pattern_data: pattern::PatternBuffer,
@@ -226,6 +227,17 @@ impl Pipeline {
             )?;
             device.CreatePixelShader(shaders::PATTERN_PIXEL, None, Some(&mut pattern_pixel))?;
         }
+        let zero = crate::image::ImageData::new(
+            crate::TextureDescriptor {
+                extent: crate::Extent2D::new(1, 1).expect("nonzero fallback extent"),
+                format: crate::PixelFormat::Rgba8Unorm,
+                color_encoding: crate::ColorEncoding::Linear,
+                alpha_mode: crate::AlphaMode::Premultiplied,
+            },
+            vec![0; 4],
+        )
+        .expect("one tight transparent texel");
+        let empty_procedure_input = Texture::from_image(device, &zero)?.srv;
         let (overlay_pixel, overlay_constants) = overlay::prepare(device)?;
         Ok(Self {
             frame_sampler: Cell::default(),
@@ -234,6 +246,7 @@ impl Pipeline {
             overlay_constants,
             source_over: blend_state(device, D3D11_BLEND_INV_SRC_ALPHA)?,
             additive_light: blend_state(device, D3D11_BLEND_ONE)?,
+            empty_procedure_input,
             screen: blend_state(device, D3D11_BLEND_INV_SRC_COLOR)?,
             vertex: vertex.ok_or_else(missing_output)?,
             mesh_vertex: mesh_vertex.ok_or_else(missing_output)?,

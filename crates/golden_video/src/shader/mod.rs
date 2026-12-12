@@ -82,6 +82,8 @@ mod effect;
 #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
 mod functions;
 #[cfg(all(windows, feature = "d3d11"))]
+pub(crate) mod native_wgsl;
+#[cfg(all(windows, feature = "d3d11"))]
 pub use compiler::FragmentProgram;
 #[cfg(all(windows, feature = "d3d11"))]
 pub use effect::FragmentEffect;
