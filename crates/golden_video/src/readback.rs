@@ -2,6 +2,8 @@
 
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
+use golden_io::WorkerNotifier;
+
 use crate::OutputId;
 use crate::runtime::{CompletionToken, PlanIdentity};
 
@@ -16,7 +18,10 @@ pub struct PlanReadback {
 
 /// A CPU consumer with room for one completed frame awaiting pickup.
 #[derive(Clone, Debug)]
-pub struct ReadbackSink(SyncSender<ReadbackFrame>);
+pub struct ReadbackSink {
+    sender: SyncSender<ReadbackFrame>,
+    notifier: Option<WorkerNotifier>,
+}
 
 /// CPU-owned image with the publication fence of the GPU pass that produced it.
 pub struct ReadbackFrame {
@@ -31,12 +36,22 @@ pub struct ReadbackFrame {
 /// Creates an owned BGRA8 frame handoff. A slow receiver cannot enqueue more frames.
 pub fn readback_channel() -> (ReadbackSink, Receiver<ReadbackFrame>) {
     let (sender, receiver) = sync_channel(1);
-    (ReadbackSink(sender), receiver)
+    (ReadbackSink { sender, notifier: None }, receiver)
 }
 
 impl ReadbackSink {
+    /// Wake the CPU consumer after a frame enters the bounded queue.
+    pub fn with_notifier(mut self, notifier: WorkerNotifier) -> Self {
+        self.notifier = Some(notifier);
+        self
+    }
+
     /// Offers a completed frame without blocking or losing ownership on failure.
     pub fn try_send(&self, frame: ReadbackFrame) -> Result<(), TrySendError<ReadbackFrame>> {
-        self.0.try_send(frame)
+        self.sender.try_send(frame)?;
+        if let Some(notifier) = &self.notifier {
+            notifier.notify();
+        }
+        Ok(())
     }
 }
