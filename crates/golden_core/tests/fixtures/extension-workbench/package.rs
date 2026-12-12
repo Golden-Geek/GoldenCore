@@ -41,6 +41,7 @@ pub fn pack_counter_workbench(source: &Path, archive: &Path) -> io::Result<()> {
         .expect("Counter fixture settings")
         .push(json!({ "kind": "parameter", "id": "step", "label": "Step", "default": { "Int": 2 } }));
     manifest["requires"]["golden.extensions.panels"] = json!(1);
+    manifest["requires"]["golden.extensions.records"] = json!(1);
     manifest["panels"] = json!([{
         "id": "editor", "label": "Counter Editor", "entry": "index.html",
         "nodes": ["counter"], "operations": ["echo", "spin"]

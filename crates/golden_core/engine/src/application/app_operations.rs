@@ -59,14 +59,24 @@ pub(super) fn execute<T: ProjectLifecycle, R>(
         node_type: "application".into(),
         message,
     };
-    if let Some(result) = T::query_app_operation(engine, namespace, operation, &payload) {
+    let append_record =
+        namespace == crate::extensions::RECORDS_NAMESPACE && operation == crate::extensions::APPEND_RECORD_OPERATION;
+    if !append_record && let Some(result) = T::query_app_operation(engine, namespace, operation, &payload) {
         let result = result.map_err(|message| reject(engine, message))?;
         return admit_result(result).map_err(|message| reject(engine, message));
     }
-    let label = format!("{namespace}: {operation}");
+    let label = if append_record {
+        "Append extension record".into()
+    } else {
+        format!("{namespace}: {operation}")
+    };
     engine.apply_implicit_ui_edit_session(&label, "__app-operation", client, |engine| {
-        let result =
-            T::apply_app_operation(engine, namespace, operation, payload).map_err(|message| reject(engine, message))?;
+        let result = if append_record {
+            crate::extensions::append_record(engine, payload)
+        } else {
+            T::apply_app_operation(engine, namespace, operation, payload)
+        }
+        .map_err(|message| reject(engine, message))?;
         engine.settle_edit_notifications(16)?;
         T::settle_pending_operations(engine).map_err(|message| reject(engine, message))?;
         admit_result(result).map_err(|message| reject(engine, message))

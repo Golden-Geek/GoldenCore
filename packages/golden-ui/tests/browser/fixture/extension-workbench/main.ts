@@ -77,6 +77,15 @@ const fixture = {
 			(node) => node.decl_id === 'settings/count' && node.data.kind === 'parameter'
 		)?.data;
 	},
+	recordPoint(uuid: string) {
+		const row = session.graph.state.nodesById.getByUuid(uuid);
+		const child = (children: number[] | undefined, declaration: string) =>
+			children?.map((id) => session.getNodeData(id)).find((node) => node?.decl_id === declaration);
+		const samples = child(row?.children, 'samples');
+		const sample = samples?.children[0] == null ? null : session.getNodeData(samples.children[0]);
+		const point = child(sample?.children, 'point');
+		return point?.data.kind === 'parameter' ? point.data.param.value : null;
+	},
 	undo: () => session.undo(),
 	redo: () => session.redo(),
 	newProject: () => session.client.projectNew(),

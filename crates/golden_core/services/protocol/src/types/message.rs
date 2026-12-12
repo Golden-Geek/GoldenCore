@@ -354,6 +354,30 @@ pub struct UiExtensionOperationResult {
     pub value: serde_json::Value,
 }
 
+/// Typed values and nested collections for one appended extension record.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UiExtensionRecord {
+    /// Typed declarations relative to the record root. Omitted values retain their schema defaults.
+    #[serde(default)]
+    pub values: std::collections::BTreeMap<String, ParamValue>,
+    /// Nested collections, addressed by declaration path relative to the record root.
+    #[serde(default)]
+    pub collections: std::collections::BTreeMap<String, Vec<UiExtensionRecord>>,
+}
+
+/// Payload of the Golden extension record append operation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UiAppendExtensionRecord {
+    /// Authored extension node that owns this collection.
+    pub target: NodeUuid,
+    /// Collection declaration path relative to the extension root.
+    pub collection: String,
+    /// New row typed against the collection's installed schema.
+    pub record: UiExtensionRecord,
+}
+
 /// A dockable panel supplied by an installed extension package.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UiExtensionPanelDescriptor {

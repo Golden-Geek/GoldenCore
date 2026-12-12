@@ -1,7 +1,9 @@
 import { isCssUnit } from '../css-value';
 import type { JsonValue } from '../generated/rust_protocol/serde_json/JsonValue';
 import type { WorkbenchSession } from '../store/workbench/session-types';
-import { isRecord } from '../transport/codecs/values';
+import type { UiAppendExtensionRecord } from '../generated/rust_protocol/UiAppendExtensionRecord';
+import type { UiExtensionRecord } from '../generated/rust_protocol/UiExtensionRecord';
+import { isRecord, toRustParamValue } from '../transport/codecs/values';
 import type { NodeId, ParamValue, UiEditIntent, UiExtensionPanel, UiNodeDto } from '../types';
 import type { ExtensionPanelTarget } from './panel';
 
@@ -48,7 +50,7 @@ function panelFields(session: WorkbenchSession, target: UiNodeDto): Map<string, 
 	const children = [...target.children].reverse();
 	while (children.length) {
 		const node = session.getNodeData(children.pop()!);
-		if (!node?.decl_id || node.extension) continue;
+		if (!node?.decl_id || node.decl_id.startsWith('record:') || node.extension) continue;
 		if (node.data.kind === 'parameter') {
 			fields.set(node.decl_id, node);
 		} else if (node.node_type === 'folder') {
@@ -144,6 +146,43 @@ function readEditValue(
 	throw new Error(`Invalid ${kind} parameter value`);
 }
 
+function encodeRecord(
+	value: unknown,
+	allowedReferences: Set<string>,
+	budget: { remaining: number },
+	depth = 0
+): UiExtensionRecord {
+	if (!isRecord(value) || depth > 12 || --budget.remaining < 0)
+		throw new Error('Invalid extension record');
+	const { values = {}, collections = {} } = value;
+	if (!isRecord(values) || !isRecord(collections))
+		throw new Error('Invalid extension record fields or collections');
+	const fields = Object.entries(values);
+	budget.remaining -= fields.length;
+	if (budget.remaining < 0) throw new Error('Extension record exceeds the node budget');
+	return {
+		values: Object.fromEntries(
+			fields.map(([path, value]) => {
+				if (!isRecord(value) || typeof value.kind !== 'string')
+					throw new Error('Invalid extension record parameter');
+				return [
+					path,
+					toRustParamValue(
+						readEditValue(value, value.kind as ParamValue['kind'], allowedReferences)
+					)
+				];
+			})
+		),
+		collections: Object.fromEntries(
+			Object.entries(collections).map(([path, rows]) => {
+				if (!Array.isArray(rows) || rows.length > 4096)
+					throw new Error('Invalid extension collection');
+				return [path, rows.map((row) => encodeRecord(row, allowedReferences, budget, depth + 1))];
+			})
+		)
+	};
+}
+
 export async function dispatchPanelCall(
 	message: Record<string, unknown>,
 	context: {
@@ -189,6 +228,31 @@ export async function dispatchPanelCall(
 	if (!target || target.uuid !== message.target)
 		throw new Error('This panel has no access to the requested node');
 	const fields = panelFields(session, target);
+	const allowedReferences = new Set([
+		target.uuid,
+		...Array.from(fields.values(), (node) => node.uuid)
+	]);
+	if (message.kind === 'appendRecord') {
+		if (typeof message.collection !== 'string') throw new Error('Invalid extension collection');
+		const payload: UiAppendExtensionRecord = {
+			target: target.uuid,
+			collection: message.collection,
+			record: encodeRecord(message.record, allowedReferences, { remaining: 8192 })
+		};
+		const encoded = JSON.stringify(payload);
+		if (encoded.length > 1_048_576) throw new Error('Extension record exceeds the request budget');
+		const result = await session.invokeAppOperation({
+			kind: 'invokeAppOperation',
+			namespace: 'golden.extensions',
+			operation: 'append-record',
+			payload: JSON.parse(encoded)
+		});
+		if (signal.aborted || session.projectGeneration !== generation)
+			throw new Error('The originating Golden project is no longer active');
+		if (!isRecord(result) || typeof result.uuid !== 'string')
+			throw new Error('Invalid append record result');
+		return { uuid: result.uuid };
+	}
 	if (message.kind === 'select') {
 		const selected =
 			message.path === undefined
@@ -208,10 +272,6 @@ export async function dispatchPanelCall(
 	) {
 		throw new Error('Invalid extension panel request');
 	}
-	const allowedReferences = new Set([
-		target.uuid,
-		...Array.from(fields.values(), (node) => node.uuid)
-	]);
 	const changes = message.edits.map((edit: unknown): UiEditIntent => {
 		const node =
 			isRecord(edit) && typeof edit.path === 'string' ? fields.get(edit.path) : undefined;

@@ -2,4 +2,4 @@
 import type { ParamValue } from "./ParamValue";
 import type { ParameterConstraints } from "./ParameterConstraints";
 
-export type NodeField = { "kind": "folder", id: string, label: string, fields: Array<NodeField>, } | { "kind": "parameter", id: string, label: string, default: ParamValue, constraints: ParameterConstraints, };
+export type NodeField = { "kind": "folder", id: string, label: string, fields: Array<NodeField>, } | { "kind": "collection", id: string, label: string, rowLabel: string, maxRows: number, fields: Array<NodeField>, } | { "kind": "parameter", id: string, label: string, default: ParamValue, constraints: ParameterConstraints, };

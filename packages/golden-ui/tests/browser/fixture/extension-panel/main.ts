@@ -44,3 +44,12 @@ bind('select', () => golden.select(target!.uuid, 'settings/count'));
 bind('echo', () => golden.invoke('golden.fixture:echo', { answer: 42 }));
 bind('spin', () => golden.invoke('golden.fixture:spin', null));
 bind('forbidden', () => golden.invoke('golden.fixture:invalid_json', null));
+
+bind('append', () =>
+	golden.appendRecord(target!.uuid, 'history/batches', {
+		values: { amount: { kind: 'int', value: 7 } },
+		collections: {
+			samples: [{ values: { point: { kind: 'vec3', value: [0.25, 0.5, 0.75] } } }]
+		}
+	})
+);

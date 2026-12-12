@@ -33,9 +33,16 @@ export interface ExtensionPanelEdit {
 	value: ParamValue;
 }
 
+/** Schema-relative parameter values and nested collections committed as a single record. */
+export interface ExtensionPanelRecord {
+	values?: Record<string, ParamValue>;
+	collections?: Record<string, ExtensionPanelRecord[]>;
+}
+
 export type ExtensionPanelCall =
 	| { kind: 'edit'; target: string; edits: ExtensionPanelEdit[]; label?: string }
 	| { kind: 'select'; target: string; path?: string }
+	| { kind: 'appendRecord'; target: string; collection: string; record: ExtensionPanelRecord }
 	| { kind: 'invoke'; operation: string; input: JsonValue };
 
 export type ExtensionPanelMessage =
@@ -52,6 +59,8 @@ export interface ExtensionPanelConnection {
 	observeVisibility(listener: (visible: boolean) => void): () => void;
 	/** Submit parameter changes through Golden history as one edit. */
 	edit(target: string, edits: ExtensionPanelEdit[], label?: string): Promise<void>;
+	/** Append a record to a collection declared on the target. Returns the new row UUID. */
+	appendRecord(target: string, collection: string, record: ExtensionPanelRecord): Promise<string>;
 	/** Select the target node or one of its declared parameters in the workbench. */
 	select(target: string, path?: string): Promise<void>;
 	/** Invoke a WebAssembly operation listed in this panel's manifest declaration. */
@@ -138,6 +147,17 @@ export function connectExtensionPanel(): ExtensionPanelConnection {
 		},
 		async edit(node, edits, label) {
 			await request({ kind: 'edit', target: node, edits, label });
+		},
+		async appendRecord(target, collection, record) {
+			const result = await request({ kind: 'appendRecord', target, collection, record });
+			if (
+				!result ||
+				typeof result !== 'object' ||
+				Array.isArray(result) ||
+				typeof result.uuid !== 'string'
+			)
+				throw new Error('Invalid append record result');
+			return result.uuid;
 		},
 		async select(node, path) {
 			await request({ kind: 'select', target: node, path });

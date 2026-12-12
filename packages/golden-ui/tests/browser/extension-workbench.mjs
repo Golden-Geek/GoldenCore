@@ -92,6 +92,21 @@ export async function exerciseWorkbench(page, base, projectPath) {
 		await page.evaluate(() => window.extensionWorkbenchFixture.redo());
 		await countEquals('7');
 		await stepEquals('3');
+		await frame.getByRole('button', { name: 'Append Batch' }).click();
+		await resultMatches(/^"[0-9a-f-]{36}"$/);
+		const row = JSON.parse(await result.textContent());
+		const awaitPoint = (uuid) => {
+			const point = window.extensionWorkbenchFixture.recordPoint(uuid);
+			return point?.kind === 'vec3' && point.value.join(',') === '0.25,0.5,0.75';
+		};
+		await page.waitForFunction(awaitPoint, row);
+		await page.evaluate(() => window.extensionWorkbenchFixture.undo());
+		await page.waitForFunction(
+			(uuid) => window.extensionWorkbenchFixture.recordPoint(uuid) === null,
+			row
+		);
+		await page.evaluate(() => window.extensionWorkbenchFixture.redo());
+		await page.waitForFunction(awaitPoint, row);
 		await frame.getByRole('button', { name: 'Run bounded operation' }).click();
 		await resultMatches(/fuel|budget|guest/i);
 		await frame.getByRole('button', { name: 'Run echo' }).click();

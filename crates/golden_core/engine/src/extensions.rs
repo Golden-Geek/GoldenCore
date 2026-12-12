@@ -11,6 +11,11 @@ use crate::{
     parameter::Parameter,
 };
 
+mod records;
+
+pub(crate) use records::append_record;
+pub use records::{APPEND_RECORD_OPERATION, RECORDS_NAMESPACE};
+
 const CATALOG_PREFIX: &str = "extension:";
 
 /// Persisted identity of an authored extension node.
@@ -120,15 +125,20 @@ impl ExtensionNode {
 }
 
 fn field_tree(field: &NodeField, prefix: &str) -> NodeTree {
+    let mut tree = field_node(field, prefix);
+    if let NodeField::Folder { id, fields, .. } = field {
+        let child_prefix = format!("{prefix}{id}/");
+        tree.children = fields.iter().map(|field| field_tree(field, &child_prefix)).collect();
+    }
+    tree
+}
+
+fn field_node(field: &NodeField, prefix: &str) -> NodeTree {
     match field {
-        NodeField::Folder { id, label, fields } => {
-            let path = format!("{prefix}{id}");
+        NodeField::Folder { id, label, .. } | NodeField::Collection { id, label, .. } => {
             let mut folder = Folder::new_schema_owned(label);
-            folder.node_data_mut().meta.decl_id = DeclId(path.clone());
-            let mut tree = NodeTree::new(folder);
-            let child_prefix = format!("{path}/");
-            tree.children = fields.iter().map(|field| field_tree(field, &child_prefix)).collect();
-            tree
+            folder.node_data_mut().meta.decl_id = DeclId(format!("{prefix}{id}"));
+            NodeTree::new(folder)
         }
         NodeField::Parameter {
             id,

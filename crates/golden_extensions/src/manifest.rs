@@ -46,6 +46,16 @@ pub enum NodeField {
         #[serde(default)]
         fields: Vec<NodeField>,
     },
+    /// Ordered, repeatable records with one schema for each row.
+    Collection {
+        id: String,
+        label: String,
+        #[serde(rename = "rowLabel")]
+        row_label: String,
+        #[serde(rename = "maxRows")]
+        max_rows: u16,
+        fields: Vec<NodeField>,
+    },
     Parameter {
         id: String,
         label: String,
@@ -231,7 +241,9 @@ fn validate_fields(fields: &[NodeField], depth: usize, total: &mut usize) -> Res
     }
     unique(
         fields.iter().map(|field| match field {
-            NodeField::Folder { id, .. } | NodeField::Parameter { id, .. } => id.as_str(),
+            NodeField::Folder { id, .. } | NodeField::Collection { id, .. } | NodeField::Parameter { id, .. } => {
+                id.as_str()
+            }
         }),
         "field",
     )?;
@@ -243,6 +255,23 @@ fn validate_fields(fields: &[NodeField], depth: usize, total: &mut usize) -> Res
                 ..
             } => {
                 label(field_label)?;
+                validate_fields(fields, depth + 1, total)?;
+            }
+            NodeField::Collection {
+                id,
+                label: field_label,
+                row_label,
+                max_rows,
+                fields,
+            } => {
+                label(field_label)?;
+                label(row_label)?;
+                require(
+                    (1..=4096).contains(max_rows),
+                    "collection row limit",
+                    &max_rows.to_string(),
+                )?;
+                require(!fields.is_empty(), "collection row schema", id)?;
                 validate_fields(fields, depth + 1, total)?;
             }
             NodeField::Parameter {

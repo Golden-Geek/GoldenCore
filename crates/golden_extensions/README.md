@@ -72,3 +72,18 @@ UUID is optional. Panels opened from the dock menu follow workbench selection.
 Use lowercase ASCII letters, numbers, periods, underscores and hyphens in file names, with
 forward slashes between path components. The same names must work on Windows, macOS and Linux.
 Packages support up to 512 file and directory entries and 32 MiB of file contents.
+
+### Ordered records
+
+Declare a field with kind `collection`, an ID, a label, a `rowLabel`, a `maxRows`
+limit, and the fields for each row. Packages that author records can require
+`golden.extensions.records` version 1. Collection containers and rows are standard
+Golden folders. Their children can be typed parameters, folders, or nested collections.
+
+Call `panel.appendRecord(targetUuid, collectionPath, { values, collections })`
+from a package panel. Supply declaration paths relative to the row for its values
+and nested collections. Omitted values use the schema defaults. The whole row
+is validated before insertion and commits in one undo step. App automation can use
+the same `append-record` operation in the `golden.extensions` namespace with
+`UiAppendExtensionRecord`. Projects retain the rows and their typed values when the
+package is unavailable.

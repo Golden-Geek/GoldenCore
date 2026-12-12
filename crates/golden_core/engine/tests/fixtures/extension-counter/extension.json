@@ -3,7 +3,9 @@
   "id": "golden.fixture",
   "name": "Counter Fixture",
   "version": "1.0.0",
-  "requires": { "golden.extensions": 1 },
+  "requires": {
+    "golden.extensions": 1
+  },
   "nodes": [
     {
       "id": "counter",
@@ -19,11 +21,62 @@
               "kind": "parameter",
               "id": "count",
               "label": "Count",
-              "default": { "Int": 1 },
+              "default": {
+                "Int": 1
+              },
               "constraints": {
-                "range": { "kind": "uniform", "min": 0, "max": 10 },
+                "range": {
+                  "kind": "uniform",
+                  "min": 0,
+                  "max": 10
+                },
                 "policy": "Reject"
               }
+            }
+          ]
+        },
+        {
+          "kind": "folder",
+          "id": "history",
+          "label": "History",
+          "fields": [
+            {
+              "kind": "collection",
+              "id": "batches",
+              "label": "Batches",
+              "rowLabel": "Batch",
+              "maxRows": 2,
+              "fields": [
+                {
+                  "kind": "parameter",
+                  "id": "amount",
+                  "label": "Amount",
+                  "default": {
+                    "Int": 3
+                  }
+                },
+                {
+                  "kind": "collection",
+                  "id": "samples",
+                  "label": "Samples",
+                  "rowLabel": "Sample",
+                  "maxRows": 2,
+                  "fields": [
+                    {
+                      "kind": "parameter",
+                      "id": "point",
+                      "label": "Point",
+                      "default": {
+                        "Vec3": [
+                          0,
+                          0,
+                          1
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
             }
           ]
         }

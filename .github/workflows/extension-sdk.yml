@@ -10,6 +10,7 @@ on:
       - crates/golden_core/Cargo.toml
       - crates/golden_core/tests/fixtures/extension-workbench/**
       - crates/golden_core/engine/src/extensions.rs
+      - crates/golden_core/engine/src/extensions/**
       - crates/golden_core/engine/src/application/extension_operations.rs
       - crates/golden_core/engine/tests/extension_nodes.rs
       - crates/golden_core/engine/tests/fixtures/extension-counter/**

@@ -5,10 +5,10 @@ use golden_engine::{
     application::apply_project_intent,
     define_node_enum,
     engine::Engine,
-    extensions::{ExtensionNode, ExtensionNodeAvailability},
-    node::{Folder, Node, NodeData, NodeId, NodeReference, UserContainerRules},
+    extensions::{APPEND_RECORD_OPERATION, ExtensionNode, ExtensionNodeAvailability, RECORDS_NAMESPACE},
+    node::{Folder, Node, NodeData, NodeId, NodeReference, NodeUuid, UserContainerRules},
     parameter::{ParamValue, Parameter},
-    ui_sync::UiEditIntent,
+    ui_sync::{UiAppendExtensionRecord, UiEditIntent, UiExtensionRecord},
 };
 use golden_extensions::{ExtensionPackage, ExtensionStore, HostCapabilities};
 
@@ -204,4 +204,111 @@ fn installed_node_uses_catalog_history_and_lossless_offline_project_roundtrip() 
         identity.availability(&incompatible),
         ExtensionNodeAvailability::IncompatibleSchema { installed: 2 }
     );
+}
+
+#[test]
+fn extension_records_use_typed_children_and_commit_as_one_history_entry() {
+    let scratch = tempfile::tempdir().unwrap();
+    let developer = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/extension-counter");
+    let store = ExtensionStore::new(scratch.path().join("installed"));
+    let capabilities = HostCapabilities {
+        apis: [("golden.extensions".into(), 1)].into(),
+        ..Default::default()
+    };
+    let discovery = Arc::new(store.discover(&capabilities, &[developer]).unwrap());
+    let mut engine = Engine::<TestNode>::new(TestManager::new().into());
+    engine.set_extension_discovery(Some(discovery.clone()));
+    let root = engine.root;
+    let ack = apply_project_intent(
+        &mut engine,
+        UiEditIntent::CreateUserItem {
+            parent: root,
+            node_type: "extension:golden.fixture:counter".into(),
+            label: None,
+            initial_params: Vec::new(),
+        },
+    );
+    let owner = ack.created_node.expect("Counter creation");
+    let tree = engine.process_tree_snapshot();
+    let history = tree.find_child_by_decl_id(owner.node_id, "history").unwrap();
+    let batches = tree.find_child_by_decl_id(history, "history/batches").unwrap();
+    assert!(tree.child_ids_slice(batches).is_empty());
+
+    let point = ParamValue::Vec3(0.25, 0.5, 0.75);
+    let valid = UiExtensionRecord {
+        values: [("amount".into(), ParamValue::Int(7))].into(),
+        collections: [(
+            "samples".into(),
+            vec![
+                UiExtensionRecord {
+                    values: [("point".into(), point.clone())].into(),
+                    ..Default::default()
+                },
+                UiExtensionRecord::default(),
+            ],
+        )]
+        .into(),
+    };
+    let append = |engine: &mut Engine<TestNode>, collection: &str, record: UiExtensionRecord| {
+        apply_project_intent(
+            engine,
+            UiEditIntent::InvokeAppOperation {
+                namespace: RECORDS_NAMESPACE.into(),
+                operation: APPEND_RECORD_OPERATION.into(),
+                payload: serde_json::to_value(UiAppendExtensionRecord {
+                    target: owner.uuid,
+                    collection: collection.into(),
+                    record,
+                })
+                .unwrap(),
+            },
+        )
+    };
+    assert!(!append(&mut engine, "history", valid.clone()).success);
+    let mut invalid = valid.clone();
+    invalid.values.insert("amount".into(), ParamValue::Float(7.0));
+    assert!(!append(&mut engine, "history/batches", invalid).success);
+    let mut invalid_samples = valid.clone();
+    invalid_samples.collections.get_mut("samples").unwrap()[1]
+        .values
+        .insert("missing".into(), point.clone());
+    assert!(!append(&mut engine, "history/batches", invalid_samples).success);
+    assert!(engine.process_tree_snapshot().child_ids_slice(batches).is_empty());
+    let ack = append(&mut engine, "history/batches", valid.clone());
+    assert!(ack.success, "{ack:?}");
+    let row_uuid: NodeUuid = serde_json::from_value(ack.result.unwrap().value["uuid"].clone()).unwrap();
+    let check_row = |engine: &Engine<TestNode>| {
+        let row = engine.node_id_by_uuid(row_uuid).expect("record");
+        let tree = engine.process_tree_snapshot();
+        let amount = tree.find_child_by_decl_id(row, "amount").unwrap();
+        let samples = tree.find_child_by_decl_id(row, "samples").unwrap();
+        assert_eq!(param(engine, amount).value, ParamValue::Int(7));
+        assert_eq!(param(engine, amount).default_value, ParamValue::Int(3));
+        assert!(!engine.nodes.get(samples).unwrap().node_data().meta.can_be_disabled);
+        let sample_values: Vec<_> = tree
+            .child_ids_slice(samples)
+            .iter()
+            .map(|sample| {
+                let field = tree.find_child_by_decl_id(*sample, "point").unwrap();
+                param(engine, field).value.clone()
+            })
+            .collect();
+        assert_eq!(sample_values, [point.clone(), ParamValue::Vec3(0.0, 0.0, 1.0)]);
+    };
+    check_row(&engine);
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert!(engine.node_id_by_uuid(row_uuid).is_none());
+    assert!(engine.process_tree_snapshot().child_ids_slice(batches).is_empty());
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Redo).success);
+    check_row(&engine);
+
+    assert!(append(&mut engine, "history/batches", valid.clone()).success);
+    assert!(!append(&mut engine, "history/batches", valid.clone()).success);
+    assert_eq!(engine.process_tree_snapshot().child_ids_slice(batches).len(), 2);
+
+    let project = to_sparse_project_json_pretty(&engine).unwrap();
+    let mut offline = from_sparse_project_json::<TestNode>(&project).unwrap();
+    check_row(&offline);
+    assert!(!append(&mut offline, "history/batches", valid).success);
+    assert_eq!(project, to_sparse_project_json_pretty(&offline).unwrap());
 }
