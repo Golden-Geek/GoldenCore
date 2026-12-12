@@ -7,12 +7,7 @@ use std::{
 };
 
 use golden_engine::{
-    app::{ProjectLifecycle, create_new_project_engine},
-    application::ProductionRuntime,
-    engine::Engine,
-    extensions::ExtensionNode,
-    node::{Node, NodeData, UserContainerRules},
-    parameter::ParamValue,
+    app::create_new_project_engine, application::ProductionRuntime, engine::Engine, parameter::ParamValue,
 };
 use golden_extensions::ExtensionPackage;
 use golden_protocol::{
@@ -26,58 +21,16 @@ use reqwest::blocking::Client;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-struct Tools(NodeData);
+#[path = "../../../tests/fixtures/extension-workbench/application.rs"]
+mod application;
+#[cfg(feature = "extension-operations")]
+#[path = "../../../tests/fixtures/extension-workbench/assets.rs"]
+mod assets;
+#[cfg(feature = "extension-operations")]
+#[path = "../../../tests/fixtures/extension-workbench/package.rs"]
+mod package;
 
-impl Tools {
-    const NODE_TYPE: &str = "fixture.extension_tools";
-
-    fn new() -> Self {
-        Self(NodeData::new("Extension Tools".into()))
-    }
-}
-
-impl Node for Tools {
-    fn get_type(&self) -> &str {
-        Self::NODE_TYPE
-    }
-
-    fn node_data(&self) -> &NodeData {
-        &self.0
-    }
-
-    fn node_data_mut(&mut self) -> &mut NodeData {
-        &mut self.0
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
-    fn user_container_rules(&self) -> Option<UserContainerRules> {
-        Some(UserContainerRules::new(&[ExtensionNode::NODE_TYPE]))
-    }
-
-    fn project_create(node_type: &str) -> Option<Self> {
-        (node_type == Self::NODE_TYPE).then(Self::new)
-    }
-}
-
-golden_engine::define_node_enum!(
-    enum ToolApp {
-        Tools,
-        ExtensionNode,
-    }
-);
-
-impl ProjectLifecycle for ToolApp {
-    fn create_project_root() -> Self {
-        Tools::new().into()
-    }
-}
+use application::{ToolApp, Tools};
 
 struct TestHost {
     client: Client,
@@ -403,41 +356,11 @@ fn installed_catalog_survives_new_and_open_and_missing_packages_preserve_the_pro
 }
 
 #[cfg(feature = "extension-operations")]
-fn operation_fixture_manifest() -> Value {
-    json!({
-        "manifestVersion": 1,
-        "id": "golden.fixture",
-        "name": "Headless Operation Fixture",
-        "version": "1.0.0",
-        "requires": { "golden.extensions": 1, "golden.extensions.operations": 1 },
-        "operations": [
-            { "id": "echo", "module": "operations.wasm", "entry": "echo" },
-            { "id": "spin", "module": "operations.wasm", "entry": "spin" },
-            { "id": "invalid_json", "module": "operations.wasm", "entry": "invalid_json" }
-        ]
-    })
-}
-
-#[cfg(feature = "extension-operations")]
 fn install_operation_fixture(scratch: &Path) -> ExtensionHostConfig {
     let developer = scratch.join("developer");
     std::fs::create_dir(&developer).unwrap();
-    install_operation_package(scratch, &developer, operation_fixture_manifest())
-}
-
-#[cfg(feature = "extension-operations")]
-fn install_operation_package(scratch: &Path, developer: &Path, manifest: Value) -> ExtensionHostConfig {
-    std::fs::write(developer.join("extension.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
-    let module = wat::parse_str(include_str!(
-        "../../../../golden_extension_runtime/tests/fixtures/operations.wat"
-    ))
-    .unwrap();
-    std::fs::write(developer.join("operations.wasm"), module).unwrap();
     let archive = scratch.join("operations.golden-extension");
-    ExtensionPackage::from_directory(developer)
-        .unwrap()
-        .write_archive(&archive)
-        .unwrap();
+    package::pack_operation_fixture(&developer, &archive, &package::operation_fixture_manifest()).unwrap();
     let extensions = ExtensionHostConfig::new(scratch.join("extensions"), Default::default());
     extensions.install(&archive).unwrap();
     extensions
@@ -447,32 +370,6 @@ fn install_operation_package(scratch: &Path, developer: &Path, manifest: Value) 
 #[test]
 #[ignore = "requires the pinned npm dependencies and a Chromium browser"]
 fn installed_extension_works_in_the_non_media_workbench() {
-    fn collect_assets(directory: &Path, prefix: &str, assets: &mut Vec<UiAsset>) {
-        for entry in std::fs::read_dir(directory).unwrap() {
-            let entry = entry.unwrap();
-            let name = entry.file_name().into_string().unwrap();
-            let route = format!("{prefix}/{name}");
-            if entry.file_type().unwrap().is_dir() {
-                collect_assets(&entry.path(), &route, assets);
-                continue;
-            }
-            let content_type = match route.rsplit_once('.').unwrap().1 {
-                "html" => "text/html; charset=utf-8",
-                "js" => "text/javascript; charset=utf-8",
-                "css" => "text/css; charset=utf-8",
-                "svg" => "image/svg+xml",
-                "ttf" => "font/ttf",
-                "woff2" => "font/woff2",
-                extension => panic!("unsupported fixture asset {extension}"),
-            };
-            assets.push(UiAsset {
-                path: route.leak(),
-                content_type,
-                bytes: std::fs::read(entry.path()).unwrap().leak(),
-            });
-        }
-    }
-
     let scratch = tempfile::tempdir().unwrap();
     let runner = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../packages/golden-ui/tests/browser/extension-workbench.mjs");
@@ -486,28 +383,14 @@ fn installed_extension_works_in_the_non_media_workbench() {
             .success()
     );
 
-    let counter: Value = serde_json::from_str(include_str!(
-        "../../../engine/tests/fixtures/extension-counter/extension.json"
-    ))
-    .unwrap();
-    let mut manifest = operation_fixture_manifest();
-    manifest["nodes"] = counter["nodes"].clone();
-    manifest["nodes"][0]["fields"][0]["fields"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({ "kind": "parameter", "id": "step", "label": "Step", "default": { "Int": 2 } }));
-    manifest["requires"]["golden.extensions.panels"] = json!(1);
-    manifest["panels"] = json!([{
-        "id": "editor", "label": "Counter Editor", "entry": "index.html",
-        "nodes": ["counter"], "operations": ["echo", "spin"]
-    }]);
-    let extensions = install_operation_package(scratch.path(), &scratch.path().join("extension-panel"), manifest);
-    let mut assets = Vec::new();
-    collect_assets(&scratch.path().join("extension-workbench"), "", &mut assets);
+    let archive = scratch.path().join("counter.golden-extension");
+    package::pack_counter_workbench(&scratch.path().join("extension-panel"), &archive).unwrap();
+    let extensions = ExtensionHostConfig::new(scratch.path().join("extensions"), Default::default());
+    extensions.install(&archive).unwrap();
     let (host, _) = TestHost::start_with_frontend(
         extensions,
         create_new_project_engine::<ToolApp>().unwrap(),
-        assets.leak(),
+        assets::workbench_assets(&scratch.path().join("extension-workbench")).unwrap(),
     );
     assert!(
         std::process::Command::new("node")

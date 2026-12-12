@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { build } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
-const [action, value] = process.argv.slice(2);
-if (action === 'build') {
+export async function buildWorkbenchFixtures(directory) {
 	for (const fixture of ['extension-workbench', 'extension-panel']) {
 		const root = fileURLToPath(new URL(`./fixture/${fixture}/`, import.meta.url));
 		await build({
@@ -16,7 +15,7 @@ if (action === 'build') {
 			plugins: fixture === 'extension-workbench' ? [svelte()] : [],
 			logLevel: 'warn',
 			build: {
-				outDir: resolve(value, fixture),
+				outDir: resolve(directory, fixture),
 				emptyOutDir: true,
 				rollupOptions:
 					fixture === 'extension-panel'
@@ -25,29 +24,26 @@ if (action === 'build') {
 			}
 		});
 	}
-} else if (action === 'check') {
-	const browser = await chromium.launch({
-		headless: true,
-		...(process.env.GOLDEN_UI_BROWSER_PATH
-			? { executablePath: process.env.GOLDEN_UI_BROWSER_PATH }
-			: { channel: process.platform === 'win32' ? 'msedge' : undefined })
-	});
+}
+
+export async function exerciseWorkbench(page, base, projectPath) {
 	const errors = [];
+	const recordError = (error) => {
+		errors.push(error.message);
+		console.error(error.message);
+	};
+	page.on('pageerror', recordError);
 	try {
-		const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
 		page.setDefaultTimeout(10000);
-		page.on('pageerror', (error) => {
-			errors.push(error.message);
-			console.error(error.message);
-		});
-		const inventory = page.waitForResponse(
-			(response) =>
-				response.request().method() === 'POST' &&
-				response.url().endsWith('/api/ui/extension-panels')
-		);
-		await page.goto(value);
-		await page.waitForFunction(() => window.extensionWorkbenchFixture.ready);
-		const catalog = await inventory;
+		const [catalog] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' &&
+					response.url().endsWith('/api/ui/extension-panels')
+			),
+			page.goto(base)
+		]);
+		await page.waitForFunction(() => window.extensionWorkbenchFixture?.ready);
 		assert.equal(catalog.status(), 200);
 		assert.equal((await catalog.json())[0]?.id, 'golden.fixture:editor');
 		await page.evaluate(() => window.extensionWorkbenchFixture.addCounter());
@@ -130,10 +126,15 @@ if (action === 'build') {
 		await countEquals('7');
 		const originalSrc = await iframe.getAttribute('src');
 		await page.reload();
-		await page.waitForFunction(() => window.extensionWorkbenchFixture.ready);
+		await page.waitForFunction(() => window.extensionWorkbenchFixture?.ready);
 		await page.waitForFunction(() => window.extensionWorkbenchFixture.selectCounter());
 		await countEquals('7');
 		assert.notEqual(await iframe.getAttribute('src'), originalSrc);
+		if (projectPath) {
+			await page.evaluate((path) => window.extensionWorkbenchFixture.save(path), projectPath);
+			assert.deepEqual(errors, []);
+			return page.evaluate(() => window.extensionWorkbenchFixture.counter);
+		}
 		const generation = await page.evaluate(() => window.extensionWorkbenchFixture.generation);
 		await page.evaluate(() => window.extensionWorkbenchFixture.newProject());
 		await page.waitForFunction(
@@ -142,10 +143,30 @@ if (action === 'build') {
 		);
 		await countEquals('No Counter selected');
 		assert.deepEqual(errors, []);
-		console.log(`Golden extension workbench passed on Chromium ${await browser.version()}`);
 	} finally {
-		await browser.close();
+		page.off('pageerror', recordError);
 	}
-} else {
-	throw new Error('Expected build <output directory> or check <server URL>');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+	const [action, value] = process.argv.slice(2);
+	if (action === 'build') {
+		await buildWorkbenchFixtures(value);
+	} else if (action === 'check') {
+		const browser = await chromium.launch({
+			headless: true,
+			...(process.env.GOLDEN_UI_BROWSER_PATH
+				? { executablePath: process.env.GOLDEN_UI_BROWSER_PATH }
+				: { channel: process.platform === 'win32' ? 'msedge' : undefined })
+		});
+		try {
+			const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+			await exerciseWorkbench(page, value);
+			console.log(`Golden extension workbench passed on Chromium ${await browser.version()}`);
+		} finally {
+			await browser.close();
+		}
+	} else {
+		throw new Error('Expected build <output directory> or check <server URL>');
+	}
 }

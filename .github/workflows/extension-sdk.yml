@@ -7,6 +7,8 @@ on:
       - .github/workflows/extension-sdk.yml
       - crates/golden_extensions/**
       - crates/golden_extension_runtime/**
+      - crates/golden_core/Cargo.toml
+      - crates/golden_core/tests/fixtures/extension-workbench/**
       - crates/golden_core/engine/src/extensions.rs
       - crates/golden_core/engine/src/application/extension_operations.rs
       - crates/golden_core/engine/tests/extension_nodes.rs
@@ -18,6 +20,7 @@ on:
       - packages/golden-ui/components/panels/ExtensionPanel.svelte
       - packages/golden-ui/extensions/**
       - packages/golden-ui/tests/browser/extension-workbench.mjs
+      - packages/golden-ui/tests/browser/extension-workbench-native.mjs
       - packages/golden-ui/tests/browser/fixture/extension-*/**
   workflow_dispatch:
 
@@ -47,6 +50,9 @@ jobs:
       - run: cargo test-fast --locked -p golden_extensions -p golden_extension_runtime
       - run: cargo test-fast --locked -p golden_engine --test extension_nodes
       - run: cargo test-fast --locked -p golden_transport_server --features extension-operations --test extension_startup
+      - name: Compile the desktop extension fixture
+        if: runner.os == 'Windows'
+        run: cargo check --locked -p golden_core --features extension-operations --example extension_desktop_fixture
       - uses: actions/setup-node@v6
         if: runner.os == 'Linux'
         with:

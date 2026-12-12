@@ -2,6 +2,7 @@ import { mount } from 'svelte';
 import MainWindow from '../../../../components/app/MainWindow.svelte';
 import { extensionPanelRequest } from '../../../../extensions/panel';
 import type { UiDiscoveryDto } from '../../../../generated/rust_protocol/UiDiscoveryDto';
+import { captureProjectUiState, restoreProjectUiState } from '../../../../store/project-ui-state';
 import { appState } from '../../../../store/workbench.svelte';
 
 const rootElement = document.querySelector<HTMLElement>('#app')!;
@@ -27,6 +28,25 @@ const fixture = {
 	},
 	get selectedPath() {
 		return session.getFirstSelectedNode()?.decl_id;
+	},
+	get counter() {
+		const nodes = session.graph.state.nodesById;
+		const node = [...nodes.values()].find(
+			(node) => node.extension?.type_id === 'golden.fixture:counter'
+		);
+		if (!node) return null;
+		const read = (path: string) => {
+			const field = [...nodes.values()].find((node) => node.decl_id === path);
+			return field?.data.kind === 'parameter' && field.data.param.value.kind === 'int'
+				? field.data.param.value.value
+				: null;
+		};
+		return {
+			uuid: node.uuid,
+			available: node.extension?.available,
+			count: read('settings/count'),
+			step: read('settings/step')
+		};
 	},
 	async addCounter() {
 		const root = session.graph.state.rootId;
@@ -59,7 +79,19 @@ const fixture = {
 	},
 	undo: () => session.undo(),
 	redo: () => session.redo(),
-	newProject: () => session.client.projectNew()
+	newProject: () => session.client.projectNew(),
+	save: (path: string) =>
+		session.runEditBarrier(() =>
+			session.client.projectSave(path, captureProjectUiState(session.selectedNodesIds))
+		),
+	open: (path: string) =>
+		session.runProjectGraphTransition(async (control) => {
+			const project = await session.client.projectLoad(path);
+			control.markRuntimeGraphReplaced();
+			if (!(await session.refreshSnapshotAfterCurrentSynchronization()))
+				throw new Error('Cannot refresh the reopened fixture');
+			restoreProjectUiState(project.ui_state);
+		})
 };
 
 Object.assign(window, { extensionWorkbenchFixture: fixture });

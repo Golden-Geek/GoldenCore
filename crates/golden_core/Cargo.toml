@@ -27,4 +27,10 @@ golden_transport_server = { path = "hosts/transport" }
 
 [dev-dependencies]
 serde_json.workspace = true
-tauri = "2"
+tauri = { version = "2", features = ["test"] }
+wat = "=1.263.0"
+
+[[example]]
+name = "extension_desktop_fixture"
+path = "tests/fixtures/extension-workbench/desktop.rs"
+required-features = ["extension-operations"]

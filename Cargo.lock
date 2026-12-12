@@ -2612,6 +2612,7 @@ dependencies = [
  "golden_values",
  "serde_json",
  "tauri",
+ "wat",
 ]
 
 [[package]]
