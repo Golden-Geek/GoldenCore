@@ -11,12 +11,13 @@ use golden_io::WorkerNotifier;
 use golden_time::TimeSnapshot;
 
 use crate::compute::{InstanceCache, portable::PortableCompute};
-use crate::plan::{CompiledPlan, ExternalSource, RenderOperation};
+use crate::plan::{CompiledPlan, ExternalSource, LayerSource, Pattern, RenderOperation};
 use crate::readback::ReadbackSink;
 use crate::runtime::backend::{Backend, BackendError};
 use crate::runtime::{CompletionToken, DeviceGeneration, GenerationInfo, PlanIdentity, RuntimeStartError};
 use crate::{AlphaMode, ColorEncoding, Extent2D, OutputId, PixelFormat, TextureDescriptor};
 
+mod canvas;
 mod capture;
 #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
 mod dma_buf;
@@ -35,6 +36,7 @@ mod tests;
 ))]
 mod web_frames;
 
+use canvas::CanvasUpload;
 use capture::Capture;
 #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
 pub use dma_buf::{DmaBufAdapter, DmaBufDevice, DmaBufStatus};
@@ -114,6 +116,7 @@ struct Device {
 pub(crate) struct Resources {
     plan: PlanIdentity,
     uploads: RefCell<Vec<Upload>>,
+    canvas_uploads: RefCell<Vec<CanvasUpload>>,
     streams: Vec<Stream>,
     #[cfg(any(
         all(target_os = "linux", feature = "web-linux-import"),
@@ -149,6 +152,10 @@ impl WgpuBackend {
 
 impl Backend for WgpuBackend {
     type Resources = Resources;
+
+    fn base_resource_bytes(&self) -> Result<u64, BackendError> {
+        Ok(canvas::PACKET_BYTES + 4)
+    }
 
     fn initialize(&mut self) -> Result<(), BackendError> {
         let instance = self
@@ -282,7 +289,21 @@ impl Backend for WgpuBackend {
             | wgpu::DownlevelFlags::VERTEX_STORAGE
             | wgpu::DownlevelFlags::FRAGMENT_STORAGE;
         let mut procedure_uniforms = HashMap::new();
+        let mut canvas_images = HashSet::new();
         for pass in plan.passes() {
+            for image in pass.operation.canvas_images() {
+                if canvas_images.insert(Arc::as_ptr(image)) {
+                    let descriptor = image.descriptor();
+                    if !fits(descriptor.extent, limits.max_texture_dimension_2d)
+                        || CanvasUpload::staging_bytes(descriptor) > limits.max_buffer_size
+                    {
+                        return Err(BackendError::UnsupportedPlan);
+                    }
+                    bytes = bytes
+                        .checked_add(CanvasUpload::resource_bytes(descriptor))
+                        .ok_or(BackendError::ResourceSizeOverflow)?;
+                }
+            }
             for mesh in pass.operation.warp_meshes() {
                 if mesh.byte_len() > limits.max_buffer_size {
                     return Err(BackendError::UnsupportedPlan);
@@ -345,9 +366,17 @@ impl Backend for WgpuBackend {
                     bytes = bytes.checked_add(uniforms).ok_or(BackendError::ResourceSizeOverflow)?;
                     (0, 0)
                 }
-                RenderOperation::Composite { layers }
-                    if layers.iter().all(|layer| layer.source.texture().is_some()) =>
-                {
+                RenderOperation::Composite { layers } => {
+                    for layer in layers {
+                        if let LayerSource::Pattern(pattern) = &layer.source {
+                            if !canvas::supports(pattern) {
+                                return Err(BackendError::UnsupportedPlan);
+                            }
+                            bytes = bytes
+                                .checked_add(canvas::pattern_bytes(pattern, self.max_in_flight.get() as u64))
+                                .ok_or(BackendError::ResourceSizeOverflow)?;
+                        }
+                    }
                     (
                         layers.len() as u64,
                         u64::from(
@@ -436,6 +465,15 @@ impl Backend for WgpuBackend {
             };
             textures.insert(external.id, view);
         }
+        let mut canvas_uploads = Vec::new();
+        let mut canvas_views = HashMap::new();
+        for image in plan.passes().iter().flat_map(|pass| pass.operation.canvas_images()) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = canvas_views.entry(Arc::as_ptr(image)) {
+                let upload = CanvasUpload::new(&device.gpu, image)?;
+                slot.insert(upload.view());
+                canvas_uploads.push(upload);
+            }
+        }
         let mut draws = Vec::with_capacity(plan.passes().len());
         let mut procedures = HashMap::new();
         device.computes.prune();
@@ -495,12 +533,15 @@ impl Backend for WgpuBackend {
                     let inputs = layers
                         .iter()
                         .map(|layer| {
-                            layer
-                                .source
-                                .texture()
-                                .and_then(|id| textures.get(&id))
-                                .map(|source| (layer, source))
-                                .ok_or(BackendError::UnsupportedPlan)
+                            let view = match &layer.source {
+                                LayerSource::Texture(source) => textures.get(source),
+                                LayerSource::Pattern(Pattern::Canvas(canvas)) => match canvas.image() {
+                                    Some(image) => canvas_views.get(&Arc::as_ptr(image)),
+                                    None => Some(&device.pipelines.blank_canvas),
+                                },
+                                LayerSource::Pattern(_) => Some(&device.pipelines.blank_canvas),
+                            };
+                            view.map(|view| (layer, view)).ok_or(BackendError::UnsupportedPlan)
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     Draw::Composite(CompositeDraw::new(
@@ -541,6 +582,7 @@ impl Backend for WgpuBackend {
         Ok(Resources {
             plan: generation.identity,
             uploads: RefCell::new(uploads),
+            canvas_uploads: RefCell::new(canvas_uploads),
             streams,
             #[cfg(any(
                 all(target_os = "linux", feature = "web-linux-import"),
@@ -585,6 +627,9 @@ impl Backend for WgpuBackend {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         for upload in resources.uploads.borrow_mut().drain(..) {
             upload.encode(&mut encoder, &device.pipelines);
+        }
+        for upload in resources.canvas_uploads.borrow_mut().drain(..) {
+            upload.encode(&mut encoder);
         }
         for (stream, update) in resources.streams.iter().zip(&updates) {
             if let Some(update) = update {

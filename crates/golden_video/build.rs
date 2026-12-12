@@ -3,6 +3,8 @@ fn main() {
     #[cfg(feature = "ffmpeg")]
     compile_hap();
     println!("cargo:rerun-if-changed=src/native/shader.hlsl");
+    #[cfg(feature = "wgpu-backend")]
+    write_portable_bitmap_font();
     if std::env::var_os("CARGO_FEATURE_D3D11").is_none()
         || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
     {
@@ -50,6 +52,31 @@ fn compile_hap() {
         .expect("write generated HAP ABI");
 }
 
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+fn canvas_bitmap_font() -> impl Iterator<Item = [u32; 2]> {
+    use font8x8::UnicodeFonts;
+    // The public-domain Basic Latin ROM is shared by the fixed native and WGSL pipelines.
+    (0..128u8).map(|code| {
+        let rows = font8x8::BASIC_FONTS.get(char::from(code)).unwrap_or([0; 8]);
+        [
+            u32::from_le_bytes(rows[..4].try_into().unwrap()),
+            u32::from_le_bytes(rows[4..].try_into().unwrap()),
+        ]
+    })
+}
+
+#[cfg(feature = "wgpu-backend")]
+fn write_portable_bitmap_font() {
+    use std::fmt::Write;
+    let mut source = String::from("const canvas_font = array<vec2u, 128>(\n");
+    for [low, high] in canvas_bitmap_font() {
+        writeln!(source, "vec2u({low}u, {high}u),").unwrap();
+    }
+    source.push_str(");\n");
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    std::fs::write(output.join("canvas_font.wgsl"), source).expect("write combined shader font");
+}
+
 #[cfg(all(windows, feature = "d3d11"))]
 fn compile_native_shaders() {
     use std::fmt::Write;
@@ -63,18 +90,9 @@ fn compile_native_shaders() {
         unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
     }
 
-    use font8x8::UnicodeFonts;
-    // font8x8's public-domain Basic Latin ROM; no runtime font/device allocation.
     let mut source = String::from("static const uint2 canvas_font[128] = {\n");
-    for code in 0..128u8 {
-        let rows = font8x8::BASIC_FONTS.get(char::from(code)).unwrap_or([0; 8]);
-        writeln!(
-            source,
-            "uint2({}u, {}u),",
-            u32::from_le_bytes(rows[..4].try_into().unwrap()),
-            u32::from_le_bytes(rows[4..].try_into().unwrap())
-        )
-        .unwrap();
+    for [low, high] in canvas_bitmap_font() {
+        writeln!(source, "uint2({low}u, {high}u),").unwrap();
     }
     source.push_str("};\n");
     source.push_str(&std::fs::read_to_string("src/native/shader.hlsl").expect("read Golden Video HLSL"));

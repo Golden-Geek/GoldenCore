@@ -32,6 +32,13 @@ The implemented foundations are:
   The Slime fixture exercises agent movement, deposition, diffusion, decay, and reset on both
   backends. Run it on Windows with `cargo test-fast --locked -p golden_video --features
   d3d11,wgpu-backend --test compute_chain -- --include-ignored --test-threads=1`.
+- `plan::CanvasPattern` supplies ordered, bounded display lists to existing composite layers.
+  Native D3D11 and wgpu draw geometry, brush dabs, bitmaps, and literal or tiled text in
+  linear premultiplied color. Hardness controls a dab's edge, and its bounds and paint
+  can reflect pressure. Canvas layers use the same cropping, mapping, opacity, and blends
+  as sampled layers. Render-clock labels for local time and measured FPS are native D3D11
+  features. The `canvas_render` test exercises both render workers with a 16-bit float
+  working target and compares hard and soft marks, overlap, bitmap filtering, and text.
 - `ndi/` uses the optional Windows x64 NDI 6 runtime for discovery and progressive BGRA/BGRX
   capture. One receiver also captures discrete planar audio and preserves the original timecode
   and SDK submission timestamp for both streams. Samples retain NDI's native float levels.

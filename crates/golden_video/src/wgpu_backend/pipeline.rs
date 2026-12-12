@@ -1,7 +1,8 @@
 use std::cell::Cell;
 use wgpu::util::DeviceExt;
 
-use crate::plan::{BlendMode, Layer, OpacityEnvelope, SampleFilter, UnitRect};
+use super::canvas::{self, PatternDraw};
+use crate::plan::{BlendMode, Layer, LayerSource, OpacityEnvelope, Pattern, SampleFilter, UnitRect};
 use crate::{Extent2D, LinearColor, Opacity};
 use golden_time::TimeSnapshot;
 
@@ -30,6 +31,8 @@ pub(super) struct Pipelines {
     layout: wgpu::BindGroupLayout,
     layer_layout: wgpu::BindGroupLayout,
     backdrop_layout: wgpu::BindGroupLayout,
+    blank_pattern: wgpu::Buffer,
+    pub blank_canvas: wgpu::TextureView,
     nearest: wgpu::Sampler,
     linear: wgpu::Sampler,
 }
@@ -82,17 +85,34 @@ impl Pipelines {
         });
         let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Golden Video layer parameters"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(LayerDraw::PARAMETER_BYTES),
-                },
-                count: None,
-            }],
+            entries: &[LayerDraw::PARAMETER_BYTES, canvas::PACKET_BYTES]
+                .into_iter()
+                .enumerate()
+                .map(|(binding, size)| wgpu::BindGroupLayoutEntry {
+                    binding: binding as u32,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(size),
+                    },
+                    count: None,
+                })
+                .collect::<Vec<_>>(),
         });
+        let blank_pattern = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Golden Video unused canvas packet"),
+            size: canvas::PACKET_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let blank_canvas = texture(
+            device,
+            Extent2D::new(1, 1).unwrap(),
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
         let composite_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Golden Video composite"),
             bind_group_layouts: &[Some(&layout), Some(&layer_layout)],
@@ -118,7 +138,16 @@ impl Pipelines {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Golden Video presentation"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("presentation.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!(concat!(env!("OUT_DIR"), "/canvas_font.wgsl")),
+                    "\n",
+                    include_str!("presentation.wgsl"),
+                    "\n",
+                    include_str!("canvas.wgsl")
+                )
+                .into(),
+            ),
         });
         let mesh_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
         let vertex_buffers = [Some(wgpu::VertexBufferLayout {
@@ -229,6 +258,8 @@ impl Pipelines {
             layout,
             layer_layout,
             backdrop_layout,
+            blank_pattern,
+            blank_canvas,
             nearest: sampler(wgpu::FilterMode::Nearest),
             linear: sampler(wgpu::FilterMode::Linear),
         }
@@ -457,6 +488,7 @@ pub(super) struct LayerDraw {
     previous_opacity: Cell<Option<f32>>,
     blend: BlendMode,
     mesh: Option<(wgpu::Buffer, u32)>,
+    pattern: Option<PatternDraw>,
 }
 
 impl LayerDraw {
@@ -508,6 +540,23 @@ impl LayerDraw {
             BlendMode::AdditiveLight => 4,
         };
         bytes[68..72].copy_from_slice(&blend_code.to_le_bytes());
+        let pattern = match &layer.source {
+            LayerSource::Texture(_) => None,
+            LayerSource::Pattern(pattern) => {
+                let image = match pattern {
+                    Pattern::Canvas(canvas) => canvas.image().map(|image| image.descriptor()),
+                    _ => None,
+                };
+                bytes[72..76].copy_from_slice(&1u32.to_le_bytes());
+                bytes[76..80].copy_from_slice(&canvas::flags(image, layer.filter).to_le_bytes());
+                Some(PatternDraw::new(device, pattern))
+            }
+        };
+        let filter = if pattern.is_some() {
+            SampleFilter::Linear
+        } else {
+            layer.filter
+        };
         let constants = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Golden Video layer geometry and opacity"),
             size: Self::PARAMETER_BYTES,
@@ -517,13 +566,22 @@ impl LayerDraw {
         let parameters = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &pipelines.layer_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: constants.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: constants.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: pattern
+                        .as_ref()
+                        .map_or(&pipelines.blank_pattern, |draw| &draw.buffer)
+                        .as_entire_binding(),
+                },
+            ],
         });
         Self {
-            source: pipelines.bind(device, view, layer.filter),
+            source: pipelines.bind(device, view, filter),
             parameters,
             constants,
             initialization: Cell::new(Some(bytes)),
@@ -532,10 +590,14 @@ impl LayerDraw {
             previous_opacity: Cell::new(None),
             blend: layer.blend,
             mesh,
+            pattern,
         }
     }
 
     fn update(&self, queue: &wgpu::Queue, now: TimeSnapshot) {
+        if let Some(pattern) = &self.pattern {
+            pattern.update(queue, now);
+        }
         let opacity = self.opacity.get() * self.envelope.map_or(1.0, |envelope| envelope.sample(now).get());
         let previous = self.previous_opacity.replace(Some(opacity));
         let updated = opacity.to_le_bytes();

@@ -107,22 +107,31 @@ impl ImageTexture {
             pipeline::clear(encoder, &self.linear, wgpu::Color::TRANSPARENT);
             return;
         };
-        encoder.copy_buffer_to_texture(
-            wgpu::TexelCopyBufferInfo {
-                buffer: staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row_pitch(self.extent)),
-                    rows_per_image: None,
-                },
-            },
-            self.encoded.as_image_copy(),
-            pipeline::size(self.extent),
-        );
+        copy_staged(encoder, staging, &self.encoded, self.extent);
         pipeline::sample(encoder, &self.linear, &pipelines.premultiply, &self.source);
     }
 }
 
-fn row_pitch(extent: Extent2D) -> u32 {
+pub(super) fn copy_staged(
+    encoder: &mut wgpu::CommandEncoder,
+    staging: &wgpu::Buffer,
+    texture: &wgpu::Texture,
+    extent: Extent2D,
+) {
+    encoder.copy_buffer_to_texture(
+        wgpu::TexelCopyBufferInfo {
+            buffer: staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_pitch(extent)),
+                rows_per_image: None,
+            },
+        },
+        texture.as_image_copy(),
+        pipeline::size(extent),
+    );
+}
+
+pub(super) fn row_pitch(extent: Extent2D) -> u32 {
     (extent.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }

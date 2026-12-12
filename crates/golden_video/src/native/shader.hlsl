@@ -416,14 +416,20 @@ float4 canvas_primitive(uint index, float2 uv) {
         float along = saturate(dot(p * aspect - start, delta) / dot(delta, delta));
         if (length(p * aspect - start - delta * along) > geometry1.x) return 0;
     }
+    float coverage = 1.0;
+    if (kind == 8) {
+        float distance = length((p - 0.5) * 2);
+        if (distance > 1.0) return 0;
+        if (geometry0.x < 1.0) coverage = 1.0 - smoothstep(geometry0.x, 1.0, distance);
+    }
     if (kind == 5) return canvas_color(index, min((uint)floor(p.x * 8), 7));
     if (metadata.y != 0) {
         float4 paint = canvas_row(index, 4);
         float hue = dot(p, paint.xy) - paint.z;
         float3 rgb = saturate(abs(frac(hue + float3(0, 2.0/3.0, 1.0/3.0)) * 6 - 3) - 1);
-        return float4(rgb * paint.w, paint.w);
+        return float4(rgb * paint.w, paint.w) * coverage;
     }
-    return canvas_color(index, 0);
+    return canvas_color(index, 0) * coverage;
 }
 
 float4 ps_pattern(Vertex input) : SV_Target {

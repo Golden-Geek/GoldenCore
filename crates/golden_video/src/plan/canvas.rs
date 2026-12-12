@@ -2,8 +2,10 @@
 use super::UnitRect;
 use crate::{LinearColor, Opacity};
 use std::{sync::Arc, time::Duration};
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+pub(crate) mod packet;
 mod text;
-#[cfg(all(windows, feature = "d3d11"))]
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
 pub(crate) use text::{CANVAS_LABEL_BYTES, TextSource};
 pub use text::{CanvasText, CanvasTextStyle, MAX_CANVAS_TEXT_BYTES};
 
@@ -30,6 +32,8 @@ pub enum CanvasShape {
     Image,
     /// Fixed-font text, optionally tiled or resolved from render-boundary telemetry.
     Text,
+    /// A filled elliptical brush mark with a feathered edge.
+    BrushDab,
 }
 
 /// A finite color or shared-clock rainbow; product layout and timing policy remain app-owned.
@@ -119,6 +123,13 @@ impl CanvasPrimitive {
         result.geometry[0][0] = half_width;
         Some(result)
     }
+    /// A filled elliptical mark. Hardness controls how much of the radius uses full paint opacity.
+    pub fn brush_dab(bounds: UnitRect, hardness: Opacity, paint: CanvasPaint) -> Option<Self> {
+        let mut result = Self::new(CanvasShape::BrushDab, bounds, paint)?;
+        result.geometry[0][0] = hardness.get();
+        Some(result)
+    }
+
     /// A line in local coordinates. Aspect scales X into Y units before measuring distance.
     pub fn line(
         bounds: UnitRect,

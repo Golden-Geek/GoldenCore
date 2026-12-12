@@ -13,6 +13,8 @@ struct Layer {
     crop: vec4f,
     opacity: f32,
     blend_mode: u32,
+    has_pattern: u32,
+    canvas_flags: u32,
 }
 
 @group(1) @binding(0) var<uniform> layer: Layer;
@@ -57,7 +59,11 @@ fn layer_color(vertex: Vertex) -> vec4f {
     if any(local < vec2f(0.0)) || any(local > vec2f(1.0)) {
         return vec4f(0.0);
     }
-    return textureSampleLevel(source, source_sampler, layer.crop.xy + local * layer.crop.zw, 0.0) * layer.opacity;
+    let uv = layer.crop.xy + local * layer.crop.zw;
+    if layer.has_pattern != 0u {
+        return canvas_pattern(uv) * layer.opacity;
+    }
+    return textureSampleLevel(source, source_sampler, uv, 0.0) * layer.opacity;
 }
 
 @fragment
