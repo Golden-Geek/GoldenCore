@@ -1,4 +1,6 @@
 mod baseline;
+#[cfg(all(windows, feature = "qualification", feature = "d3d11"))]
+mod native_extension;
 mod presentation;
 mod unwind;
 
