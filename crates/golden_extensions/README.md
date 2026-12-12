@@ -15,6 +15,7 @@ its supported extension point IDs, and any developer directories the user explic
 It can install a validated archive into the store. Discover once at startup to get active
 packages and per-package diagnostics. An installed package takes precedence over a developer
 directory with the same ID. Each package snapshot owns its file bytes for the host session.
+[CPU operation runtime and Rust starter](../golden_extension_runtime)
 
 For declarative nodes, add `golden_core::extensions::ExtensionNode` to the application's
 node enum. A container that accepts `ExtensionNode::NODE_TYPE` can expose the discovered

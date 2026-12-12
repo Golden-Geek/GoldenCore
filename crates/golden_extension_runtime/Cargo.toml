@@ -1,0 +1,17 @@
+[package]
+name = "golden_extension_runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+golden_extensions.workspace = true
+golden_io.workspace = true
+thiserror.workspace = true
+wasmtime = { version = "=51.0.1", default-features = false, features = ["cranelift", "runtime"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+wat = "=1.263.0"

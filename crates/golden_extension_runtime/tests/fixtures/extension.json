@@ -1,0 +1,16 @@
+{
+  "manifestVersion": 1,
+  "id": "golden.fixture",
+  "version": "1.0.0",
+  "name": "Operation Fixture",
+  "requires": { "golden.extensions": 1 },
+  "operations": [
+    { "id": "echo", "module": "operations.wasm", "entry": "echo" },
+    { "id": "spin", "module": "operations.wasm", "entry": "spin" },
+    { "id": "grow", "module": "operations.wasm", "entry": "grow" },
+    { "id": "oversize", "module": "operations.wasm", "entry": "oversize" },
+    { "id": "out_of_bounds", "module": "operations.wasm", "entry": "out_of_bounds" },
+    { "id": "imports", "module": "imports.wasm", "entry": "missing" },
+    { "id": "invalid", "module": "invalid.wasm", "entry": "missing" }
+  ]
+}

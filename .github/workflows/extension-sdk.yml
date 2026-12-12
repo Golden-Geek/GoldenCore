@@ -1,0 +1,39 @@
+name: Golden Extension SDK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/extension-sdk.yml
+      - crates/golden_extensions/**
+      - crates/golden_extension_runtime/**
+      - crates/golden_core/engine/src/extensions.rs
+      - crates/golden_core/engine/tests/extension_nodes.rs
+      - crates/golden_core/engine/tests/fixtures/extension-counter/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extension_sdk:
+    name: Extension SDK (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Activate pinned Rust on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/bootstrap/install-rust-toolchain.ps1
+      - name: Activate pinned Rust on macOS and Linux
+        if: runner.os != 'Windows'
+        shell: bash
+        run: sh ./tools/bootstrap/install-rust-toolchain.sh
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test-fast --locked -p golden_extensions -p golden_extension_runtime
+      - run: cargo test-fast --locked -p golden_engine --test extension_nodes

@@ -19,6 +19,7 @@ members = [
     "crates/golden_core/support/macros",
     "crates/golden_audio",
     "crates/golden_assets",
+    "crates/golden_extension_runtime",
     "crates/golden_extensions",
     "crates/golden_graph",
     "crates/golden_time",
