@@ -15,7 +15,10 @@ use golden_engine::{
     parameter::ParamValue,
 };
 use golden_extensions::ExtensionPackage;
-use golden_protocol::{UiAck, UiEditIntent, UiNodeDataDto, UiNodeDto, UiProjectPathDto, UiSessionResponse, UiSnapshot};
+use golden_protocol::{
+    UiAck, UiEditIntent, UiExtensionPanelDescriptor, UiNodeDataDto, UiNodeDto, UiProjectPathDto, UiSessionResponse,
+    UiSnapshot,
+};
 use golden_transport_server::{
     ExtensionHostConfig, UiServerConfig, UiServerShutdown, run_with_ui_server_config_and_ready,
 };
@@ -200,6 +203,113 @@ fn counter_value(snapshot: &UiSnapshot) -> (&UiNodeDto, &ParamValue) {
         panic!("expected Count parameter")
     };
     (node, &param.value)
+}
+
+#[test]
+fn installed_panels_serve_scoped_assets_to_sandboxed_frames() {
+    let scratch = tempfile::tempdir().unwrap();
+    let package = scratch.path().join("development");
+    std::fs::create_dir(&package).unwrap();
+    std::fs::write(
+        package.join("extension.json"),
+        serde_json::to_vec(&json!({
+            "manifestVersion": 1,
+            "id": "golden.test-tools",
+            "name": "Golden Test Tools",
+            "version": "1.0.0",
+            "requires": { "golden.extensions.panels": 1 },
+            "panels": [{ "id": "example", "label": "Example", "entry": "index.html" }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("index.html"),
+        "<!doctype html><script type=module src=panel.js></script>",
+    )
+    .unwrap();
+    std::fs::write(package.join("panel.js"), "document.title = 'Example';").unwrap();
+    std::fs::write(package.join("other.html"), "<!doctype html><title>Other</title>").unwrap();
+    let mut extensions = ExtensionHostConfig::new(scratch.path().join("installed"), Default::default());
+    extensions.developer_directories.push(package);
+    let host = TestHost::start(extensions);
+    let base = format!("http://{}", host.address);
+    let inventory = format!("{base}/api/ui/extension-panels");
+    assert_eq!(host.client.get(&inventory).send().unwrap().status(), 401);
+    let response = host
+        .client
+        .get(&inventory)
+        .bearer_auth(&host.token)
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .unwrap();
+    let descriptors: Vec<UiExtensionPanelDescriptor> = serde_json::from_str(&response).unwrap();
+    let [panel] = descriptors.as_slice() else {
+        panic!("expected one installed panel, got {descriptors:?}");
+    };
+    assert_eq!(panel.id, "golden.test-tools:example");
+    assert_eq!(panel.label, "Example");
+    let (parent, _) = panel.path.rsplit_once('/').unwrap();
+    let html = host.client.get(format!("{base}{}", panel.path)).send().unwrap();
+    assert_eq!(html.status(), 200);
+    assert_eq!(html.headers()["content-type"], "text/html; charset=utf-8");
+    assert_eq!(html.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(html.headers()["cache-control"], "no-store");
+    let policy = html.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("sandbox allow-scripts"));
+    assert!(policy.contains(&format!("connect-src {base}{parent}/;")));
+    assert!(policy.contains(&format!("frame-ancestors {base}")));
+    assert!(html.text().unwrap().contains("src=panel.js"));
+    assert_eq!(
+        host.client
+            .get(format!("{base}{}", panel.path))
+            .header("Sec-Fetch-Dest", "document")
+            .send()
+            .unwrap()
+            .status(),
+        403
+    );
+
+    let module = host
+        .client
+        .get(format!("{base}{parent}/panel.js"))
+        .header("Origin", "null")
+        .send()
+        .unwrap();
+    assert_eq!(module.status(), 200);
+    assert_eq!(module.headers()["access-control-allow-origin"], "null");
+    assert_eq!(module.headers()["content-type"], "text/javascript; charset=utf-8");
+    assert_eq!(module.text().unwrap(), "document.title = 'Example';");
+    assert_eq!(
+        host.client
+            .get(format!("{base}{parent}/other.html"))
+            .send()
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        host.client
+            .get(format!("{base}/extension-panels/unrecognized/index.html"))
+            .send()
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        host.client
+            .get(inventory)
+            .bearer_auth(&host.token)
+            .header("Origin", "null")
+            .send()
+            .unwrap()
+            .status(),
+        403
+    );
+    host.stop();
 }
 
 #[test]

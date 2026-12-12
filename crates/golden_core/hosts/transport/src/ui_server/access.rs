@@ -47,6 +47,15 @@ impl RequestAccessPolicy {
     }
 
     pub(super) fn admit(&self, request: &HttpRequest, local: SocketAddr) -> Result<RequestAdmission, &'static str> {
+        self.admit_with_panel_asset(request, local, false)
+    }
+
+    pub(super) fn admit_with_panel_asset(
+        &self,
+        request: &HttpRequest,
+        local: SocketAddr,
+        valid_panel_asset: bool,
+    ) -> Result<RequestAdmission, &'static str> {
         let host = request.headers.get("host").ok_or("Host is required")?;
         let host = parse_authority(host).map_err(|_| "invalid Host authority")?;
         if host.port_or_known_default() != Some(local.port()) {
@@ -78,6 +87,12 @@ impl RequestAccessPolicy {
                 authority: host.authority().to_owned(),
             });
         };
+        if valid_panel_asset && origin == "null" {
+            return Ok(RequestAdmission {
+                origin: Some(origin.clone()),
+                authority: host.authority().to_owned(),
+            });
+        }
         let origin = parse_origin(origin)
             .map_err(|_| "invalid browser Origin")?
             .origin()
@@ -89,6 +104,10 @@ impl RequestAccessPolicy {
             origin: Some(origin),
             authority: host.authority().to_owned(),
         })
+    }
+
+    pub(super) fn panel_frontend_origins(&self) -> impl Iterator<Item = &str> {
+        self.allowed_origins.iter().map(String::as_str)
     }
 }
 

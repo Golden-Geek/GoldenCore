@@ -11,6 +11,7 @@ on:
       - crates/golden_core/engine/src/application/extension_operations.rs
       - crates/golden_core/engine/tests/extension_nodes.rs
       - crates/golden_core/engine/tests/fixtures/extension-counter/**
+      - crates/golden_core/hosts/transport/src/ui_server/extension_panels.rs
       - crates/golden_core/hosts/transport/src/ui_server/extensions.rs
       - crates/golden_core/hosts/transport/tests/extension_startup.rs
   workflow_dispatch:

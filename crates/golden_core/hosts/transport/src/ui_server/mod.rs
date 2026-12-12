@@ -47,6 +47,7 @@ mod application_error;
 mod browser_previews;
 mod content_security;
 mod delivery;
+mod extension_panels;
 mod extensions;
 mod http;
 mod hub;
@@ -212,6 +213,7 @@ impl Default for UiServerConfig {
 
 struct ServerState<T: ProjectLifecycle> {
     frontend_security: Arc<FrontendSecurity>,
+    extension_panels: Arc<extension_panels::ExtensionPanels>,
     sessions: Arc<SessionRegistry>,
     request_access: Arc<RequestAccessPolicy>,
     runtime: ProductionRuntime<T>,
@@ -227,6 +229,7 @@ impl<T: ProjectLifecycle> Clone for ServerState<T> {
     fn clone(&self) -> Self {
         Self {
             frontend_security: self.frontend_security.clone(),
+            extension_panels: self.extension_panels.clone(),
             sessions: self.sessions.clone(),
             request_access: self.request_access.clone(),
             runtime: self.runtime.clone(),
@@ -580,6 +583,9 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
     )?);
     let project_file = UiProjectFileSpec::from_project_file_spec(T::project_file_spec(), None);
     let runtime = ProductionRuntime::new(engine, project_file).map_err(Error::other)?;
+    let extension_panels = Arc::new(extension_panels::ExtensionPanels::prepare(
+        runtime.extension_discovery().as_deref(),
+    )?);
     if let Some(preferences) = config.preferences.as_ref() {
         project_host::save_preferences(&runtime, preferences).map_err(Error::other)?;
     }
@@ -617,6 +623,7 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
 
     let state = ServerState {
         frontend_security,
+        extension_panels,
         sessions: Arc::new(SessionRegistry::new(config.session_capabilities)),
         request_access,
         runtime,

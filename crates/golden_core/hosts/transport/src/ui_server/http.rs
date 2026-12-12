@@ -14,6 +14,7 @@ pub(super) struct HttpResponse<'a> {
     pub(super) cors_origin: Option<String>,
     sensitive: bool,
     content_security_policy: Option<String>,
+    panel_asset: bool,
     preview: Option<PreviewHeaders>,
 }
 
@@ -30,6 +31,7 @@ impl<'a> HttpResponse<'a> {
             cors_origin: None,
             sensitive: false,
             content_security_policy: None,
+            panel_asset: false,
             preview: None,
         }
     }
@@ -68,7 +70,18 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
     };
 
     stream.sensitive = request.path.starts_with("/api/");
-    let admission = match state.request_access.admit(&request, stream.stream.local_addr()?) {
+    let panel_asset = (request.method == "GET")
+        .then(|| state.extension_panels.asset(&request.path))
+        .flatten();
+    let local_address = stream.stream.local_addr()?;
+    let admitted = if panel_asset.is_some() {
+        state
+            .request_access
+            .admit_with_panel_asset(&request, local_address, true)
+    } else {
+        state.request_access.admit(&request, local_address)
+    };
+    let admission = match admitted {
         Ok(admission) => {
             stream.cors_origin = admission.origin.clone();
             admission
@@ -78,6 +91,32 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
             return Ok(());
         }
     };
+
+    if let Some(asset) = panel_asset {
+        stream.sensitive = true;
+        if request
+            .headers
+            .get("sec-fetch-dest")
+            .is_some_and(|dest| dest == "document")
+        {
+            return write_json_error(
+                stream,
+                "403 Forbidden",
+                "extension panel assets open inside the workbench",
+            );
+        }
+        stream.panel_asset = true;
+        let frontend_origins = state
+            .request_access
+            .panel_frontend_origins()
+            .collect::<Vec<_>>()
+            .join(" ");
+        stream.content_security_policy = Some(asset.policy(&admission.authority, &frontend_origins));
+        return write_response(stream, "200 OK", asset.content_type, asset.bytes);
+    }
+    if request.path.starts_with(extension_panels::ASSET_PREFIX) {
+        return write_json_error(stream, "404 Not Found", "extension panel asset is unavailable");
+    }
 
     if request.method.eq_ignore_ascii_case("OPTIONS") {
         if let Err(reason) = validate_preflight(&request) {
@@ -168,6 +207,9 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
     }
 
     match route {
+        HttpRoute::ExtensionPanels => {
+            write_json(stream, "200 OK", &state.extension_panels.descriptors())?;
+        }
         HttpRoute::Discovery => {
             write_json(stream, "200 OK", &ui_discovery_document::<T>())?;
         }
@@ -744,7 +786,7 @@ pub(super) fn write_response(
          Content-Length: {}\r\n\
          Vary: Origin\r\n\
          X-Content-Type-Options: nosniff\r\n\
-         {}{}{}{}\
+         {}{}{}{}{}\
          {cors}\
          Connection: close\r\n\r\n",
         body.len(),
@@ -755,6 +797,11 @@ pub(super) fn write_response(
         },
         if status == "401 Unauthorized" {
             "WWW-Authenticate: Bearer\r\n"
+        } else {
+            ""
+        },
+        if stream.panel_asset {
+            "Referrer-Policy: no-referrer\r\n"
         } else {
             ""
         },

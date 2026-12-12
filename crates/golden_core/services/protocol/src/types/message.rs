@@ -354,6 +354,21 @@ pub struct UiExtensionOperationResult {
     pub value: serde_json::Value,
 }
 
+/// A dockable panel supplied by an installed extension package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UiExtensionPanelDescriptor {
+    /// Persistent qualified panel ID.
+    pub id: String,
+    /// Label used in the workbench panel menu and tab.
+    pub label: String,
+    /// Session-hosted sandboxed HTML entry. Layouts persist the ID instead.
+    pub path: String,
+    /// Qualified types whose authored node subtrees the panel can access.
+    pub node_types: Vec<String>,
+    /// Qualified WebAssembly operations the panel can invoke.
+    pub operations: Vec<String>,
+}
+
 /// HTTP replay request payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UiReplayRequest {

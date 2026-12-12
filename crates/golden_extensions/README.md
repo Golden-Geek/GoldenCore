@@ -54,6 +54,15 @@ uses SemVer, while each node schema has its own integer version. Panel declarati
 package-local node types and operations the panel needs. App contributions name an extension
 point and provide a definition that the app interprets.
 
+A package with a panel can require `golden.extensions.panels` version `1`. The authenticated
+`GET /api/ui/extension-panels` catalog returns each panel's qualified ID, label, sandboxed HTML
+entry URL path, and declared node and operation IDs. Use the qualified ID to restore a panel.
+The entry path is generated for the current host session.
+
+Panel HTML can load relative scripts, styles, fonts, images, and data from its own package.
+Package HTML runs in an opaque-origin sandbox. Package asset URLs grant access to those bytes
+and carry no Golden session credentials.
+
 Use lowercase ASCII letters, numbers, periods, underscores and hyphens in file names, with
 forward slashes between path components. The same names must work on Windows, macOS and Linux.
 Packages support up to 512 file and directory entries and 32 MiB of file contents.
