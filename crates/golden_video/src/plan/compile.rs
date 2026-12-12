@@ -121,6 +121,16 @@ pub(super) fn compile(
                 output: pass.output,
             });
         }
+        #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+        if let RenderOperation::Compute(invocation) = &pass.operation
+            && (pass.descriptor != invocation.output_descriptor()
+                || invocation.max_texture_dimension() > limits.max_texture_dimension)
+        {
+            return Err(PlanError::InvalidTargetContract {
+                pass: pass.id,
+                output: pass.output,
+            });
+        }
         if let RenderOperation::Regions { regions, .. } = &pass.operation {
             for (index, region) in regions.iter().enumerate() {
                 if !region.destination.is_valid() || !region.source_rect.is_valid() {
@@ -439,6 +449,14 @@ fn footprint(
     }
     let mut images = BTreeSet::new();
     for pass in plan.passes.iter().filter(|pass| demanded.contains(&pass.output)) {
+        #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+        if let RenderOperation::Compute(invocation) = &pass.operation {
+            let internal_textures = invocation.texture_bytes() - resources[&pass.output].bytes;
+            footprint.target_texture_bytes = footprint
+                .target_texture_bytes
+                .checked_add(internal_textures)
+                .ok_or(PlanError::TextureFootprintOverflow)?;
+        }
         for image in pass.operation.canvas_images() {
             if images.insert(std::sync::Arc::as_ptr(image) as usize) {
                 footprint.external_texture_bytes = footprint

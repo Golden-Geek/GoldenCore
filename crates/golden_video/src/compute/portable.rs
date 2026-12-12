@@ -2,7 +2,10 @@
 
 use golden_time::TimeSnapshot;
 
-use super::{Access, ComputeError, ComputeFormat, ComputeProgram, ComputeProgress, ComputeResource, PreparedPass};
+use super::{
+    Access, ComputeError, ComputeFormat, ComputeInvocation, ComputeProgram, ComputeProgress, ComputeResource,
+    PreparedPass, UniformState,
+};
 use crate::procedure::clock::{ProcedureClock, Work};
 
 /// Physical resources and reusable dispatches belonging to one wgpu simulation instance.
@@ -12,6 +15,7 @@ pub struct PortableCompute {
     reset: Vec<Dispatch>,
     step: Vec<Dispatch>,
     clock: ProcedureClock,
+    uniforms: UniformState,
 }
 
 enum Resource {
@@ -62,7 +66,52 @@ impl PortableCompute {
             reset,
             step,
             clock: ProcedureClock::default(),
+            uniforms: UniformState::default(),
         })
+    }
+
+    pub(crate) fn for_invocation(device: &wgpu::Device, invocation: &ComputeInvocation) -> Result<Self, ComputeError> {
+        Self::new(device, invocation.program.clone())
+    }
+
+    pub(crate) fn output(&self, invocation: &ComputeInvocation) -> wgpu::TextureView {
+        let Resource::Texture { view, .. } = &self.resources[invocation.output] else {
+            unreachable!("validated compute output");
+        };
+        view.clone()
+    }
+
+    pub(crate) fn supports(device: &wgpu::Device, invocation: &ComputeInvocation) -> bool {
+        let limits = device.limits();
+        invocation.max_texture_dimension() <= limits.max_texture_dimension_2d
+            && invocation.program.0.resources.iter().all(|resource| match *resource {
+                ComputeResource::StorageBuffer { bytes } => {
+                    u64::from(bytes) <= limits.max_storage_buffer_binding_size
+                        && u64::from(bytes) <= limits.max_buffer_size
+                }
+                ComputeResource::UniformBuffer { bytes } => {
+                    u64::from(bytes) <= limits.max_uniform_buffer_binding_size
+                        && u64::from(bytes) <= limits.max_buffer_size
+                }
+                ComputeResource::Texture { .. } => true,
+            })
+    }
+
+    pub(crate) fn record_invocation(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        invocation: &ComputeInvocation,
+        time: TimeSnapshot,
+    ) {
+        let resources = &self.resources;
+        self.uniforms.update(invocation, |index, bytes| {
+            let Resource::Buffer(buffer) = &resources[index] else {
+                unreachable!("validated uniform index")
+            };
+            queue.write_buffer(buffer, 0, bytes);
+        });
+        self.record(encoder, time, invocation.paused, invocation.reset_revision);
     }
 
     /// Upload one full uniform block before recording the next timestamp on this device's queue.

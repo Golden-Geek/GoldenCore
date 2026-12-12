@@ -42,6 +42,7 @@ struct NativeState {
     textures: resources::TextureCache,
     shaders: resources::ShaderCache,
     procedures: super::pipeline::ProcedureCache,
+    computes: crate::compute::InstanceCache<resources::ComputeOwner>,
     gpu_uses: Vec<(u64, super::frames::ReadLease)>,
     timing: Option<GpuTiming>,
     inputs: SourcePool,
@@ -89,6 +90,7 @@ pub(crate) struct D3d11Resources {
     scratch: BTreeMap<PassId, Rc<Texture>>,
     shaders: BTreeMap<PassId, Rc<super::pipeline::ShaderPass>>,
     procedures: BTreeMap<TextureId, (super::pipeline::ProcedureDraw, crate::native::Procedure)>,
+    computes: BTreeMap<PassId, Rc<resources::ComputeOwner>>,
     history: BTreeMap<TextureId, (usize, Rc<history::History>)>,
     outputs: BTreeMap<OutputId, Rc<Texture>>,
     conversion_slots: Vec<usize>,
@@ -261,6 +263,7 @@ impl D3d11Backend {
                 textures: resources::TextureCache::new(self.control.texture_allocations.clone()),
                 shaders: Default::default(),
                 procedures: Default::default(),
+                computes: Default::default(),
                 gpu_uses: Vec::new(),
                 timing,
                 inputs,
@@ -432,7 +435,11 @@ impl Backend for D3d11Backend {
 
     fn resource_bytes(&self, plan: &CompiledPlan) -> Result<u64, BackendError> {
         self.validate(plan)?;
-        let mut total = plan.footprint().total_texture_bytes;
+        let mut total = plan
+            .footprint()
+            .total_texture_bytes
+            .checked_add(plan.compute_buffer_bytes())
+            .ok_or(BackendError::ResourceSizeOverflow)?;
         for pass in plan.passes() {
             if let crate::plan::RenderOperation::Procedure(procedure) = &pass.operation {
                 if procedure.d3d11().is_none() {

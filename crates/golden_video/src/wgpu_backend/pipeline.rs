@@ -316,6 +316,10 @@ pub(super) enum Draw {
     },
     Composite(CompositeDraw),
     Procedure(super::procedure::Draw),
+    Compute(
+        std::rc::Rc<std::cell::RefCell<crate::compute::portable::PortableCompute>>,
+        crate::compute::ComputeInvocation,
+    ),
 }
 
 impl Draw {
@@ -329,6 +333,7 @@ impl Draw {
             } => sample(encoder, target, pipeline, source),
             Self::Composite(composite) => composite.encode(encoder, queue, now),
             Self::Procedure(procedure) => procedure.encode(encoder, queue, now),
+            Self::Compute(owner, invocation) => owner.borrow_mut().record_invocation(encoder, queue, invocation, now),
         }
     }
 }

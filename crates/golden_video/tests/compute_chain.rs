@@ -1,5 +1,10 @@
 #![cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
 
+use std::num::NonZeroUsize;
+use std::sync::mpsc::Receiver;
+use std::thread;
+use std::time::{Duration, Instant};
+
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -9,6 +14,15 @@ use golden_time::{Clock, MonotonicTime, PlaybackRate, ShowPosition, TimeAuthorit
 use golden_video::compute::{
     ComputeDefinition, ComputeFormat, ComputePass, ComputeProgram, ComputeProgress, ComputeResource,
 };
+
+use golden_video::compute::ComputeInvocation;
+use golden_video::plan::{PlanError, PlanLimits, PlanOutput, RenderOperation, RenderPass, RenderPlan, SampleFilter};
+use golden_video::readback::{ReadbackFrame, ReadbackSink, readback_channel};
+use golden_video::runtime::{
+    FailureCode, GenerationInfo, LatePolicy, NullConfig, OutcomeKind, PlanActivation, PlanIdentity, RequestId,
+    ResourceLimits, RuntimeConfig, VideoRuntime,
+};
+use golden_video::{OutputId, PassId, TextureId};
 
 const SOURCE: &str = include_str!("fixtures/slime.wgsl");
 const SIDE: u32 = 32;
@@ -263,5 +277,294 @@ fn slime_chain_runs_on_d3d11() {
             context.Unmap(&staging, 0);
             (progress, pixels)
         }
+    });
+}
+
+fn runtime_config(max_bytes: u64) -> RuntimeConfig {
+    RuntimeConfig {
+        plan_limits: PlanLimits {
+            max_passes: 4,
+            max_external_textures: 0,
+            max_outputs: 2,
+            max_dependencies: 4,
+            max_texture_dimension: SIDE,
+            max_texture_bytes: RESOURCE_BYTES * 2,
+        },
+        resource_limits: ResourceLimits {
+            max_bytes,
+            max_in_flight: NonZeroUsize::new(2).unwrap(),
+            max_retiring: 2,
+        },
+        additional_frame_rates: vec![],
+        frame_rate: golden_time::RationalRate::new(60, 1).unwrap(),
+        max_outstanding: NonZeroUsize::new(4).unwrap(),
+        max_input_bytes: NonZeroUsize::new(1024 * 1024).unwrap(),
+        max_retained_input_bytes: NonZeroUsize::new(2 * 1024 * 1024).unwrap(),
+        recovery_delay: Duration::from_millis(10),
+        max_recovery_delay: Duration::from_millis(100),
+        notifier: None,
+    }
+}
+
+fn invocation() -> ComputeInvocation {
+    let mut invocation = ComputeInvocation::new(prepare(), OUTPUT).unwrap();
+    let settings = [1u32, 2, 192, 0].map(u32::to_le_bytes).concat();
+    invocation.set_uniform(5, &settings).unwrap();
+    invocation
+}
+
+fn compute_plan(invocation: ComputeInvocation, second_output: bool) -> RenderPlan {
+    let descriptor = invocation.output_descriptor();
+    let output = |index| PlanOutput {
+        id: OutputId::new(index).unwrap(),
+        source: TextureId::new(index).unwrap(),
+    };
+    let mut plan = RenderPlan {
+        passes: vec![RenderPass {
+            id: PassId::new(1).unwrap(),
+            output: TextureId::new(1).unwrap(),
+            descriptor,
+            operation: RenderOperation::Compute(invocation),
+        }],
+        outputs: vec![output(1)],
+        ..Default::default()
+    };
+    if second_output {
+        // Put the consumer before its producer in authored order.
+        plan.passes.insert(
+            0,
+            RenderPass {
+                id: PassId::new(2).unwrap(),
+                output: TextureId::new(2).unwrap(),
+                descriptor,
+                operation: RenderOperation::Sample {
+                    source: TextureId::new(1).unwrap(),
+                    filter: SampleFilter::Nearest,
+                },
+            },
+        );
+        plan.outputs.push(output(2));
+    }
+    plan
+}
+
+fn submit(runtime: &mut VideoRuntime, plan: RenderPlan) -> RequestId {
+    let epoch = runtime.read_time().unwrap().epoch();
+    runtime
+        .submit_plan(
+            runtime.project_epoch(),
+            plan,
+            PlanActivation::NextFrame(epoch),
+            LatePolicy::Activate,
+        )
+        .unwrap()
+}
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn wait_for<T>(mut poll: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(value) = poll() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for compute plan");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn outcome(runtime: &VideoRuntime, request: RequestId) -> OutcomeKind {
+    wait_for(|| {
+        let mut outcomes = Vec::new();
+        runtime.drain_outcomes(&mut outcomes, NonZeroUsize::new(4).unwrap());
+        outcomes
+            .into_iter()
+            .find(|outcome| outcome.request == request)
+            .map(|outcome| outcome.result)
+    })
+}
+
+fn installed(runtime: &VideoRuntime, request: RequestId) -> GenerationInfo {
+    match outcome(runtime, request) {
+        OutcomeKind::Installed { generation, .. } => generation,
+        other => panic!("compute plan did not install: {other:?}"),
+    }
+}
+
+#[test]
+fn compute_plan_validates_output_and_keeps_resources_charged_until_completion() {
+    assert!(
+        ComputeInvocation::new(prepare(), 2).is_err(),
+        "R32 state cannot be a color output"
+    );
+    let invocation = invocation();
+    let single = compute_plan(invocation.clone(), false);
+    let mut mismatch = single.clone();
+    mismatch.passes[0].descriptor.color_encoding = golden_video::ColorEncoding::Srgb;
+    let mut config = runtime_config(RESOURCE_BYTES);
+    assert!(matches!(
+        mismatch.compile(&config.plan_limits),
+        Err(PlanError::InvalidTargetContract { .. })
+    ));
+    let texture_bytes = 3 * u64::from(SIDE * SIDE * 4);
+    config.plan_limits.max_texture_bytes = texture_bytes - 1;
+    assert!(
+        matches!(single.clone().compile(&config.plan_limits), Err(PlanError::TextureBudgetExceeded { actual, .. }) if actual == texture_bytes)
+    );
+    let unused = RenderPlan {
+        outputs: vec![],
+        ..single.clone()
+    }
+    .compile(&config.plan_limits)
+    .unwrap();
+    assert!(unused.passes().is_empty());
+    assert_eq!(unused.footprint().total_texture_bytes, 0);
+
+    let mut limited = VideoRuntime::spawn_null(runtime_config(RESOURCE_BYTES - 1), NullConfig::default()).unwrap();
+    let request = submit(&mut limited, single.clone());
+    assert!(
+        matches!(outcome(&limited, request), OutcomeKind::Rejected(error) if error.code() == FailureCode::ResourcePressure)
+    );
+    assert_eq!(limited.null_control().unwrap().snapshot().created, 0);
+
+    config.plan_limits.max_texture_bytes = RESOURCE_BYTES;
+    let mut runtime = VideoRuntime::spawn_null(
+        config,
+        NullConfig {
+            auto_complete: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let control = runtime.null_control().unwrap();
+    let request = submit(&mut runtime, single);
+    let generation = installed(&runtime, request);
+    assert_eq!(generation.bytes, RESOURCE_BYTES);
+    wait_for(|| control.snapshot().last_submitted);
+    let (replace, project) = runtime.replace_project().unwrap();
+    let snapshot = wait_for(|| {
+        runtime
+            .snapshot()
+            .resources
+            .filter(|resources| resources.retiring_generations == 1)
+    });
+    assert_eq!(snapshot.bytes_used, RESOURCE_BYTES);
+    assert_eq!(control.snapshot().live, 1);
+    assert!(control.complete_through(control.snapshot().last_submitted.unwrap()));
+    assert!(matches!(outcome(&runtime, replace), OutcomeKind::ProjectChanged(actual) if actual == project));
+    assert_eq!(runtime.snapshot().resources.unwrap().bytes_used, 0);
+    assert_eq!(control.snapshot().live_bytes, 0);
+}
+
+fn read_output(receiver: &Receiver<ReadbackFrame>, identity: PlanIdentity, accept: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let frame = receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if frame.plan == identity && accept(&frame.pixels) {
+            return frame.pixels;
+        }
+    }
+}
+
+fn run_shared_plan(start: impl FnOnce([ReadbackSink; 2]) -> VideoRuntime) {
+    let (direct, direct_frames) = readback_channel();
+    let (sample, sample_frames) = readback_channel();
+    let mut runtime = start([direct, sample]);
+    let center = |frame: &[u8]| frame[((SIDE as usize * 16 + 16) * 4) + 2];
+    let mut invocation = invocation();
+    invocation.paused = true;
+    let request = submit(&mut runtime, compute_plan(invocation.clone(), false));
+    let seeded = read_output(&direct_frames, installed(&runtime, request).identity, |_| true);
+    assert!(
+        center(&seeded).abs_diff(188) <= 1,
+        "the native color output contains the seed"
+    );
+
+    invocation.paused = false;
+    let request = submit(&mut runtime, compute_plan(invocation.clone(), false));
+    let advanced = installed(&runtime, request).identity;
+    read_output(&direct_frames, advanced, |frame| center(frame) < 150);
+    invocation.paused = true;
+    let request = submit(&mut runtime, compute_plan(invocation.clone(), true));
+    let frozen = installed(&runtime, request).identity;
+    let first = read_output(&direct_frames, frozen, |_| true);
+    let second = read_output(&sample_frames, frozen, |_| true);
+    assert!(
+        center(&first) < 150,
+        "a compatible edit preserves the advanced simulation"
+    );
+    assert_eq!(first, second, "both branches consume the same simulation texture");
+    assert_eq!(read_output(&direct_frames, frozen, |_| true), first);
+
+    let (request, project) = runtime.replace_project().unwrap();
+    assert!(matches!(outcome(&runtime, request), OutcomeKind::ProjectChanged(actual) if actual == project));
+    let request = submit(&mut runtime, compute_plan(invocation, true));
+    let fresh = installed(&runtime, request).identity;
+    assert_eq!(read_output(&direct_frames, fresh, |_| true), seeded);
+    assert_eq!(read_output(&sample_frames, fresh, |_| true), seeded);
+    let retirement = runtime.retirement();
+    drop(runtime);
+    assert!(retirement.wait(WAIT));
+}
+
+#[cfg(feature = "wgpu-backend")]
+#[test]
+#[ignore = "requires a portable GPU adapter, including software Vulkan"]
+fn slime_render_plan_shares_its_wgpu_texture() {
+    use golden_video::wgpu_backend::{ReadbackOutput, WgpuConfig};
+    run_shared_plan(|sinks| {
+        let outputs = sinks
+            .into_iter()
+            .enumerate()
+            .map(|(index, frames)| ReadbackOutput {
+                id: OutputId::new(index as u64 + 1).unwrap(),
+                extent: golden_video::Extent2D::new(SIDE, SIDE).unwrap(),
+                frames,
+            })
+            .collect();
+        VideoRuntime::spawn_wgpu(
+            runtime_config(4 * 1024 * 1024),
+            WgpuConfig {
+                outputs,
+                windows: None,
+                #[cfg(all(target_os = "linux", feature = "web-linux-import"))]
+                dma_buf: None,
+                #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
+                io_surface: None,
+            },
+        )
+        .unwrap()
+    });
+}
+
+#[cfg(all(windows, feature = "d3d11"))]
+#[test]
+#[ignore = "requires a D3D11 hardware adapter"]
+fn slime_render_plan_shares_its_d3d11_texture() {
+    use golden_video::native::{D3d11Config, OutputBinding, preferred_adapters};
+    run_shared_plan(|sinks| {
+        let adapter = preferred_adapters().unwrap().into_iter().next().unwrap();
+        let outputs = sinks
+            .into_iter()
+            .enumerate()
+            .map(|(index, frames)| OutputBinding::Readback {
+                id: OutputId::new(index as u64 + 1).unwrap(),
+                extent: golden_video::Extent2D::new(SIDE, SIDE).unwrap(),
+                frames,
+            })
+            .collect();
+        VideoRuntime::spawn_d3d11(
+            runtime_config(4 * 1024 * 1024),
+            D3d11Config {
+                adapter: adapter.id,
+                outputs,
+                diagnostics: None,
+                output_rates: vec![],
+                inputs: Default::default(),
+            },
+        )
+        .unwrap()
     });
 }

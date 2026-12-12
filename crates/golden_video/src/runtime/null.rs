@@ -283,11 +283,17 @@ impl Backend for NullBackend {
             .checked_add(plan.passes().len())
             .and_then(|count| u64::try_from(count).ok())
             .ok_or(BackendError::ResourceSizeOverflow)?;
-        self.config
+        let bytes = self
+            .config
             .padding_per_texture
             .checked_mul(count)
             .and_then(|padding| plan.footprint().total_texture_bytes.checked_add(padding))
-            .ok_or(BackendError::ResourceSizeOverflow)
+            .ok_or(BackendError::ResourceSizeOverflow)?;
+        #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+        let bytes = bytes
+            .checked_add(plan.compute_buffer_bytes())
+            .ok_or(BackendError::ResourceSizeOverflow)?;
+        Ok(bytes)
     }
 
     fn prepare(

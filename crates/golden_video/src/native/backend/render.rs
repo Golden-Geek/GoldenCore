@@ -46,6 +46,15 @@ pub(super) fn execute(
         }
         match &pass.operation {
             RenderOperation::Clear(color) => pipeline.clear(context, output, *color),
+            RenderOperation::Compute(invocation) => {
+                let mut compute = resources.computes[&pass.id].compute.borrow_mut();
+                // SAFETY: this worker owns the device context and draws unbind their textures.
+                let progress = unsafe { compute.record_invocation(context, invocation, time) };
+                if progress == crate::compute::ComputeProgress::Held {
+                    work.reused += 1;
+                    continue;
+                }
+            }
             RenderOperation::Procedure(procedure) => {
                 pipeline.draw_procedure(
                     context,

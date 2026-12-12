@@ -14,7 +14,8 @@ use windows::{
 };
 
 use super::{
-    Access, Binding, ComputeError, ComputeFormat, ComputeProgram, ComputeProgress, ComputeResource, PreparedPass,
+    Access, Binding, ComputeError, ComputeFormat, ComputeInvocation, ComputeProgram, ComputeProgress, ComputeResource,
+    PreparedPass, UniformState,
 };
 use crate::procedure::clock::{ProcedureClock, Work};
 
@@ -97,6 +98,7 @@ pub struct NativeCompute {
     step: Vec<Dispatch>,
     clock: ProcedureClock,
     initialized: bool,
+    uniforms: UniformState,
 }
 
 enum Resource {
@@ -142,7 +144,35 @@ impl NativeCompute {
             step,
             clock: ProcedureClock::default(),
             initialized: false,
+            uniforms: UniformState::default(),
         })
+    }
+
+    pub(crate) fn for_invocation(device: &ID3D11Device, invocation: &ComputeInvocation) -> Result<Self, ComputeError> {
+        Self::new(device, invocation.program.clone())
+    }
+
+    pub(crate) fn output(&self, invocation: &ComputeInvocation) -> &ID3D11Texture2D {
+        self.texture(invocation.output).expect("validated compute output")
+    }
+
+    /// The caller owns the worker context and has unbound all uses of these resources.
+    pub(crate) unsafe fn record_invocation(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        invocation: &ComputeInvocation,
+        time: TimeSnapshot,
+    ) -> ComputeProgress {
+        let resources = &self.resources;
+        self.uniforms.update(invocation, |index, bytes| {
+            let Resource::Uniform(buffer) = &resources[index] else {
+                unreachable!("validated uniform index")
+            };
+            // SAFETY: this block matches the retained constant buffer size and the caller owns the context.
+            unsafe { context.UpdateSubresource(buffer, 0, None, bytes.as_ptr().cast(), 0, 0) };
+        });
+        // SAFETY: the caller supplied the context of these resources and reserved its slots.
+        unsafe { self.record(context, time, invocation.paused, invocation.reset_revision) }
     }
 
     /// Upload one full uniform block before recording the next timestamp.
@@ -327,7 +357,10 @@ impl Resource {
                                 Format: format.dxgi(),
                                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                                 Usage: D3D11_USAGE_DEFAULT,
-                                BindFlags: (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS).0 as u32,
+                                BindFlags: (D3D11_BIND_SHADER_RESOURCE
+                                    | D3D11_BIND_UNORDERED_ACCESS
+                                    | D3D11_BIND_RENDER_TARGET)
+                                    .0 as u32,
                                 ..Default::default()
                             },
                             None,

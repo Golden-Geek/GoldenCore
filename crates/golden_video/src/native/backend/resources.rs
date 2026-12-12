@@ -1,9 +1,10 @@
-use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::{cell::RefCell, collections::HashMap};
 
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::core::Result;
 
+use crate::compute::d3d11::NativeCompute;
 use crate::plan::{BlendMode, CompiledPlan, ExternalSource, LayerSource, Pattern, RenderOperation, RenderPass};
 use crate::runtime::ProjectEpoch;
 use crate::shader::FragmentProgram;
@@ -224,6 +225,11 @@ fn bounded_blend_input(descriptor: TextureDescriptor) -> bool {
         && !(descriptor.color_encoding == ColorEncoding::Srgb && descriptor.alpha_mode == AlphaMode::Premultiplied)
 }
 
+pub(super) struct ComputeOwner {
+    pub compute: RefCell<NativeCompute>,
+    target: Rc<Texture>,
+}
+
 pub(super) fn prepare(
     native: &mut NativeState,
     plan: &CompiledPlan,
@@ -236,6 +242,7 @@ pub(super) fn prepare(
     native.textures.prune();
     native.shaders.prune();
     native.procedures.prune();
+    native.computes.prune();
     let mut resources = D3d11Resources {
         render_cache: std::cell::RefCell::new(super::cache::Cache::new(plan)),
         presentation: std::cell::RefCell::new(super::presentation::Presentation::new(plan, notify)),
@@ -245,6 +252,7 @@ pub(super) fn prepare(
         scratch: Default::default(),
         shaders: Default::default(),
         procedures: Default::default(),
+        computes: Default::default(),
         history: Default::default(),
         outputs: Default::default(),
         conversion_slots: (0..plan.outputs().len()).collect(),
@@ -337,7 +345,25 @@ pub(super) fn prepare(
             }
             resources.canvas_images.insert(identity, texture);
         }
-        let target = if plan.history_targets.contains(&pass.output) {
+        let target = if let RenderOperation::Compute(invocation) = &pass.operation {
+            let instance = native
+                .computes
+                .prepare(generation.identity.project, pass.id, invocation, || {
+                    let compute = NativeCompute::for_invocation(device, invocation).map_err(|error| {
+                        windows::core::Error::new(windows::core::HRESULT(0x8000_4005u32 as i32), error.to_string())
+                    })?;
+                    let mut target = Texture::from_native(device, compute.output(invocation).clone(), pass.descriptor)?;
+                    target.track(&cache.owner)?;
+                    counts.created += 1;
+                    Ok::<_, windows::core::Error>(ComputeOwner {
+                        compute: RefCell::new(compute),
+                        target: Rc::new(target),
+                    })
+                })?;
+            let target = instance.target.clone();
+            resources.computes.insert(pass.id, instance);
+            target
+        } else if plan.history_targets.contains(&pass.output) {
             let RenderOperation::Shader { program, clock, .. } = &pass.operation else {
                 unreachable!("compiled history target is owned by a shader");
             };

@@ -32,7 +32,8 @@ impl Cache {
                         RenderOperation::Regions { .. }
                         | RenderOperation::Shader { .. }
                         | RenderOperation::ProcedureView { .. }
-                        | RenderOperation::Procedure(_) => true,
+                        | RenderOperation::Procedure(_)
+                        | RenderOperation::Compute(_) => true,
                         RenderOperation::Composite { layers } => layers.iter().any(|layer| {
                             layer.opacity_envelope.is_some()
                                 || matches!(layer.source, LayerSource::Pattern(Pattern::Canvas(_)))

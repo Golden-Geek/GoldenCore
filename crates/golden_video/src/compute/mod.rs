@@ -5,12 +5,17 @@ use std::{collections::BTreeMap, sync::Arc};
 use naga::{AddressSpace, ArraySize, ImageClass, ImageDimension, ScalarKind, ShaderStage, StorageAccess, TypeInner};
 use thiserror::Error;
 
-use crate::procedure::clock::Work;
+use crate::{PixelFormat, procedure::clock::Work};
 
 #[cfg(all(windows, feature = "d3d11"))]
 pub mod d3d11;
+mod invocation;
 #[cfg(feature = "wgpu-backend")]
 pub mod portable;
+
+pub use invocation::ComputeInvocation;
+pub(crate) use invocation::InstanceCache;
+use invocation::UniformState;
 
 const MAX_RESOURCES: usize = 32;
 const MAX_PASSES: usize = 16;
@@ -30,6 +35,14 @@ pub enum ComputeFormat {
 }
 
 impl ComputeFormat {
+    fn video(self) -> Option<PixelFormat> {
+        match self {
+            Self::R32Float => None,
+            Self::Rgba8Unorm => Some(PixelFormat::Rgba8Unorm),
+            Self::Rgba16Float => Some(PixelFormat::Rgba16Float),
+        }
+    }
+
     fn naga(self) -> naga::StorageFormat {
         match self {
             Self::R32Float => naga::StorageFormat::R32Float,
@@ -149,6 +162,15 @@ impl From<Work> for ComputeProgress {
 /// Device-independent prepared compute program. Clones share validation and native bytecode.
 #[derive(Clone)]
 pub struct ComputeProgram(Arc<Prepared>);
+
+impl std::fmt::Debug for ComputeProgram {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ComputeProgram")
+            .field("resource_bytes", &self.resource_bytes())
+            .finish_non_exhaustive()
+    }
+}
 
 struct Prepared {
     resources: Vec<ComputeResource>,

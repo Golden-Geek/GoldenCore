@@ -24,8 +24,11 @@ The implemented foundations are:
 - `compute/` prepares ordered WGSL reset and step passes with explicit resource bindings and
   a caller-supplied storage budget. The D3D11 and wgpu executors retain their resources for the
   life of an instance. A video worker supplies its device, frame time, pause state, and reset
-  revision. The worker can sample the resulting GPU texture in subsequent passes. Repeated
-  evaluation at the same tick leaves the output available without advancing the simulation.
+  revision. A render plan can publish that GPU texture directly with
+  `RenderOperation::Compute`. Downstream passes share it on the device. Preparation charges
+  every declared resource, and each generation holds its instance through GPU completion.
+  A compatible plan edit reuses the physical instance within the same project and device.
+  Repeated evaluation at the same tick leaves the output available without advancing it.
   The Slime fixture exercises agent movement, deposition, diffusion, decay, and reset on both
   backends. Run it on Windows with `cargo test-fast --locked -p golden_video --features
   d3d11,wgpu-backend --test compute_chain -- --include-ignored --test-threads=1`.

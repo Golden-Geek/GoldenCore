@@ -10,6 +10,7 @@ use std::time::Duration;
 use golden_io::WorkerNotifier;
 use golden_time::TimeSnapshot;
 
+use crate::compute::{InstanceCache, portable::PortableCompute};
 use crate::plan::{CompiledPlan, ExternalSource, RenderOperation};
 use crate::readback::ReadbackSink;
 use crate::runtime::backend::{Backend, BackendError};
@@ -100,6 +101,7 @@ struct Device {
     queue: wgpu::Queue,
     pipelines: Pipelines,
     procedures: procedure::Cache,
+    computes: InstanceCache<RefCell<PortableCompute>>,
     completed: Arc<AtomicU64>,
     lost: Arc<AtomicBool>,
     #[cfg(any(
@@ -198,6 +200,7 @@ impl Backend for WgpuBackend {
         self.device = Some(Device {
             pipelines: Pipelines::new(&gpu),
             procedures: procedure::Cache::default(),
+            computes: InstanceCache::default(),
             adapter,
             gpu,
             queue,
@@ -297,6 +300,22 @@ impl Backend for WgpuBackend {
                 .byte_len()
                 .map_err(|_| BackendError::ResourceSizeOverflow)?;
             let (layers, scratch) = match &pass.operation {
+                RenderOperation::Compute(invocation) => {
+                    if !device
+                        .adapter
+                        .get_downlevel_capabilities()
+                        .flags
+                        .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+                        || !PortableCompute::supports(&device.gpu, invocation)
+                    {
+                        return Err(BackendError::UnsupportedPlan);
+                    }
+                    bytes = bytes
+                        .checked_add(invocation.texture_bytes())
+                        .and_then(|bytes| bytes.checked_add(invocation.buffer_bytes()))
+                        .ok_or(BackendError::ResourceSizeOverflow)?;
+                    continue;
+                }
                 RenderOperation::Clear(_) | RenderOperation::Sample { .. } => (0, 0),
                 RenderOperation::Procedure(invocation) => {
                     if invocation
@@ -419,7 +438,19 @@ impl Backend for WgpuBackend {
         }
         let mut draws = Vec::with_capacity(plan.passes().len());
         let mut procedures = HashMap::new();
+        device.computes.prune();
         for pass in plan.passes() {
+            if let RenderOperation::Compute(invocation) = &pass.operation {
+                let owner = device
+                    .computes
+                    .prepare(generation.identity.project, pass.id, invocation, || {
+                        PortableCompute::for_invocation(&device.gpu, invocation).map(RefCell::new)
+                    })
+                    .map_err(|_| BackendError::AllocationFailed)?;
+                textures.insert(pass.output, owner.borrow().output(invocation));
+                draws.push(Draw::Compute(owner, invocation.clone()));
+                continue;
+            }
             let format = texture_format(pass.descriptor).ok_or(BackendError::UnsupportedPlan)?;
             let target = pipeline::texture(
                 &device.gpu,

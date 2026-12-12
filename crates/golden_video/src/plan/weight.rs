@@ -12,6 +12,8 @@ impl RenderPlan {
         let mut shaders = std::collections::HashSet::new();
         #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
         let mut procedures = std::collections::HashSet::new();
+        #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+        let mut computes = std::collections::HashSet::new();
         let mut bytes = size_of::<Self>()
             .checked_add(
                 self.external_textures
@@ -39,6 +41,13 @@ impl RenderPlan {
                 #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
                 RenderOperation::ProcedureView { parameters, .. } => {
                     bytes = bytes.checked_add(parameters.retained_bytes())?;
+                }
+                #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+                RenderOperation::Compute(invocation) => {
+                    bytes = bytes.checked_add(invocation.metadata_bytes()?)?;
+                    if computes.insert(invocation.program_identity()) {
+                        bytes = bytes.checked_add(invocation.program_metadata_bytes()?)?;
+                    }
                 }
                 #[cfg(all(windows, feature = "d3d11"))]
                 RenderOperation::Shader { program: shader, .. } => {

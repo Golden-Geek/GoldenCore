@@ -123,6 +123,9 @@ pub enum RenderOperation {
         /// all remaining authored registers are resolved from the owning procedure.
         parameters: RasterParameters,
     },
+    /// Run one GPU simulation and publish its own output texture to the graph.
+    #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+    Compute(crate::compute::ComputeInvocation),
     /// Draw a compiled fragment program over the entire target on each demanded frame.
     #[cfg(all(windows, feature = "d3d11"))]
     Shader {
@@ -192,6 +195,8 @@ impl RenderOperation {
             Self::Procedure(procedure) => 1 + procedure.compute_textures().iter().flatten().count(),
             #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
             Self::ProcedureView { .. } => 1,
+            #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+            Self::Compute(_) => 1,
             Self::Clear(_) | Self::Retain => 0,
             Self::Sample { .. } => 1,
             Self::Composite { layers } => layers.iter().fold(0_usize, |count, layer| {
@@ -210,7 +215,7 @@ impl RenderOperation {
             #[cfg(all(windows, feature = "d3d11"))]
             Self::Shader { .. } => (None, &[][..], &[][..]),
             #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
-            Self::Procedure(_) => (None, &[][..], &[][..]),
+            Self::Procedure(_) | Self::Compute(_) => (None, &[][..], &[][..]),
             #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
             Self::ProcedureView { source, .. } => (Some(*source), &[][..], &[][..]),
             Self::Clear(_) | Self::Retain => (None, &[][..], &[][..]),
@@ -625,6 +630,17 @@ impl CompiledPlan {
     /// Explicit output demands, sorted by consumer identity.
     pub fn outputs(&self) -> &[PlanOutput] {
         &self.outputs
+    }
+
+    #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+    pub(crate) fn compute_buffer_bytes(&self) -> u64 {
+        self.passes
+            .iter()
+            .filter_map(|pass| match &pass.operation {
+                RenderOperation::Compute(invocation) => Some(invocation.buffer_bytes()),
+                _ => None,
+            })
+            .sum()
     }
 
     /// Conservative graph texture references, counted once per demanded logical texture.
