@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use golden_io::WorkerNotifier;
-use golden_time::TimeSnapshot;
+use golden_time::{MonotonicTime, RationalRate, TimeSnapshot};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE};
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_INVALID_CALL, DXGI_ERROR_UNSUPPORTED};
 use windows::core::HRESULT;
@@ -25,7 +25,7 @@ use super::timing::{
     CpuScope, DiagnosticContext, DiagnosticEvent, FrameCpuTrace, GpuTiming, OutputTrace, PublicationTiming, Recorder,
     SourceUseTrace,
 };
-use super::{D3d11Config, D3d11Control, InputLimits, NativeFailure};
+use super::{D3d11Config, D3d11Control, InputLimits, NativeFailure, OutputAttachment, OutputBinding};
 mod input_observation;
 
 mod cache;
@@ -71,6 +71,11 @@ impl Drop for NativeState {
 
 pub(crate) struct D3d11Backend {
     config: D3d11Config,
+    fixed_outputs: usize,
+    fixed_rates: usize,
+    attachments: Vec<OutputAttachment>,
+    highest_attachment: u64,
+    output_charge: Option<u64>,
     physical: Option<super::PhysicalAdapterId>,
     control: D3d11Control,
     generation: DeviceGeneration,
@@ -103,6 +108,82 @@ pub(crate) struct D3d11Resources {
 }
 
 impl D3d11Backend {
+    fn replace_attachments(
+        &mut self,
+        request: &super::outputs::topology::Request,
+        time: TimeSnapshot,
+        anchor: MonotonicTime,
+        byte_limit: u64,
+    ) -> Result<(), String> {
+        let native = self.native.as_mut().expect("active output device");
+        let mut config = self.config.clone();
+        config.outputs.truncate(self.fixed_outputs);
+        config.output_rates.truncate(self.fixed_rates);
+        let mut desired = Vec::with_capacity(request.outputs.len());
+        for entry in &request.outputs {
+            let id = entry.binding.id();
+            let entry = if let Some(retained) = self.attachments.iter().find(|old| old.binding.id() == id) {
+                retained
+            } else {
+                if id.get() <= self.highest_attachment {
+                    return Err("A detached output ID cannot be reused".into());
+                }
+                if matches!(entry.binding, OutputBinding::Window { .. }) && entry.lease.is_none() {
+                    return Err("A replaceable window binding requires a host window lease".into());
+                }
+                entry
+            };
+            config.outputs.push(entry.binding.clone());
+            config.output_rates.push((id, entry.rate));
+            desired.push(entry.clone());
+        }
+        config.validate(&request.runtime).map_err(|error| error.to_string())?;
+        let rates = request
+            .runtime
+            .additional_frame_rates
+            .iter()
+            .copied()
+            .chain(desired.iter().map(|entry| entry.rate))
+            .collect::<HashSet<_>>();
+        if rates.len() > 32 {
+            return Err("Too many native output clocks".into());
+        }
+        let fixed_and_active = output_total(
+            FIXED_BUFFER_BYTES + config.inputs.max_storage_bytes,
+            config.outputs.iter(),
+        )
+        .map_err(|error| error.to_string())?;
+        let removed = self
+            .attachments
+            .iter()
+            .filter(|old| !desired.iter().any(|entry| entry.binding.id() == old.binding.id()));
+        let bytes = output_total(
+            fixed_and_active,
+            native
+                .outputs
+                .retiring_attachments()
+                .chain(removed)
+                .map(|entry| &entry.binding),
+        )
+        .map_err(|error| error.to_string())?;
+        if bytes > byte_limit {
+            return Err("Native output attachments exceed the GPU budget while old resources are retained".into());
+        }
+        self.highest_attachment = desired
+            .iter()
+            .map(|entry| entry.binding.id().get())
+            .max()
+            .unwrap_or(0)
+            .max(self.highest_attachment);
+        native
+            .outputs
+            .replace_attachments(&desired, time, anchor, self.diagnostics.is_some());
+        native.output_schedule.reserve(config.outputs.len());
+        self.config = config;
+        self.attachments = desired;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn new(config: D3d11Config, control: D3d11Control, generation: DeviceGeneration) -> Self {
         let diagnostics = config.diagnostics.map(Recorder::new);
@@ -117,7 +198,12 @@ impl D3d11Backend {
     ) -> Self {
         control.install_diagnostics(diagnostics.clone());
         Self {
+            fixed_outputs: config.outputs.len(),
+            fixed_rates: config.output_rates.len(),
             config,
+            attachments: Vec::new(),
+            highest_attachment: 0,
+            output_charge: None,
             physical: None,
             control,
             generation,
@@ -243,12 +329,13 @@ impl D3d11Backend {
                 .diagnostics
                 .as_ref()
                 .map(|recorder| GpuTiming::new(&device.device, recorder.clone(), DiagnosticContext::Renderer));
-            let outputs = OutputPool::new(
+            let mut outputs = OutputPool::new(
                 &device.device,
                 self.config.clone(),
                 self.control.clone(),
                 self.generation,
             )?;
+            outputs.restore_attachment_leases(&self.attachments);
             let inputs = SourcePool::new(
                 self.config.adapter,
                 self.config.inputs,
@@ -302,6 +389,20 @@ impl D3d11Backend {
     }
 }
 
+fn output_bytes(binding: &OutputBinding) -> Result<u64, BackendError> {
+    bytes(binding.descriptor())?
+        .checked_mul(binding.persistent_copies())
+        .ok_or(BackendError::ResourceSizeOverflow)
+}
+
+fn output_total<'a>(base: u64, mut bindings: impl Iterator<Item = &'a OutputBinding>) -> Result<u64, BackendError> {
+    bindings.try_fold(base, |total, binding| {
+        total
+            .checked_add(output_bytes(binding)?)
+            .ok_or(BackendError::ResourceSizeOverflow)
+    })
+}
+
 fn verify_physical_pin(
     pinned: Option<&super::PhysicalAdapterId>,
     observed: windows::core::Result<super::PhysicalAdapterId>,
@@ -334,6 +435,35 @@ impl D3d11Backend {
 
 impl Backend for D3d11Backend {
     type Resources = D3d11Resources;
+
+    fn service_outputs(
+        &mut self,
+        time: TimeSnapshot,
+        anchor: MonotonicTime,
+        byte_limit: u64,
+    ) -> Option<(u64, Vec<RationalRate>)> {
+        self.native.as_ref().filter(|native| !native.quiesced)?;
+        let mut changed = false;
+        if let Some(request) = self.control.topology.take() {
+            let result = self.replace_attachments(&request, time, anchor, byte_limit);
+            changed = result.is_ok();
+            let _ = request.result.send(result);
+        } else if self.output_charge.is_none() {
+            return None;
+        }
+        let native = self.native.as_ref().unwrap();
+        let bytes = self.base_resource_bytes().ok()?
+            + native
+                .outputs
+                .retiring_attachments()
+                .map(|entry| output_bytes(&entry.binding).expect("admitted output"))
+                .sum::<u64>();
+        if !changed && self.output_charge == Some(bytes) {
+            return None;
+        }
+        self.output_charge = Some(bytes);
+        Some((bytes, self.attachments.iter().map(|entry| entry.rate).collect()))
+    }
 
     fn observe_install(&mut self, generation: GenerationInfo) {
         use crate::runtime::PlanObserver;
@@ -402,12 +532,7 @@ impl Backend for D3d11Backend {
         let base = FIXED_BUFFER_BYTES
             .checked_add(self.config.inputs.max_storage_bytes)
             .ok_or(BackendError::ResourceSizeOverflow)?;
-        self.config.outputs.iter().try_fold(base, |total, binding| {
-            let bytes = bytes(binding.descriptor())?
-                .checked_mul(binding.persistent_copies())
-                .ok_or(BackendError::ResourceSizeOverflow)?;
-            total.checked_add(bytes).ok_or(BackendError::ResourceSizeOverflow)
-        })
+        output_total(base, self.config.outputs.iter())
     }
 
     fn initialize(&mut self) -> Result<(), BackendError> {
@@ -576,6 +701,14 @@ impl Backend for D3d11Backend {
 
     fn presentation_retry_delay(&self, resources: &Self::Resources) -> Option<Duration> {
         let native = self.native.as_ref().filter(|native| !native.quiesced)?;
+        if self
+            .config
+            .outputs
+            .iter()
+            .any(|binding| native.outputs.readback_pending(binding.id()))
+        {
+            return Some(Duration::from_millis(1));
+        }
         resources
             .presentation
             .borrow()
@@ -969,6 +1102,9 @@ impl D3d11Backend {
         let completed = self.control.completion_gate.observe(completed);
         native.inputs.retire(completed.serial);
         native.gpu_uses.retain(|(serial, _)| *serial > completed.serial);
+        if !native.quiesced {
+            native.outputs.poll_readbacks(&native.device.context, completed);
+        }
         native.outputs.retire(completed.serial);
         if let Some(timing) = &mut native.timing {
             timing.poll(&native.device.context, completed);
@@ -1001,6 +1137,11 @@ impl D3d11Backend {
 
 impl Drop for D3d11Backend {
     fn drop(&mut self) {
+        if let Some(request) = self.control.topology.take() {
+            let _ = request
+                .result
+                .send(Err("The native renderer stopped during the output update".into()));
+        }
         self.close_diagnostics();
         self.native = None;
         self.control.clear_outputs();

@@ -9,8 +9,8 @@ use golden_time::{Clock, MonotonicTime, PlaybackRate, RationalRate, ShowPosition
 use crate::OutputId;
 use crate::native::tests::window::OwnedWindow;
 use crate::native::{
-    D3d11Config, D3d11Control, DiagnosticDelivery, DiagnosticEvent, DiagnosticsConfig, InputLimits, OutputBinding,
-    SpoutProbe, adapters,
+    D3d11Config, D3d11Control, DiagnosticDelivery, DiagnosticEvent, DiagnosticsConfig, InputLimits, OutputAttachment,
+    OutputBinding, SpoutProbe, adapters,
 };
 use crate::plan::{RegionPlacement, RenderPlan, UnitRect};
 use crate::runtime::backend::Backend;
@@ -39,6 +39,108 @@ fn wait(mut ready: impl FnMut() -> bool) {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+#[ignore = "requires a hardware D3D11 adapter"]
+fn hardware_output_attachments_keep_the_device_clock_and_peer_output_alive() {
+    let adapter = adapters()
+        .unwrap()
+        .into_iter()
+        .find(|adapter| !adapter.software)
+        .unwrap();
+    let placement = RegionPlacement::new(UnitRect::FULL, UnitRect::FULL).unwrap();
+    let compiled = super::presentation::scene(&placement);
+    let extent = compiled.passes()[0].descriptor.extent;
+    let (first, first_frames) = crate::readback::readback_channel();
+    let (second, second_frames) = crate::readback::readback_channel();
+    let primary = compiled.outputs()[0].id;
+    let attached = compiled.outputs()[1].id;
+    let rate = RationalRate::new(60, 1).unwrap();
+    let mut config = super::startup::config();
+    config.frame_rate = rate;
+    config.plan_limits.max_passes = 4;
+    config.plan_limits.max_outputs = 2;
+    config.plan_limits.max_dependencies = 8;
+    let mut running = Running(Some(
+        VideoRuntime::spawn_d3d11(
+            config,
+            D3d11Config {
+                diagnostics: None,
+                adapter: adapter.id,
+                outputs: vec![OutputBinding::Readback {
+                    id: primary,
+                    extent,
+                    frames: first,
+                }],
+                output_rates: Vec::new(),
+                inputs: InputLimits::default(),
+            },
+        )
+        .unwrap(),
+    ));
+    let runtime = running.0.as_mut().unwrap();
+    let clock = Arc::new(FrameClock(AtomicU64::new(0)));
+    let startup_epoch = runtime.read_time().unwrap().epoch();
+    runtime
+        .replace_clock(clock.clone(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL)
+        .unwrap();
+    wait(|| runtime.read_time().unwrap().epoch() != startup_epoch);
+    let epoch = runtime.read_time().unwrap().epoch();
+    let publish = |runtime: &mut VideoRuntime, count| {
+        runtime
+            .submit_plan(
+                runtime.project_epoch(),
+                RenderPlan {
+                    passes: compiled.passes().to_vec(),
+                    outputs: compiled.outputs()[..count].to_vec(),
+                    ..Default::default()
+                },
+                PlanActivation::NextFrame(epoch),
+                LatePolicy::Activate,
+            )
+            .unwrap();
+    };
+    publish(runtime, 1);
+    let first_frame = first_frames.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(runtime.snapshot().frames_submitted, 1);
+    let initial_device = runtime.snapshot().resources.unwrap().last_submitted.device;
+    let binding = OutputBinding::Readback {
+        id: attached,
+        extent,
+        frames: second,
+    };
+    runtime
+        .replace_d3d11_outputs(vec![OutputAttachment::new(binding, rate)])
+        .unwrap()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    publish(runtime, 2);
+    wait(|| runtime.snapshot().prepared);
+    clock.0.store(16_666_667, Ordering::Release);
+    runtime.wake();
+    let peer = first_frames.recv_timeout(Duration::from_secs(5)).unwrap();
+    let new = second_frames.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_ne!(first_frame.plan, peer.plan);
+    assert_eq!(peer.plan, new.plan);
+    assert_eq!(peer.submission, new.submission);
+    runtime
+        .replace_d3d11_outputs(Vec::new())
+        .unwrap()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    clock.0.store(33_333_334, Ordering::Release);
+    runtime.wake();
+    let still_running = first_frames.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(still_running.plan, peer.plan);
+    assert_eq!(runtime.read_time().unwrap().epoch(), epoch);
+    assert_eq!(
+        runtime.snapshot().resources.unwrap().last_submitted.device,
+        initial_device
+    );
+    assert_eq!(runtime.snapshot().frames_submitted, 3);
 }
 
 #[test]

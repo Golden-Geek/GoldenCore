@@ -28,6 +28,12 @@ impl<T> Endpoint<T> {
     pub fn value(&self) -> Option<&T> {
         self.value.as_ref()
     }
+    pub fn active_mut(&mut self) -> Option<&mut T> {
+        if self.retire_after.is_some() {
+            return None;
+        }
+        self.value.as_mut()
+    }
     pub fn begin_use(&mut self, serial: u64) -> Option<&mut T> {
         if self.retire_after.is_some() {
             return None;

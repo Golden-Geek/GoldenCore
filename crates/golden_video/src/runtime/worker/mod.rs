@@ -47,6 +47,7 @@ struct Runner<B: Backend> {
     project_retirements: VecDeque<ProjectRetirement>,
     authority: TimeAuthority<Arc<dyn Clock>>,
     cadence: Cadence,
+    output_rates: Vec<golden_time::RationalRate>,
     recovery: ReconnectBackoff,
     retry_at: Option<Instant>,
     rebuild: Option<(super::identity::PlanIdentity, crate::plan::CompiledPlan)>,
@@ -194,6 +195,7 @@ fn run_backend<B: Backend>(
             project_retirements: VecDeque::new(),
             authority,
             cadence: Cadence::new(config.frame_rate, &config.additional_frame_rates, time.monotonic()),
+            output_rates: Vec::new(),
             recovery: ReconnectBackoff::new(config.recovery_delay, config.max_recovery_delay),
             retry_at: None,
             rebuild: None,
@@ -265,6 +267,11 @@ impl<B: Backend> Runner<B> {
             &self.config.additional_frame_rates,
             time.monotonic(),
         );
+        self.cadence.set_additional(
+            &self.config.additional_frame_rates,
+            &self.output_rates,
+            time.monotonic(),
+        );
         self.core.reset_output_cadence(time);
     }
     fn run_loop(&mut self) {
@@ -283,6 +290,13 @@ impl<B: Backend> Runner<B> {
                     self.core_fault(error, time);
                 }
                 self.retry_rebuild(time);
+                if let Some(time) = time
+                    && let Some(rates) = self.core.service_outputs(time, self.cadence.anchor())
+                {
+                    self.cadence
+                        .set_additional(&self.config.additional_frame_rates, &rates, time.monotonic());
+                    self.output_rates = rates;
+                }
                 self.quiesce_old_project();
                 self.validate_prepared(time);
                 self.retry_admission(time);

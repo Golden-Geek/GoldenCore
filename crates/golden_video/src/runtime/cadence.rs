@@ -31,6 +31,15 @@ impl Cadence {
         }
     }
 
+    pub(crate) fn joining(rate: RationalRate, anchor: MonotonicTime, now: MonotonicTime) -> Self {
+        let mut cadence = Self::new(rate, anchor);
+        if let Ok(elapsed) = now.duration_since(anchor) {
+            cadence.next_index = rate.ticks_for(elapsed, Rounding::Ceil).unwrap_or(0);
+            cadence.last_submitted = cadence.next_index.checked_sub(1);
+        }
+        cadence
+    }
+
     pub(crate) fn deadline(&self) -> Result<MonotonicTime, TimeError> {
         self.scheduled_at(self.next_index)
     }

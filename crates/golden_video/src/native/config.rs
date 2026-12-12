@@ -23,12 +23,12 @@ pub struct AdapterId {
 pub struct WindowTarget(NonZeroIsize);
 
 impl WindowTarget {
-    /// Borrows a native window for one renderer lifetime.
+    /// Borrows a native output window.
     ///
     /// # Safety
     /// The caller must own this live HWND, prevent another renderer from attaching a swapchain,
-    /// and keep the HWND alive until `RuntimeRetirement::wait` succeeds. An event or timeout is
-    /// not retirement. The shared desktop host's native-presentation task provides this ordering.
+    /// and keep the HWND alive until `RuntimeRetirement::wait` succeeds, or through an owning
+    /// lease on a replaceable `OutputAttachment`. An event or timeout is not retirement.
     pub unsafe fn from_raw(hwnd: isize) -> Result<Self, NativeConfigError> {
         NonZeroIsize::new(hwnd)
             .map(Self)

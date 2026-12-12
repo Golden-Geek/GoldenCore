@@ -26,7 +26,7 @@ const FAILURE: HRESULT = HRESULT(0x80004005_u32 as i32);
 pub(super) struct ReadbackOutput {
     descriptor: TextureDescriptor,
     staging: ID3D11Texture2D,
-    pending: Option<(PlanIdentity, CompletionToken)>,
+    pending: Option<(CompletionToken, PlanIdentity)>,
     pixels: Vec<u8>,
     frames: ReadbackSink,
 }
@@ -62,12 +62,28 @@ impl ReadbackOutput {
         if texture.descriptor != self.descriptor {
             return Delivery::Failed(INVALID_ARGUMENT);
         }
-        if let Some((plan, submission)) = self.pending {
+        if self.pending.is_some() {
+            return Delivery::Busy;
+        }
+        // SAFETY: both textures belong to this immediate context's device and have the same
+        // layout. There is no outstanding copy into the staging texture.
+        unsafe { context.CopyResource(&self.staging, &texture.texture) };
+        self.pending = Some((submission, plan));
+        Delivery::Accepted
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn poll(&mut self, context: &ID3D11DeviceContext, completed: u64) -> Result<()> {
+        if let Some((submission, plan)) = self.pending.filter(|(submission, _)| submission.serial <= completed) {
             match copy_completed_rows(context, &self.staging, self.descriptor, &mut self.pixels) {
                 Ok(true) => {}
-                Ok(false) => return Delivery::Busy,
-                Err(error) => return Delivery::Failed(error.code()),
+                Ok(false) => return Ok(()),
+                Err(error) => return Err(error),
             }
+            self.pending = None;
             let bytes = self.pixels.len();
             let frame = ReadbackFrame {
                 plan,
@@ -76,18 +92,10 @@ impl ReadbackOutput {
             };
             match self.frames.try_send(frame) {
                 Ok(()) => self.pixels.resize(bytes, 0),
-                Err(TrySendError::Full(frame)) => self.pixels = frame.pixels,
-                Err(TrySendError::Disconnected(frame)) => {
-                    self.pixels = frame.pixels;
-                    return Delivery::Unavailable;
-                }
+                Err(TrySendError::Full(frame) | TrySendError::Disconnected(frame)) => self.pixels = frame.pixels,
             }
         }
-        // SAFETY: both textures belong to this immediate context's device and have the same
-        // layout. The previous map completed before the staging texture is reused.
-        unsafe { context.CopyResource(&self.staging, &texture.texture) };
-        self.pending = Some((plan, submission));
-        Delivery::Accepted
+        Ok(())
     }
 }
 

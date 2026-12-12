@@ -32,6 +32,10 @@ impl OutputSchedule {
         }
     }
 
+    pub(crate) fn reserve(&mut self, outputs: usize) {
+        self.deferred.reserve(outputs.saturating_sub(self.deferred.len()));
+    }
+
     pub(crate) fn submit(&mut self, outputs: usize, mut attempt: impl FnMut(usize, Admission) -> Attempt) {
         debug_assert!(outputs <= self.deferred.capacity(), "validated native output bindings");
         self.deferred.clear();

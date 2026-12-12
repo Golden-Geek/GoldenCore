@@ -9,6 +9,7 @@ pub(super) struct Cadences {
     clocks: Vec<Cadence>,
     due: Vec<Option<CadenceTick>>,
     selected: usize,
+    anchor: MonotonicTime,
 }
 
 impl Cadences {
@@ -26,7 +27,25 @@ impl Cadences {
             due: vec![None; rates.len()],
             clocks: rates.into_iter().map(|rate| Cadence::new(rate, anchor)).collect(),
             selected: 0,
+            anchor,
         }
+    }
+    pub fn anchor(&self) -> MonotonicTime {
+        self.anchor
+    }
+    pub fn set_additional(&mut self, fixed: &[RationalRate], dynamic: &[RationalRate], now: MonotonicTime) {
+        let primary = self.clocks[0].rate();
+        self.clocks.retain(|clock| {
+            let rate = clock.rate();
+            rate == primary || fixed.contains(&rate) || dynamic.contains(&rate)
+        });
+        for &rate in fixed.iter().chain(dynamic) {
+            if !self.clocks.iter().any(|clock| clock.rate() == rate) {
+                self.clocks.push(Cadence::joining(rate, self.anchor, now));
+            }
+        }
+        self.due.resize(self.clocks.len(), None);
+        self.selected = 0;
     }
     pub fn deadline(&self) -> Result<MonotonicTime, TimeError> {
         self.clocks

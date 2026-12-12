@@ -259,7 +259,6 @@ pub(crate) struct RenderCore<B: Backend> {
 }
 
 impl<B: Backend> RenderCore<B> {
-    /// Reserves the complete baseline before native initialization, which may be retried.
     pub(crate) fn admit(backend: B, device: DeviceGeneration, limits: ResourceLimits) -> Result<Self, CoreError> {
         if limits.max_in_flight.get() > 2 {
             return Err(CoreError::InvalidLimits("at most two in-flight batches"));
@@ -302,6 +301,29 @@ impl<B: Backend> RenderCore<B> {
         })
     }
 
+    pub(crate) fn service_outputs(
+        &mut self,
+        time: TimeSnapshot,
+        anchor: golden_time::MonotonicTime,
+    ) -> Option<Vec<golden_time::RationalRate>> {
+        if self.device_state != DeviceState::Ready {
+            return None;
+        }
+        let plan_bytes = self.budget.borrow().used - self._base_lease.bytes;
+        let byte_limit = self.limits.max_bytes - plan_bytes;
+        let (bytes, rates) = self.backend.service_outputs(time, anchor, byte_limit)?;
+        assert!(
+            bytes <= byte_limit,
+            "native output service exceeded its admitted budget"
+        );
+        self._base_lease.bytes = bytes;
+        let mut budget = self.budget.borrow_mut();
+        budget.used = plan_bytes + bytes;
+        budget.peak = budget.peak.max(budget.used);
+        Some(rates)
+    }
+
+    /// Allocates the admitted baseline, with the original charge held across retries.
     pub(crate) fn initialize(&mut self) -> Result<(), CoreError> {
         match self.device_state {
             DeviceState::Ready => return Ok(()),

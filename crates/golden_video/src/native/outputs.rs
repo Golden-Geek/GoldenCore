@@ -26,6 +26,7 @@ pub(super) mod readback;
 mod recovery;
 pub(super) mod scheduling;
 pub(crate) mod spout;
+pub(crate) mod topology;
 mod window;
 
 const INVALID_ARGUMENT: HRESULT = HRESULT(0x80070057_u32 as i32);
@@ -222,6 +223,7 @@ struct Binding {
     recovery: Recovery,
     flush_before_create: bool,
     diagnostics: bool,
+    attachment: Option<topology::OutputAttachment>,
 }
 
 impl Binding {
@@ -304,6 +306,7 @@ impl Binding {
 /// retiring ownership; no replacement is created before the failed endpoint's completion/drop.
 pub(super) struct OutputPool {
     bindings: BTreeMap<OutputId, Binding>,
+    retiring: Vec<Binding>,
     device: ID3D11Device,
     generation: DeviceGeneration,
     control: D3d11Control,
@@ -339,11 +342,13 @@ impl OutputPool {
                             recovery: Recovery::new(),
                             flush_before_create: false,
                             diagnostics,
+                            attachment: None,
                         },
                     )
                 })
                 .collect(),
             device: device.clone(),
+            retiring: Vec::new(),
             generation,
             control,
             stopping: false,
@@ -360,6 +365,61 @@ impl OutputPool {
 
     pub(super) fn descriptor(&self, id: OutputId) -> Option<TextureDescriptor> {
         self.bindings.get(&id).map(|binding| binding.config.descriptor())
+    }
+
+    pub(super) fn replace_attachments(
+        &mut self,
+        desired: &[topology::OutputAttachment],
+        time: golden_time::TimeSnapshot,
+        anchor: golden_time::MonotonicTime,
+        diagnostics: bool,
+    ) {
+        let mut removed = Vec::new();
+        for (&id, binding) in &self.bindings {
+            if binding.attachment.is_some() && !desired.iter().any(|entry| entry.binding.id() == id) {
+                removed.push(id);
+            }
+        }
+        for id in removed {
+            let mut binding = self.bindings.remove(&id).expect("existing output binding");
+            #[cfg(all(target_arch = "x86_64", feature = "ndi"))]
+            if let Some(Output::Ndi(output)) = binding.endpoint.value() {
+                output.stop();
+            }
+            if binding.endpoint.value().is_some() {
+                binding.endpoint.fail();
+                self.retiring.push(binding);
+            }
+        }
+        for entry in desired {
+            self.bindings.entry(entry.binding.id()).or_insert_with(|| {
+                let mut pacing = pacing::Pacing::new(Some(entry.rate));
+                pacing.join(time, anchor);
+                Binding {
+                    config: entry.binding.clone(),
+                    pacing,
+                    endpoint: Endpoint::new(),
+                    recovery: Recovery::new(),
+                    flush_before_create: matches!(entry.binding, OutputBinding::Window { .. }),
+                    diagnostics,
+                    attachment: Some(entry.clone()),
+                }
+            });
+        }
+        let ids = self.bindings.keys().copied().collect::<Vec<_>>();
+        self.control.reconcile_outputs(self.generation, &ids);
+    }
+
+    pub(super) fn retiring_attachments(&self) -> impl Iterator<Item = &topology::OutputAttachment> {
+        self.retiring.iter().filter_map(|binding| binding.attachment.as_ref())
+    }
+
+    pub(super) fn restore_attachment_leases(&mut self, attachments: &[topology::OutputAttachment]) {
+        for attachment in attachments {
+            if let Some(binding) = self.bindings.get_mut(&attachment.binding.id()) {
+                binding.attachment = Some(attachment.clone());
+            }
+        }
     }
 
     pub(super) fn reset_cadence(&mut self, origin: golden_time::TimeSnapshot) {
@@ -430,7 +490,7 @@ impl OutputPool {
             _ => return Err(Delivery::Failed(INVALID_ARGUMENT)),
         }
         let now = Instant::now();
-        let admission = if self.stopping {
+        let admission = if self.stopping || (!self.retiring.is_empty() && binding.endpoint.can_create()) {
             Err(Delivery::Unavailable)
         } else if descriptor != binding.config.descriptor() {
             Err(binding.delivered(&self.device, Delivery::Failed(INVALID_ARGUMENT), now))
@@ -472,6 +532,24 @@ impl OutputPool {
         }
     }
 
+    pub(super) fn readback_pending(&self, id: OutputId) -> bool {
+        self.bindings.get(&id).is_some_and(
+            |binding| matches!(binding.endpoint.value(), Some(Output::Readback(output)) if output.pending()),
+        )
+    }
+
+    pub(super) fn poll_readbacks(&mut self, context: &ID3D11DeviceContext, completed: CompletionToken) {
+        for binding in self.bindings.values_mut() {
+            if let Some(Output::Readback(output)) = binding.endpoint.active_mut()
+                && let Err(error) = output.poll(context, completed.serial)
+            {
+                let delivery = binding.delivered(&self.device, Delivery::Failed(error.code()), Instant::now());
+                binding.publish(&self.control, self.generation);
+                self.control.observe_output(binding.config.id(), completed, delivery);
+            }
+        }
+    }
+
     pub(super) fn retire(&mut self, completed: u64) {
         for binding in self.bindings.values_mut() {
             if binding.endpoint.retire(completed) {
@@ -479,6 +557,10 @@ impl OutputPool {
                 binding.publish(&self.control, self.generation);
             }
         }
+        self.retiring.retain_mut(|binding| {
+            binding.endpoint.retire(completed);
+            binding.endpoint.value().is_some()
+        });
     }
 
     pub(super) fn quiesce(&mut self) {

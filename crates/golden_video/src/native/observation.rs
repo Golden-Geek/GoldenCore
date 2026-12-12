@@ -136,6 +136,7 @@ struct OutputRegistry {
 /// Metadata-only native observation reader. It never retains devices, contexts or textures.
 #[derive(Clone, Default)]
 pub struct D3d11Control {
+    pub(crate) topology: super::outputs::topology::Mailbox,
     #[cfg(all(test, feature = "qualification"))]
     pub(super) completion_gate: super::tests::completion_gate::CompletionGate,
     #[cfg(all(test, feature = "qualification"))]
@@ -294,6 +295,21 @@ impl D3d11Control {
             device: Some(device),
             entries: outputs.map(OutputSnapshot::starting).collect(),
         };
+        self.notify_output();
+    }
+
+    pub(super) fn reconcile_outputs(&self, device: DeviceGeneration, ids: &[OutputId]) {
+        let mut outputs = self.outputs.lock().unwrap_or_else(|error| error.into_inner());
+        if outputs.device != Some(device) {
+            return;
+        }
+        outputs.entries.retain(|entry| ids.contains(&entry.id));
+        for &id in ids {
+            if !outputs.entries.iter().any(|entry| entry.id == id) {
+                outputs.entries.push(OutputSnapshot::starting(id));
+            }
+        }
+        drop(outputs);
         self.notify_output();
     }
 

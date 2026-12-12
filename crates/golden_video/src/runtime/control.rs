@@ -532,6 +532,28 @@ impl VideoRuntime {
             BackendControl::Wgpu => None,
         }
     }
+
+    /// Replaces the dynamic D3D11 consumers without replacing the device or render clock.
+    /// Fixed startup bindings remain owned by the runtime. IDs of retained attachments
+    /// keep their original binding and rate. Give each new attachment a higher fresh ID.
+    /// Publish plans using new IDs after the returned receipt succeeds.
+    #[cfg(all(windows, feature = "d3d11"))]
+    pub fn replace_d3d11_outputs(
+        &self,
+        outputs: Vec<crate::native::OutputAttachment>,
+    ) -> Result<std::sync::mpsc::Receiver<Result<(), String>>, String> {
+        let control = self
+            .d3d11_control()
+            .ok_or("The renderer has no native output bindings")?;
+        let state = self.shared.lock();
+        if state.closing {
+            return Err("The native renderer is closing".into());
+        }
+        let receipt = control.topology.enqueue(outputs, self.config.clone())?;
+        drop(state);
+        self.wake();
+        Ok(receipt)
+    }
     /// Wakes an injected-clock service after the caller advances its fake source.
     pub fn wake(&self) {
         self.shared.wake();

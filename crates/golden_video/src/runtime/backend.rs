@@ -43,6 +43,15 @@ pub enum BackendError {
 pub(crate) trait Backend {
     type Resources;
 
+    fn service_outputs(
+        &mut self,
+        _time: TimeSnapshot,
+        _anchor: golden_time::MonotonicTime,
+        _byte_limit: u64,
+    ) -> Option<(u64, Vec<golden_time::RationalRate>)> {
+        None
+    }
+
     /// Actual atomic installation, including rebuilds without a new publication request.
     fn observe_install(&mut self, _generation: GenerationInfo) {}
 

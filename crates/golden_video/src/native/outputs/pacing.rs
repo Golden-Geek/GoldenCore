@@ -16,6 +16,11 @@ impl Pacing {
             .rate
             .map(|rate| (origin.epoch(), Cadence::new(rate, origin.monotonic())));
     }
+    pub fn join(&mut self, time: TimeSnapshot, anchor: golden_time::MonotonicTime) {
+        self.phase = self
+            .rate
+            .map(|rate| (time.epoch(), Cadence::joining(rate, anchor, time.monotonic())));
+    }
     pub fn due(&mut self, now: TimeSnapshot) -> bool {
         if self.rate.is_none() {
             return true;
