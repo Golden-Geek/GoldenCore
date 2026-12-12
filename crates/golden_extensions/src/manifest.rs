@@ -92,6 +92,12 @@ pub fn qualified_id(package: &str, contribution: &str) -> String {
     format!("{package}:{contribution}")
 }
 
+/// Splits a qualified identifier and checks both components against the manifest rules.
+pub fn split_qualified_id(id: &str) -> Option<(&str, &str)> {
+    let (package, contribution) = id.split_once(':')?;
+    (valid_namespace(package) && valid_id(contribution)).then_some((package, contribution))
+}
+
 #[derive(Debug, Error)]
 pub enum ManifestError {
     #[error("manifest version {0} is unsupported (expected {MANIFEST_VERSION})")]

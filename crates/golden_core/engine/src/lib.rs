@@ -28,6 +28,7 @@ pub mod events;
 
 /// Edit request models queued by the engine.
 pub mod edit;
+pub mod extensions;
 
 /// Processing-time context passed to node callbacks.
 pub mod process_ctx;

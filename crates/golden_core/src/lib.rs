@@ -63,6 +63,12 @@ pub mod edit {
     pub use golden_engine::edit::*;
 }
 
+/// Installed extension packages and adapters for Golden document nodes.
+pub mod extensions {
+    pub use golden_engine::extensions::*;
+    pub use golden_extensions::*;
+}
+
 /// Processing-time context passed to node callbacks.
 pub mod process_ctx {
     pub use golden_engine::process_ctx::*;

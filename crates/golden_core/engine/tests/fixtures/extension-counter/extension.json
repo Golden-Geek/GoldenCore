@@ -1,0 +1,33 @@
+{
+  "manifestVersion": 1,
+  "id": "golden.fixture",
+  "name": "Counter Fixture",
+  "version": "1.0.0",
+  "requires": { "golden.extensions": 1 },
+  "nodes": [
+    {
+      "id": "counter",
+      "label": "Counter",
+      "schemaVersion": 1,
+      "fields": [
+        {
+          "kind": "folder",
+          "id": "settings",
+          "label": "Settings",
+          "fields": [
+            {
+              "kind": "parameter",
+              "id": "count",
+              "label": "Count",
+              "default": { "Int": 1 },
+              "constraints": {
+                "range": { "kind": "uniform", "min": 0, "max": 10 },
+                "policy": "Reject"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

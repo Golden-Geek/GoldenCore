@@ -16,6 +16,14 @@ It can install a validated archive into the store. Discover once at startup to g
 packages and per-package diagnostics. An installed package takes precedence over a developer
 directory with the same ID. Each package snapshot owns its file bytes for the host session.
 
+For declarative nodes, add `golden_core::extensions::ExtensionNode` to the application's
+node enum. A container that accepts `ExtensionNode::NODE_TYPE` can expose the discovered
+entries through `ExtensionNode::catalog_items` and delegate detached construction to
+`ExtensionNode::create_catalog_item`. Each instance contains Golden folders and parameters,
+with declaration paths made from manifest field IDs. Its saved identity and children
+survive missing packages. Check `ExtensionNodeIdentity::availability` against the active
+catalog before invoking package behavior.
+
 ```json
 {
   "manifestVersion": 1,
