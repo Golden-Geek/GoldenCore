@@ -10,17 +10,21 @@ cargo run --locked -p golden_extensions --bin golden_extension -- pack path/to/d
 cargo run --locked -p golden_extensions --bin golden_extension -- validate example.golden-extension
 ```
 
-An application supplies an `ExtensionStore` location, the major versions of its public APIs,
-its supported extension point IDs, and any developer directories the user explicitly selected.
-It can install a validated archive into the store. Discover once at startup to get active
-packages and per-package diagnostics. An installed package takes precedence over a developer
-directory with the same ID. Each package snapshot owns its file bytes for the host session.
+An application enables extensions through `ProjectLifecycle::extension_capabilities` and
+declares the major versions of its public APIs and the extension points it supports. Desktop
+and built-in headless launches use the `extensions` directory under the app data directory.
+Standalone transport hosts can attach an explicit `ExtensionHostConfig` to `UiServerConfig`.
+
+Run the app with `--install-extension FILE` to install a validated local archive and exit.
+`--extension-dev PATH` adds a developer directory for a single launch and can be repeated.
+The host discovers packages once and reports per-package diagnostics. An installed package
+takes precedence over a developer directory with the same ID. Each package snapshot owns
+its file bytes for the host session. New and Open use the same snapshot.
 [CPU operation runtime and Rust starter](../golden_extension_runtime)
 
 For declarative nodes, add `golden_core::extensions::ExtensionNode` to the application's
-node enum. A container that accepts `ExtensionNode::NODE_TYPE` can expose the discovered
-entries through `ExtensionNode::catalog_items` and delegate detached construction to
-`ExtensionNode::create_catalog_item`. Each instance contains Golden folders and parameters,
+node enum. A container that lists `ExtensionNode::NODE_TYPE` in its accepted item kinds
+exposes the discovered node types through its ordinary catalog. Each instance contains Golden folders and parameters,
 with declaration paths made from manifest field IDs. Its saved identity and children
 survive missing packages. Check `ExtensionNodeIdentity::availability` against the active
 catalog before invoking package behavior.

@@ -164,6 +164,7 @@ pub struct Engine<T: Node> {
     reference_filters: HashMap<String, Box<ReferenceFilterFn<T>>>,
     /// Unified catalog registry for blueprint-backed dynamic node types.
     blueprints: crate::blueprints::BlueprintRegistry<T>,
+    extensions: Option<Arc<golden_extensions::ExtensionDiscovery>>,
     /// User-defined lexical context scopes and resolver cache.
     user_contexts: crate::contexts::UserContextRegistry,
     /// Persistent node UUID -> runtime node id lookup maintained with node-store mutations.
@@ -296,6 +297,16 @@ pub struct Engine<T: Node> {
 }
 
 impl<T: Node> Engine<T> {
+    /// Attach the host session's package snapshot before publishing the engine.
+    pub fn set_extension_discovery(&mut self, discovery: Option<Arc<golden_extensions::ExtensionDiscovery>>) {
+        self.extensions = discovery;
+    }
+
+    /// Return the immutable package catalog available to the current project.
+    pub fn extension_discovery(&self) -> Option<&Arc<golden_extensions::ExtensionDiscovery>> {
+        self.extensions.as_ref()
+    }
+
     /// Directory of the saved project, used for relative authored file sources.
     pub fn project_directory(&self) -> Option<&std::path::Path> {
         self.project_directory.as_deref()
@@ -358,6 +369,7 @@ impl<T: Node> Engine<T> {
             event_listeners: listener_index::ListenerIndex::default(),
             reference_filters: HashMap::new(),
             blueprints: crate::blueprints::BlueprintRegistry::new(),
+            extensions: None,
             user_contexts: crate::contexts::UserContextRegistry::new(),
             uuid_index,
             ui_event_log: Vec::new(),

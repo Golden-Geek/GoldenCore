@@ -1,0 +1,247 @@
+use std::{
+    net::TcpListener,
+    path::Path,
+    sync::mpsc,
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use golden_engine::{
+    app::{ProjectLifecycle, create_new_project_engine},
+    extensions::ExtensionNode,
+    node::{Node, NodeData, UserContainerRules},
+    parameter::ParamValue,
+};
+use golden_extensions::ExtensionPackage;
+use golden_protocol::{UiAck, UiEditIntent, UiNodeDataDto, UiNodeDto, UiProjectPathDto, UiSessionResponse, UiSnapshot};
+use golden_transport_server::{
+    ExtensionHostConfig, UiServerConfig, UiServerShutdown, run_with_ui_server_config_and_ready,
+};
+use reqwest::blocking::Client;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+struct Tools(NodeData);
+
+impl Tools {
+    const NODE_TYPE: &str = "fixture.extension_tools";
+
+    fn new() -> Self {
+        Self(NodeData::new("Extension Tools".into()))
+    }
+}
+
+impl Node for Tools {
+    fn get_type(&self) -> &str {
+        Self::NODE_TYPE
+    }
+
+    fn node_data(&self) -> &NodeData {
+        &self.0
+    }
+
+    fn node_data_mut(&mut self) -> &mut NodeData {
+        &mut self.0
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn user_container_rules(&self) -> Option<UserContainerRules> {
+        Some(UserContainerRules::new(&[ExtensionNode::NODE_TYPE]))
+    }
+
+    fn project_create(node_type: &str) -> Option<Self> {
+        (node_type == Self::NODE_TYPE).then(Self::new)
+    }
+}
+
+golden_engine::define_node_enum!(
+    enum ToolApp {
+        Tools,
+        ExtensionNode,
+    }
+);
+
+impl ProjectLifecycle for ToolApp {
+    fn create_project_root() -> Self {
+        Tools::new().into()
+    }
+}
+
+struct TestHost {
+    client: Client,
+    address: String,
+    token: String,
+    shutdown: UiServerShutdown,
+    thread: Option<JoinHandle<std::io::Result<()>>>,
+}
+
+impl TestHost {
+    fn start(extensions: ExtensionHostConfig) -> Self {
+        let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reserved.local_addr().unwrap().to_string();
+        let shutdown = UiServerShutdown::default();
+        let config = UiServerConfig {
+            bind_addr: address.clone(),
+            shutdown: Some(shutdown.clone()),
+            extension_host: Some(extensions),
+            ..Default::default()
+        };
+        let (ready, wait) = mpsc::sync_channel(1);
+        drop(reserved);
+        let thread = thread::spawn(move || {
+            run_with_ui_server_config_and_ready(create_new_project_engine::<ToolApp>().unwrap(), config, |_| {
+                ready.send(()).map_err(std::io::Error::other)
+            })
+        });
+        let mut host = Self {
+            client: Client::builder()
+                .timeout(Duration::from_secs(10))
+                .no_proxy()
+                .build()
+                .unwrap(),
+            address,
+            token: String::new(),
+            shutdown,
+            thread: Some(thread),
+        };
+        wait.recv_timeout(Duration::from_secs(10))
+            .expect("headless host listener");
+        let session: UiSessionResponse = host.post("session", &json!({}));
+        host.token = session.token;
+        host
+    }
+
+    fn post<R: DeserializeOwned>(&self, route: &str, body: &impl Serialize) -> R {
+        let request = self
+            .client
+            .post(format!("http://{}/api/ui/{route}", self.address))
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(body).unwrap());
+        let request = if self.token.is_empty() {
+            request
+        } else {
+            request.bearer_auth(&self.token)
+        };
+        let response = request.send().unwrap();
+        let status = response.status();
+        let text = response.text().unwrap();
+        assert!(status.is_success(), "{route}: {status} {text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn snapshot(&self) -> UiSnapshot {
+        self.post("snapshot", &json!({}))
+    }
+
+    fn edit(&self, intent: UiEditIntent) -> UiAck {
+        let ack: UiAck = self.post("intent", &intent);
+        assert!(ack.success, "{ack:?}");
+        ack
+    }
+
+    fn stop(mut self) {
+        self.shutdown.request();
+        self.thread.take().unwrap().join().unwrap().unwrap();
+    }
+}
+
+impl Drop for TestHost {
+    fn drop(&mut self) {
+        self.shutdown.request();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn manager(snapshot: &UiSnapshot) -> &UiNodeDto {
+    snapshot
+        .nodes
+        .iter()
+        .find(|node| node.node_type == Tools::NODE_TYPE)
+        .unwrap()
+}
+
+fn counter_value(snapshot: &UiSnapshot) -> (&UiNodeDto, &ParamValue) {
+    let node = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.decl_id.0 == "settings/count")
+        .unwrap();
+    let UiNodeDataDto::Parameter { param } = &node.data else {
+        panic!("expected Count parameter")
+    };
+    (node, &param.value)
+}
+
+#[test]
+fn installed_catalog_survives_new_and_open_and_missing_packages_preserve_the_project() {
+    let scratch = tempfile::tempdir().unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../engine/tests/fixtures/extension-counter");
+    let archive = scratch.path().join("counter.golden-extension");
+    ExtensionPackage::from_directory(&example)
+        .unwrap()
+        .write_archive(&archive)
+        .unwrap();
+    let mut extensions = ExtensionHostConfig::new(scratch.path().join("extensions"), Default::default());
+    extensions
+        .developer_directories
+        .push(scratch.path().join("missing-dev-directory"));
+    let installed = extensions.install(&archive).unwrap();
+
+    let host = TestHost::start(extensions.clone());
+    let snapshot = host.snapshot();
+    let tool_box = manager(&snapshot);
+    let entries = &tool_box.creatable_user_items;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].node_type, "extension:golden.fixture:counter");
+    let created = host
+        .edit(UiEditIntent::CreateUserItem {
+            parent: tool_box.node_id,
+            node_type: entries[0].node_type.clone(),
+            label: None,
+            initial_params: Vec::new(),
+        })
+        .created_node
+        .unwrap();
+    let snapshot = host.snapshot();
+    let (param, value) = counter_value(&snapshot);
+    assert_eq!(value, &ParamValue::Int(1));
+    host.edit(UiEditIntent::SetParam {
+        node: param.node_id,
+        value: ParamValue::Int(7),
+        behaviour: Default::default(),
+    });
+
+    let path = scratch.path().join("with-counter.json");
+    let saved: Value = host.post("project-save", &json!({ "path": path }));
+    assert_eq!(saved["ok"], true);
+    assert!(path.is_file());
+    std::fs::rename(installed, scratch.path().join("offline")).unwrap();
+    let _: Value = host.post("project-new", &json!({}));
+    let new_snapshot = host.snapshot();
+    assert_eq!(manager(&new_snapshot).creatable_user_items, *entries);
+    assert!(new_snapshot.project_generation > snapshot.project_generation);
+    assert!(new_snapshot.nodes.iter().all(|node| node.uuid != created.uuid));
+    let _: UiProjectPathDto = host.post("project-load", &json!({ "path": path }));
+    let restored = host.snapshot();
+    assert!(restored.nodes.iter().any(|node| node.uuid == created.uuid));
+    assert_eq!(counter_value(&restored).1, &ParamValue::Int(7));
+    host.stop();
+
+    let host = TestHost::start(extensions);
+    assert!(manager(&host.snapshot()).creatable_user_items.is_empty());
+    let _: UiProjectPathDto = host.post("project-load", &json!({ "path": path }));
+    let offline = host.snapshot();
+    assert!(offline.nodes.iter().any(|node| node.uuid == created.uuid));
+    assert_eq!(counter_value(&offline).1, &ParamValue::Int(7));
+    assert!(manager(&offline).creatable_user_items.is_empty());
+    host.stop();
+}

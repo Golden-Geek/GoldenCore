@@ -4,25 +4,22 @@ use golden_engine::{
     app::{ProjectLifecycle, from_sparse_project_json, to_sparse_project_json_pretty},
     application::apply_project_intent,
     define_node_enum,
-    edit::NodeTree,
     engine::Engine,
     extensions::{ExtensionNode, ExtensionNodeAvailability},
-    node::{Folder, Node, NodeData, NodeId, NodeReference, UserContainerRules, UserCreatableItem},
+    node::{Folder, Node, NodeData, NodeId, NodeReference, UserContainerRules},
     parameter::{ParamValue, Parameter},
     ui_sync::UiEditIntent,
 };
-use golden_extensions::{ExtensionDiscovery, ExtensionPackage, ExtensionStore, HostCapabilities};
+use golden_extensions::{ExtensionPackage, ExtensionStore, HostCapabilities};
 
 struct TestManager {
     data: NodeData,
-    catalog: Arc<ExtensionDiscovery>,
 }
 
 impl TestManager {
-    fn new(catalog: Arc<ExtensionDiscovery>) -> Self {
+    fn new() -> Self {
         Self {
             data: NodeData::new("Extension Tools".into()),
-            catalog,
         }
     }
 }
@@ -48,16 +45,8 @@ impl Node for TestManager {
         Some(UserContainerRules::new(&[ExtensionNode::NODE_TYPE]))
     }
 
-    fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
-        ExtensionNode::catalog_items(&self.catalog)
-    }
-
-    fn create_user_item_tree(&self, id: &str) -> Option<NodeTree> {
-        ExtensionNode::create_catalog_item(&self.catalog, id)
-    }
-
     fn project_create(node_type: &str) -> Option<Self> {
-        (node_type == "fixture.extension_manager").then(|| Self::new(Arc::default()))
+        (node_type == "fixture.extension_manager").then(Self::new)
     }
 }
 
@@ -103,7 +92,8 @@ fn installed_node_uses_catalog_history_and_lossless_offline_project_roundtrip() 
     let catalog = Arc::new(store.discover(&capabilities, &[]).unwrap());
 
     let mut engine = Engine::<TestNode>::new(Folder::new("Root").into());
-    let tools = TestManager::new(Arc::clone(&catalog));
+    engine.set_extension_discovery(Some(catalog));
+    let tools = TestManager::new();
     let manager_uuid = tools.data.meta.uuid;
     let reference = Parameter::new(
         "Pinned Counter",
@@ -116,6 +106,7 @@ fn installed_node_uses_catalog_history_and_lossless_offline_project_roundtrip() 
     engine.apply_edits().unwrap();
     let manager = engine.node_id_by_uuid(manager_uuid).unwrap();
     let reference = engine.node_id_by_uuid(reference_uuid).unwrap();
+    assert!(engine.catalog_creatable_items(engine.root).is_empty());
     let items = engine.catalog_creatable_items(manager);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].label, "Counter");

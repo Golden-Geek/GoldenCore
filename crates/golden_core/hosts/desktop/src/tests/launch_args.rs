@@ -4,6 +4,32 @@ use std::path::PathBuf;
 use crate::parse_launch_args;
 
 #[test]
+fn extensions_accept_explicit_developer_roots_and_one_install_archive() {
+    let args = parse_launch_args([
+        "--headless",
+        "--extension-dev",
+        "example-one/dist",
+        "--extension-dev",
+        "example-two/dist",
+        "--install-extension",
+        "example.golden-extension",
+    ])
+    .unwrap();
+    assert_eq!(
+        args.extension_developer_directories,
+        [PathBuf::from("example-one/dist"), PathBuf::from("example-two/dist")]
+    );
+    assert_eq!(args.install_extension, Some(PathBuf::from("example.golden-extension")));
+    for flags in [
+        vec!["--extension-dev", "--headless"],
+        vec!["--install-extension"],
+        vec!["--install-extension", "one", "--install-extension", "two"],
+    ] {
+        assert_eq!(parse_launch_args(flags).unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
 fn automation_shutdown_file_is_parsed_with_standard_launch_flags() {
     let parsed = parse_launch_args([
         "--headless",

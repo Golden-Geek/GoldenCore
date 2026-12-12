@@ -19,7 +19,9 @@ use crate::windows_process_job::WindowsProcessJob;
 use golden_engine::app::{ProjectLifecycle, create_new_project_engine};
 use golden_engine::application::ProductionRuntime;
 use golden_engine::engine::Engine;
-use golden_transport_server::{UiAsset, UiPreferencesConfig, UiServerConfig, run_with_ui_server_config_and_ready};
+use golden_transport_server::{
+    ExtensionHostConfig, UiAsset, UiPreferencesConfig, UiServerConfig, run_with_ui_server_config_and_ready,
+};
 
 const UI_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const UI_PROBE_INTERVAL: Duration = Duration::from_millis(50);
@@ -37,6 +39,10 @@ pub struct LaunchArgs {
     pub show_output: bool,
     /// Forces the built-in UI server to bind to loopback only.
     pub no_remote: bool,
+    /// Local extension directories explicitly selected for this launch.
+    pub extension_developer_directories: Vec<PathBuf>,
+    /// Install one local extension archive and exit.
+    pub install_extension: Option<PathBuf>,
     /// Stops the headless or desktop host when this automation sentinel appears.
     pub automation_shutdown_file: Option<PathBuf>,
     /// Debug Windows builds only: loopback CDP port, requiring an owned shutdown sentinel.
@@ -189,6 +195,21 @@ where
             "--no-frontend" => parsed.no_frontend = true,
             "--show-output" => parsed.show_output = true,
             "--no-remote" => parsed.no_remote = true,
+            flag @ ("--extension-dev" | "--install-extension") => {
+                let path = args
+                    .next()
+                    .filter(|value| !value.as_ref().is_empty() && !value.as_ref().starts_with("--"))
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, format!("{flag} requires a path")))?;
+                let path = PathBuf::from(path.as_ref());
+                if flag == "--extension-dev" {
+                    parsed.extension_developer_directories.push(path);
+                } else if parsed.install_extension.replace(path).is_some() {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        "--install-extension accepts one archive",
+                    ));
+                }
+            }
             "--automation-shutdown-file" => {
                 let path = args
                     .next()
@@ -211,9 +232,7 @@ where
             other => {
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
-                    format!(
-                        "unknown argument '{other}'. supported flags: --headless, --dev, --no-frontend, --show-output, --no-remote, --automation-shutdown-file PATH, --help"
-                    ),
+                    format!("unknown argument '{other}'. Use --help for supported flags."),
                 ));
             }
         }
@@ -400,7 +419,7 @@ where
 /// Launches a provided engine with mode-specific services on the shared authoritative host.
 pub fn launch_engine_with_services<T, R>(
     engine: Engine<T>,
-    args: LaunchArgs,
+    mut args: LaunchArgs,
     tauri_context: tauri::Context<R>,
     host_config: DesktopHostConfig,
     services: HostServices<T, R>,
@@ -431,6 +450,25 @@ where
         dev_server,
     } = host_config;
     let app_data_dir = default_app_data_dir::<T>()?;
+    if config.extension_host.is_none() {
+        config.extension_host = T::extension_capabilities()
+            .map(|capabilities| ExtensionHostConfig::new(app_data_dir.join("extensions"), capabilities));
+    }
+    if let Some(extensions) = &mut config.extension_host {
+        if let Some(archive) = &args.install_extension {
+            let installed = extensions.install(archive).map_err(Error::other)?;
+            println!("Installed extension at {}", installed.display());
+            return Ok(());
+        }
+        extensions
+            .developer_directories
+            .append(&mut args.extension_developer_directories);
+    } else if args.install_extension.is_some() || !args.extension_developer_directories.is_empty() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "this application has not enabled Golden extensions",
+        ));
+    }
     config.preferences = Some(UiPreferencesConfig {
         file_path: app_data_dir.join(T::preferences_file_name()),
         default_data_folder: app_data_dir.to_string_lossy().to_string(),
@@ -578,13 +616,15 @@ fn print_usage() {
         .unwrap_or("app");
 
     println!(
-        "Usage: {program_name} [--headless] [--dev] [--no-frontend] [--show-output] [--no-remote] [--automation-shutdown-file PATH]"
+        "Usage: {program_name} [--headless] [--dev] [--no-frontend] [--show-output] [--no-remote] [--extension-dev PATH] [--install-extension FILE] [--automation-shutdown-file PATH]"
     );
     println!("  --headless   Run without launching the Tauri desktop window.");
     println!("  --dev   Launch against the frontend dev server instead of bundled UI assets.");
     println!("  --no-frontend  Launch Tauri against an external frontend instead of the bundled UI.");
     println!("  --show-output  Attach or create a console window for stdout/stderr logs.");
     println!("  --no-remote  Bind UI API to loopback only (blocks non-local browser access).");
+    println!("  --extension-dev PATH  Load an extension from this development folder for this session.");
+    println!("  --install-extension FILE  Install a local extension archive and exit.");
     println!("  --automation-shutdown-file PATH  Stop the host when PATH appears.");
     if cfg!(all(target_os = "windows", debug_assertions)) {
         println!(
@@ -597,7 +637,7 @@ fn print_usage() {
 fn maybe_enable_output_console_from_env() -> std::io::Result<()> {
     let should_show_output = std::env::args_os().skip(1).any(|arg| {
         let arg = arg.to_string_lossy();
-        arg == "--show-output" || arg == "--help" || arg == "-h"
+        arg == "--show-output" || arg == "--help" || arg == "-h" || arg == "--install-extension"
     });
 
     if should_show_output {

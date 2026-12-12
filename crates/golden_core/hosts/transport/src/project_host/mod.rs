@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use golden_engine::app::{
-    ProjectFileSpec, ProjectLifecycle, configure_loaded_engine, create_new_project_engine, ensure_preferences_defaults,
-    insert_sparse_preferences_json, load_sparse_project_file_skipping_unreadable_nodes,
+    ProjectFileSpec, ProjectLifecycle, configure_loaded_engine, create_new_project_engine_with_extensions,
+    ensure_preferences_defaults, insert_sparse_preferences_json, load_sparse_project_file_skipping_unreadable_nodes,
     load_sparse_project_file_with_ui_state_recovering,
 };
 use golden_engine::application::{
@@ -216,7 +216,7 @@ pub(crate) fn create_new_project<T: ProjectLifecycle>(
     runtime: &ProductionRuntime<T>,
     preferences: Option<&UiPreferencesConfig>,
 ) -> Result<(), ApplicationError> {
-    let mut next_engine = create_new_project_engine::<T>()?;
+    let mut next_engine = create_new_project_engine_with_extensions::<T>(runtime.extension_discovery())?;
     load_preferences_into_engine(&mut next_engine, preferences)?;
     T::project_opened(&mut next_engine)?;
     replace_live_engine(runtime, next_engine, "project_new", false, None).map(|_| ())
@@ -320,6 +320,7 @@ fn load_project_with_options<T: ProjectLifecycle>(
     let node_count = next_engine.nodes.iter().count();
 
     let configure_started = Instant::now();
+    next_engine.set_extension_discovery(runtime.extension_discovery());
     load_preferences_into_engine(&mut next_engine, preferences).map_err(|message| ProjectLoadError {
         control: None,
         message,

@@ -85,6 +85,12 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         None
     }
 
+    /// Opt in to the desktop and headless extension host with app-specific capabilities.
+    /// The standard Golden extension API is added by the host.
+    fn extension_capabilities() -> Option<golden_extensions::HostCapabilities> {
+        None
+    }
+
     /// Applies runtime-only engine setup that must run on every recreation.
     fn configure_engine(_engine: &mut Engine<Self>) -> Result<(), String>
     where

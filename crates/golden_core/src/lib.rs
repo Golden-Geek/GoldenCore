@@ -67,6 +67,7 @@ pub mod edit {
 pub mod extensions {
     pub use golden_engine::extensions::*;
     pub use golden_extensions::*;
+    pub use golden_transport_server::ExtensionHostConfig;
 }
 
 /// Processing-time context passed to node callbacks.
@@ -104,15 +105,15 @@ pub mod app {
         PREFERENCES_INTERFACE_DECL_ID, PREFERENCES_SAVE_AND_LOAD_DECL_ID, PREFERENCES_STARTUP_AND_UPDATE_DECL_ID,
         PROJECT_FOLDER_DECL_ID, PROJECT_SETTINGS_DECL_ID, ProjectFileSpec, ProjectLifecycle, ProjectNode,
         add_default_project_nodes, apply_preferences_runtime_limits, capture_sparse_subtree_file,
-        configure_loaded_engine, create_engine, create_new_project_engine, default_preferences_tree,
-        default_project_settings_tree, ensure_preferences_defaults, ensure_preferences_tree, from_sparse_project_json,
-        insert_sparse_preferences_json, insert_sparse_subtree_json, live_preferences_root, load_sparse_project_file,
-        preferences_data_folder, preferences_data_folder_from_snapshot, preferences_engine_low_frequency_hz,
-        preferences_engine_low_frequency_hz_from_snapshot, preferences_engine_max_frequency_hz,
-        preferences_engine_max_frequency_hz_from_snapshot, preferences_engine_max_frequency_interval,
-        preferences_engine_max_frequency_interval_from_snapshot, preferences_root_from_snapshot,
-        prepare_engine_for_runtime, shutdown_engine_for_runtime, to_sparse_preferences_json_pretty,
-        to_sparse_project_json_pretty, to_sparse_subtree_json_pretty,
+        configure_loaded_engine, create_engine, create_new_project_engine, create_new_project_engine_with_extensions,
+        default_preferences_tree, default_project_settings_tree, ensure_preferences_defaults, ensure_preferences_tree,
+        from_sparse_project_json, insert_sparse_preferences_json, insert_sparse_subtree_json, live_preferences_root,
+        load_sparse_project_file, preferences_data_folder, preferences_data_folder_from_snapshot,
+        preferences_engine_low_frequency_hz, preferences_engine_low_frequency_hz_from_snapshot,
+        preferences_engine_max_frequency_hz, preferences_engine_max_frequency_hz_from_snapshot,
+        preferences_engine_max_frequency_interval, preferences_engine_max_frequency_interval_from_snapshot,
+        preferences_root_from_snapshot, prepare_engine_for_runtime, shutdown_engine_for_runtime,
+        to_sparse_preferences_json_pretty, to_sparse_project_json_pretty, to_sparse_subtree_json_pretty,
     };
     pub use golden_host_desktop::{
         DesktopHostConfig, DesktopUpdateConfig, FrontendDevServerConfig, HostServices, LaunchArgs, NativeDisplay,

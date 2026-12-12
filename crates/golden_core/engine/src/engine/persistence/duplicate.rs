@@ -291,8 +291,8 @@ impl<T: Node> Engine<T> {
         let lookup = |id| self.nodes.get(id).map(|node| node as &dyn Node);
         let context =
             crate::node::UserItemCreationContext::new(self.root, &lookup).with_prepared_children(prepared_children);
-        let tree = factory_node
-            .create_user_item_tree_with_context(node_type, &context)
+        let tree = self
+            .create_catalog_item_tree(factory_node, node_type, &context)
             .ok_or_else(|| {
                 ProjectPersistenceError::Engine(EngineEditError::UserItemTypeUnavailable {
                     edit_index: 0,

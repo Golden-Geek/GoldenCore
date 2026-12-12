@@ -186,6 +186,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .fetch_max(generation.get(), Ordering::AcqRel);
 
         let prepare_started = Instant::now();
+        request.engine.set_extension_discovery(self.extension_discovery());
         request
             .engine
             .set_project_file_path(request.project_file.current_path.as_deref().map(std::path::Path::new));

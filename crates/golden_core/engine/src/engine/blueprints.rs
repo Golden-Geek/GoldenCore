@@ -2,8 +2,11 @@ use std::collections::HashMap;
 
 use crate::blueprints::{BlueprintDecl, BlueprintId, BlueprintInstanceMeta, BlueprintRegistry};
 use crate::edit::Edit;
+use crate::edit::NodeTree;
+use crate::extensions::ExtensionNode;
 use crate::node::{
     DeclId, FOLDER_NODE_TYPE, Node, NodeCreationContext, NodeId, USER_CONTEXT_NODE_TYPE, UserCreatableItem,
+    UserItemCreationContext,
 };
 use crate::process_ctx::ProcessTreeSnapshot;
 
@@ -70,6 +73,7 @@ impl<T: Node> Engine<T> {
                 items.push(item);
             }
         }
+        self.append_extension_items(factory_node, &mut items);
         items
     }
 
@@ -104,7 +108,31 @@ impl<T: Node> Engine<T> {
                 items.push(item);
             }
         }
+        self.append_extension_items(factory_node, &mut items);
         items
+    }
+
+    fn append_extension_items(&self, factory: &T, items: &mut Vec<UserCreatableItem>) {
+        if let Some(discovery) = &self.extensions
+            && factory
+                .user_container_rules()
+                .is_some_and(|rules| rules.accepts_item_kinds.contains(&ExtensionNode::NODE_TYPE))
+            && factory.user_container_accepts_item(ExtensionNode::NODE_TYPE, ExtensionNode::NODE_TYPE)
+        {
+            items.extend(ExtensionNode::catalog_items(discovery));
+        }
+    }
+
+    pub(crate) fn create_catalog_item_tree(
+        &self,
+        factory: &T,
+        node_type: &str,
+        context: &UserItemCreationContext<'_>,
+    ) -> Option<NodeTree> {
+        self.extensions
+            .as_ref()
+            .and_then(|discovery| ExtensionNode::create_catalog_item(discovery, node_type))
+            .or_else(|| factory.create_user_item_tree_with_context(node_type, context))
     }
 
     /// Queues creation of one catalog item for `parent`.
@@ -177,7 +205,7 @@ impl<T: Node> Engine<T> {
 
         let lookup = |id| self.nodes.get(id).map(|node| node as &dyn Node);
         let context = crate::node::UserItemCreationContext::new(self.root, &lookup);
-        let Some(mut tree) = factory_node.create_user_item_tree_with_context(node_type.as_str(), &context) else {
+        let Some(mut tree) = self.create_catalog_item_tree(factory_node, &node_type, &context) else {
             return Err(EngineEditError::UserItemTypeUnavailable {
                 edit_index: 0,
                 operation: "CreateCatalogItem",
