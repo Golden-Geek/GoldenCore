@@ -18,6 +18,8 @@ pub struct PendingScriptAppOperation {
     pub(crate) owner: Weak<()>,
     pub(crate) request: ScriptAppOperationRequest,
     pub(crate) fence: Arc<OnceLock<EditCompletion>>,
+    #[cfg(feature = "extension-operations")]
+    pub(crate) extension_reply: Option<std::sync::mpsc::Receiver<golden_extension_runtime::OperationReply>>,
 }
 
 impl ProcessCtx {
@@ -33,6 +35,8 @@ impl ProcessCtx {
             owner,
             request,
             fence: Arc::new(OnceLock::new()),
+            #[cfg(feature = "extension-operations")]
+            extension_reply: None,
         };
         // Register requests before a later failing edit can discard the queue suffix.
         // Their receipt still covers the entire originating callback batch.

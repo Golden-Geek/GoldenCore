@@ -20,6 +20,8 @@ mod transactions;
 
 pub use app_operations::apply_project_intent;
 #[cfg(feature = "extension-operations")]
+pub(crate) use extension_operations::ProjectOperationScope;
+#[cfg(feature = "extension-operations")]
 pub use extension_operations::{ExtensionDispatchError, MAX_EXTENSION_OPERATION_BYTES, PendingExtensionOperation};
 pub use script_operations::service_script_app_operations;
 
@@ -296,8 +298,6 @@ pub struct RuntimeStartRequest {
 struct ProductionRuntimeInner<T: ProjectLifecycle> {
     control: ControlActor<ProductionState<T>>,
     extensions: Option<Arc<golden_extensions::ExtensionDiscovery>>,
-    #[cfg(feature = "extension-operations")]
-    extension_worker: Option<golden_extension_runtime::OperationWorker>,
     read_model: Arc<UiReadModel>,
     project_document: Arc<ProjectDocumentReadModel>,
     read_model_publication_hook: ReadModelPublicationHook,
@@ -334,7 +334,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     pub fn new(mut engine: Engine<T>, project_file: UiProjectFileSpec) -> Result<Self, ApplicationError> {
         let extensions = engine.extension_discovery().cloned();
         #[cfg(feature = "extension-operations")]
-        let extension_worker = extension_operations::start_worker(extensions.as_ref())?;
+        {
+            engine.extension_operations = extension_operations::start_worker(extensions.as_ref())?;
+        }
         let project_was_saved = project_file.current_path.is_some();
         engine.set_project_file_path(project_file.current_path.as_deref().map(std::path::Path::new));
         let read_model = Arc::new(UiReadModel::from_engine(&engine, project_file));
@@ -346,8 +348,6 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             inner: Arc::new(ProductionRuntimeInner {
                 control,
                 extensions,
-                #[cfg(feature = "extension-operations")]
-                extension_worker,
                 read_model,
                 project_document,
                 read_model_publication_hook: ReadModelPublicationHook::default(),

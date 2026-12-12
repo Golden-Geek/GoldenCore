@@ -9,6 +9,7 @@ use std::{
 use golden_engine::{
     app::{ProjectLifecycle, create_new_project_engine},
     application::ProductionRuntime,
+    engine::Engine,
     extensions::ExtensionNode,
     node::{Node, NodeData, UserContainerRules},
     parameter::ParamValue,
@@ -89,6 +90,13 @@ impl TestHost {
     }
 
     fn start_with_runtime(extensions: ExtensionHostConfig) -> (Self, ProductionRuntime<ToolApp>) {
+        Self::start_with_engine(extensions, create_new_project_engine::<ToolApp>().unwrap())
+    }
+
+    fn start_with_engine(
+        extensions: ExtensionHostConfig,
+        engine: Engine<ToolApp>,
+    ) -> (Self, ProductionRuntime<ToolApp>) {
         let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = reserved.local_addr().unwrap().to_string();
         let shutdown = UiServerShutdown::default();
@@ -101,7 +109,7 @@ impl TestHost {
         let (ready, wait) = mpsc::sync_channel(1);
         drop(reserved);
         let thread = thread::spawn(move || {
-            run_with_ui_server_config_and_ready(create_new_project_engine::<ToolApp>().unwrap(), config, |runtime| {
+            run_with_ui_server_config_and_ready(engine, config, |runtime| {
                 ready
                     .send(runtime)
                     .map_err(|_| std::io::Error::other("test host readiness receiver closed"))
@@ -259,15 +267,9 @@ fn installed_catalog_survives_new_and_open_and_missing_packages_preserve_the_pro
     host.stop();
 }
 
-#[test]
 #[cfg(feature = "extension-operations")]
-fn installed_operations_run_over_http_and_fence_replaced_projects() {
-    use golden_engine::application::ExtensionDispatchError;
-    use golden_protocol::{UiExtensionOperationRequest, UiExtensionOperationResult};
-    use reqwest::StatusCode;
-
-    let scratch = tempfile::tempdir().unwrap();
-    let developer = scratch.path().join("developer");
+fn install_operation_fixture(scratch: &Path) -> ExtensionHostConfig {
+    let developer = scratch.join("developer");
     std::fs::create_dir(&developer).unwrap();
     let manifest = json!({
         "manifestVersion": 1,
@@ -287,13 +289,25 @@ fn installed_operations_run_over_http_and_fence_replaced_projects() {
     ))
     .unwrap();
     std::fs::write(developer.join("operations.wasm"), module).unwrap();
-    let archive = scratch.path().join("operations.golden-extension");
+    let archive = scratch.join("operations.golden-extension");
     ExtensionPackage::from_directory(&developer)
         .unwrap()
         .write_archive(&archive)
         .unwrap();
-    let extensions = ExtensionHostConfig::new(scratch.path().join("extensions"), Default::default());
+    let extensions = ExtensionHostConfig::new(scratch.join("extensions"), Default::default());
     extensions.install(&archive).unwrap();
+    extensions
+}
+
+#[test]
+#[cfg(feature = "extension-operations")]
+fn installed_operations_run_over_http_and_fence_replaced_projects() {
+    use golden_engine::application::ExtensionDispatchError;
+    use golden_protocol::{UiExtensionOperationRequest, UiExtensionOperationResult};
+    use reqwest::StatusCode;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let extensions = install_operation_fixture(scratch.path());
     let (host, runtime) = TestHost::start_with_runtime(extensions);
     let before = host.snapshot();
     let mut request = UiExtensionOperationRequest {
@@ -337,5 +351,77 @@ fn installed_operations_run_over_http_and_fence_replaced_projects() {
     request.project_generation = host.snapshot().project_generation;
     let reply: UiExtensionOperationResult = host.post("extension-operation", &request);
     assert_eq!(reply.value, request.input);
+    host.stop();
+}
+
+#[test]
+#[cfg(feature = "extension-operations")]
+fn scripts_receive_completed_operations_and_guest_failures_without_a_panel() {
+    use golden_engine::{
+        parameter::Parameter,
+        script::{ScriptNode, ScriptNodeConfig, ScriptSource},
+    };
+
+    let scratch = tempfile::tempdir().unwrap();
+    let extensions = install_operation_fixture(scratch.path());
+    let mut engine = create_new_project_engine::<ToolApp>().unwrap();
+    for label in ["success", "failure"] {
+        let param = Parameter::new(label, ParamValue::Str(String::new()), Default::default());
+        engine.add_node(param.into(), Some(engine.root));
+    }
+    let source = r#"
+        function init() {
+            gc.invokeAppOperation('failure', 'golden.extensions', 'invoke', {
+                operation: 'golden.fixture:spin', input: null
+            });
+        }
+        function onAppOperationResult(reply) {
+            local.getChild(reply.request_id).value = JSON.stringify(reply);
+            if (reply.request_id === 'failure') {
+                gc.invokeAppOperation('success', 'golden.extensions', 'invoke', {
+                    operation: 'golden.fixture:echo', input: { count: 9 }
+                });
+            }
+        }
+    "#;
+    let mut script = ScriptNode::new(
+        "Operation caller",
+        ScriptNodeConfig {
+            source: ScriptSource::Inline { text: source.into() },
+        },
+    );
+    script.budgets.max_wall_time_us_per_load = 1_000_000;
+    script.budgets.max_wall_time_us_per_callback = 1_000_000;
+    engine.add_node(script.into(), Some(engine.root));
+
+    let (host, _) = TestHost::start_with_engine(extensions, engine);
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let (success, failure) = loop {
+        let snapshot = host.snapshot();
+        let reply = |label| {
+            let node = snapshot.nodes.iter().find(|node| node.decl_id.0 == label)?;
+            let UiNodeDataDto::Parameter { param } = &node.data else {
+                return None;
+            };
+            let ParamValue::Str(text) = &param.value else {
+                return None;
+            };
+            serde_json::from_str::<Value>(text).ok()
+        };
+        if let (Some(success), Some(failure)) = (reply("success"), reply("failure")) {
+            break (success, failure);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for script callbacks"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        success,
+        json!({ "status": "applied", "request_id": "success", "value": { "count": 9 } })
+    );
+    assert_eq!(failure["status"], "rejected");
+    assert!(failure["message"].as_str().unwrap().contains("instruction budget"));
     host.stop();
 }

@@ -1,4 +1,5 @@
 use std::{
+    io::{self, Write},
     num::NonZeroUsize,
     sync::{Arc, mpsc},
     time::Duration,
@@ -6,14 +7,44 @@ use std::{
 
 use golden_extension_runtime::{OperationError, OperationReply, OperationRequest, OperationWorker};
 use golden_extensions::ExtensionDiscovery;
-use golden_io::{RetirementPool, WorkerNotifier};
+use golden_io::{RetirementPool, RevisionGuard, RevisionSource, WorkerNotifier};
 use golden_protocol::{UiExtensionOperationRequest, UiExtensionOperationResult};
 use thiserror::Error;
+
+use crate::{engine::Engine, node::Node, script::app_operations::PendingScriptAppOperation};
 
 use super::{ApplicationError, ControlError, ProductionRuntime, ProjectLifecycle};
 
 /// Maximum encoded input or output for a hosted extension operation.
 pub const MAX_EXTENSION_OPERATION_BYTES: usize = golden_extension_runtime::MAX_OPERATION_BYTES;
+pub(super) const SCRIPT_NAMESPACE: &str = "golden.extensions";
+
+/// One project lifetime with access to the host session's worker and compiled modules.
+pub(crate) struct ProjectOperationScope {
+    worker: Arc<OperationWorker>,
+    revision: RevisionSource,
+}
+
+impl ProjectOperationScope {
+    fn new(worker: Arc<OperationWorker>) -> Self {
+        Self {
+            worker,
+            revision: RevisionSource::default(),
+        }
+    }
+
+    pub(crate) fn retire(&self) {
+        self.revision.advance();
+    }
+
+    pub(crate) fn next_project(&self) -> Self {
+        Self::new(self.worker.clone())
+    }
+
+    fn guard(&self) -> RevisionGuard {
+        self.revision.reader().guard_at(0)
+    }
+}
 
 /// Failure to authorize, run, or decode a hosted extension operation.
 #[derive(Debug, Error)]
@@ -66,23 +97,16 @@ impl PendingExtensionOperation {
             mpsc::RecvTimeoutError::Timeout => ExtensionDispatchError::TimedOut,
             mpsc::RecvTimeoutError::Disconnected => ExtensionDispatchError::Unavailable,
         })?;
-        let guard = reply.project().clone();
-        let bytes = reply.into_result()?;
-        let value = serde_json::from_slice(&bytes)
-            .map_err(|error| ExtensionDispatchError::Guest(format!("extension output is not valid JSON: {error}")))?;
-        if !guard.is_current() {
-            return Err(ExtensionDispatchError::Retired);
-        }
         Ok(UiExtensionOperationResult {
             project_generation: self.generation,
-            value,
+            value: decode_reply(reply)?,
         })
     }
 }
 
 pub(super) fn start_worker(
     catalog: Option<&Arc<ExtensionDiscovery>>,
-) -> Result<Option<OperationWorker>, ApplicationError> {
+) -> Result<Option<ProjectOperationScope>, ApplicationError> {
     let Some(catalog) = catalog.filter(|catalog| {
         catalog
             .packages()
@@ -92,7 +116,7 @@ pub(super) fn start_worker(
     };
     let lifetimes = RetirementPool::new(NonZeroUsize::MIN);
     OperationWorker::start(catalog.clone(), &lifetimes, WorkerNotifier::new(|| {}))
-        .map(Some)
+        .map(|worker| Some(ProjectOperationScope::new(Arc::new(worker))))
         .map_err(|error| format!("could not start extension operation worker: {error}").into())
 }
 
@@ -102,27 +126,109 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         &self,
         request: UiExtensionOperationRequest,
     ) -> Result<PendingExtensionOperation, ExtensionDispatchError> {
-        let worker = self
-            .inner
-            .extension_worker
-            .as_ref()
-            .ok_or(ExtensionDispatchError::Unavailable)?;
-        let input = serde_json::to_vec(&request.input)
-            .map_err(|error| ExtensionDispatchError::InvalidInput(error.to_string()))?;
+        let input = encode_input(&request.input)?;
         let generation = request.project_generation;
-        let guard = self
+        let (worker, project) = self
             .inner
             .control
-            .call(move |state| state.extension_project_guard(generation))?
-            .output
-            .ok_or(ExtensionDispatchError::Retired)?;
+            .call(move |state| {
+                if state.project_generation().get() != generation || state.project_pause_error().is_some() {
+                    return Err(ExtensionDispatchError::Retired);
+                }
+                let operations = state
+                    .engine
+                    .extension_operations
+                    .as_ref()
+                    .ok_or(ExtensionDispatchError::Unavailable)?;
+                Ok((operations.worker.clone(), operations.guard()))
+            })?
+            .output?;
         // The reply slot belongs to this invocation.
         let receiver = worker.submit_ticket(OperationRequest {
             request_id: 0,
             operation: request.operation,
             input,
-            project: guard,
+            project,
         })?;
         Ok(PendingExtensionOperation { generation, receiver })
     }
+}
+
+pub(super) fn poll_script_operation<T: Node>(
+    engine: &Engine<T>,
+    pending: &mut PendingScriptAppOperation,
+) -> Option<Result<serde_json::Value, ExtensionDispatchError>> {
+    if let Some(ticket) = &pending.extension_reply {
+        return match ticket.try_recv() {
+            Ok(reply) => Some(decode_reply(reply)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(ExtensionDispatchError::Unavailable)),
+        };
+    }
+    let submit = || {
+        let operations = engine
+            .extension_operations
+            .as_ref()
+            .ok_or(ExtensionDispatchError::Unavailable)?;
+        let invalid = || ExtensionDispatchError::InvalidInput("expected an extension operation and JSON input".into());
+        let invocation = pending
+            .request
+            .payload()
+            .as_object()
+            .filter(|fields| fields.len() == 2)
+            .ok_or_else(invalid)?;
+        let operation = invocation
+            .get("operation")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(invalid)?;
+        let input = encode_input(invocation.get("input").ok_or_else(invalid)?)?;
+        Ok(operations.worker.submit_ticket(OperationRequest {
+            request_id: 0,
+            operation: operation.to_owned(),
+            input,
+            project: operations.guard(),
+        })?)
+    };
+    match submit() {
+        Ok(ticket) => {
+            pending.extension_reply = Some(ticket);
+            None
+        }
+        Err(error) => Some(Err(error)),
+    }
+}
+
+fn decode_reply(reply: OperationReply) -> Result<serde_json::Value, ExtensionDispatchError> {
+    let guard = reply.project().clone();
+    let bytes = reply.into_result()?;
+    let value = serde_json::from_slice(&bytes)
+        .map_err(|error| ExtensionDispatchError::Guest(format!("extension output is not valid JSON: {error}")));
+    if !guard.is_current() {
+        return Err(ExtensionDispatchError::Retired);
+    }
+    value
+}
+
+fn encode_input(value: &serde_json::Value) -> Result<Vec<u8>, ExtensionDispatchError> {
+    #[derive(Default)]
+    struct BoundedJson(Vec<u8>);
+
+    impl Write for BoundedJson {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data.len() > MAX_EXTENSION_OPERATION_BYTES - self.0.len() {
+                return Err(io::Error::other(OperationError::InputTooLarge));
+            }
+            self.0.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut buffer = BoundedJson::default();
+    serde_json::to_writer(&mut buffer, value)
+        .map_err(|error| ExtensionDispatchError::InvalidInput(error.to_string()))?;
+    Ok(buffer.0)
 }

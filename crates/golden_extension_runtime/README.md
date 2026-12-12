@@ -20,6 +20,25 @@ decoded JSON value. Native code can submit the same request to
 actor. A project change retires outstanding results. Apply authored changes with
 the normal Golden edit APIs in the originating generation.
 
+Scripts can call the same installed operations through the standard app operation callbacks.
+
+```js
+gc.invokeAppOperation('next-count', 'golden.extensions', 'invoke', {
+    operation: 'example.operations:increment',
+    input: 41
+});
+
+function onAppOperationResult(reply) {
+    if (reply.request_id === 'next-count' && reply.status === 'applied') {
+        local.getChild('count').value = reply.value;
+    }
+}
+```
+
+Golden queues the guest after the initiating script callback's edits commit. The result is
+delivered to the same script instance on a later engine turn. Reloading the script or
+replacing its project retires that delivery.
+
 ## WebAssembly ABI
 
 Use a core WebAssembly module with 32-bit memory. Export the following items:

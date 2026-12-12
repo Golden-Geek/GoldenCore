@@ -431,8 +431,6 @@ pub(crate) struct ProductionState<T: Node> {
     last_runtime_plane_error: Option<String>,
     project_generation: ProjectGeneration,
     project_pause_error: Option<String>,
-    #[cfg(feature = "extension-operations")]
-    extension_project_revision: golden_io::RevisionSource,
     saved_document_revision: Option<u64>,
     latest_save_request_id: u64,
 }
@@ -491,8 +489,6 @@ impl<T: Node> ProductionState<T> {
                 last_runtime_plane_error: None,
                 project_generation: ProjectGeneration::INITIAL,
                 project_pause_error: None,
-                #[cfg(feature = "extension-operations")]
-                extension_project_revision: Default::default(),
                 saved_document_revision: initial_saved_document_revision,
                 latest_save_request_id: 0,
             },
@@ -613,7 +609,14 @@ impl<T: Node> ProductionState<T> {
         }
 
         #[cfg(feature = "extension-operations")]
-        self.extension_project_revision.advance();
+        let engine = {
+            let mut engine = engine;
+            engine.extension_operations = self.engine.extension_operations.as_ref().map(|operations| {
+                operations.retire();
+                operations.next_project()
+            });
+            engine
+        };
         let previous = std::mem::replace(&mut self.engine, engine);
         self.ui_session_lease = None;
         self.semantic = semantic;
@@ -650,18 +653,11 @@ impl<T: Node> ProductionState<T> {
         self.project_pause_error.as_deref()
     }
 
-    #[cfg(feature = "extension-operations")]
-    pub(crate) fn extension_project_guard(&self, generation: u64) -> Option<golden_io::RevisionGuard> {
-        if self.project_generation.get() != generation || self.project_pause_error.is_some() {
-            return None;
-        }
-        let revision = self.extension_project_revision.reader();
-        Some(revision.guard_at(revision.current()))
-    }
-
     pub(crate) fn pause_project(&mut self, message: String) {
         #[cfg(feature = "extension-operations")]
-        self.extension_project_revision.advance();
+        if let Some(operations) = &self.engine.extension_operations {
+            operations.retire();
+        }
         self.project_pause_error = Some(message);
     }
 

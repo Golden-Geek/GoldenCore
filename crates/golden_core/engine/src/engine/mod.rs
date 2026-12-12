@@ -144,6 +144,8 @@ pub(crate) struct PendingAddedSubtreeUiBatch {
 pub struct Engine<T: Node> {
     pub(crate) pending_script_app_operations:
         std::collections::VecDeque<crate::script::app_operations::PendingScriptAppOperation>,
+    #[cfg(feature = "extension-operations")]
+    pub(crate) extension_operations: Option<crate::application::ProjectOperationScope>,
     /// Close worker ingress before node fields can enter native destruction.
     node_wakes: wake::NodeWakeQueue,
     /// Backing node store indexed by stable node ids.
@@ -354,6 +356,8 @@ impl<T: Node> Engine<T> {
 
         let mut engine = Self {
             pending_script_app_operations: std::collections::VecDeque::new(),
+            #[cfg(feature = "extension-operations")]
+            extension_operations: None,
             nodes,
             root,
             project_directory: None,

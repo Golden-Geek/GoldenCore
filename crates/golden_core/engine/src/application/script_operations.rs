@@ -24,6 +24,8 @@ pub fn service_script_app_operations<T: ProjectLifecycle>(
             .pending_script_app_operations
             .pop_front()
             .expect("fixed request turn");
+        #[cfg(feature = "extension-operations")]
+        let mut pending = pending;
         if pending.owner.upgrade().is_none() || !engine.nodes.contains(pending.source) {
             continue;
         }
@@ -37,6 +39,19 @@ pub fn service_script_app_operations<T: ProjectLifecycle>(
                 continue;
             }
             EditCompletionStatus::Failed => Err("The originating script callback edits did not commit".into()),
+            #[cfg(feature = "extension-operations")]
+            EditCompletionStatus::Applied
+                if pending.request.namespace() == extension_operations::SCRIPT_NAMESPACE
+                    && pending.request.operation() == "invoke" =>
+            {
+                let Some(result) = extension_operations::poll_script_operation(engine, &mut pending) else {
+                    engine.pending_script_app_operations.push_back(pending);
+                    continue;
+                };
+                result
+                    .map_err(|error| error.to_string())
+                    .and_then(ScriptAppOperationRequest::admit_result)
+            }
             EditCompletionStatus::Applied => app_operations::execute(
                 engine,
                 pending.request.namespace(),
