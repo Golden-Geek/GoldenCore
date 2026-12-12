@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::Extent2D;
 use crate::plan::SampleFilter;
 use crate::readback::{ReadbackFrame, ReadbackSink};
-use crate::runtime::PlanIdentity;
+use crate::runtime::{CompletionToken, PlanIdentity};
 
 use super::{ReadbackOutput, pipeline};
 
@@ -58,7 +58,13 @@ impl Capture {
         Self::staging_bytes(extent) + u64::from(extent.width()) * u64::from(extent.height()) * 4
     }
 
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, pipelines: &pipeline::Pipelines, plan: PlanIdentity) {
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipelines: &pipeline::Pipelines,
+        plan: PlanIdentity,
+        submission: CompletionToken,
+    ) {
         if !self.idle.swap(false, Ordering::AcqRel) {
             return;
         }
@@ -88,7 +94,11 @@ impl Capture {
                     for row in mapped.chunks_exact(pitch as usize) {
                         pixels.extend_from_slice(&row[..row_bytes]);
                     }
-                    let _ = frames.try_send(ReadbackFrame { plan, pixels });
+                    let _ = frames.try_send(ReadbackFrame {
+                        plan,
+                        submission,
+                        pixels,
+                    });
                 }
                 staging.unmap();
             }

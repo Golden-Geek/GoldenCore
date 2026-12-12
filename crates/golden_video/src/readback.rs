@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
-use crate::runtime::PlanIdentity;
+use crate::runtime::{CompletionToken, PlanIdentity};
 
 /// A CPU consumer with room for one completed frame awaiting pickup.
 #[derive(Clone, Debug)]
@@ -12,6 +12,8 @@ pub struct ReadbackSink(SyncSender<ReadbackFrame>);
 pub struct ReadbackFrame {
     /// Plan that populated staging, which may differ from the current active plan.
     pub plan: PlanIdentity,
+    /// GPU submission that produced these pixels, independent of when the CPU received them.
+    pub submission: CompletionToken,
     /// Tightly packed top-down opaque sRGB BGRA8 rows.
     pub pixels: Vec<u8>,
 }

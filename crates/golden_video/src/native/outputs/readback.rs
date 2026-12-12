@@ -14,14 +14,19 @@ use windows::{
 
 use super::{Delivery, INVALID_ARGUMENT};
 use crate::readback::{ReadbackFrame, ReadbackSink};
-use crate::{TextureDescriptor, native::OutputTextureAllocation, native::texture::Texture, runtime::PlanIdentity};
+use crate::{
+    TextureDescriptor,
+    native::OutputTextureAllocation,
+    native::texture::Texture,
+    runtime::{CompletionToken, PlanIdentity},
+};
 
 const FAILURE: HRESULT = HRESULT(0x80004005_u32 as i32);
 
 pub(super) struct ReadbackOutput {
     descriptor: TextureDescriptor,
     staging: ID3D11Texture2D,
-    pending: Option<PlanIdentity>,
+    pending: Option<(PlanIdentity, CompletionToken)>,
     pixels: Vec<u8>,
     frames: ReadbackSink,
 }
@@ -47,11 +52,17 @@ impl ReadbackOutput {
         }
     }
 
-    pub fn deliver(&mut self, context: &ID3D11DeviceContext, texture: &Texture, plan: PlanIdentity) -> Delivery {
+    pub fn deliver(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        texture: &Texture,
+        plan: PlanIdentity,
+        submission: CompletionToken,
+    ) -> Delivery {
         if texture.descriptor != self.descriptor {
             return Delivery::Failed(INVALID_ARGUMENT);
         }
-        if let Some(pending) = self.pending {
+        if let Some((plan, submission)) = self.pending {
             match copy_completed_rows(context, &self.staging, self.descriptor, &mut self.pixels) {
                 Ok(true) => {}
                 Ok(false) => return Delivery::Busy,
@@ -59,7 +70,8 @@ impl ReadbackOutput {
             }
             let bytes = self.pixels.len();
             let frame = ReadbackFrame {
-                plan: pending,
+                plan,
+                submission,
                 pixels: std::mem::take(&mut self.pixels),
             };
             match self.frames.try_send(frame) {
@@ -74,7 +86,7 @@ impl ReadbackOutput {
         // SAFETY: both textures belong to this immediate context's device and have the same
         // layout. The previous map completed before the staging texture is reused.
         unsafe { context.CopyResource(&self.staging, &texture.texture) };
-        self.pending = Some(plan);
+        self.pending = Some((plan, submission));
         Delivery::Accepted
     }
 }

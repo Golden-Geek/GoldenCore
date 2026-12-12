@@ -117,6 +117,7 @@ impl Output {
         consumer_api: &mut Option<CpuInterval>,
         context: &ID3D11DeviceContext,
         plan: PlanIdentity,
+        submission: CompletionToken,
     ) -> Delivery {
         match self {
             Self::Window(output) => output.present(recorder, consumer_api),
@@ -126,9 +127,12 @@ impl Output {
                 recorder,
                 consumer_api,
             ),
-            Self::Readback(output) => {
-                output.deliver(context, texture.expect("prepared readback conversion texture"), plan)
-            }
+            Self::Readback(output) => output.deliver(
+                context,
+                texture.expect("prepared readback conversion texture"),
+                plan,
+                submission,
+            ),
             #[cfg(all(target_arch = "x86_64", feature = "ndi"))]
             Self::Ndi(output) => output.deliver(context, texture.expect("prepared NDI conversion texture")),
         }
@@ -184,7 +188,7 @@ impl AdmittedOutput<'_> {
             (Output::Window(window), true) => Some(window.publication_queue()),
             _ => None,
         };
-        let delivered = endpoint.deliver(texture, recorder, consumer_api, context, plan);
+        let delivered = endpoint.deliver(texture, recorder, consumer_api, context, plan, self.token);
         let image = match (&endpoint, delivered, recorder.is_some()) {
             (Output::Spout(sender), Delivery::Accepted, true) => sender.copied_image_version(),
             _ => None,

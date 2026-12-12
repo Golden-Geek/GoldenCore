@@ -650,7 +650,7 @@ impl Backend for WgpuBackend {
             draw.encode(&mut encoder, &device.queue, now);
         }
         for output in &resources.outputs {
-            output.encode(&mut encoder, &device.pipelines, resources.plan);
+            output.encode(&mut encoder, &device.pipelines, resources.plan, token);
         }
         let window_frames = resources
             .windows

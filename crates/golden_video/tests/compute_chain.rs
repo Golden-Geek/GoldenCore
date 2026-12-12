@@ -456,14 +456,18 @@ fn compute_plan_validates_output_and_keeps_resources_charged_until_completion() 
     assert_eq!(control.snapshot().live_bytes, 0);
 }
 
-fn read_output(receiver: &Receiver<ReadbackFrame>, identity: PlanIdentity, accept: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+fn read_output(
+    receiver: &Receiver<ReadbackFrame>,
+    identity: PlanIdentity,
+    accept: impl Fn(&[u8]) -> bool,
+) -> ReadbackFrame {
     let deadline = Instant::now() + WAIT;
     loop {
         let frame = receiver
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
         if frame.plan == identity && accept(&frame.pixels) {
-            return frame.pixels;
+            return frame;
         }
     }
 }
@@ -478,7 +482,7 @@ fn run_shared_plan(start: impl FnOnce([ReadbackSink; 2]) -> VideoRuntime) {
     let request = submit(&mut runtime, compute_plan(invocation.clone(), false));
     let seeded = read_output(&direct_frames, installed(&runtime, request).identity, |_| true);
     assert!(
-        center(&seeded).abs_diff(188) <= 1,
+        center(&seeded.pixels).abs_diff(188) <= 1,
         "the native color output contains the seed"
     );
 
@@ -489,21 +493,35 @@ fn run_shared_plan(start: impl FnOnce([ReadbackSink; 2]) -> VideoRuntime) {
     invocation.paused = true;
     let request = submit(&mut runtime, compute_plan(invocation.clone(), true));
     let frozen = installed(&runtime, request).identity;
-    let first = read_output(&direct_frames, frozen, |_| true);
-    let second = read_output(&sample_frames, frozen, |_| true);
+    let mut first = read_output(&direct_frames, frozen, |_| true);
+    let mut second = read_output(&sample_frames, frozen, |_| true);
+    let deadline = Instant::now() + WAIT;
+    while first.submission != second.submission {
+        assert_eq!(first.submission.device, second.submission.device);
+        assert!(Instant::now() < deadline, "readback branches never shared a submission");
+        if first.submission.serial < second.submission.serial {
+            first = read_output(&direct_frames, frozen, |_| true);
+        } else {
+            second = read_output(&sample_frames, frozen, |_| true);
+        }
+    }
+    assert!(first.submission.serial > 0);
     assert!(
-        center(&first) < 150,
+        center(&first.pixels) < 150,
         "a compatible edit preserves the advanced simulation"
     );
-    assert_eq!(first, second, "both branches consume the same simulation texture");
-    assert_eq!(read_output(&direct_frames, frozen, |_| true), first);
+    assert_eq!(
+        first.pixels, second.pixels,
+        "both branches consume the same simulation texture"
+    );
+    assert_eq!(read_output(&direct_frames, frozen, |_| true).pixels, first.pixels);
 
     let (request, project) = runtime.replace_project().unwrap();
     assert!(matches!(outcome(&runtime, request), OutcomeKind::ProjectChanged(actual) if actual == project));
     let request = submit(&mut runtime, compute_plan(invocation, true));
     let fresh = installed(&runtime, request).identity;
-    assert_eq!(read_output(&direct_frames, fresh, |_| true), seeded);
-    assert_eq!(read_output(&sample_frames, fresh, |_| true), seeded);
+    assert_eq!(read_output(&direct_frames, fresh, |_| true).pixels, seeded.pixels);
+    assert_eq!(read_output(&sample_frames, fresh, |_| true).pixels, seeded.pixels);
     let retirement = runtime.retirement();
     drop(runtime);
     assert!(retirement.wait(WAIT));
