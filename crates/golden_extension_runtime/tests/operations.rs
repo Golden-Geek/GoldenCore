@@ -91,7 +91,11 @@ impl Fixture {
 
 fn capabilities() -> HostCapabilities {
     HostCapabilities {
-        apis: [("golden.extensions".into(), 1)].into(),
+        apis: [
+            ("golden.extensions".into(), 1),
+            ("golden.extensions.operations".into(), 1),
+        ]
+        .into(),
         ..Default::default()
     }
 }

@@ -2,7 +2,11 @@
 
 mod guest;
 
-use std::{mem::size_of, num::NonZeroUsize, sync::Arc};
+use std::{
+    mem::size_of,
+    num::NonZeroUsize,
+    sync::{Arc, mpsc},
+};
 
 use golden_extensions::{ExtensionDiscovery, split_qualified_id};
 use golden_io::{
@@ -81,7 +85,12 @@ pub enum OperationError {
 
 /// One app-owned worker serving an immutable snapshot of installed packages.
 pub struct OperationWorker {
-    worker: BoundedWorker<OperationRequest, OperationReply>,
+    worker: BoundedWorker<Invocation, OperationReply>,
+}
+
+struct Invocation {
+    request: OperationRequest,
+    ticket: Option<mpsc::SyncSender<OperationReply>>,
 }
 
 impl OperationWorker {
@@ -97,14 +106,14 @@ impl OperationWorker {
             event_items: MAX_QUEUED_ITEMS,
             event_weight: MAX_QUEUED_BYTES,
         };
-        let worker = BoundedWorker::<OperationRequest, OperationReply>::spawn_notified(
+        let worker = BoundedWorker::<Invocation, OperationReply>::spawn_notified(
             "golden-extension-operations",
             lifetimes,
             limits,
             notifier,
             move |context| {
                 let mut guest = guest::GuestEngine::new();
-                while let Some(request) = context.receive() {
+                while let Some(Invocation { request, ticket }) = context.receive() {
                     let result = if request.project.is_current() {
                         match &mut guest {
                             Ok(guest) => guest.invoke(&catalog, &request),
@@ -123,7 +132,10 @@ impl OperationWorker {
                         project: request.project,
                         result,
                     };
-                    if context.publish_weighted(reply, weight).is_err() {
+                    if let Some(ticket) = ticket {
+                        // The caller owns a single reply slot. Disconnecting never blocks the worker.
+                        let _ = ticket.try_send(reply);
+                    } else if context.publish_weighted(reply, weight).is_err() {
                         break;
                     }
                 }
@@ -134,6 +146,21 @@ impl OperationWorker {
 
     /// Enqueue work without waiting for compilation, guest execution or reply capacity.
     pub fn submit(&self, request: OperationRequest) -> Result<(), OperationError> {
+        self.enqueue(request, None)
+    }
+
+    /// Direct one reply to a caller-owned slot instead of the shared event queue.
+    pub fn submit_ticket(&self, request: OperationRequest) -> Result<mpsc::Receiver<OperationReply>, OperationError> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.enqueue(request, Some(sender))?;
+        Ok(receiver)
+    }
+
+    fn enqueue(
+        &self,
+        request: OperationRequest,
+        ticket: Option<mpsc::SyncSender<OperationReply>>,
+    ) -> Result<(), OperationError> {
         if !request.project.is_current() {
             return Err(OperationError::Retired);
         }
@@ -143,11 +170,13 @@ impl OperationWorker {
         if split_qualified_id(&request.operation).is_none() {
             return Err(OperationError::InvalidId);
         }
-        let weight = size_of::<OperationRequest>() + request.operation.capacity() + request.input.capacity();
-        self.worker.send_weighted(request, weight).map_err(|error| match error {
-            PendingSendError::Full(_) => OperationError::Busy,
-            PendingSendError::Disconnected(_) => OperationError::Closed,
-        })
+        let weight = size_of::<Invocation>() + request.operation.capacity() + request.input.capacity();
+        self.worker
+            .send_weighted(Invocation { request, ticket }, weight)
+            .map_err(|error| match error {
+                PendingSendError::Full(_) => OperationError::Busy,
+                PendingSendError::Disconnected(_) => OperationError::Closed,
+            })
     }
 
     /// Drain up to the supplied number of replies without blocking.

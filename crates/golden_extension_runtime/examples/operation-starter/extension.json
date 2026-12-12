@@ -3,6 +3,6 @@
   "id": "example.operations",
   "name": "Rust Operation Starter",
   "version": "1.0.0",
-  "requires": { "golden.extensions": 1 },
+  "requires": { "golden.extensions": 1, "golden.extensions.operations": 1 },
   "operations": [{ "id": "increment", "module": "guest.wasm", "entry": "increment" }]
 }

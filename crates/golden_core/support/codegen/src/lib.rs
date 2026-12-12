@@ -208,6 +208,8 @@ pub fn generate_ui_protocol_bindings(out_dir: &Path) {
     export_binding::<UiProjectLoadProblemDto>(&config, "UiProjectLoadProblemDto");
     export_binding::<UiProjectLoadRecoveryDto>(&config, "UiProjectLoadRecoveryDto");
     export_binding::<UiProjectPathDto>(&config, "UiProjectPathDto");
+    export_binding::<golden_protocol::UiExtensionOperationRequest>(&config, "UiExtensionOperationRequest");
+    export_binding::<golden_protocol::UiExtensionOperationResult>(&config, "UiExtensionOperationResult");
     export_binding::<ExtensionManifest>(&config, "ExtensionManifest");
     write_ui_protocol_version(out_dir);
     normalize_generated_typescript_bindings(out_dir);

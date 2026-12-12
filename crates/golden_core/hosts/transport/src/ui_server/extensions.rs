@@ -19,6 +19,11 @@ impl ExtensionHostConfig {
     /// Point Golden at a local package store and the application's extension capabilities.
     pub fn new(store: impl Into<PathBuf>, mut capabilities: HostCapabilities) -> Self {
         capabilities.apis.insert("golden.extensions".into(), 1);
+        if cfg!(feature = "extension-operations") {
+            capabilities.apis.insert("golden.extensions.operations".into(), 1);
+        } else {
+            capabilities.apis.remove("golden.extensions.operations");
+        }
         Self {
             store: store.into(),
             capabilities,

@@ -26,6 +26,8 @@ pub(super) enum HttpRoute {
     ProjectUploadLoad,
     Intent,
     IntentBatch,
+    #[cfg(feature = "extension-operations")]
+    ExtensionOperation,
     Unknown,
 }
 
@@ -55,6 +57,8 @@ impl HttpRoute {
             ("POST", "/api/ui/project-upload-load") => Self::ProjectUploadLoad,
             ("POST", "/api/ui/intent") => Self::Intent,
             ("POST", "/api/ui/intent/batch") => Self::IntentBatch,
+            #[cfg(feature = "extension-operations")]
+            ("POST", "/api/ui/extension-operation") => Self::ExtensionOperation,
             _ => Self::Unknown,
         }
     }
@@ -74,6 +78,8 @@ impl HttpRoute {
             | Self::ContextCandidates
             | Self::ParamControlInfo => Some(Capability::Observe),
             Self::Intent | Self::IntentBatch => Some(Capability::Author),
+            #[cfg(feature = "extension-operations")]
+            Self::ExtensionOperation => Some(Capability::Author),
             Self::ScriptState | Self::ScriptConfig | Self::ScriptReload => Some(Capability::Scripts),
             Self::ProjectNew | Self::ProjectSave | Self::ProjectLoad | Self::ProjectUploadLoad => {
                 Some(Capability::ProjectFiles)

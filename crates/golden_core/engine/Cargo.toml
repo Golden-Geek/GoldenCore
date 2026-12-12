@@ -6,9 +6,13 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+extension-operations = ["dep:golden_extension_runtime", "dep:thiserror"]
+
 [dependencies]
 golden_application.workspace = true
 golden_context.workspace = true
+golden_extension_runtime = { workspace = true, optional = true }
 golden_extensions.workspace = true
 golden_io.workspace = true
 golden_model.workspace = true
@@ -26,6 +30,7 @@ slotmap = "1.1.1"
 serde_json = "1"
 golden_core_macros = { path = "../support/macros" }
 ts-rs.workspace = true
+thiserror = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }

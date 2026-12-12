@@ -1,5 +1,6 @@
 (module
     (memory (export "memory") 1)
+    (data (i32.const 0) "invalid")
 
     (func (export "golden_alloc") (param i32) (result i32)
         i32.const 128)
@@ -27,4 +28,7 @@
         i64.const 1048577)
 
     (func (export "out_of_bounds") (param i32 i32) (result i64)
-        i64.const 0xffffffff00000001))
+        i64.const 0xffffffff00000001)
+
+    (func (export "invalid_json") (param i32 i32) (result i64)
+        i64.const 7))

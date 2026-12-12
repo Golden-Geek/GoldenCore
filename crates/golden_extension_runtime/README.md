@@ -6,6 +6,20 @@ calls. Every invocation creates a separate guest instance. The caller interprets
 and uses normal host edit APIs to author changes. Check the reply's project guard again at the
 edit boundary.
 
+## Standard app host
+
+The `golden_core/extension-operations` Cargo feature enables operation dispatch in
+Golden desktop and headless hosts. Packages using this API declare
+`"golden.extensions.operations": 1` in their manifest's `requires`.
+
+An authoring session posts a `UiExtensionOperationRequest` to
+`/api/ui/extension-operation` with the project generation, qualified operation ID,
+and JSON input. The host replies with the captured generation and the guest's
+decoded JSON value. Native code can submit the same request to
+`ProductionRuntime::start_extension_operation` and await the ticket off the control
+actor. A project change retires outstanding results. Apply authored changes with
+the normal Golden edit APIs in the originating generation.
+
 ## WebAssembly ABI
 
 Use a core WebAssembly module with 32-bit memory. Export the following items:

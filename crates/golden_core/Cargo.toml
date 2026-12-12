@@ -6,6 +6,9 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+extension-operations = ["golden_transport_server/extension-operations"]
+
 [dependencies]
 golden_application.workspace = true
 golden_context.workspace = true

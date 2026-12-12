@@ -8,6 +8,7 @@ on:
       - crates/golden_extensions/**
       - crates/golden_extension_runtime/**
       - crates/golden_core/engine/src/extensions.rs
+      - crates/golden_core/engine/src/application/extension_operations.rs
       - crates/golden_core/engine/tests/extension_nodes.rs
       - crates/golden_core/engine/tests/fixtures/extension-counter/**
       - crates/golden_core/hosts/transport/src/ui_server/extensions.rs
@@ -39,4 +40,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test-fast --locked -p golden_extensions -p golden_extension_runtime
       - run: cargo test-fast --locked -p golden_engine --test extension_nodes
-      - run: cargo test-fast --locked -p golden_transport_server --test extension_startup
+      - run: cargo test-fast --locked -p golden_transport_server --features extension-operations --test extension_startup

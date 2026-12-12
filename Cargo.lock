@@ -2632,6 +2632,7 @@ dependencies = [
  "golden_application",
  "golden_context",
  "golden_core_macros",
+ "golden_extension_runtime",
  "golden_extensions",
  "golden_io",
  "golden_model",
@@ -2646,6 +2647,7 @@ dependencies = [
  "serde_json",
  "slotmap",
  "tempfile",
+ "thiserror 2.0.18",
  "ts-rs",
  "uuid",
 ]
@@ -2855,6 +2857,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+ "wat",
  "windows-sys 0.61.2",
 ]
 

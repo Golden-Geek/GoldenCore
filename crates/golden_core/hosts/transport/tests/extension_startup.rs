@@ -8,6 +8,7 @@ use std::{
 
 use golden_engine::{
     app::{ProjectLifecycle, create_new_project_engine},
+    application::ProductionRuntime,
     extensions::ExtensionNode,
     node::{Node, NodeData, UserContainerRules},
     parameter::ParamValue,
@@ -84,6 +85,10 @@ struct TestHost {
 
 impl TestHost {
     fn start(extensions: ExtensionHostConfig) -> Self {
+        Self::start_with_runtime(extensions).0
+    }
+
+    fn start_with_runtime(extensions: ExtensionHostConfig) -> (Self, ProductionRuntime<ToolApp>) {
         let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = reserved.local_addr().unwrap().to_string();
         let shutdown = UiServerShutdown::default();
@@ -96,8 +101,10 @@ impl TestHost {
         let (ready, wait) = mpsc::sync_channel(1);
         drop(reserved);
         let thread = thread::spawn(move || {
-            run_with_ui_server_config_and_ready(create_new_project_engine::<ToolApp>().unwrap(), config, |_| {
-                ready.send(()).map_err(std::io::Error::other)
+            run_with_ui_server_config_and_ready(create_new_project_engine::<ToolApp>().unwrap(), config, |runtime| {
+                ready
+                    .send(runtime)
+                    .map_err(|_| std::io::Error::other("test host readiness receiver closed"))
             })
         });
         let mut host = Self {
@@ -111,29 +118,35 @@ impl TestHost {
             shutdown,
             thread: Some(thread),
         };
-        wait.recv_timeout(Duration::from_secs(10))
+        let runtime = wait
+            .recv_timeout(Duration::from_secs(10))
             .expect("headless host listener");
         let session: UiSessionResponse = host.post("session", &json!({}));
         host.token = session.token;
-        host
+        (host, runtime)
     }
 
     fn post<R: DeserializeOwned>(&self, route: &str, body: &impl Serialize) -> R {
+        let (status, text) = self.request(route, body, &self.token);
+        assert!(status.is_success(), "{route}: {status} {text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn request(&self, route: &str, body: &impl Serialize, token: &str) -> (reqwest::StatusCode, String) {
         let request = self
             .client
             .post(format!("http://{}/api/ui/{route}", self.address))
             .header("Content-Type", "application/json")
             .body(serde_json::to_vec(body).unwrap());
-        let request = if self.token.is_empty() {
+        let request = if token.is_empty() {
             request
         } else {
-            request.bearer_auth(&self.token)
+            request.bearer_auth(token)
         };
         let response = request.send().unwrap();
         let status = response.status();
         let text = response.text().unwrap();
-        assert!(status.is_success(), "{route}: {status} {text}");
-        serde_json::from_str(&text).unwrap()
+        (status, text)
     }
 
     fn snapshot(&self) -> UiSnapshot {
@@ -243,5 +256,86 @@ fn installed_catalog_survives_new_and_open_and_missing_packages_preserve_the_pro
     assert!(offline.nodes.iter().any(|node| node.uuid == created.uuid));
     assert_eq!(counter_value(&offline).1, &ParamValue::Int(7));
     assert!(manager(&offline).creatable_user_items.is_empty());
+    host.stop();
+}
+
+#[test]
+#[cfg(feature = "extension-operations")]
+fn installed_operations_run_over_http_and_fence_replaced_projects() {
+    use golden_engine::application::ExtensionDispatchError;
+    use golden_protocol::{UiExtensionOperationRequest, UiExtensionOperationResult};
+    use reqwest::StatusCode;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let developer = scratch.path().join("developer");
+    std::fs::create_dir(&developer).unwrap();
+    let manifest = json!({
+        "manifestVersion": 1,
+        "id": "golden.fixture",
+        "name": "Headless Operation Fixture",
+        "version": "1.0.0",
+        "requires": { "golden.extensions": 1, "golden.extensions.operations": 1 },
+        "operations": [
+            { "id": "echo", "module": "operations.wasm", "entry": "echo" },
+            { "id": "spin", "module": "operations.wasm", "entry": "spin" },
+            { "id": "invalid_json", "module": "operations.wasm", "entry": "invalid_json" }
+        ]
+    });
+    std::fs::write(developer.join("extension.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let module = wat::parse_str(include_str!(
+        "../../../../golden_extension_runtime/tests/fixtures/operations.wat"
+    ))
+    .unwrap();
+    std::fs::write(developer.join("operations.wasm"), module).unwrap();
+    let archive = scratch.path().join("operations.golden-extension");
+    ExtensionPackage::from_directory(&developer)
+        .unwrap()
+        .write_archive(&archive)
+        .unwrap();
+    let extensions = ExtensionHostConfig::new(scratch.path().join("extensions"), Default::default());
+    extensions.install(&archive).unwrap();
+    let (host, runtime) = TestHost::start_with_runtime(extensions);
+    let before = host.snapshot();
+    let mut request = UiExtensionOperationRequest {
+        project_generation: before.project_generation,
+        operation: "golden.fixture:echo".into(),
+        input: json!({ "count": 9, "samples": [1, 2, 3] }),
+    };
+    let (status, observer) = host.request("session", &json!({ "capabilities": { "observe": true } }), "");
+    assert_eq!(status, StatusCode::OK);
+    let observer: UiSessionResponse = serde_json::from_str(&observer).unwrap();
+    assert_eq!(
+        host.request("extension-operation", &request, &observer.token).0,
+        StatusCode::FORBIDDEN
+    );
+
+    let reply: UiExtensionOperationResult = host.post("extension-operation", &request);
+    assert_eq!(reply.project_generation, request.project_generation);
+    assert_eq!(reply.value, request.input);
+    assert_eq!(host.snapshot().history, before.history);
+
+    request.operation = "golden.fixture:invalid_json".into();
+    let (status, failure) = host.request("extension-operation", &request, &host.token);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(failure.contains("output is not valid JSON"));
+
+    request.operation = "golden.fixture:spin".into();
+    let (status, failure) = host.request("extension-operation", &request, &host.token);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(failure.contains("instruction budget"));
+
+    request.operation = "golden.fixture:echo".into();
+    let pending = runtime.start_extension_operation(request.clone()).unwrap();
+    let _: Value = host.post("project-new", &json!({}));
+    assert!(matches!(
+        pending.wait(Duration::from_secs(3)),
+        Err(ExtensionDispatchError::Retired)
+    ));
+    let (status, failure) = host.request("extension-operation", &request, &host.token);
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(failure.contains("retired project"));
+    request.project_generation = host.snapshot().project_generation;
+    let reply: UiExtensionOperationResult = host.post("extension-operation", &request);
+    assert_eq!(reply.value, request.input);
     host.stop();
 }

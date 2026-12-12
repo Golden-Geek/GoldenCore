@@ -482,6 +482,48 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
                 }
             }
         }
+        #[cfg(feature = "extension-operations")]
+        HttpRoute::ExtensionOperation => {
+            use golden_engine::application::{ExtensionDispatchError, MAX_EXTENSION_OPERATION_BYTES};
+            if request.body.len() > MAX_EXTENSION_OPERATION_BYTES {
+                write_json_error(
+                    stream,
+                    "413 Payload Too Large",
+                    "extension operation request exceeds the byte limit",
+                )?;
+                return Ok(());
+            }
+            let payload = match serde_json::from_slice(&request.body) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        &format!("invalid extension operation request: {error}"),
+                    )?;
+                    return Ok(());
+                }
+            };
+            let reply = state
+                .runtime
+                .start_extension_operation(payload)
+                .and_then(|pending| pending.wait(HTTP_IO_TIMEOUT));
+            match reply {
+                Ok(reply) => write_json(stream, "200 OK", &reply)?,
+                Err(error) => {
+                    let status = match error {
+                        ExtensionDispatchError::Retired => "409 Conflict",
+                        ExtensionDispatchError::InvalidInput(_) => "400 Bad Request",
+                        ExtensionDispatchError::Guest(_) => "422 Unprocessable Content",
+                        ExtensionDispatchError::TimedOut => "504 Gateway Timeout",
+                        ExtensionDispatchError::Busy
+                        | ExtensionDispatchError::Unavailable
+                        | ExtensionDispatchError::Control(_) => "503 Service Unavailable",
+                    };
+                    write_json_error(stream, status, &error.to_string())?;
+                }
+            }
+        }
         HttpRoute::Intent => {
             let intent: UiEditIntent = serde_json::from_slice(&request.body)
                 .map_err(|err| Error::new(ErrorKind::InvalidData, format!("invalid intent payload: {err}")))?;

@@ -333,6 +333,27 @@ pub struct UiSnapshotRequest {
     pub cancel_active_edit_session: bool,
 }
 
+/// Run an installed extension operation in the originating project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UiExtensionOperationRequest {
+    /// Project generation captured when the caller gathered the input.
+    pub project_generation: u64,
+    /// Qualified package and operation ID.
+    pub operation: String,
+    /// JSON input passed to the guest as UTF-8 bytes.
+    pub input: serde_json::Value,
+}
+
+/// JSON output returned by an extension operation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct UiExtensionOperationResult {
+    /// Project generation that authorized the invocation.
+    pub project_generation: u64,
+    /// Decoded output from the guest.
+    pub value: serde_json::Value,
+}
+
 /// HTTP replay request payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UiReplayRequest {
