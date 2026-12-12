@@ -2,10 +2,10 @@
 use super::PrimitiveParameters;
 use crate::plan::CanvasShape;
 
-pub(crate) const SIDE: usize = 16;
-pub(crate) const CELLS: usize = SIDE * SIDE;
+pub(super) const SIDE: usize = 16;
+pub(super) const CELLS: usize = SIDE * SIDE;
 
-pub(crate) fn masks(primitives: &[PrimitiveParameters]) -> [u32; CELLS] {
+pub(super) fn masks(primitives: &[PrimitiveParameters]) -> [u32; CELLS] {
     let mut result = [0; CELLS];
     for (index, primitive) in primitives.iter().enumerate() {
         let bit = 1u32 << index;

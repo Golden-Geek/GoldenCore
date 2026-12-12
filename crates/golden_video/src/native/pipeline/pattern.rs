@@ -5,8 +5,6 @@ use frame::{AsciiLine, FrameText};
 pub(super) use storage::PatternBuffer;
 
 #[cfg(test)]
-use crate::plan::canvas::packet::{PrimitiveParameters, spatial};
-#[cfg(test)]
 use crate::plan::{CanvasPrimitive, CanvasShape};
 use crate::plan::{Pattern, canvas::TextSource};
 #[cfg(test)]

@@ -2,13 +2,15 @@
 use super::{CANVAS_LABEL_BYTES, MAX_CANVAS_TEXT_BYTES, TextSource};
 use crate::plan::{CanvasPrimitive, CanvasShape, MAX_CANVAS_PRIMITIVES, Pattern};
 
-pub(crate) mod spatial;
+mod spatial;
+#[cfg(test)]
+mod tests;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PrimitiveParameters {
     pub(crate) metadata: [u32; 4],
-    pub(crate) bounds: [f32; 4],
+    bounds: [f32; 4],
     pub(crate) geometry: [[f32; 4]; 2],
     pub(crate) paint: [f32; 4],
     pub(crate) colors: [[f32; 4]; 8],

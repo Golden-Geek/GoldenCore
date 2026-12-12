@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            features: d3d11,wgpu-backend
+            features: qualification,wgpu-backend
           - os: macos-15
             features: wgpu-backend
           - os: ubuntu-24.04
@@ -52,6 +52,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p golden_video --features "${{ matrix.features }}" --test compute_chain --test canvas_render -- -D warnings
+      - run: cargo test-fast --locked -p golden_video --features "${{ matrix.features }}" --lib plan::canvas::packet
       - run: cargo test-fast --locked -p golden_video --features "${{ matrix.features }}" --test compute_chain --test canvas_render
       - name: Run the Slime and canvas fixtures on Vulkan
         if: runner.os == 'Linux'

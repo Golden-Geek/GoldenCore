@@ -1,6 +1,6 @@
-use super::super::spatial as selection;
+use super::spatial as selection;
 use super::*;
-use crate::plan::{CanvasText, CanvasTextStyle};
+use crate::plan::{CanvasPaint, CanvasPattern, CanvasText, CanvasTextStyle, UnitRect};
 
 fn possible(p: &PrimitiveParameters, uv: [f32; 2]) -> bool {
     let local = [(uv[0] - p.bounds[0]) / p.bounds[2], (uv[1] - p.bounds[1]) / p.bounds[3]];
@@ -103,14 +103,9 @@ fn spatial_selection_contains_every_possible_geometry_and_text_sample_in_authore
             .unwrap(),
         );
     }
-    let packed = PatternParameters::with_frame(
-        &Pattern::Canvas(CanvasPattern::new(primitives).unwrap()),
-        false,
-        FrameText {
-            local: [23, 59, 59, 999],
-            fps: Some(60.),
-        },
-    );
+    let packed = PatternParameters::pack(&Pattern::Canvas(CanvasPattern::new(primitives).unwrap()), false, |_| {
+        b"23:59:59.999"
+    });
     let mut rejected = 0;
     for y in 0..=512 {
         for x in 0..=512 {
