@@ -1,0 +1,17 @@
+[package]
+name = "golden_extensions"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+golden_parameters.workspace = true
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+ts-rs.workspace = true

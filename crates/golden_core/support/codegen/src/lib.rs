@@ -8,6 +8,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use golden_extensions::ExtensionManifest;
 use golden_graph::{GraphChangeSet, GraphDelta, GraphRevision};
 use golden_protocol::desktop_update::{DesktopUpdateProgress, DesktopUpdateRelease};
 use golden_protocol::{
@@ -207,6 +208,7 @@ pub fn generate_ui_protocol_bindings(out_dir: &Path) {
     export_binding::<UiProjectLoadProblemDto>(&config, "UiProjectLoadProblemDto");
     export_binding::<UiProjectLoadRecoveryDto>(&config, "UiProjectLoadRecoveryDto");
     export_binding::<UiProjectPathDto>(&config, "UiProjectPathDto");
+    export_binding::<ExtensionManifest>(&config, "ExtensionManifest");
     write_ui_protocol_version(out_dir);
     normalize_generated_typescript_bindings(out_dir);
 }

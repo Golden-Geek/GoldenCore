@@ -2352,6 +2352,7 @@ dependencies = [
 name = "golden_codegen_support"
 version = "0.1.0"
 dependencies = [
+ "golden_extensions",
  "golden_graph",
  "golden_protocol",
  "golden_script_contract",
@@ -2423,6 +2424,20 @@ dependencies = [
  "tempfile",
  "ts-rs",
  "uuid",
+]
+
+[[package]]
+name = "golden_extensions"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "golden_parameters",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "ts-rs",
 ]
 
 [[package]]
