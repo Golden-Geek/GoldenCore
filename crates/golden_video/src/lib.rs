@@ -9,6 +9,8 @@
 #[cfg(feature = "browser-preview")]
 pub mod browser;
 mod color;
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+pub mod compute;
 #[cfg(feature = "ffmpeg")]
 pub mod decode;
 mod identity;

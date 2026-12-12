@@ -21,6 +21,14 @@ The implemented foundations are:
   on a caller's preparation worker. The render graph admits the compiled program as a pass,
   creates its native state once per resident program and device, and supplies frame time and
   target extent. Its premultiplied linear result uses the existing composition and retirement paths.
+- `compute/` prepares ordered WGSL reset and step passes with explicit resource bindings and
+  a caller-supplied storage budget. The D3D11 and wgpu executors retain their resources for the
+  life of an instance. A video worker supplies its device, frame time, pause state, and reset
+  revision. The worker can sample the resulting GPU texture in subsequent passes. Repeated
+  evaluation at the same tick leaves the output available without advancing the simulation.
+  The Slime fixture exercises agent movement, deposition, diffusion, decay, and reset on both
+  backends. Run it on Windows with `cargo test-fast --locked -p golden_video --features
+  d3d11,wgpu-backend --test compute_chain -- --include-ignored --test-threads=1`.
 - `ndi/` uses the optional Windows x64 NDI 6 runtime for discovery and progressive BGRA/BGRX
   capture. One receiver also captures discrete planar audio and preserves the original timecode
   and SDK submission timestamp for both streams. Samples retain NDI's native float levels.

@@ -1,0 +1,54 @@
+name: Golden Video compute
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/video-compute.yml
+      - Cargo.lock
+      - crates/golden_video/Cargo.toml
+      - crates/golden_video/src/compute/**
+      - crates/golden_video/src/procedure/clock.rs
+      - crates/golden_video/tests/compute_chain.rs
+      - crates/golden_video/tests/fixtures/slime.wgsl
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compute:
+    name: Compute (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            features: d3d11,wgpu-backend
+          - os: macos-15
+            features: wgpu-backend
+          - os: ubuntu-24.04
+            features: wgpu-backend
+    steps:
+      - uses: actions/checkout@v6
+      - name: Activate pinned Rust on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/bootstrap/install-rust-toolchain.ps1
+      - name: Activate pinned Rust on macOS and Linux
+        if: runner.os != 'Windows'
+        run: sh ./tools/bootstrap/install-rust-toolchain.sh
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p golden_video --features "${{ matrix.features }}" --test compute_chain -- -D warnings
+      - run: cargo test-fast --locked -p golden_video --features "${{ matrix.features }}" --test compute_chain
+      - name: Run the Slime fixture on Vulkan
+        if: runner.os == 'Linux'
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers
+          cargo test-fast --locked -p golden_video --features wgpu-backend --test compute_chain slime_chain_runs_on_wgpu -- --ignored --nocapture
