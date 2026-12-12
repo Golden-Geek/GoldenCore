@@ -6,7 +6,7 @@ use crate::plan::SampleFilter;
 use crate::readback::{ReadbackFrame, ReadbackSink};
 use crate::runtime::{CompletionToken, PlanIdentity};
 
-use super::{ReadbackOutput, pipeline};
+use super::pipeline;
 
 pub(super) struct Capture {
     extent: Extent2D,
@@ -22,10 +22,10 @@ impl Capture {
     pub fn new(
         device: &wgpu::Device,
         pipelines: &pipeline::Pipelines,
-        binding: &ReadbackOutput,
+        extent: Extent2D,
+        frames: &ReadbackSink,
         source: &wgpu::TextureView,
     ) -> Self {
-        let extent = binding.extent;
         let target = pipeline::texture(
             device,
             extent,
@@ -46,7 +46,7 @@ impl Capture {
             staging,
             source: pipelines.bind(device, source, SampleFilter::Linear),
             idle: Arc::new(AtomicBool::new(true)),
-            frames: binding.frames.clone(),
+            frames: frames.clone(),
         }
     }
 

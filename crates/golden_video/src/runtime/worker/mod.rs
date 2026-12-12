@@ -121,6 +121,7 @@ pub(super) fn run_wgpu(
     shared: Arc<Shared>,
     config: RuntimeConfig,
     gpu: crate::wgpu_backend::WgpuConfig,
+    plan_readbacks: Vec<crate::readback::PlanReadback>,
     preparation_lifetimes: RetirementPool,
     device: DeviceGeneration,
     authority: TimeAuthority<Arc<dyn Clock>>,
@@ -139,6 +140,7 @@ pub(super) fn run_wgpu(
         move || {
             Ok(crate::wgpu_backend::WgpuBackend::new(
                 gpu,
+                plan_readbacks,
                 device,
                 notify,
                 max_in_flight,

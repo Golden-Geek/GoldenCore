@@ -11,8 +11,8 @@ use golden_io::WorkerNotifier;
 use golden_time::TimeSnapshot;
 
 use crate::compute::{InstanceCache, portable::PortableCompute};
-use crate::plan::{CompiledPlan, ExternalSource, LayerSource, Pattern, RenderOperation};
-use crate::readback::ReadbackSink;
+use crate::plan::{CompiledPlan, ExternalSource, LayerSource, Pattern, PlanOutput, RenderOperation};
+use crate::readback::{PlanReadback, ReadbackSink};
 use crate::runtime::backend::{Backend, BackendError};
 use crate::runtime::{CompletionToken, DeviceGeneration, GenerationInfo, PlanIdentity, RuntimeStartError};
 use crate::{AlphaMode, ColorEncoding, Extent2D, OutputId, PixelFormat, TextureDescriptor};
@@ -73,9 +73,16 @@ pub struct WgpuConfig {
 }
 
 impl WgpuConfig {
-    pub(crate) fn validate(&self) -> Result<(), RuntimeStartError> {
+    pub(crate) fn validate(&self, plan_readbacks: &[PlanReadback]) -> Result<(), RuntimeStartError> {
         let mut ids = HashSet::new();
-        if self.outputs.len() > 32 || self.outputs.iter().any(|output| !ids.insert(output.id)) {
+        if self.outputs.len().saturating_add(plan_readbacks.len()) > 32
+            || self
+                .outputs
+                .iter()
+                .map(|output| output.id)
+                .chain(plan_readbacks.iter().map(|output| output.id))
+                .any(|id| !ids.insert(id))
+        {
             return Err(RuntimeStartError::InvalidConfig(
                 "invalid wgpu readback output bindings",
             ));
@@ -86,6 +93,7 @@ impl WgpuConfig {
 
 pub(crate) struct WgpuBackend {
     outputs: HashMap<OutputId, ReadbackOutput>,
+    plan_readbacks: HashMap<OutputId, ReadbackSink>,
     windows: Option<WindowOutputs>,
     device_generation: DeviceGeneration,
     device: Option<Device>,
@@ -131,12 +139,17 @@ pub(crate) struct Resources {
 impl WgpuBackend {
     pub(crate) fn new(
         config: WgpuConfig,
+        plan_readbacks: Vec<PlanReadback>,
         device_generation: DeviceGeneration,
         notify: WorkerNotifier,
         max_in_flight: NonZeroUsize,
     ) -> Self {
         Self {
             outputs: config.outputs.into_iter().map(|output| (output.id, output)).collect(),
+            plan_readbacks: plan_readbacks
+                .into_iter()
+                .map(|output| (output.id, output.frames))
+                .collect(),
             windows: config.windows,
             device_generation,
             device: None,
@@ -148,6 +161,33 @@ impl WgpuBackend {
             io_surface: config.io_surface,
         }
     }
+}
+
+fn readback_for<'a>(
+    fixed: &'a HashMap<OutputId, ReadbackOutput>,
+    variable: &'a HashMap<OutputId, ReadbackSink>,
+    plan: &CompiledPlan,
+    output: &PlanOutput,
+) -> Result<Option<(Extent2D, &'a ReadbackSink)>, BackendError> {
+    if let Some(binding) = fixed.get(&output.id) {
+        return Ok(Some((binding.extent, &binding.frames)));
+    }
+    let Some(sink) = variable.get(&output.id) else {
+        return Ok(None);
+    };
+    let extent = plan
+        .passes()
+        .iter()
+        .find(|pass| pass.output == output.source)
+        .map(|pass| pass.descriptor.extent)
+        .or_else(|| {
+            plan.external_textures()
+                .iter()
+                .find(|texture| texture.id == output.source)
+                .map(|texture| texture.descriptor.extent)
+        })
+        .ok_or(BackendError::UnsupportedPlan)?;
+    Ok(Some((extent, sink)))
 }
 
 impl Backend for WgpuBackend {
@@ -402,13 +442,13 @@ impl Backend for WgpuBackend {
                 .ok_or(BackendError::ResourceSizeOverflow)?;
         }
         for output in plan.outputs() {
-            let charge = if let Some(binding) = self.outputs.get(&output.id) {
-                if !fits(binding.extent, limits.max_texture_dimension_2d)
-                    || Capture::staging_bytes(binding.extent) > limits.max_buffer_size
+            let charge = if let Some((extent, _)) = readback_for(&self.outputs, &self.plan_readbacks, plan, output)? {
+                if !fits(extent, limits.max_texture_dimension_2d)
+                    || Capture::staging_bytes(extent) > limits.max_buffer_size
                 {
                     return Err(BackendError::UnsupportedPlan);
                 }
-                Capture::resource_bytes(binding.extent)
+                Capture::resource_bytes(extent)
             } else {
                 let endpoint = self
                     .windows
@@ -562,8 +602,8 @@ impl Backend for WgpuBackend {
         let mut windows = Vec::new();
         for output in plan.outputs() {
             let source = textures.get(&output.source).ok_or(BackendError::UnsupportedPlan)?;
-            if let Some(binding) = self.outputs.get(&output.id) {
-                outputs.push(Capture::new(&device.gpu, &device.pipelines, binding, source));
+            if let Some((extent, sink)) = readback_for(&self.outputs, &self.plan_readbacks, plan, output)? {
+                outputs.push(Capture::new(&device.gpu, &device.pipelines, extent, sink, source));
             } else {
                 let endpoint = self
                     .windows

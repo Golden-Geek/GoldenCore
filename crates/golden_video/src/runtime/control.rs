@@ -45,7 +45,7 @@ enum BackendControl {
 enum BackendStart {
     Null(NullConfig, NullControl),
     #[cfg(feature = "wgpu-backend")]
-    Wgpu(crate::wgpu_backend::WgpuConfig),
+    Wgpu(crate::wgpu_backend::WgpuConfig, Vec<crate::readback::PlanReadback>),
     #[cfg(all(windows, feature = "d3d11"))]
     D3d11(
         crate::native::D3d11Config,
@@ -106,8 +106,24 @@ impl VideoRuntime {
     /// Starts a portable GPU worker with bounded readback outputs.
     #[cfg(feature = "wgpu-backend")]
     pub fn spawn_wgpu(config: RuntimeConfig, gpu: crate::wgpu_backend::WgpuConfig) -> Result<Self, RuntimeStartError> {
-        gpu.validate()?;
-        Self::spawn(config, Arc::new(SystemClock::new()), BackendStart::Wgpu(gpu))
+        Self::spawn_wgpu_with_plan_readbacks(config, gpu, Vec::new())
+    }
+
+    /// Starts a portable GPU worker with fixed and source-sized readback slots.
+    /// Source-sized slots allocate only when a plan demands them and may be resized
+    /// by subsequent plans without replacing the device or simulation state.
+    #[cfg(feature = "wgpu-backend")]
+    pub fn spawn_wgpu_with_plan_readbacks(
+        config: RuntimeConfig,
+        gpu: crate::wgpu_backend::WgpuConfig,
+        plan_readbacks: Vec<crate::readback::PlanReadback>,
+    ) -> Result<Self, RuntimeStartError> {
+        gpu.validate(&plan_readbacks)?;
+        Self::spawn(
+            config,
+            Arc::new(SystemClock::new()),
+            BackendStart::Wgpu(gpu, plan_readbacks),
+        )
     }
 
     /// Starts native execution on an explicitly selected hardware adapter. Native resources
@@ -176,7 +192,7 @@ impl VideoRuntime {
         let diagnostics = match &backend {
             BackendStart::Null(..) => None,
             #[cfg(feature = "wgpu-backend")]
-            BackendStart::Wgpu(_) => None,
+            BackendStart::Wgpu(..) => None,
             BackendStart::D3d11(config, ..) => config.diagnostics.map(crate::native::timing::Recorder::new),
         };
         #[cfg(not(all(windows, feature = "d3d11")))]
@@ -212,7 +228,7 @@ impl VideoRuntime {
         let control = match &backend {
             BackendStart::Null(_, control) => BackendControl::Null(control.clone()),
             #[cfg(feature = "wgpu-backend")]
-            BackendStart::Wgpu(_) => BackendControl::Wgpu,
+            BackendStart::Wgpu(..) => BackendControl::Wgpu,
             #[cfg(all(windows, feature = "d3d11"))]
             BackendStart::D3d11(_, control, _) => {
                 // File producers can start before the render worker initializes its backend.
@@ -242,11 +258,12 @@ impl VideoRuntime {
                     authority,
                 ),
                 #[cfg(feature = "wgpu-backend")]
-                BackendStart::Wgpu(gpu) => super::worker::run_wgpu(
+                BackendStart::Wgpu(gpu, plan_readbacks) => super::worker::run_wgpu(
                     context,
                     run_shared,
                     run_config,
                     gpu,
+                    plan_readbacks,
                     preparation_lifetimes,
                     device,
                     authority,

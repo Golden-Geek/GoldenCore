@@ -2,7 +2,17 @@
 
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
+use crate::OutputId;
 use crate::runtime::{CompletionToken, PlanIdentity};
+
+/// A readback whose extent is taken from the texture selected by the installed render plan.
+/// The same slot can produce differently sized frames over its lifetime.
+pub struct PlanReadback {
+    /// Output identity declared in the plan.
+    pub id: OutputId,
+    /// Nonblocking destination for the completed pixels.
+    pub frames: ReadbackSink,
+}
 
 /// A CPU consumer with room for one completed frame awaiting pickup.
 #[derive(Clone, Debug)]

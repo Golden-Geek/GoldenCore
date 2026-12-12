@@ -236,6 +236,7 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
             #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
             io_surface: None,
         },
+        Vec::new(),
         device,
         WorkerNotifier::new(|| {}),
         NonZeroUsize::new(2).unwrap(),

@@ -531,18 +531,15 @@ fn run_shared_plan(start: impl FnOnce([ReadbackSink; 2]) -> VideoRuntime) {
 #[test]
 #[ignore = "requires a portable GPU adapter, including software Vulkan"]
 fn slime_render_plan_shares_its_wgpu_texture() {
+    use golden_video::readback::PlanReadback;
     use golden_video::wgpu_backend::{ReadbackOutput, WgpuConfig};
-    run_shared_plan(|sinks| {
-        let outputs = sinks
-            .into_iter()
-            .enumerate()
-            .map(|(index, frames)| ReadbackOutput {
-                id: OutputId::new(index as u64 + 1).unwrap(),
-                extent: golden_video::Extent2D::new(SIDE, SIDE).unwrap(),
-                frames,
-            })
-            .collect();
-        VideoRuntime::spawn_wgpu(
+    run_shared_plan(|[screen, atlas]| {
+        let outputs = vec![ReadbackOutput {
+            id: OutputId::new(1).unwrap(),
+            extent: golden_video::Extent2D::new(SIDE, SIDE).unwrap(),
+            frames: screen,
+        }];
+        VideoRuntime::spawn_wgpu_with_plan_readbacks(
             runtime_config(4 * 1024 * 1024),
             WgpuConfig {
                 outputs,
@@ -552,6 +549,10 @@ fn slime_render_plan_shares_its_wgpu_texture() {
                 #[cfg(all(target_os = "macos", feature = "web-macos-import"))]
                 io_surface: None,
             },
+            vec![PlanReadback {
+                id: OutputId::new(2).unwrap(),
+                frames: atlas,
+            }],
         )
         .unwrap()
     });
