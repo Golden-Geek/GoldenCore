@@ -17,32 +17,52 @@ fn extent() -> Extent2D {
     Extent2D::new(32, 32).unwrap()
 }
 
-fn invocation(program: ProcedureProgram) -> Procedure {
+#[derive(serde::Deserialize)]
+struct ViewportFixture {
+    positions: [[f32; 3]; 2],
+    views: [Projection; 2],
+}
+
+#[derive(serde::Deserialize)]
+struct Projection {
+    rows: [[f32; 4]; 4],
+    pixels: [[usize; 2]; 2],
+}
+
+fn fixture() -> ViewportFixture {
+    serde_json::from_str(include_str!("fixtures/viewport_3d.json")).unwrap()
+}
+
+fn raster(projection: &Projection, blue: f32) -> [[f32; 4]; 5] {
+    let [eye, right, up, forward] = projection.rows;
+    [[0.5, blue, 0.0, 0.0], eye, right, up, forward]
+}
+
+fn invocation(program: ProcedureProgram, fixture: &ViewportFixture) -> Procedure {
     let mut sources = [None; MAX_PROCEDURE_TEXTURES];
     sources[0] = TextureId::new(1);
-    Procedure::with_parameter_block(
-        program,
-        ProcedureLayout::new(2, 32, 3).unwrap(),
-        [[0.5, 0., 0., 0.]].into(),
-    )
-    .unwrap()
-    .with_transport(true, 0)
-    .with_compute_textures(sources)
+    let mut parameters = raster(&fixture.views[0], 0.0).to_vec();
+    parameters.extend(fixture.positions.map(|[x, y, z]| [x, y, z, 1.0]));
+    Procedure::with_parameter_block(program, ProcedureLayout::new(2, 32, 3).unwrap(), parameters.into())
+        .unwrap()
+        .with_transport(true, 0)
+        .with_compute_textures(sources)
 }
 
 #[test]
 fn shared_wgsl_validates_stage_abi_without_a_device() {
     let program = ProcedureProgram::compile_wgsl(SOURCE).unwrap();
-    invocation(program.clone());
+    invocation(program.clone(), &fixture());
     assert!(
-        Procedure::with_parameter_block(program, ProcedureLayout::new(2, 16, 3).unwrap(), [[0.; 4]].into()).is_none()
+        Procedure::with_parameter_block(program, ProcedureLayout::new(2, 16, 3).unwrap(), [[0.; 4]; 7].into())
+            .is_none()
     );
     let wrong = SOURCE.replace("@workgroup_size(64)", "@workgroup_size(32)");
     let error = ProcedureProgram::compile_wgsl(&wrong).err().unwrap();
     assert!(error.contains("advance"));
 }
 
-fn plan(procedure: Procedure) -> RenderPlan {
+fn plan(procedure: Procedure, view: &Projection) -> RenderPlan {
     let descriptor = TextureDescriptor {
         extent: extent(),
         format: PixelFormat::Rgba16Float,
@@ -61,7 +81,7 @@ fn plan(procedure: Procedure) -> RenderPlan {
                 3,
                 RenderOperation::ProcedureView {
                     source: TextureId::new(2).unwrap(),
-                    parameters: RasterParameters::new(&[[0.0, 0.25, 0.0, 0.0]]).unwrap(),
+                    parameters: RasterParameters::new(&raster(view, 0.25)).unwrap(),
                 },
             ),
             pass(2, RenderOperation::Procedure(procedure)),
@@ -112,11 +132,12 @@ fn verify(start: impl FnOnce([ReadbackSink; 2]) -> VideoRuntime) {
     let mut runtime = start([main_sink, view_sink]);
     let project = runtime.project_epoch();
     let epoch = runtime.read_time().unwrap().epoch();
-    let procedure = invocation(ProcedureProgram::compile_wgsl(SOURCE).unwrap());
+    let fixture = fixture();
+    let procedure = invocation(ProcedureProgram::compile_wgsl(SOURCE).unwrap(), &fixture);
     runtime
         .submit_plan(
             project,
-            plan(procedure),
+            plan(procedure, &fixture.views[1]),
             PlanActivation::NextFrame(epoch),
             LatePolicy::Activate,
         )
@@ -139,20 +160,31 @@ fn verify(start: impl FnOnce([ReadbackSink; 2]) -> VideoRuntime) {
         [frame.pixels[i + 2], frame.pixels[i + 1], frame.pixels[i]]
     };
     assert_eq!(main.plan, view.plan);
-    assert_eq!(rgb(&main, 8, 24), [0; 3]);
-    assert!(rgb(&main, 8, 12)[0].abs_diff(188) <= 1);
-    assert_eq!(rgb(&main, 8, 12)[2], 0, "setup read a 1x1 transparent fallback");
+    assert_eq!(rgb(&main, 0, 0), [0; 3]);
+    let [first, second] = fixture.views[0].pixels;
+    let [red, _, blue] = rgb(&main, first[0], first[1]);
     assert!(
-        rgb(&main, 24, 20)[1].abs_diff(137) <= 1,
+        red.abs_diff(188) <= 1,
+        "the perspective camera matches the editor projection"
+    );
+    assert_eq!(blue, 0, "setup read a 1x1 transparent fallback");
+    assert!(
+        rgb(&main, second[0], second[1])[1].abs_diff(137) <= 1,
         "compute sampled the plan texture"
     );
+    let [first, second] = fixture.views[1].pixels;
+    let [red, _, blue] = rgb(&view, first[0], first[1]);
     assert!(
-        rgb(&view, 8, 12)[0].abs_diff(188) <= 1,
-        "the view shares the initialized pool"
+        red.abs_diff(188) <= 1,
+        "the orthographic camera shares the initialized pool"
     );
     assert!(
-        rgb(&view, 8, 12)[2].abs_diff(137) <= 1,
-        "fragment uses the view's constant block"
+        blue.abs_diff(137) <= 1,
+        "the fragment stage uses independent view uniforms"
+    );
+    assert!(
+        rgb(&view, second[0], second[1])[1].abs_diff(137) <= 1,
+        "the second instance matches the editor projection"
     );
     let retired = runtime.retirement();
     drop(runtime);

@@ -24,6 +24,9 @@ on:
       - crates/golden_video/tests/canvas_render.rs
       - crates/golden_video/tests/wgsl_instances.rs
       - crates/golden_video/tests/fixtures/instanced_procedure.wgsl
+      - crates/golden_video/tests/fixtures/viewport_3d.json
+      - packages/golden-ui/viewport-3d/**
+      - packages/golden-ui/package.json
       - crates/golden_video/tests/fixtures/slime.wgsl
   workflow_dispatch:
 
@@ -54,6 +57,12 @@ jobs:
       - name: Activate pinned Rust on macOS and Linux
         if: runner.os != 'Windows'
         run: sh ./tools/bootstrap/install-rust-toolchain.sh
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm test --workspace golden_ui -- viewport-3d
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p golden_video --features "${{ matrix.features }}" --test compute_chain --test canvas_render --test wgsl_instances -- -D warnings
