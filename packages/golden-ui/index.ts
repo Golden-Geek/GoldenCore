@@ -226,3 +226,8 @@ export {
 	type NodeRemovalRequest
 } from './store/node-removal';
 export * from './types';
+
+export {
+	provideExtensionPanelFrames,
+	type ExtensionPanelFrameProvider
+} from './extensions/panel-frame';

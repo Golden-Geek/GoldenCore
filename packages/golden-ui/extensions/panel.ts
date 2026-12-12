@@ -39,15 +39,24 @@ export interface ExtensionPanelRecord {
 	collections?: Record<string, ExtensionPanelRecord[]>;
 }
 
+/** An encoded frame from the app's renderer and the dimensions of its source. */
+export interface ExtensionPanelFrame {
+	tag: string;
+	image: Blob;
+	extent: { width: number; height: number };
+}
+
 export type ExtensionPanelCall =
 	| { kind: 'edit'; target: string; edits: ExtensionPanelEdit[]; label?: string }
 	| { kind: 'select'; target: string; path?: string }
 	| { kind: 'appendRecord'; target: string; collection: string; record: ExtensionPanelRecord }
+	| { kind: 'frame'; after?: string }
 	| { kind: 'invoke'; operation: string; input: JsonValue };
 
 export type ExtensionPanelMessage =
 	| { kind: 'target'; target: ExtensionPanelTarget | null }
 	| { kind: 'visibility'; visible: boolean }
+	| { kind: 'frame'; id: number; frame: ExtensionPanelFrame | null }
 	| { kind: 'result'; id: number; value: JsonValue }
 	| { kind: 'error'; id: number; message: string }
 	| { kind: 'close' };
@@ -63,6 +72,8 @@ export interface ExtensionPanelConnection {
 	appendRecord(target: string, collection: string, record: ExtensionPanelRecord): Promise<string>;
 	/** Select the target node or one of its declared parameters in the workbench. */
 	select(target: string, path?: string): Promise<void>;
+	/** Pull the latest frame for this editor's target. Returns null when no new frame is available. */
+	pullFrame(after?: string): Promise<ExtensionPanelFrame | null>;
 	/** Invoke a WebAssembly operation listed in this panel's manifest declaration. */
 	invoke(operation: string, input: JsonValue): Promise<JsonValue>;
 	close(): void;
@@ -77,7 +88,7 @@ export function connectExtensionPanel(): ExtensionPanelConnection {
 	const listeners = new Set<(target: ExtensionPanelTarget | null) => void>();
 	const visibilityListeners = new Set<(visible: boolean) => void>();
 	interface PendingCall {
-		resolve(value: JsonValue): void;
+		resolve(value: JsonValue | ExtensionPanelFrame): void;
 		reject(error: Error): void;
 		timer: ReturnType<typeof setTimeout>;
 	}
@@ -118,9 +129,12 @@ export function connectExtensionPanel(): ExtensionPanelConnection {
 		clearTimeout(call.timer);
 		pending.delete(data.id);
 		if (data.kind === 'result') call.resolve(data.value);
+		else if (data.kind === 'frame') call.resolve(data.frame);
 		else call.reject(new Error(data.message));
 	};
-	const request = (call: ExtensionPanelCall): Promise<JsonValue> => {
+	const request = <T extends JsonValue | ExtensionPanelFrame>(
+		call: ExtensionPanelCall
+	): Promise<T> => {
 		if (closed) return Promise.reject(new Error('The Golden panel connection closed'));
 		return new Promise((resolve, reject) => {
 			const id = ++sequence;
@@ -130,7 +144,7 @@ export function connectExtensionPanel(): ExtensionPanelConnection {
 				pending.delete(id);
 				reject(new Error('The Golden panel request timed out before confirmation'));
 			}, timeout);
-			pending.set(id, { resolve, reject, timer });
+			pending.set(id, { resolve: (value) => resolve(value as T), reject, timer });
 		});
 	};
 	window.parent.postMessage({ protocol: extensionPanelProtocol, challenge }, '*', [hostPort]);
@@ -149,7 +163,7 @@ export function connectExtensionPanel(): ExtensionPanelConnection {
 			await request({ kind: 'edit', target: node, edits, label });
 		},
 		async appendRecord(target, collection, record) {
-			const result = await request({ kind: 'appendRecord', target, collection, record });
+			const result = await request<JsonValue>({ kind: 'appendRecord', target, collection, record });
 			if (
 				!result ||
 				typeof result !== 'object' ||
@@ -162,8 +176,11 @@ export function connectExtensionPanel(): ExtensionPanelConnection {
 		async select(node, path) {
 			await request({ kind: 'select', target: node, path });
 		},
+		pullFrame(after) {
+			return request<ExtensionPanelFrame | null>({ kind: 'frame', after });
+		},
 		invoke(operation, input) {
-			return request({ kind: 'invoke', operation, input });
+			return request<JsonValue>({ kind: 'invoke', operation, input });
 		},
 		close
 	};

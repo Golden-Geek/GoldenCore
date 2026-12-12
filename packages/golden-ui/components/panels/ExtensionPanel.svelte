@@ -15,11 +15,18 @@
 		resolvePanelTarget,
 		type ExtensionPanelCatalog
 	} from '../../extensions/panel-host';
+	import {
+		extensionPanelFrameContext,
+		type ExtensionPanelFrameProvider
+	} from '../../extensions/panel-frame';
 	import { appState } from '../../store/workbench.svelte';
 	import { isRecord } from '../../transport/codecs/values';
 
 	let { panelApi, panelType, params, title }: PanelProps = $props();
 	const catalog = getContext<ExtensionPanelCatalog>(extensionPanelCatalogContext);
+	const frameProvider = getContext<ExtensionPanelFrameProvider | undefined>(
+		extensionPanelFrameContext
+	);
 	let panelState = $state.raw<PanelState>();
 	const id = $derived(panelType.slice(extensionPanelTypePrefix.length));
 	const descriptor = $derived(catalog.find(id));
@@ -37,6 +44,7 @@
 	let src = $state<string>();
 	let connection = $state.raw<MessagePort>();
 	let visible = $state(false);
+	let frameRequest: AbortController | undefined;
 	let lastPublished: { port: MessagePort; target: ExtensionPanelTarget | null } | undefined;
 
 	$effect(() => {
@@ -45,6 +53,7 @@
 	$effect(() =>
 		panelApi.observeVisibility((next) => {
 			visible = next;
+			if (!next) frameRequest?.abort();
 		})
 	);
 	$effect(() => {
@@ -75,6 +84,7 @@
 			const pending = new Set<number>();
 			closeConnection = () => {
 				lifetime.abort();
+				frameRequest = undefined;
 				port.postMessage({ kind: 'close' } satisfies ExtensionPanelMessage);
 				port.close();
 			};
@@ -88,6 +98,51 @@
 				if (pending.has(requestId)) return;
 				if (pending.size >= 8) {
 					reply({ kind: 'error', id: requestId, message: 'Too many active panel requests' });
+					return;
+				}
+				if (data.kind === 'frame') {
+					const target = resolvePanelTarget(active, panel, targetUuid);
+					const after = typeof data.after === 'string' ? data.after : undefined;
+					if (
+						!frameProvider ||
+						!visible ||
+						!target ||
+						frameRequest ||
+						(after !== undefined && after.length > 256)
+					) {
+						reply({ kind: 'frame', id: requestId, frame: null });
+						return;
+					}
+					const request = new AbortController();
+					const signal = AbortSignal.any([lifetime.signal, request.signal]);
+					frameRequest = request;
+					pending.add(requestId);
+					void Promise.resolve()
+						.then(() => frameProvider({ session: active, panel, target, after, signal }))
+						.then(
+							(frame) => {
+								const current = resolvePanelTarget(active, panel, targetUuid);
+								reply({
+									kind: 'frame',
+									id: requestId,
+									frame: !signal.aborted && current?.uuid === target.uuid ? frame : null
+								});
+							},
+							(error: unknown) =>
+								reply(
+									signal.aborted
+										? { kind: 'frame', id: requestId, frame: null }
+										: {
+												kind: 'error',
+												id: requestId,
+												message: error instanceof Error ? error.message : String(error)
+											}
+								)
+						)
+						.finally(() => {
+							if (frameRequest === request) frameRequest = undefined;
+							pending.delete(requestId);
+						});
 					return;
 				}
 				pending.add(requestId);
