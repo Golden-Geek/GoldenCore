@@ -15,6 +15,7 @@ describe('frontend content security policy', () => {
 		expect(policy).toContain(
 			'http://192.168.20.44:7041 ws://192.168.20.44:7041 ws://192.168.20.44:5174'
 		);
+		expect(policy).toContain("frame-src 'self' http://192.168.20.44:7041/extension-panels/");
 		expect(policy).not.toContain('connect-src ws:');
 		expect(policy).not.toContain('http://localhost:');
 		expect(policy).not.toContain('127.0.0.1');

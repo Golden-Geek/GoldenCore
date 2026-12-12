@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 1,
+  "id": "example.counter-panel",
+  "name": "Counter Panel Starter",
+  "version": "1.0.0",
+  "requires": { "golden.extensions": 1, "golden.extensions.panels": 1 },
+  "nodes": [{
+    "id": "counter",
+    "label": "Counter",
+    "schemaVersion": 1,
+    "fields": [{ "kind": "parameter", "id": "count", "label": "Count", "default": { "Int": 0 } }]
+  }],
+  "panels": [{ "id": "editor", "label": "Counter Editor", "entry": "index.html", "nodes": ["counter"] }]
+}

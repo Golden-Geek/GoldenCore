@@ -1,6 +1,20 @@
 use super::*;
+use crate::extensions::{ExtensionNode, ExtensionNodeAvailability};
+use golden_protocol::UiExtensionNodeDto;
 
 impl<T: Node> Engine<T> {
+    fn ui_extension_node(&self, node: &T) -> Option<UiExtensionNodeDto> {
+        let identity = node.as_any().downcast_ref::<ExtensionNode>()?.identity()?;
+        let available = self
+            .extension_discovery()
+            .is_some_and(|discovery| identity.availability(discovery) == ExtensionNodeAvailability::Available);
+        Some(UiExtensionNodeDto {
+            type_id: identity.id.clone(),
+            schema_version: identity.schema_version,
+            available,
+        })
+    }
+
     fn ui_enum_options_fingerprint(options: &[ParameterEnumOption]) -> String {
         serde_json::to_string(options).unwrap_or_default()
     }
@@ -165,6 +179,7 @@ impl<T: Node> Engine<T> {
                 uuid: node_data.meta.uuid,
                 decl_id: node_data.meta.decl_id.clone(),
                 node_type: node.get_type().to_string(),
+                extension: self.ui_extension_node(node),
                 meta: UiNodeMetaDto {
                     short_name: node_data.meta.short_name.clone(),
                     label: node_data.meta.label.clone(),
@@ -549,6 +564,7 @@ impl<T: Node> Engine<T> {
             uuid: node_data.meta.uuid,
             decl_id: node_data.meta.decl_id.clone(),
             node_type,
+            extension: self.ui_extension_node(node),
             meta: UiNodeMetaDto {
                 short_name: node_data.meta.short_name.clone(),
                 label: node_data.meta.label.clone(),

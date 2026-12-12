@@ -1,0 +1,10 @@
+{
+  "name": "golden-panel-starter",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "validate": "cargo run --locked --manifest-path ../../../../Cargo.toml -p golden_extensions --bin golden_extension -- validate dist",
+    "pack": "cargo run --locked --manifest-path ../../../../Cargo.toml -p golden_extensions --bin golden_extension -- pack dist counter-panel.golden-extension"
+  }
+}

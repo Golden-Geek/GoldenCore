@@ -1,5 +1,6 @@
 import type {
 	UiBrowserPreview,
+	UiExtensionPanel,
 	UiParamControlInfo,
 	UiProjectFileLoadResult,
 	UiProjectLoadOptions,
@@ -14,6 +15,9 @@ import type { UiOscAddressDto } from '../generated/rust_protocol/UiOscAddressDto
 import type { UiOscAddressRequest } from '../generated/rust_protocol/UiOscAddressRequest';
 import type { UiBrowserPreviewExtent } from '../generated/rust_protocol/UiBrowserPreviewExtent';
 import type { UiBrowserPreviewDependency } from '../generated/rust_protocol/UiBrowserPreviewDependency';
+import type { UiExtensionPanelDescriptor } from '../generated/rust_protocol/UiExtensionPanelDescriptor';
+import type { UiExtensionOperationRequest } from '../generated/rust_protocol/UiExtensionOperationRequest';
+import type { UiExtensionOperationResult } from '../generated/rust_protocol/UiExtensionOperationResult';
 import type { UiProjectPathDto as RustProjectPathResponse } from '../generated/rust_protocol/UiProjectPathDto';
 import type { UiProjectPathRequest as RustProjectPathRequest } from '../generated/rust_protocol/UiProjectPathRequest';
 import type { UiProjectUploadRequest as RustProjectUploadRequest } from '../generated/rust_protocol/UiProjectUploadRequest';
@@ -81,6 +85,11 @@ interface PostJsonOptions {
 
 export interface UiHttpAuxiliaryClient {
 	browserPreview: UiBrowserPreview;
+	extensionPanels(signal?: AbortSignal): Promise<UiExtensionPanel[]>;
+	invokeExtensionOperation(
+		request: UiExtensionOperationRequest,
+		signal?: AbortSignal
+	): Promise<UiExtensionOperationResult>;
 	referenceTargets(paramNodeId: number): Promise<UiReferenceTargets>;
 	checkReferenceDrop(
 		request: UiReferenceDropRequest,
@@ -183,6 +192,51 @@ export const createHttpAuxiliaryClient = (
 	};
 
 	const client: UiHttpAuxiliaryClient = {
+		async extensionPanels(signal) {
+			const deadline = AbortSignal.timeout(DEFAULT_POST_TIMEOUT_MS);
+			const response = await authenticatedFetch('/extension-panels', {
+				method: 'POST',
+				cache: 'no-store',
+				headers: { 'content-type': 'application/json' },
+				body: '{}',
+				signal: signal ? AbortSignal.any([signal, deadline]) : deadline
+			});
+			if (response.status === 404) return [];
+			if (!response.ok)
+				throw formatHttpError('POST extension panels', response, await response.text());
+			const values: unknown = await response.json();
+			if (!Array.isArray(values)) throw new Error('Invalid Golden extension panel catalog');
+			const backend = new URL(baseUrl, globalThis.location?.href);
+			return values.map((value: unknown) => {
+				const panel = value as Partial<UiExtensionPanelDescriptor> | null;
+				if (
+					typeof panel?.id !== 'string' ||
+					typeof panel.label !== 'string' ||
+					typeof panel.path !== 'string' ||
+					!/^\/extension-panels\/[\w-]{43}\/(?:[a-z0-9._-]+\/)*[a-z0-9._-]+\.html$/.test(
+						panel.path
+					) ||
+					!Array.isArray(panel.node_types) ||
+					!panel.node_types.every((type) => typeof type === 'string') ||
+					!Array.isArray(panel.operations) ||
+					!panel.operations.every((operation) => typeof operation === 'string')
+				)
+					throw new Error('Invalid Golden extension panel descriptor');
+				const url = new URL(panel.path, backend);
+				if (url.pathname !== panel.path)
+					throw new Error('Invalid Golden extension panel asset path');
+				return {
+					id: panel.id,
+					label: panel.label,
+					url: url.href,
+					node_types: panel.node_types,
+					operations: panel.operations
+				};
+			});
+		},
+		invokeExtensionOperation(request, signal) {
+			return postJson<UiExtensionOperationResult>('/extension-operation', request, { signal });
+		},
 		async browserPreview(pull, signal) {
 			const response = await authenticatedFetch('/browser-preview', {
 				method: 'POST',

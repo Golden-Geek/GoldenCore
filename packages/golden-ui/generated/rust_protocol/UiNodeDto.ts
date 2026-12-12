@@ -3,6 +3,7 @@ import type { DeclId } from "./DeclId";
 import type { NodeId } from "./NodeId";
 import type { NodeUuid } from "./NodeUuid";
 import type { UiCreatableUserItemDto } from "./UiCreatableUserItemDto";
+import type { UiExtensionNodeDto } from "./UiExtensionNodeDto";
 import type { UiNodeDataDto } from "./UiNodeDataDto";
 import type { UiNodeMetaDto } from "./UiNodeMetaDto";
 import type { UserNodeRole } from "./UserNodeRole";
@@ -27,6 +28,10 @@ decl_id: DeclId,
  * Runtime node type identifier.
  */
 node_type: string,
+/**
+ * Authored extension identity, when this node is provided by an extension package.
+ */
+extension?: UiExtensionNodeDto | null,
 /**
  * User-facing metadata.
  */

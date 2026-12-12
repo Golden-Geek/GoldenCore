@@ -58,7 +58,8 @@ impl HttpRoute {
             ("POST", "/api/ui/project-upload-load") => Self::ProjectUploadLoad,
             ("POST", "/api/ui/intent") => Self::Intent,
             ("POST", "/api/ui/intent/batch") => Self::IntentBatch,
-            ("GET", "/api/ui/extension-panels") => Self::ExtensionPanels,
+            // Same-origin browser POST supplies the Origin used at session bootstrap.
+            ("GET" | "POST", "/api/ui/extension-panels") => Self::ExtensionPanels,
             #[cfg(feature = "extension-operations")]
             ("POST", "/api/ui/extension-operation") => Self::ExtensionOperation,
             _ => Self::Unknown,

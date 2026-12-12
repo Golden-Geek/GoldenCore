@@ -21,6 +21,7 @@
 		"./css-value": "./css-value.ts",
 		"./projection-labels": "./projection-labels.ts",
 		"./types": "./types.ts",
+		"./extensions/panel": "./extensions/panel.ts",
 		"./time-value": "./components/panels/inspector/parameters/time-value.ts",
 		"./testing/session": "./tests/browser/fixture/session.ts",
 		"./testing/transport": "./transport/tests/fixtures/session.ts",

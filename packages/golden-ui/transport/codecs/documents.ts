@@ -198,6 +198,7 @@ const fromRustNode = (node: RustUiNodeDto, enumOptionsById: EnumOptionsById): Ui
 	uuid: node.uuid,
 	decl_id: node.decl_id,
 	node_type: node.node_type,
+	extension: node.extension ?? undefined,
 	meta: {
 		short_name: node.meta.short_name,
 		label: node.meta.label,

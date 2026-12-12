@@ -342,6 +342,7 @@ export interface UiNodeDto {
 	uuid: string;
 	decl_id: string;
 	node_type: string;
+	extension?: import('./generated/rust_protocol/UiExtensionNodeDto').UiExtensionNodeDto;
 	meta: UiNodeMetaDto;
 	data: UiNodeDataDto;
 	user_role: UiUserNodeRole;
@@ -350,6 +351,11 @@ export interface UiNodeDto {
 	creatable_user_items: UiCreatableUserItem[];
 	children: NodeId[];
 }
+
+export type UiExtensionPanel = Omit<
+	import('./generated/rust_protocol/UiExtensionPanelDescriptor').UiExtensionPanelDescriptor,
+	'path'
+> & { url: string };
 
 export interface UiCreatableUserItem {
 	node_type: string;
@@ -797,6 +803,11 @@ export type UiBrowserPreview = (
 
 export interface UiClient {
 	browserPreview?: UiBrowserPreview;
+	extensionPanels?(signal?: AbortSignal): Promise<UiExtensionPanel[]>;
+	invokeExtensionOperation?(
+		request: import('./generated/rust_protocol/UiExtensionOperationRequest').UiExtensionOperationRequest,
+		signal?: AbortSignal
+	): Promise<import('./generated/rust_protocol/UiExtensionOperationResult').UiExtensionOperationResult>;
 	snapshot(scope?: UiSubscriptionScope): Promise<UiSnapshot>;
 	subscribe(
 		scope: UiSubscriptionScope,

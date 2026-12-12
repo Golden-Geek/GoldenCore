@@ -14,6 +14,11 @@ on:
       - crates/golden_core/hosts/transport/src/ui_server/extension_panels.rs
       - crates/golden_core/hosts/transport/src/ui_server/extensions.rs
       - crates/golden_core/hosts/transport/tests/extension_startup.rs
+      - packages/golden-ui/components/app/MainComponent.svelte
+      - packages/golden-ui/components/panels/ExtensionPanel.svelte
+      - packages/golden-ui/extensions/**
+      - packages/golden-ui/tests/browser/extension-workbench.mjs
+      - packages/golden-ui/tests/browser/fixture/extension-*/**
   workflow_dispatch:
 
 permissions:
@@ -42,3 +47,15 @@ jobs:
       - run: cargo test-fast --locked -p golden_extensions -p golden_extension_runtime
       - run: cargo test-fast --locked -p golden_engine --test extension_nodes
       - run: cargo test-fast --locked -p golden_transport_server --features extension-operations --test extension_startup
+      - uses: actions/setup-node@v6
+        if: runner.os == 'Linux'
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Verify the non-media extension workbench in Chromium
+        if: runner.os == 'Linux'
+        run: |
+          npm ci
+          npm run check:browser --workspace golden_ui
+          node node_modules/playwright-core/cli.js install --with-deps chromium
+          cargo test-fast --locked -p golden_transport_server --features extension-operations --test extension_startup installed_extension_works_in_the_non_media_workbench -- --ignored --nocapture

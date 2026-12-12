@@ -44,8 +44,15 @@
 	import { registerProjectUiStateHost } from '../../store/project-ui-state';
 	import { loadPersistedDockLayout, savePersistedDockLayout } from '../../store/ui-persistence';
 	import { appState } from '../../store/workbench.svelte';
+	import { extensionPanelTypePrefix } from '../../extensions/panel';
+	import {
+		extensionPanelCatalogContext,
+		type ExtensionPanelCatalog
+	} from '../../extensions/panel-host';
+	import type { UiExtensionPanel } from '../../types';
 
 	import UnknownPanel from '../panels/UnknownPanel.svelte';
+	import ExtensionPanel from '../panels/ExtensionPanel.svelte';
 	import Outliner from '../panels/outliner/OutlinerPanel.svelte';
 	import InspectorPanel from '../panels/inspector/InspectorPanel.svelte';
 	import TextEditorPanel from '../panels/text-editor/TextEditorPanel.svelte';
@@ -171,10 +178,61 @@
 		);
 	};
 
+	let installedPanels = $state.raw<UiExtensionPanel[]>([]);
+	let catalogStatus = $state<ExtensionPanelCatalog['status']>('loading');
+	const catalog: ExtensionPanelCatalog = {
+		get status() {
+			return catalogStatus;
+		},
+		find: (id) => installedPanels.find((panel) => panel.id === id)
+	};
+	$effect(() => {
+		const session = appState.session;
+		installedPanels = [];
+		catalogStatus = 'loading';
+		if (session?.status !== 'connected') return;
+		if (!session.client.extensionPanels) {
+			catalogStatus = 'available';
+			return;
+		}
+		const request = new AbortController();
+		void session.client.extensionPanels(request.signal).then(
+			(panels) => {
+				if (request.signal.aborted) return;
+				installedPanels = panels;
+				catalogStatus = 'available';
+			},
+			() => {
+				if (!request.signal.aborted) catalogStatus = 'unavailable';
+			}
+		);
+		return () => request.abort();
+	});
+	const extensionPanelDefinition = (id: string, label: string): PanelDefinition => ({
+		panelType: `${extensionPanelTypePrefix}${id}`,
+		title: label,
+		icon: textEditorIcon,
+		component: ExtensionPanel,
+		renderPolicy: 'always',
+		origin: 'golden',
+		category: 'Extensions'
+	});
 	const panelDefinitions = $derived<Record<string, PanelDefinition>>({
 		...goldenPanelDefinitions,
-		...normalizeUserPanels(userPanels)
+		...normalizeUserPanels(userPanels),
+		...Object.fromEntries(
+			installedPanels.map(({ id, label }) => [
+				`${extensionPanelTypePrefix}${id}`,
+				extensionPanelDefinition(id, label)
+			])
+		)
 	});
+	const resolvePanelDefinition = (name: string): PanelDefinition | undefined => {
+		const definition = panelDefinitions[name];
+		if (definition || !name.startsWith(extensionPanelTypePrefix)) return definition;
+		const id = name.slice(extensionPanelTypePrefix.length);
+		return extensionPanelDefinition(id, id);
+	};
 	const availablePanelDefinitions = $derived(
 		Object.values(panelDefinitions).sort((first, second) => first.title.localeCompare(second.title))
 	);
@@ -225,7 +283,7 @@
 		const hostElement = document.createElement('div');
 		hostElement.className = 'gc-dock-panel-host';
 
-		const panelDefinition = panelDefinitions[options.name];
+		const panelDefinition = resolvePanelDefinition(options.name);
 		const PanelComponent = panelDefinition?.component ?? UnknownPanel;
 
 		let mountedPanel: MountedPanel | undefined;
@@ -285,6 +343,7 @@
 				visibility = createPanelVisibility(panelApi);
 				const context = new Map(panelContext);
 				context.set(panelVisibilityContext, visibility);
+				context.set(extensionPanelCatalogContext, catalog);
 				mountedPanel = mount(PanelComponent, {
 					context,
 					target: hostElement,
@@ -497,7 +556,9 @@
 			context: panelContext,
 			target: element,
 			props: {
-				availablePanels: availablePanelDefinitions,
+				get availablePanels() {
+					return availablePanelDefinitions;
+				},
 				onAddPanel: (panelType: string): void => {
 					addPanel(
 						{ panelType },
@@ -691,7 +752,7 @@
 			defaultTabComponent: 'golden-tab',
 			createTabComponent: (options) =>
 				options.name === 'golden-tab'
-					? createGoldenTabRenderer((type) => panelDefinitions[type]?.icon, contentBindings)
+					? createGoldenTabRenderer((type) => resolvePanelDefinition(type)?.icon, contentBindings)
 					: undefined,
 			createLeftHeaderActionComponent: (group) => createGroupAddRenderer(group),
 			theme: goldenDockviewTheme

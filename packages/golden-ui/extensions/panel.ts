@@ -1,0 +1,150 @@
+import type { PanelSpawnRequest } from '../dockview/panel-types';
+import type { JsonValue } from '../generated/rust_protocol/serde_json/JsonValue';
+import type { ParamValue } from '../types';
+
+export const extensionPanelProtocol = 'golden.extension.panel.v1';
+export const extensionPanelTypePrefix = 'golden.extension.panel:';
+
+/** Open an installed editor through the workbench panel controller. */
+export function extensionPanelRequest(id: string, targetUuid?: string): PanelSpawnRequest {
+	return {
+		panelType: `${extensionPanelTypePrefix}${id}`,
+		params: { extensionTargetUuid: targetUuid ?? null }
+	};
+}
+
+export interface ExtensionPanelParameter {
+	path: string;
+	label: string;
+	value: ParamValue;
+	readOnly: boolean;
+}
+
+export interface ExtensionPanelTarget {
+	uuid: string;
+	typeId: string;
+	schemaVersion: number;
+	label: string;
+	parameters: ExtensionPanelParameter[];
+}
+
+export interface ExtensionPanelEdit {
+	path: string;
+	value: ParamValue;
+}
+
+export type ExtensionPanelCall =
+	| { kind: 'edit'; target: string; edits: ExtensionPanelEdit[]; label?: string }
+	| { kind: 'select'; target: string; path?: string }
+	| { kind: 'invoke'; operation: string; input: JsonValue };
+
+export type ExtensionPanelMessage =
+	| { kind: 'target'; target: ExtensionPanelTarget | null }
+	| { kind: 'visibility'; visible: boolean }
+	| { kind: 'result'; id: number; value: JsonValue }
+	| { kind: 'error'; id: number; message: string }
+	| { kind: 'close' };
+
+export interface ExtensionPanelConnection {
+	/** Observe the selected extension node or the node bound to this editor by the app. */
+	observeTarget(listener: (target: ExtensionPanelTarget | null) => void): () => void;
+	/** Observe dock visibility to suspend work that is only needed while editing. */
+	observeVisibility(listener: (visible: boolean) => void): () => void;
+	/** Submit parameter changes through Golden history as one edit. */
+	edit(target: string, edits: ExtensionPanelEdit[], label?: string): Promise<void>;
+	/** Select the target node or one of its declared parameters in the workbench. */
+	select(target: string, path?: string): Promise<void>;
+	/** Invoke a WebAssembly operation listed in this panel's manifest declaration. */
+	invoke(operation: string, input: JsonValue): Promise<JsonValue>;
+	close(): void;
+}
+
+/** Connect a bundled extension panel to the Golden workbench that embeds it. */
+export function connectExtensionPanel(): ExtensionPanelConnection {
+	const challenge = new URLSearchParams(location.hash.slice(1)).get('goldenPanel');
+	if (window.parent === window || !challenge)
+		throw new Error('This panel requires a Golden workbench');
+	const { port1: port, port2: hostPort } = new MessageChannel();
+	const listeners = new Set<(target: ExtensionPanelTarget | null) => void>();
+	const visibilityListeners = new Set<(visible: boolean) => void>();
+	interface PendingCall {
+		resolve(value: JsonValue): void;
+		reject(error: Error): void;
+		timer: ReturnType<typeof setTimeout>;
+	}
+	const pending = new Map<number, PendingCall>();
+	let target: ExtensionPanelTarget | null = null;
+	let visible = false;
+	let sequence = 0;
+	let closed = false;
+	const close = () => {
+		if (closed) return;
+		closed = true;
+		port.close();
+		listeners.clear();
+		visibilityListeners.clear();
+		for (const { reject, timer } of pending.values()) {
+			clearTimeout(timer);
+			reject(new Error('The Golden panel connection closed'));
+		}
+		pending.clear();
+	};
+	port.onmessage = ({ data }: MessageEvent<ExtensionPanelMessage>) => {
+		if (data.kind === 'close') {
+			close();
+			return;
+		}
+		if (data.kind === 'target') {
+			target = data.target;
+			for (const listener of listeners) listener(target);
+			return;
+		}
+		if (data.kind === 'visibility') {
+			visible = data.visible;
+			for (const listener of visibilityListeners) listener(visible);
+			return;
+		}
+		const call = pending.get(data.id);
+		if (!call) return;
+		clearTimeout(call.timer);
+		pending.delete(data.id);
+		if (data.kind === 'result') call.resolve(data.value);
+		else call.reject(new Error(data.message));
+	};
+	const request = (call: ExtensionPanelCall): Promise<JsonValue> => {
+		if (closed) return Promise.reject(new Error('The Golden panel connection closed'));
+		return new Promise((resolve, reject) => {
+			const id = ++sequence;
+			port.postMessage({ ...call, id });
+			const timeout = call.kind === 'edit' ? 150000 : 15000;
+			const timer = setTimeout(() => {
+				pending.delete(id);
+				reject(new Error('The Golden panel request timed out before confirmation'));
+			}, timeout);
+			pending.set(id, { resolve, reject, timer });
+		});
+	};
+	window.parent.postMessage({ protocol: extensionPanelProtocol, challenge }, '*', [hostPort]);
+	return {
+		observeTarget(listener) {
+			listeners.add(listener);
+			listener(target);
+			return () => listeners.delete(listener);
+		},
+		observeVisibility(listener) {
+			visibilityListeners.add(listener);
+			listener(visible);
+			return () => visibilityListeners.delete(listener);
+		},
+		async edit(node, edits, label) {
+			await request({ kind: 'edit', target: node, edits, label });
+		},
+		async select(node, path) {
+			await request({ kind: 'select', target: node, path });
+		},
+		invoke(operation, input) {
+			return request({ kind: 'invoke', operation, input });
+		},
+		close
+	};
+}

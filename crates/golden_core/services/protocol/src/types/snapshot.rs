@@ -221,6 +221,9 @@ pub struct UiNodeDto {
     pub decl_id: DeclId,
     /// Runtime node type identifier.
     pub node_type: String,
+    /// Authored extension identity, when this node is provided by an extension package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<UiExtensionNodeDto>,
     /// User-facing metadata.
     pub meta: UiNodeMetaDto,
     /// Node payload summary.
@@ -238,6 +241,17 @@ pub struct UiNodeDto {
     /// Direct children ids in visual order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<NodeId>,
+}
+
+/// Extension identity and compatibility projected into a workbench node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UiExtensionNodeDto {
+    /// Qualified package and contribution ID used for matching a panel declaration.
+    pub type_id: String,
+    /// Schema version retained in the authored project.
+    pub schema_version: u32,
+    /// Whether the installed definition supports this authored schema.
+    pub available: bool,
 }
 
 /// UI-facing descriptor of a user-creatable item type.

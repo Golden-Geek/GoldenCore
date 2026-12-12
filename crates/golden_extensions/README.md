@@ -55,13 +55,19 @@ package-local node types and operations the panel needs. App contributions name 
 point and provide a definition that the app interprets.
 
 A package with a panel can require `golden.extensions.panels` version `1`. The authenticated
-`GET /api/ui/extension-panels` catalog returns each panel's qualified ID, label, sandboxed HTML
+`/api/ui/extension-panels` catalog returns each panel's qualified ID, label, sandboxed HTML
 entry URL path, and declared node and operation IDs. Use the qualified ID to restore a panel.
-The entry path is generated for the current host session.
+The entry path is generated for the current host session. Browser clients use `POST` to
+send the origin that authorized their session. Native clients can also use `GET`.
 
 Panel HTML can load relative scripts, styles, fonts, images, and data from its own package.
 Package HTML runs in an opaque-origin sandbox. Package asset URLs grant access to those bytes
 and carry no Golden session credentials.
+[TypeScript panel starter](examples/panel-starter)
+
+To open an installed editor from application UI, pass `extensionPanelRequest(panelId,
+targetUuid)` from `golden_ui/extensions/panel` to the workbench panel controller. The target
+UUID is optional. Panels opened from the dock menu follow workbench selection.
 
 Use lowercase ASCII letters, numbers, periods, underscores and hyphens in file names, with
 forward slashes between path components. The same names must work on Windows, macOS and Linux.
