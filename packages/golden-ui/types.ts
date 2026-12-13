@@ -802,12 +802,19 @@ export type UiBrowserPreview = (
 } | null>;
 
 export interface UiClient {
+	/** Read-only typed destinations for the visible workbench hover. */
+	presetPreview?(
+		request: import('./generated/rust_protocol/UiPresetPreviewRequest').UiPresetPreviewRequest,
+		signal?: AbortSignal
+	): Promise<import('./generated/rust_protocol/UiPresetPreviewResponse').UiPresetPreviewResponse>;
 	browserPreview?: UiBrowserPreview;
 	extensionPanels?(signal?: AbortSignal): Promise<UiExtensionPanel[]>;
 	invokeExtensionOperation?(
 		request: import('./generated/rust_protocol/UiExtensionOperationRequest').UiExtensionOperationRequest,
 		signal?: AbortSignal
-	): Promise<import('./generated/rust_protocol/UiExtensionOperationResult').UiExtensionOperationResult>;
+	): Promise<
+		import('./generated/rust_protocol/UiExtensionOperationResult').UiExtensionOperationResult
+	>;
 	snapshot(scope?: UiSubscriptionScope): Promise<UiSnapshot>;
 	subscribe(
 		scope: UiSubscriptionScope,

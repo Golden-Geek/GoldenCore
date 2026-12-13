@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, HashSet};
-use std::ops::Bound::{Excluded, Unbounded};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::Arc;
 
 use crate::{
@@ -81,6 +81,34 @@ pub struct PresetResolution {
     targets: BTreeMap<PresetTarget, ResolvedPresetTarget>,
     unresolved: BTreeMap<PresetStateKey, UnresolvedPresetSlot>,
     conflict_count: usize,
+    matrix_members: HashMap<NodeUuid, MatrixDestinations>,
+    matrix_slots: HashMap<PresetStateKey, MatrixDestinations>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct MatrixDestinations {
+    pub(super) count: u32,
+    pub(super) missing: bool,
+    pub(super) conflict: Option<PresetTarget>,
+    pub(super) first_live: Option<PresetTarget>,
+}
+
+impl MatrixDestinations {
+    fn winner(&mut self, row: &ResolvedPresetTarget) {
+        if !row.missing_target && row.entry.value().is_some() {
+            self.count += 1;
+            self.first_live.get_or_insert_with(|| row.target.clone());
+        }
+        self.missing |= row.missing_target;
+        if !row.conflicts.is_empty() {
+            self.conflict.get_or_insert_with(|| row.target.clone());
+        }
+    }
+
+    fn conflict(&mut self, row: &ResolvedPresetTarget) {
+        self.conflict.get_or_insert_with(|| row.target.clone());
+        self.missing |= row.missing_target;
+    }
 }
 
 impl PresetResolution {
@@ -95,12 +123,49 @@ impl PresetResolution {
     }
 
     pub(super) fn row_cost(&self) -> usize {
-        self.unresolved.len() + self.targets.values().map(|row| 1 + row.conflicts.len()).sum::<usize>()
+        self.unresolved.len()
+            + self.matrix_members.len()
+            + self.matrix_slots.len()
+            + self.targets.values().map(|row| 1 + row.conflicts.len()).sum::<usize>()
     }
 
     /// Looks up the winner for one target.
     pub fn get(&self, target: &PresetTarget) -> Option<&ResolvedPresetTarget> {
         self.targets.get(target)
+    }
+
+    pub(super) fn targets_for_node(&self, node: NodeUuid) -> impl Iterator<Item = &ResolvedPresetTarget> {
+        let first = PresetTarget { node, aspect: None };
+        self.targets
+            .range((Included(first), Unbounded))
+            .take_while(move |(target, _)| target.node == node)
+            .map(|(_, row)| row)
+    }
+
+    pub(super) fn first_target_for_member(&self, member: NodeUuid) -> Option<&ResolvedPresetTarget> {
+        self.matrix_members
+            .get(&member)
+            .and_then(|destinations| destinations.first_live.as_ref())
+            .and_then(|target| self.targets.get(target))
+    }
+
+    pub(super) fn matrix_destinations(&self, member: NodeUuid, slot: Option<&PresetTarget>) -> MatrixDestinations {
+        let Some(slot) = slot else {
+            return self.matrix_members.get(&member).cloned().unwrap_or_default();
+        };
+        let key = PresetStateKey {
+            member,
+            target: slot.clone(),
+        };
+        let mut summary = self.matrix_slots.get(&key).cloned().unwrap_or_default();
+        if let Some(row) = self
+            .targets
+            .get(slot)
+            .filter(|row| row.origin.member == member && row.origin.slot == *slot)
+        {
+            summary.winner(row);
+        }
+        summary
     }
 
     /// Reads a bounded page in target order, starting strictly after the cursor.
@@ -233,6 +298,8 @@ fn resolve_branch<T: Node>(read: PresetRead<'_, T>, preset: NodeId) -> Result<Pr
 
     let mut targets = BTreeMap::new();
     let mut conflict_count = 0;
+    let mut matrix_members = HashMap::<_, MatrixDestinations>::new();
+    let mut matrix_slots = HashMap::<_, MatrixDestinations>::new();
     for (target, mut ranked) in candidates {
         let live = read.resolve(target.node);
         if read.in_preset_tree(live) {
@@ -245,16 +312,22 @@ fn resolve_branch<T: Node>(read: PresetRead<'_, T>, preset: NodeId) -> Result<Pr
         ranked
             .competitors
             .sort_unstable_by_key(|(rank, _)| std::cmp::Reverse(*rank));
-        targets.insert(
-            target.clone(),
-            ResolvedPresetTarget {
-                target,
-                entry: ranked.winner.entry,
-                origin: ranked.winner.origin,
-                conflicts: ranked.competitors.into_iter().map(|(_, origin)| origin).collect(),
-                missing_target: live.is_none(),
-            },
-        );
+        let row = ResolvedPresetTarget {
+            target,
+            entry: ranked.winner.entry,
+            origin: ranked.winner.origin,
+            conflicts: ranked.competitors.into_iter().map(|(_, origin)| origin).collect(),
+            missing_target: live.is_none(),
+        };
+        matrix_members.entry(row.origin.member).or_default().winner(&row);
+        if row.origin.slot != row.target {
+            matrix_slots.entry(matrix_slot(&row.origin)).or_default().winner(&row);
+        }
+        for conflict in &row.conflicts {
+            matrix_members.entry(conflict.member).or_default().conflict(&row);
+            matrix_slots.entry(matrix_slot(conflict)).or_default().conflict(&row);
+        }
+        targets.insert(row.target.clone(), row);
     }
     Ok(PresetResolution {
         preset: branch.selected(),
@@ -262,7 +335,16 @@ fn resolve_branch<T: Node>(read: PresetRead<'_, T>, preset: NodeId) -> Result<Pr
         targets,
         unresolved,
         conflict_count,
+        matrix_members,
+        matrix_slots,
     })
+}
+
+fn matrix_slot(origin: &PresetOrigin) -> PresetStateKey {
+    PresetStateKey {
+        member: origin.member,
+        target: origin.slot.clone(),
+    }
 }
 
 fn supply_member<T: Node>(

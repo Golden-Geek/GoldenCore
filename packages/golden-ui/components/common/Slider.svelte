@@ -22,7 +22,8 @@
 		label = '',
 		accessibleLabel = 'Adjust value',
 		showValue = false,
-		forceInfinite = false
+		forceInfinite = false,
+		preview = null as { value: number; inherited: boolean; label: string } | null
 	} = $props();
 
 	let infiniteMode = $derived(min === undefined || max === undefined || forceInfinite);
@@ -30,6 +31,8 @@
 
 	let isHorizontal = $derived(orientation === 'horizontal');
 	let isDragging = $state(false);
+	let displayPreview = $derived(!infiniteMode && !isDragging && max > min ? preview : null);
+	const previewDescriptionId = $props.id();
 	let initialValue = 0;
 	let rawValue = 0;
 	let lastPosition = 0;
@@ -55,6 +58,8 @@
 					? relativeZero + relativeValue * (1 - relativeZero)
 					: relativeZero)
 	);
+	const markerPosition = (sample: number) =>
+		100 * Math.max(0, Math.min(1, (sample - min) / (max - min)));
 
 	function publish(candidate: number) {
 		const next = constrainSliderValue(candidate, { min, max, step, stepBase });
@@ -278,6 +283,8 @@
 		aria-valuemax={max}
 		aria-disabled={disabled || readOnly}
 		aria-orientation={isHorizontal ? 'horizontal' : 'vertical'}
+		aria-describedby={displayPreview ? previewDescriptionId : undefined}
+		title={displayPreview?.label}
 		tabindex={disabled || readOnly ? -1 : 0}
 		style="--bg-color: {bgColor}; --fg-color: {fgColor};">
 		<div
@@ -285,6 +292,18 @@
 			style="--value: {(value - min) / (max - min)};  --left:{targetLeft *
 				100}%; --right:{targetRight * 100}%">
 		</div>
+		{#if displayPreview}
+			<span id={previewDescriptionId} hidden>{displayPreview.label}</span>
+			<span
+				class="preset-slider-marker live"
+				aria-hidden="true"
+				style="--position: {markerPosition(value)}%"></span>
+			<span
+				class="preset-slider-marker destination"
+				class:inherited={displayPreview.inherited}
+				aria-hidden="true"
+				style="--position: {markerPosition(displayPreview.value)}%"></span>
+		{/if}
 
 		{#if label || showValue}
 			<div class="slider-label">
@@ -356,6 +375,33 @@
 		background: var(--fg-color);
 		/* width: calc(var(--value) * 100%); */
 		pointer-events: none;
+	}
+	.preset-slider-marker {
+		position: absolute;
+		inset-block: 0;
+		inset-inline-start: clamp(1px, var(--position), calc(100% - 1px));
+		border-inline-start: 2px solid currentColor;
+		pointer-events: none;
+	}
+	.preset-slider-marker.live {
+		color: color-mix(in srgb, var(--gc-color-text) 55%, transparent);
+	}
+	.preset-slider-marker.destination {
+		color: var(--gc-preset-preview-local, #65d6e1);
+	}
+	.preset-slider-marker.destination.inherited {
+		color: var(--gc-preset-preview-inherited, #bd9cf2);
+		border-inline-start-style: dashed;
+	}
+	.slider.vertical .preset-slider-marker {
+		inset-inline: 0;
+		inset-block-start: auto;
+		inset-block-end: clamp(1px, var(--position), calc(100% - 1px));
+		border-inline: 0;
+		border-block-start: 2px solid currentColor;
+	}
+	.slider.vertical .preset-slider-marker.inherited {
+		border-block-start-style: dashed;
 	}
 
 	.readonly .slider-foreground {

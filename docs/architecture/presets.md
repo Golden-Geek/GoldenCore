@@ -197,6 +197,52 @@ member's winning targets. On membership creation the backend returns both its
 persistent and runtime identities, so the workbench can select the exact new node
 after the corresponding graph events project.
 
+### Hover preview
+
+The workbench session tracks hovered nodes and controls inside the viewport.
+Hovering a source looks up the visible preset rows, including destinations
+expanded by an aggregate provider. The session's Preview on hover control
+enables the other direction and projects the hovered preset into visible
+Inspector and Dashboard controls. Specialized editors can register an
+address with `observePresetPreview` and render the typed destination from
+`session.presetPreview`. Bounded sliders add a destination marker alongside
+the current value. The solid and dashed accents identify local and inherited
+destinations, with the originating preset and provider available on each preview.
+
+The runtime serves these batches with the observation capability. It checks
+the project generation on the engine actor and asks the winning provider for
+its pure preview description. The request makes no edit, prepares no recall
+actions and publishes no runtime changes. The session aborts obsolete reads
+and checks the active hover, project, snapshot, history and live target
+identity before showing a result. An active edit gesture takes precedence.
+
+### Preset Matrix
+
+The Preset Matrix dock panel reads the group and the ordered preset tree from
+the ordinary Golden graph. It renders a window of member and slot rows and
+preset columns with fixed-size cells and pinned headers. Expanding a member
+reads slot labels and addresses in pages using the selected column's provider
+options. The `matrixCells` inspection returns
+up to 48 requested rows by 12 requested columns. The graph snapshot carries
+the axes, while the matrix query carries the captured values and origin data.
+Viewport requests retain the current projection while the new window loads.
+Changing the session, project, group or history revision invalidates it.
+
+Cells show the closest authored entry, the resolved value for an individual
+destination, inheritance and any missing target or competing membership.
+The branch cache tracks winning destinations by membership and indexes
+expanded slots and conflicting claims. A Matrix read can look up an ordinary
+parameter slot directly and does not walk the full resolved state per cell.
+
+Capture uses the ordinary manual selection operation. Cell recall selects
+the winners supplied by that membership and captured slot, including any
+expanded destinations. `setCell` updates the sparse preset page in one
+history edit. It can write a typed parameter value, pin an effective
+entry, exclude a slot or remove the local entry to restore inheritance.
+The cell editor holds a local draft and uses Golden's parameter controls
+before submitting the stored edit. The live parameter changes only when
+the user recalls a destination.
+
 ## Preset Command
 
 Add a Preset Command under the Manager and assign its Preset reference. Execute

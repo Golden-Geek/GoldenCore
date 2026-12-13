@@ -11,6 +11,7 @@ import type {
 } from '../../types';
 import type { GraphStore } from '../graph.svelte';
 import type { UiEditOperations } from '../session/edit-operations';
+import type { WorkbenchPresetPreview } from '../session/preset-preview.svelte';
 import type { AppliedIntentObserver } from '../session/intent-sender';
 import type { NodeSelectionIdentity } from '../session/pending-selection';
 import type {
@@ -46,6 +47,7 @@ export interface WorkbenchSessionOptions {
 
 export interface WorkbenchSession {
 	readonly editOperations: UiEditOperations;
+	readonly presetPreview: WorkbenchPresetPreview;
 	readonly graph: GraphStore;
 	readonly client: UiClient;
 	readonly loading: WorkbenchLoadingState;

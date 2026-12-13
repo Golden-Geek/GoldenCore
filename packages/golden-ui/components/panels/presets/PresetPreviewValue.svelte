@@ -1,0 +1,67 @@
+<script lang="ts">
+	import type { UiPresetPreviewRow } from '../../../generated/rust_protocol/UiPresetPreviewRow';
+	import { fromRustParamValue } from '../../../transport/codecs/values';
+	import { formatParamValue } from '../dashboard/dashboard-model';
+
+	let {
+		row,
+		showLabel = false,
+		overlay = false
+	}: { row: UiPresetPreviewRow; showLabel?: boolean; overlay?: boolean } = $props();
+	const inherited = $derived(row.origin.preset !== row.preset);
+	const value = $derived(row.value ? formatParamValue(fromRustParamValue(row.value)) : '');
+	const text = $derived([value, row.summary].filter(Boolean).join(' · '));
+	const tooltip = $derived(
+		`${inherited ? 'Inherited from' : 'From'} ${row.originLabel} · ${row.providerLabel}`
+	);
+</script>
+
+{#if text}
+	<span
+		class="preset-preview-value"
+		class:inherited
+		class:overlay
+		title={tooltip}
+		aria-label={`Preset preview. ${tooltip}. ${text}`}>
+		{#if showLabel}<small>Preset</small>{/if}
+		<span>{text}</span>
+	</span>
+{/if}
+
+<style>
+	.preset-preview-value {
+		--preset-preview-accent: var(--gc-preset-preview-local, #65d6e1);
+		min-inline-size: 0;
+		max-inline-size: 100%;
+		padding: 0.1rem 0.35rem;
+		border-inline-start: 2px solid var(--preset-preview-accent);
+		background: color-mix(in srgb, var(--preset-preview-accent) 9%, transparent);
+		border-radius: 0.2rem;
+		display: inline-flex;
+		align-items: baseline;
+		gap: 0.35rem;
+		font-size: 0.78rem;
+		color: var(--gc-color-text);
+	}
+	.inherited {
+		--preset-preview-accent: var(--gc-preset-preview-inherited, #bd9cf2);
+		border-inline-start-style: dashed;
+	}
+	.overlay {
+		position: absolute;
+		inset-block-end: 0.25rem;
+		inset-inline-start: 0.25rem;
+		max-inline-size: calc(100% - 0.5rem);
+		background: var(--gc-color-background);
+		z-index: 1;
+	}
+	small {
+		color: var(--preset-preview-accent);
+	}
+	span > span {
+		min-inline-size: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+</style>

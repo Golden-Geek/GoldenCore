@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { appState } from '../../../store/workbench.svelte';
+	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
 	import EnableButton from '../../common/EnableButton.svelte';
 	import type { UiNodeDto } from '../../../types';
 	import CheckboxEditor from '../inspector/parameters/CheckboxEditor.svelte';
@@ -12,6 +13,7 @@
 	import ReferenceEditor from '../inspector/parameters/ReferenceEditor.svelte';
 	import TextInputEditor from '../inspector/parameters/TextInputEditor.svelte';
 	import TriggerEditor from '../inspector/parameters/TriggerEditor.svelte';
+	import PresetPreviewValue from '../presets/PresetPreviewValue.svelte';
 	import {
 		clampWidgetMaxDecimals,
 		getEffectiveWidgetScalarRange,
@@ -62,48 +64,41 @@
 	let paramKind = $derived(
 		liveTargetNode.data.kind === 'parameter' ? liveTargetNode.data.param.value.kind : null
 	);
+	const preview = $derived(
+		paramKind && paramKind !== 'int' && paramKind !== 'float' ? session?.presetPreview : undefined
+	);
+	const destination = $derived(preview?.target(liveTargetNode.uuid));
 	let valueEditorReadOnly = $derived(
 		liveTargetNode.data.kind === 'parameter' &&
 			liveTargetNode.data.param.control.mode !== 'manual' &&
 			liveTargetNode.data.param.control.mode !== 'templateText'
 	);
 
-	let numberPresentation = $derived.by(
-		(): NumberEditorOptions => ({
-			show_value_field: getWidgetBoolOption(graph, liveWidgetNode, 'slider_show_value_field', true),
-			max_decimals: clampWidgetMaxDecimals(
-				getWidgetIntOption(graph, liveWidgetNode, 'slider_max_decimals', 3),
-				3
-			)
-		})
-	);
+	let numberPresentation = $derived.by((): NumberEditorOptions => ({
+		show_value_field: getWidgetBoolOption(graph, liveWidgetNode, 'slider_show_value_field', true),
+		max_decimals: clampWidgetMaxDecimals(
+			getWidgetIntOption(graph, liveWidgetNode, 'slider_max_decimals', 3),
+			3
+		)
+	}));
 
-	let vectorPresentation = $derived.by(
-		(): VectorEditorOptions => ({
-			layout: getWidgetEnumOption(graph, liveWidgetNode, 'vector_layout', 'inline', [
-				'inline',
-				'column'
-			] as const),
-			show_value_fields: getWidgetBoolOption(
-				graph,
-				liveWidgetNode,
-				'vector_show_value_fields',
-				true
-			),
-			max_decimals: clampWidgetMaxDecimals(
-				getWidgetIntOption(graph, liveWidgetNode, 'vector_max_decimals', 2),
-				2
-			)
-		})
-	);
+	let vectorPresentation = $derived.by((): VectorEditorOptions => ({
+		layout: getWidgetEnumOption(graph, liveWidgetNode, 'vector_layout', 'inline', [
+			'inline',
+			'column'
+		] as const),
+		show_value_fields: getWidgetBoolOption(graph, liveWidgetNode, 'vector_show_value_fields', true),
+		max_decimals: clampWidgetMaxDecimals(
+			getWidgetIntOption(graph, liveWidgetNode, 'vector_max_decimals', 2),
+			2
+		)
+	}));
 
-	let colorPresentation = $derived.by(
-		(): ColorEditorOptions => ({
-			force_expanded: getWidgetBoolOption(graph, liveWidgetNode, 'color_force_expanded', false),
-			show_hex: getWidgetBoolOption(graph, liveWidgetNode, 'color_show_hex', true),
-			show_rgba_fields: getWidgetBoolOption(graph, liveWidgetNode, 'color_show_rgba_fields', true)
-		})
-	);
+	let colorPresentation = $derived.by((): ColorEditorOptions => ({
+		force_expanded: getWidgetBoolOption(graph, liveWidgetNode, 'color_force_expanded', false),
+		show_hex: getWidgetBoolOption(graph, liveWidgetNode, 'color_show_hex', true),
+		show_rgba_fields: getWidgetBoolOption(graph, liveWidgetNode, 'color_show_rgba_fields', true)
+	}));
 	let insideLabelText = $derived(typeof insideLabel === 'string' ? insideLabel.trim() : '');
 	let showsInsideLabel = $derived(insideLabelText.length > 0);
 	let editorInsideLabel = $derived(showsInsideLabel ? insideLabelText : null);
@@ -131,7 +126,9 @@
 	let EditorComponent = $derived(editorEntry?.component ?? null);
 </script>
 
-<div class="dashboard-node-widget-parameter-editor">
+<div
+	class="dashboard-node-widget-parameter-editor"
+	use:observePresetPreview={{ preview, kind: 'target', uuid: liveTargetNode.uuid, hover: true }}>
 	{#if showsEnableButton}
 		<div class="dashboard-node-widget-enable">
 			<EnableButton node={liveTargetNode} />
@@ -223,6 +220,7 @@
 			No editor is registered for this parameter type.
 		</div>
 	{/if}
+	{#if destination}<PresetPreviewValue row={destination} overlay />{/if}
 </div>
 
 <style>

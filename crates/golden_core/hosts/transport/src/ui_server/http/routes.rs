@@ -10,6 +10,7 @@ pub(super) enum HttpRoute {
     WebSocket,
     UserContexts,
     BrowserPreview,
+    PresetPreview,
     Snapshot,
     Replay,
     ReferenceTargets,
@@ -42,6 +43,7 @@ impl HttpRoute {
             ("GET", "/api/ui/ws") => Self::WebSocket,
             ("GET", "/api/ui/user-contexts") => Self::UserContexts,
             ("POST", "/api/ui/browser-preview") => Self::BrowserPreview,
+            ("POST", "/api/ui/preset-preview") => Self::PresetPreview,
             ("POST", "/api/ui/snapshot") => Self::Snapshot,
             ("POST", "/api/ui/replay") => Self::Replay,
             ("POST", "/api/ui/reference-targets") => Self::ReferenceTargets,
@@ -72,6 +74,7 @@ impl HttpRoute {
             Self::Revoke => Some(Capability::Session),
             Self::WebSocket
             | Self::BrowserPreview
+            | Self::PresetPreview
             | Self::UserContexts
             | Self::Snapshot
             | Self::Replay

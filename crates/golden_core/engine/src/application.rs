@@ -475,6 +475,29 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         self.call_engine(|engine| engine.ui_history_state())
     }
 
+    /// Reads a visible preset preview from the requested project without entering an edit session.
+    pub fn preset_preview(
+        &self,
+        request: golden_protocol::UiPresetPreviewRequest,
+    ) -> Result<golden_protocol::UiPresetPreviewResponse, ApplicationError> {
+        if !T::presets_enabled() {
+            return Err(ApplicationError::Operation(
+                "This application has no Preset Manager".into(),
+            ));
+        }
+        self.inner
+            .control
+            .call(move |state| {
+                if state.project_generation().get() != request.project_generation {
+                    return Err(ApplicationError::Operation(
+                        "The preview belongs to a previous project".into(),
+                    ));
+                }
+                crate::presets::preview::project(&state.engine, request.query).map_err(ApplicationError::Operation)
+            })?
+            .output
+    }
+
     /// Returns reference-picker targets for one parameter.
     pub fn reference_targets(&self, param: NodeId) -> Result<UiReferenceTargetsDto, ApplicationError> {
         self.call_engine(move |engine| engine.ui_reference_targets_for_param(param))

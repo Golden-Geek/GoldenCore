@@ -61,7 +61,11 @@ export {
 export { default as MainComponent } from './components/app/MainComponent.svelte';
 export { default as AppHeader } from './components/app/AppHeader.svelte';
 export { default as HeaderMenu } from './components/app/HeaderMenu.svelte';
-export { provideExtensionPanelInputs, provideExtensionPanelViews, type ExtensionPanelViewProps } from './extensions/panel-view';
+export {
+	provideExtensionPanelInputs,
+	provideExtensionPanelViews,
+	type ExtensionPanelViewProps
+} from './extensions/panel-view';
 export { default as ExtensionPanelControls } from './components/panels/ExtensionPanelControls.svelte';
 export { default as WorkbenchSessionRoot } from './components/app/WorkbenchSessionRoot.svelte';
 export { default as WorkbenchLoadingOverlay } from './components/app/WorkbenchLoadingOverlay.svelte';
@@ -151,6 +155,8 @@ export {
 } from './components/panels/outliner/outliner-row-registry';
 export { default as Inspector } from './components/panels/inspector/InspectorPanel.svelte';
 export { default as NodeInspector } from './components/panels/inspector/NodeInspector.svelte';
+export { observePresetPreview } from './store/session/preset-preview.svelte';
+export { default as PresetPreviewValue } from './components/panels/presets/PresetPreviewValue.svelte';
 export { default as FileInput } from './components/common/FileInput.svelte';
 export { resolveParameterEditor } from './components/panels/inspector/inspector.svelte';
 export {

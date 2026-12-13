@@ -71,11 +71,17 @@ pub(crate) fn apply<T: Node>(engine: &mut Engine<T>, operation: &str, payload: V
                 UiPresetRecallMode::Timed => PresetRecallMode::Timed,
             };
             let targets;
+            let slot_key;
             let scope = match scope {
                 UiPresetRecallScope::All => PresetRecallScope::All,
                 UiPresetRecallScope::Member { member } => {
                     engine.option_branch(node(engine, member)?, Some(node(engine, preset)?))?;
                     PresetRecallScope::Member(member)
+                }
+                UiPresetRecallScope::Slot { slot } => {
+                    engine.option_branch(node(engine, slot.member)?, Some(node(engine, preset)?))?;
+                    slot_key = native_slot(slot);
+                    PresetRecallScope::Slot(&slot_key)
                 }
                 UiPresetRecallScope::Targets { targets: selected } => {
                     targets = selected.into_iter().map(native_target).collect::<Vec<_>>();
@@ -121,6 +127,10 @@ pub(crate) fn apply<T: Node>(engine: &mut Engine<T>, operation: &str, payload: V
                 value,
             )?;
             UiPresetEditResult::SetMemberOption
+        }
+        UiPresetEdit::SetCell { preset, slot, change } => {
+            super::matrix::set_cell(engine, node(engine, preset)?, native_slot(slot), change)?;
+            UiPresetEditResult::SetCell
         }
     };
     serde_json::to_value(result).map_err(|error| error.to_string())
@@ -224,6 +234,19 @@ pub(crate) fn query<T: Node>(engine: &Engine<T>, payload: &Value) -> Result<Valu
         UiPresetQuery::Progress { preset } => UiPresetQueryResult::Progress {
             elapsed_fraction: engine.preset_recall_progress(preset),
         },
+        UiPresetQuery::MatrixCells { group, presets, rows } => super::matrix::cells(engine, group, presets, rows)?,
+        UiPresetQuery::MatrixSlots {
+            preset,
+            member,
+            offset,
+            limit,
+        } => super::matrix::slots(
+            engine,
+            node(engine, preset)?,
+            node(engine, member)?,
+            offset as usize,
+            page_limit(limit),
+        )?,
     };
     serde_json::to_value(result).map_err(|error| error.to_string())
 }
@@ -245,11 +268,7 @@ fn inspect_preset<T: Node>(
         .map(|row| UiPresetResolvedRow {
             target: ui_target(&row.target),
             label: target_label(engine, &row.target),
-            state: match &row.entry {
-                PresetEntry::Local(_) => UiPresetEntryState::Local,
-                PresetEntry::Pinned(_) => UiPresetEntryState::Pinned,
-                PresetEntry::Excluded => UiPresetEntryState::Excluded,
-            },
+            state: ui_entry_state(&row.entry),
             value: row.entry.value().map(|value| value.value().clone()),
             origin: ui_origin(engine, &row.origin),
             conflicts: row.conflicts.iter().map(|origin| ui_origin(engine, origin)).collect(),
@@ -343,33 +362,27 @@ fn capture_mode(mode: UiPresetCaptureMode) -> PresetCaptureMode {
         UiPresetCaptureMode::ChangedOnly => PresetCaptureMode::ChangedOnly,
         UiPresetCaptureMode::ManualSelection { members, slots } => PresetCaptureMode::ManualSelection {
             members,
-            slots: slots
-                .into_iter()
-                .map(|UiPresetSlot { member, target }| PresetStateKey {
-                    member,
-                    target: native_target(target),
-                })
-                .collect(),
+            slots: slots.into_iter().map(native_slot).collect(),
         },
         UiPresetCaptureMode::Update => PresetCaptureMode::Update,
         UiPresetCaptureMode::UpdateMember { member } => PresetCaptureMode::UpdateMember(member),
     }
 }
 
-fn node<T: Node>(engine: &Engine<T>, uuid: NodeUuid) -> Result<NodeId, String> {
+pub(super) fn node<T: Node>(engine: &Engine<T>, uuid: NodeUuid) -> Result<NodeId, String> {
     engine
         .node_id_by_uuid(uuid)
         .ok_or_else(|| format!("node {} is unavailable", uuid.0))
 }
 
-fn label<T: Node>(engine: &Engine<T>, uuid: NodeUuid) -> String {
+pub(super) fn label<T: Node>(engine: &Engine<T>, uuid: NodeUuid) -> String {
     engine
         .node_id_by_uuid(uuid)
         .and_then(|id| engine.nodes.get(id))
         .map_or_else(|| uuid.0.to_string(), |node| node.node_data().meta.label.clone())
 }
 
-fn target_label<T: Node>(engine: &Engine<T>, target: &PresetTarget) -> String {
+pub(super) fn target_label<T: Node>(engine: &Engine<T>, target: &PresetTarget) -> String {
     let node = label(engine, target.node);
     match &target.aspect {
         Some(aspect) => format!("{node} · {aspect}"),
@@ -388,7 +401,7 @@ fn unresolved_reason<T: Node>(engine: &Engine<T>, reason: PresetUnresolvedReason
     }
 }
 
-fn ui_origin<T: Node>(engine: &Engine<T>, origin: &PresetOrigin) -> UiPresetOrigin {
+pub(super) fn ui_origin<T: Node>(engine: &Engine<T>, origin: &PresetOrigin) -> UiPresetOrigin {
     UiPresetOrigin {
         preset: origin.preset,
         member: origin.member,
@@ -397,17 +410,32 @@ fn ui_origin<T: Node>(engine: &Engine<T>, origin: &PresetOrigin) -> UiPresetOrig
     }
 }
 
-fn native_target(target: UiPresetTarget) -> PresetTarget {
+pub(super) fn native_target(target: UiPresetTarget) -> PresetTarget {
     PresetTarget {
         node: target.node,
         aspect: target.aspect.map(Into::into),
     }
 }
 
-fn ui_target(target: &PresetTarget) -> UiPresetTarget {
+fn native_slot(UiPresetSlot { member, target }: UiPresetSlot) -> PresetStateKey {
+    PresetStateKey {
+        member,
+        target: native_target(target),
+    }
+}
+
+pub(super) fn ui_target(target: &PresetTarget) -> UiPresetTarget {
     UiPresetTarget {
         node: target.node,
         aspect: target.aspect.as_deref().map(str::to_owned),
+    }
+}
+
+pub(super) fn ui_entry_state(entry: &PresetEntry) -> UiPresetEntryState {
+    match entry {
+        PresetEntry::Local(_) => UiPresetEntryState::Local,
+        PresetEntry::Pinned(_) => UiPresetEntryState::Pinned,
+        PresetEntry::Excluded => UiPresetEntryState::Excluded,
     }
 }
 
@@ -415,6 +443,6 @@ fn page_limit(limit: u16) -> usize {
     usize::from(limit.clamp(1, 200))
 }
 
-fn count(value: usize) -> u32 {
+pub(super) fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }

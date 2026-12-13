@@ -187,6 +187,8 @@ pub fn generate_ui_protocol_bindings(out_dir: &Path) {
     export_binding::<golden_protocol::UiPresetEditResult>(&config, "UiPresetEditResult");
     export_binding::<golden_protocol::UiPresetQuery>(&config, "UiPresetQuery");
     export_binding::<golden_protocol::UiPresetQueryResult>(&config, "UiPresetQueryResult");
+    export_binding::<golden_protocol::UiPresetPreviewRequest>(&config, "UiPresetPreviewRequest");
+    export_binding::<golden_protocol::UiPresetPreviewResponse>(&config, "UiPresetPreviewResponse");
     export_binding::<UiReferenceTargetsDto>(&config, "UiReferenceTargetsDto");
     export_binding::<UiReferenceDropDto>(&config, "UiReferenceDropDto");
     export_binding::<UiParamControlInfoDto>(&config, "UiParamControlInfoDto");

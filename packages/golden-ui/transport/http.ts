@@ -20,6 +20,8 @@ import type { UiExtensionOperationRequest } from '../generated/rust_protocol/UiE
 import type { UiExtensionOperationResult } from '../generated/rust_protocol/UiExtensionOperationResult';
 import type { UiProjectPathDto as RustProjectPathResponse } from '../generated/rust_protocol/UiProjectPathDto';
 import type { UiProjectPathRequest as RustProjectPathRequest } from '../generated/rust_protocol/UiProjectPathRequest';
+import type { UiPresetPreviewRequest } from '../generated/rust_protocol/UiPresetPreviewRequest';
+import type { UiPresetPreviewResponse } from '../generated/rust_protocol/UiPresetPreviewResponse';
 import type { UiProjectUploadRequest as RustProjectUploadRequest } from '../generated/rust_protocol/UiProjectUploadRequest';
 import type { UiReferenceTargetsDto as RustReferenceTargetsResponse } from '../generated/rust_protocol/UiReferenceTargetsDto';
 import type { UiReferenceTargetsRequest as RustReferenceTargetsRequest } from '../generated/rust_protocol/UiReferenceTargetsRequest';
@@ -85,6 +87,10 @@ interface PostJsonOptions {
 
 export interface UiHttpAuxiliaryClient {
 	browserPreview: UiBrowserPreview;
+	presetPreview(
+		request: UiPresetPreviewRequest,
+		signal?: AbortSignal
+	): Promise<UiPresetPreviewResponse>;
 	extensionPanels(signal?: AbortSignal): Promise<UiExtensionPanel[]>;
 	invokeExtensionOperation(
 		request: UiExtensionOperationRequest,
@@ -271,6 +277,9 @@ export const createHttpAuxiliaryClient = (
 			const request: RustReferenceTargetsRequest = { param: paramNodeId };
 			const response = await postJson<RustReferenceTargetsResponse>('/reference-targets', request);
 			return fromRustReferenceTargets(response);
+		},
+		presetPreview(request, signal) {
+			return postJson<UiPresetPreviewResponse>('/preset-preview', request, { signal });
 		},
 		checkReferenceDrop(request, signal) {
 			return postJson<UiReferenceDropDto>('/reference-drop', request, { signal });

@@ -8,6 +8,7 @@
 	import { projectionLabel } from '../../../../projection-labels';
 	import type {
 		NodeId,
+		ParamValue,
 		UiNodeDto,
 		UiParamValueProjection,
 		UiReferenceConstraints,
@@ -19,13 +20,18 @@
 		layoutMode = 'default',
 		insideLabel = null,
 		referencePickerViews = [],
-		readOnly: externalReadOnly = false
+		readOnly: externalReadOnly = false,
+		draft
 	} = $props<{
 		node: UiNodeDto;
 		layoutMode?: 'default' | 'widget';
 		insideLabel?: string | null;
 		referencePickerViews?: NodePickerModalView[];
 		readOnly?: boolean;
+		draft?: {
+			value: Extract<ParamValue, { kind: 'reference' }>;
+			change(value: Extract<ParamValue, { kind: 'reference' }>): void;
+		};
 	}>();
 
 	const NIL_UUID = '00000000-0000-0000-0000-000000000000';
@@ -35,8 +41,8 @@
 	let liveNode = $derived(session?.graph.state.nodesById.get(node.node_id) ?? node);
 	let param = $derived(liveNode.data.kind === 'parameter' ? liveNode.data.param : null);
 	let constraints = $derived(param?.constraints.reference);
-	let value = $derived(param?.value.kind === 'reference' ? param.value : null);
-	let enabled = $derived(liveNode.meta.enabled);
+	let value = $derived(draft?.value ?? (param?.value.kind === 'reference' ? param.value : null));
+	let enabled = $derived(!!draft || liveNode.meta.enabled);
 	let readOnly = $derived(Boolean(param?.read_only) || externalReadOnly);
 	let hasCustomReferenceFilter = $derived(Boolean(constraints?.custom_filter_key));
 	let referenceTargetIds = $state<NodeId[]>([]);
@@ -320,32 +326,25 @@
 			return;
 		}
 		const relativePathFromRoot = nodePathFromRoot(rootNodeId, target.node_id);
-		await sendSetParamIntent(
-			liveNode.node_id,
-			{
-				kind: 'reference',
-				uuid: target.uuid,
-				projection,
-				cached_name: target.meta.label,
-				relative_path_from_root: relativePathFromRoot
-			},
-			param.event_behaviour
-		);
+		await changeReference({
+			kind: 'reference',
+			uuid: target.uuid,
+			projection,
+			cached_name: target.meta.label,
+			relative_path_from_root: relativePathFromRoot
+		});
 	};
 
 	const clearReference = async (): Promise<void> => {
 		if (!param || param.value.kind !== 'reference' || !enabled || readOnly) {
 			return;
 		}
-		await sendSetParamIntent(
-			liveNode.node_id,
-			{
-				kind: 'reference',
-				uuid: NIL_UUID,
-				relative_path_from_root: []
-			},
-			param.event_behaviour
-		);
+		await changeReference({ kind: 'reference', uuid: NIL_UUID, relative_path_from_root: [] });
+	};
+
+	const changeReference = async (value: Extract<ParamValue, { kind: 'reference' }>) => {
+		if (draft) draft.change(value);
+		else if (param) await sendSetParamIntent(liveNode.node_id, value, param.event_behaviour);
 	};
 
 	const openPicker = async (): Promise<void> => {

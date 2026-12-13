@@ -11,6 +11,8 @@
 		UiUserContextCandidate
 	} from '../../../types';
 	import { appState } from '../../../store/workbench.svelte';
+	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
+	import PresetPreviewValue from '../presets/PresetPreviewValue.svelte';
 	import { parameterValueReadOnly } from '../../../store/parameter-value-access';
 	import {
 		createUiEditSession,
@@ -68,6 +70,12 @@
 	let session = $derived(appState.session);
 	let liveNode = $derived(session?.graph.state.nodesById.get(node.node_id) ?? node);
 	let liveNodeId = $derived(liveNode.node_id);
+	const presetPreviewRow = $derived(session?.presetPreview.target(liveNode.uuid));
+	const presetHover = Symbol('parameter hover');
+	$effect(() => {
+		const owner = session;
+		return () => owner?.clearFooterHover(presetHover);
+	});
 	let isParameterNode = $derived(liveNode.data.kind === 'parameter');
 
 	let isControlNode = $derived(controlNodeType != '');
@@ -672,7 +680,15 @@
 		class:control-menu-open={controlMenuOpen}
 		class:layout-dashboard={layoutMode === 'dashboard'}
 		style="--gc-parameter-accent: {controlAccentColor};"
-		data-node-id={liveNode.node_id}>
+		data-node-id={liveNode.node_id}
+		role="group"
+		use:observePresetPreview={{
+			preview: session?.presetPreview,
+			kind: 'target',
+			uuid: liveNode.uuid
+		}}
+		onpointerenter={() => session?.setFooterHover(presetHover, liveNodeId)}
+		onpointerleave={() => session?.clearFooterHover(presetHover)}>
 		{#if param}
 			<div class="firstline">
 				{#if !isControlNode}
@@ -769,6 +785,7 @@
 									<strong>{contextPreview.text}</strong>
 								</div>
 							{/if}
+							{#if presetPreviewRow}<PresetPreviewValue row={presetPreviewRow} showLabel />{/if}
 						</div>
 
 						{#if AdornmentComponent}<AdornmentComponent

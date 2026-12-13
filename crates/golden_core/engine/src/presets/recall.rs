@@ -10,7 +10,7 @@ use crate::{
 
 use super::{
     PresetAction, PresetCapture, PresetOrigin, PresetParameterControl, PresetParameterState, PresetPreparation,
-    PresetTarget, PresetUnresolvedReason, ResolvedPresetTarget, ResolvedPresetTransition,
+    PresetStateKey, PresetTarget, PresetUnresolvedReason, ResolvedPresetTarget, ResolvedPresetTransition,
     actions::order_actions,
     controllers::prepare_controller_edits,
     options::{BranchOverrides, RECALL_MODE, RECALL_PERCENTAGE, provider_values},
@@ -35,6 +35,8 @@ pub enum PresetRecallScope<'a> {
     All,
     /// Targets whose winning state was supplied by this membership.
     Member(NodeUuid),
+    /// Winning destinations originating in one captured slot of a membership.
+    Slot(&'a PresetStateKey),
     /// Specific resolved addresses, including provider-defined aspects.
     Targets(&'a [PresetTarget]),
 }
@@ -146,6 +148,7 @@ impl<T: Node> Engine<T> {
         let includes = |target: &PresetTarget, origin: &PresetOrigin| match scope {
             PresetRecallScope::All => true,
             PresetRecallScope::Member(id) => origin.member == id,
+            PresetRecallScope::Slot(slot) => origin.member == slot.member && origin.slot == slot.target,
             PresetRecallScope::Targets(_) => selected_targets.contains(target),
         };
         let warnings = resolution

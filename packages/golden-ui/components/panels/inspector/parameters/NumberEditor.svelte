@@ -2,6 +2,8 @@
 	import { onDestroy } from 'svelte';
 	import Slider from '../../../common/Slider.svelte';
 	import { appState } from '../../../../store/workbench.svelte';
+	import { observePresetPreview } from '../../../../store/session/preset-preview.svelte';
+	import PresetPreviewValue from '../../presets/PresetPreviewValue.svelte';
 	import { createUiEditSession, sendSetParamIntent } from '../../../../store/ui-intents';
 	import type { UiNodeDto, UiRangeConstraint } from '../../../../types';
 	import { formatTimeValue, parseTimeValue, timeFractionDigits } from './time-value';
@@ -33,6 +35,24 @@
 
 	let session = $derived(appState.session);
 	let liveNode = $derived(session?.graph.state.nodesById.get(node.node_id) ?? node);
+	const previewRow = $derived(session?.presetPreview.target(liveNode.uuid));
+	const sliderPreview = $derived.by(() => {
+		const captured = previewRow?.value;
+		if (!previewRow || !captured) return null;
+		const value = 'Float' in captured ? captured.Float : 'Int' in captured ? captured.Int : null;
+		return value === null
+			? null
+			: {
+					value,
+					inherited: previewRow.origin.preset !== previewRow.preset,
+					label: `${value} · ${previewRow.originLabel} · ${previewRow.providerLabel}`
+				};
+	});
+	const hoverToken = Symbol('number preview');
+	$effect(() => {
+		const owner = session;
+		return () => owner?.clearFooterHover(hoverToken);
+	});
 	let param = $derived(liveNode.data.kind === 'parameter' ? liveNode.data.param : null);
 	let constraints = $derived(param?.constraints);
 	let readOnly = $derived(Boolean(param?.read_only) || externalReadOnly);
@@ -233,7 +253,17 @@
 	class:infinite={!hasRange}
 	class:field-only={!showSlider}
 	class:compact={presentation.compact === true}
-	class:widget-layout={layoutMode === 'widget'}>
+	class:widget-layout={layoutMode === 'widget'}
+	role="group"
+	use:observePresetPreview={{
+		preview: layoutMode === 'widget' ? session?.presetPreview : undefined,
+		kind: 'target',
+		uuid: liveNode.uuid
+	}}
+	onpointerenter={() => {
+		if (layoutMode === 'widget') session?.setFooterHover(hoverToken, liveNode.node_id);
+	}}
+	onpointerleave={() => session?.clearFooterHover(hoverToken)}>
 	{#if showSlider}
 		<div class="slider-wrapper">
 			<Slider
@@ -246,6 +276,7 @@
 				{readOnly}
 				disabled={!enabled}
 				label={hasRange ? sliderLabel : ''}
+				preview={sliderPreview}
 				forceInfinite={isInteger || (timeWidget && !timeSliderWidget)}
 				dragStep={timeWidget ? (timeUnit === 'ms' ? 1 : 0.001) : undefined}
 				accessibleLabel={accessibleLabel ?? `Adjust ${liveNode.meta.label}`}
@@ -255,6 +286,9 @@
 				onStartEdit={startEdit}
 				onEndEdit={endEdit} />
 		</div>
+	{/if}
+	{#if layoutMode === 'widget' && previewRow && (!showSlider || !hasRange || isInteger || (timeWidget && !timeSliderWidget))}
+		<PresetPreviewValue row={previewRow} />
 	{/if}
 
 	{#if showValueField}

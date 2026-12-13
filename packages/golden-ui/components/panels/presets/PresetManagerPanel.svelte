@@ -8,6 +8,7 @@
 	import NodeAddButton from '../../common/NodeAddButton.svelte';
 	import ManagerListPanel from '../manager/ManagerListPanel.svelte';
 	import PresetCaptureSelection from './PresetCaptureSelection.svelte';
+	import PresetRowPreview from './PresetRowPreview.svelte';
 	import {
 		isPresetMember,
 		isPresetNode,
@@ -244,6 +245,13 @@
 				<button type="button" onclick={() => group && inspectGroup(group.uuid)}
 					>Group settings</button>
 			{/if}
+			{#if session}
+				<button
+					type="button"
+					aria-pressed={session.presetPreview.enabled}
+					onclick={() => session?.presetPreview.setEnabled(!session.presetPreview.enabled)}
+					>Preview on hover</button>
+			{/if}
 		</div>
 		{#if presetFolder && memberFolder}
 			<div class="collections">
@@ -253,6 +261,7 @@
 						managerNode={presetFolder}
 						isTreeNode={isPresetNode}
 						canRenderNodeChildren={isPresetNode}
+						rowSupplementComponent={PresetRowPreview}
 						createDisabled={!ready}
 						searchPlaceholder="Search presets"
 						addButtonTitle="Add preset"
@@ -447,6 +456,9 @@
 	button:disabled,
 	select:disabled {
 		opacity: 0.55;
+	}
+	button[aria-pressed='true'] {
+		border-color: var(--gc-preset-preview-local, #65d6e1);
 	}
 	progress {
 		inline-size: min(7rem, 100%);

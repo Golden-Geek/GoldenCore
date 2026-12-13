@@ -356,6 +356,15 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
 
             write_json(stream, "200 OK", &targets)?;
         }
+        HttpRoute::PresetPreview => {
+            let Ok(payload) = serde_json::from_slice::<golden_protocol::UiPresetPreviewRequest>(&request.body) else {
+                return write_json_error(stream, "400 Bad Request", "Invalid preset preview request");
+            };
+            match state.runtime.preset_preview(payload) {
+                Ok(preview) => write_json(stream, "200 OK", &preview)?,
+                Err(error) => write_application_error(stream, &error)?,
+            }
+        }
         HttpRoute::ReferenceDrop => {
             let Ok(payload) = serde_json::from_slice::<golden_protocol::UiReferenceDropRequest>(&request.body) else {
                 return write_json_error(stream, "400 Bad Request", "Invalid reference drop request");

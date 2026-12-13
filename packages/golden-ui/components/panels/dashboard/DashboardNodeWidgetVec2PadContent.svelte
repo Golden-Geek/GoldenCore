@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { appState } from '../../../store/workbench.svelte';
+	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
 	import EnableButton from '../../common/EnableButton.svelte';
 	import type { UiNodeDto } from '../../../types';
 	import Vec2PadEditor from '../inspector/parameters/Vec2PadEditor.svelte';
+	import PresetPreviewValue from '../presets/PresetPreviewValue.svelte';
 	import {
 		getEffectiveWidgetVectorRange,
 		getEnabledWidgetNumberOption
@@ -28,6 +30,8 @@
 		widgetNode ? (graph?.nodesById.get(widgetNode.node_id) ?? widgetNode) : null
 	);
 	let liveTargetNode = $derived(graph?.nodesById.get(targetNode.node_id) ?? targetNode);
+	const preview = $derived(session?.presetPreview);
+	const destination = $derived(preview?.target(liveTargetNode.uuid));
 	let effectiveRange = $derived(
 		getEffectiveWidgetVectorRange(graph, liveWidgetNode, liveTargetNode, 2)
 	);
@@ -35,7 +39,9 @@
 	let showsEnableButton = $derived(showEnableButton && liveTargetNode.meta.can_be_disabled);
 </script>
 
-<div class="dashboard-node-widget-vec2-pad">
+<div
+	class="dashboard-node-widget-vec2-pad"
+	use:observePresetPreview={{ preview, kind: 'target', uuid: liveTargetNode.uuid, hover: true }}>
 	{#if showsEnableButton}
 		<div class="dashboard-node-widget-enable">
 			<EnableButton node={liveTargetNode} />
@@ -53,6 +59,7 @@
 	{:else}
 		<div class="dashboard-node-widget-mode-empty">2D Pad mode only applies to vec2 parameters.</div>
 	{/if}
+	{#if destination}<PresetPreviewValue row={destination} overlay />{/if}
 </div>
 
 <style>

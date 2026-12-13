@@ -1,23 +1,27 @@
-use std::{any::Any, time::Duration};
+use std::{any::Any, sync::Arc, time::Duration};
 
+use golden_application::RuntimeValues;
 use golden_engine::{
     app::{
         ProjectLifecycle, configure_loaded_engine, create_new_project_engine, from_sparse_project_json,
         prepare_engine_for_runtime, to_sparse_project_json_pretty,
     },
-    application::{apply_project_intent, service_script_app_operations},
+    application::{ProductionRuntime, apply_project_intent, service_script_app_operations},
     define_node_enum,
     edit::Edit,
     engine::Engine,
     events::{CustomEvent, EventKind},
     node::{EventSubscription, Folder, Node, NodeData, NodeId, NodeUuid},
     parameter::{NodeReference, ParamValue, Parameter, ParameterChangeCheck, ParameterEventBehaviour},
-    presets::{PRESET_COMMAND_RESULT_TOPIC, PRESET_COMMAND_TYPE, PRESET_MANAGER_TYPE, PRESET_TYPE},
+    presets::{
+        PRESET_COMMAND_RESULT_TOPIC, PRESET_COMMAND_TYPE, PRESET_MANAGER_TYPE, PRESET_TYPE, ParameterPresetProvider,
+        PresetCapture, PresetContext, PresetDeclaration, PresetPreparation, PresetPreview, PresetProvider,
+    },
     process_ctx::ProcessCtx,
     script::{ScriptNode, ScriptNodeConfig, ScriptSource},
-    ui_sync::{UiAck, UiEditIntent},
+    ui_sync::{UiAck, UiEditIntent, UiProjectFileSpec},
 };
-use golden_protocol::PRESET_OPERATION_NAMESPACE;
+use golden_protocol::{PRESET_OPERATION_NAMESPACE, UiPresetPreviewQuery, UiPresetPreviewRequest};
 use serde_json::{Value, json};
 
 define_node_enum!(
@@ -120,6 +124,266 @@ fn set(engine: &mut Engine<AuthoringNode>, node: NodeId, value: ParamValue) {
         },
     );
     assert!(ack.success, "{ack:?}");
+}
+
+struct AggregatePreviewProvider(NodeId);
+
+impl PresetProvider for AggregatePreviewProvider {
+    fn declare(&self, context: PresetContext<'_>) -> Result<PresetDeclaration, String> {
+        let mut declaration = ParameterPresetProvider.declare(context.for_source(self.0).unwrap())?;
+        declaration.explicit_parameter = false;
+        Ok(declaration)
+    }
+
+    fn capture(&self, context: PresetContext<'_>) -> Result<Vec<PresetCapture>, String> {
+        ParameterPresetProvider.capture(context.for_source(self.0).unwrap())
+    }
+
+    fn prepare(&self, _: PresetContext<'_>, _: &PresetCapture) -> Result<Option<PresetPreparation>, String> {
+        panic!("hover must not enter recall preflight")
+    }
+
+    fn preview(&self, _: PresetContext<'_>, capture: &PresetCapture) -> PresetPreview {
+        PresetPreview {
+            value: Some(capture.value.value().clone()),
+            summary: Some("Aggregate destination".into()),
+        }
+    }
+}
+
+#[test]
+fn preset_hover_reads_inherited_and_aggregate_destinations_without_recall() {
+    let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    let folder = Folder::new("Lights");
+    let source = folder.node_data().meta.uuid;
+    let source_type = folder.get_type().to_owned();
+    engine.add_node(folder.into(), Some(engine.root));
+    engine.apply_edits().unwrap();
+    let folder_id = engine.node_id_by_uuid(source).unwrap();
+    let level = Parameter::new("Level", ParamValue::Float(0.75), ParameterChangeCheck::ValueChange);
+    let target = level.node_data().meta.uuid;
+    engine.add_node(level.into(), Some(folder_id));
+    engine.apply_edits().unwrap();
+    let level_id = engine.node_id_by_uuid(target).unwrap();
+    engine.register_preset_provider(source_type, Arc::new(AggregatePreviewProvider(level_id)));
+    let added = edit(
+        &mut engine,
+        json!({"kind":"addMember","source":source,"destination":{"kind":"newGroup","label":"Show"}}),
+    );
+    let group: NodeUuid = serde_json::from_value(added["membership"]["group"].clone()).unwrap();
+    let member: NodeUuid = serde_json::from_value(added["membership"]["member"].clone()).unwrap();
+    let group_id = engine.node_id_by_uuid(group).unwrap();
+    let presets = by_label(&engine, group_id, "Presets");
+    let mut create = |parent, label: &str| {
+        let ack = apply_project_intent(
+            &mut engine,
+            UiEditIntent::CreateUserItem {
+                parent,
+                node_type: PRESET_TYPE.into(),
+                label: Some(label.into()),
+                initial_params: vec![],
+            },
+        );
+        assert!(ack.success, "{ack:?}");
+        let id = by_label(&engine, parent, label);
+        (id, engine.nodes.get(id).unwrap().node_data().meta.uuid)
+    };
+    let (parent, scene) = create(presets, "Scene");
+    let (_, variation) = create(parent, "Variation");
+    edit(
+        &mut engine,
+        json!({"kind":"capture","preset":scene,"mode":{"kind":"includeAll"}}),
+    );
+    let rows = query(
+        &mut engine,
+        json!({
+            "kind":"matrixSlots","preset":variation,"member":member,"offset":0,"limit":1
+        }),
+    );
+    assert_eq!(rows["total"], 1);
+    assert_eq!(rows["rows"][0]["target"]["node"], json!(target));
+    let direct = edit(
+        &mut engine,
+        json!({
+            "kind":"addMember","source":target,"destination":{"kind":"existingGroup","group":group}
+        }),
+    );
+    let direct_id = &direct["membership"]["member"];
+    edit(
+        &mut engine,
+        json!({"kind":"capture","preset":variation,"mode":{"kind":"includeAll"}}),
+    );
+    let conflict = query(
+        &mut engine,
+        json!({
+            "kind":"matrixCells","group":group,"presets":[variation],
+            "rows":[{"member":member,"target":{"node":target,"aspect":null}},{"member":direct_id,"target":null}]
+        }),
+    );
+    assert_eq!(conflict["columns"][0][0]["conflict"]["member"], *direct_id);
+    assert_eq!(conflict["columns"][0][0]["destinations"], 0);
+    assert_eq!(conflict["columns"][0][1]["destinations"], 1);
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    set(&mut engine, level_id, ParamValue::Float(0.25));
+
+    let runtime = ProductionRuntime::new(engine, UiProjectFileSpec::default()).unwrap();
+    let project_generation = runtime.read_model().current_project_generation().get();
+    let history = runtime.history_state().unwrap();
+    let preview = |query| {
+        runtime
+            .preset_preview(UiPresetPreviewRequest {
+                project_generation,
+                query,
+            })
+            .unwrap()
+            .rows
+    };
+    let rows = preview(UiPresetPreviewQuery::Targets {
+        preset: variation,
+        nodes: vec![target, target, source],
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].value, Some(ParamValue::Float(0.75)));
+    assert_eq!(rows[0].origin.preset, scene);
+    assert_eq!(rows[0].origin.member, member);
+    assert_eq!(rows[0].origin_label, "Scene");
+    assert_eq!(rows[0].provider_label, "Lights");
+    assert_eq!(rows[0].summary.as_deref(), Some("Aggregate destination"));
+    for source in [source, target] {
+        let related = preview(UiPresetPreviewQuery::Presets {
+            source,
+            presets: vec![scene, variation],
+        });
+        assert_eq!(related.len(), 2);
+        assert_eq!(related[0].preset, scene);
+        assert_eq!(related[1].preset, variation);
+        assert_eq!(related[1].target.node, target);
+        assert_eq!(related[1].origin.preset, scene);
+    }
+    assert!(
+        runtime
+            .preset_preview(UiPresetPreviewRequest {
+                project_generation: project_generation + 1,
+                query: UiPresetPreviewQuery::Targets {
+                    preset: variation,
+                    nodes: vec![target]
+                },
+            })
+            .is_err()
+    );
+    assert_eq!(runtime.read_value(&level_id).unwrap(), Some(ParamValue::Float(0.25)));
+    assert_eq!(runtime.history_state().unwrap(), history);
+}
+
+#[test]
+fn matrix_cells_edit_sparse_state_and_recall_only_the_selected_slot() {
+    let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    let target = parameter(&mut engine, "Level", ParamValue::Float(0.75));
+    let other = parameter(&mut engine, "Other", ParamValue::Float(0.5));
+    let added = edit(
+        &mut engine,
+        json!({
+            "kind":"addMember","source":target,"destination":{"kind":"newGroup","label":"Show"}
+        }),
+    );
+    let group: NodeUuid = serde_json::from_value(added["membership"]["group"].clone()).unwrap();
+    let member = &added["membership"]["member"];
+    edit(
+        &mut engine,
+        json!({
+            "kind":"addMember","source":other,"destination":{"kind":"existingGroup","group":group}
+        }),
+    );
+    let group_id = engine.node_id_by_uuid(group).unwrap();
+    let folder = by_label(&engine, group_id, "Presets");
+    let mut create = |parent, label: &str| {
+        let ack = apply_project_intent(
+            &mut engine,
+            UiEditIntent::CreateUserItem {
+                parent,
+                node_type: PRESET_TYPE.into(),
+                label: Some(label.into()),
+                initial_params: vec![],
+            },
+        );
+        assert!(ack.success, "{ack:?}");
+        let id = by_label(&engine, parent, label);
+        (id, engine.nodes.get(id).unwrap().node_data().meta.uuid)
+    };
+    let (parent, base) = create(folder, "Base");
+    let (_, preset) = create(parent, "Variation");
+    edit(
+        &mut engine,
+        json!({"kind":"capture","preset":base,"mode":{"kind":"includeAll"}}),
+    );
+
+    let request =
+        json!({"kind":"matrixCells","group":group,"presets":[base,preset],"rows":[{"member":member,"target":null}]});
+    let slot = json!({"member":member,"target":{"node":target,"aspect":null}});
+    let read = |engine: &mut Engine<AuthoringNode>| query(engine, request.clone())["columns"][1][0].clone();
+    let change = |engine: &mut Engine<AuthoringNode>, change| {
+        edit(
+            engine,
+            json!({"kind":"setCell","preset":preset,"slot":slot,"change":change}),
+        )
+    };
+    let target_id = engine.node_id_by_uuid(target).unwrap();
+    let other_id = engine.node_id_by_uuid(other).unwrap();
+    set(&mut engine, target_id, ParamValue::Float(0.1));
+    set(&mut engine, other_id, ParamValue::Float(0.2));
+    let original = read(&mut engine);
+    assert_eq!(original["origin"]["preset"], json!(base));
+    assert_eq!(original["local"], false);
+    let history = engine.undo_len();
+    change(&mut engine, json!({"kind":"pin"}));
+    assert_eq!(engine.undo_len(), history + 1);
+    assert_eq!(read(&mut engine)["state"], "pinned");
+    change(&mut engine, json!({"kind":"value","value":{"Float":0.6}}));
+    assert_eq!(read(&mut engine)["value"], json!({"Float":0.6}));
+    assert_eq!(read(&mut engine)["state"], "pinned");
+    assert_eq!(value(&engine, target), ParamValue::Float(0.1));
+    let history = engine.ui_history_state();
+    assert!(
+        !operation(
+            &mut engine,
+            "edit",
+            json!({
+                "kind":"setCell","preset":preset,"slot":slot,"change":{"kind":"value","value":{"Int":3}}
+            })
+        )
+        .success
+    );
+    assert!(
+        !operation(
+            &mut engine,
+            "inspect",
+            json!({
+                "kind":"matrixCells","group":group,"presets":vec![preset;13],"rows":[]
+            })
+        )
+        .success
+    );
+    assert_eq!(engine.ui_history_state(), history);
+    change(&mut engine, json!({"kind":"exclude"}));
+    assert_eq!(read(&mut engine)["state"], "excluded");
+    assert_eq!(read(&mut engine)["destinations"], 0);
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert_eq!(read(&mut engine)["state"], "pinned");
+    change(&mut engine, json!({"kind":"inherit"}));
+    assert_eq!(read(&mut engine), original);
+
+    let recalled = edit(
+        &mut engine,
+        json!({
+            "kind":"recall","preset":preset,"mode":"immediate","scope":{"kind":"slot","slot":slot}
+        }),
+    );
+    assert_eq!(recalled["parameters"], 1);
+    assert_eq!(value(&engine, target), ParamValue::Float(0.75));
+    assert_eq!(value(&engine, other), ParamValue::Float(0.2));
 }
 
 #[test]

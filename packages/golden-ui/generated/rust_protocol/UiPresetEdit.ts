@@ -2,10 +2,12 @@
 import type { NodeUuid } from "./NodeUuid";
 import type { ParamValue } from "./ParamValue";
 import type { UiPresetCaptureMode } from "./UiPresetCaptureMode";
+import type { UiPresetCellChange } from "./UiPresetCellChange";
 import type { UiPresetMemberOption } from "./UiPresetMemberOption";
 import type { UiPresetMembershipDestination } from "./UiPresetMembershipDestination";
 import type { UiPresetRecallMode } from "./UiPresetRecallMode";
 import type { UiPresetRecallScope } from "./UiPresetRecallScope";
+import type { UiPresetSlot } from "./UiPresetSlot";
 
 /**
  * Payload for the `golden.presets.edit` operation. Each request is one edit boundary.
@@ -54,4 +56,16 @@ option: UiPresetMemberOption,
 /**
  * Typed value. None restores inheritance or the declared default.
  */
-value: ParamValue | null, };
+value: ParamValue | null, } | { "kind": "setCell",
+/**
+ * Preset receiving the local change.
+ */
+preset: NodeUuid,
+/**
+ * Membership and provider slot.
+ */
+slot: UiPresetSlot,
+/**
+ * Change to the local sparse state.
+ */
+change: UiPresetCellChange, };

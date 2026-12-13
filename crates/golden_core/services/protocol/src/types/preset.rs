@@ -66,6 +66,11 @@ pub enum UiPresetRecallScope {
         /// Membership that must supply the winning value.
         member: NodeUuid,
     },
+    /// Winning destinations supplied by one captured slot.
+    Slot {
+        /// Membership and provider slot.
+        slot: UiPresetSlot,
+    },
     /// Destinations addressed individually.
     Targets {
         /// Resolved target addresses.
@@ -142,6 +147,32 @@ pub enum UiPresetEdit {
         /// Typed value. None restores inheritance or the declared default.
         value: Option<ParamValue>,
     },
+    /// Change one stored Matrix slot without recalling the preset.
+    SetCell {
+        /// Preset receiving the local change.
+        preset: NodeUuid,
+        /// Membership and provider slot.
+        slot: UiPresetSlot,
+        /// Change to the local sparse state.
+        change: UiPresetCellChange,
+    },
+}
+
+/// One local Matrix cell edit.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UiPresetCellChange {
+    /// Write a typed value, preserving stored controller and enablement settings.
+    Value {
+        /// New authored value.
+        value: ParamValue,
+    },
+    /// Store the slot's current effective value as a local pin.
+    Pin,
+    /// Block inheritance of this slot.
+    Exclude,
+    /// Remove any local value, pin or exclusion.
+    Inherit,
 }
 
 /// Payload for the history-free `golden.presets.inspect` operation.
@@ -185,6 +216,63 @@ pub enum UiPresetQuery {
         /// Preset whose active recalls should be inspected.
         preset: NodeUuid,
     },
+    /// Resolve a bounded rectangle of currently visible Matrix cells.
+    MatrixCells {
+        /// Group that owns the requested axes.
+        group: NodeUuid,
+        /// Preset columns in display order.
+        presets: Vec<NodeUuid>,
+        /// Membership or provider slot rows in display order.
+        rows: Vec<UiPresetMatrixRow>,
+    },
+    /// Read one page of an expanded membership's exposed slots.
+    MatrixSlots {
+        /// Preset from which to read effective provider options.
+        preset: NodeUuid,
+        /// Membership to expand.
+        member: NodeUuid,
+        /// First row of this page.
+        offset: u32,
+        /// Requested page size.
+        limit: u16,
+    },
+}
+
+/// Identifies a membership heading or an exposed slot row.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct UiPresetMatrixRow {
+    /// Membership owning the row.
+    pub member: NodeUuid,
+    /// Provider slot, or None for the membership row.
+    pub target: Option<UiPresetTarget>,
+}
+
+/// One displayed Matrix cell.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPresetMatrixCell {
+    /// Slot address for target cells, including direct parameter member rows.
+    pub target: Option<UiPresetTarget>,
+    /// State of the closest authored entry or aggregate representative.
+    pub state: Option<UiPresetEntryState>,
+    /// Stored value, or None for an excluded, empty or aggregate cell.
+    pub value: Option<ParamValue>,
+    /// Resolved value when the slot supplies one live destination.
+    pub resolved_value: Option<ParamValue>,
+    /// Origin of the closest entry, if one exists.
+    pub origin: Option<UiPresetOrigin>,
+    /// Number of this cell's winning live destinations.
+    pub destinations: u32,
+    /// A target or provider is unavailable.
+    pub missing: bool,
+    /// Winning origin of a destination claimed by competing memberships.
+    pub conflict: Option<UiPresetOrigin>,
+    /// The selected preset has at least one local entry for the cell.
+    pub local: bool,
+    /// Current typed parameter value used to initialize the editor for an empty cell.
+    pub editable_value: Option<ParamValue>,
+    /// The provider currently declares the addressed slot.
+    pub declared: bool,
 }
 
 /// Authoring origin of a resolved value or competing membership.
@@ -199,6 +287,65 @@ pub struct UiPresetOrigin {
     pub slot: UiPresetTarget,
     /// Current label of the membership.
     pub member_label: String,
+}
+
+/// A bounded, read-only workbench hover request for the active project.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPresetPreviewRequest {
+    /// Project generation the mounted views belong to.
+    pub project_generation: u64,
+    /// One direction of the hover projection.
+    pub query: UiPresetPreviewQuery,
+}
+
+/// Visible identities to inspect for one hover direction.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UiPresetPreviewQuery {
+    /// Project a preset destination into mounted controls.
+    Targets {
+        /// Preset currently under the pointer.
+        preset: NodeUuid,
+        /// Nodes represented by visible controls.
+        nodes: Vec<NodeUuid>,
+    },
+    /// Inspect how visible preset rows affect the hovered node.
+    Presets {
+        /// Parameter or higher-level source under the pointer.
+        source: NodeUuid,
+        /// Visible preset rows to inspect.
+        presets: Vec<NodeUuid>,
+    },
+}
+
+/// Pure display projection of one resolved target.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPresetPreviewRow {
+    /// Preset being inspected.
+    pub preset: NodeUuid,
+    /// Parameter or provider aspect affected by the destination.
+    pub target: UiPresetTarget,
+    /// Stored entry state relative to its origin.
+    pub state: UiPresetEntryState,
+    /// Typed destination offered by the provider for display.
+    pub value: Option<ParamValue>,
+    /// Explanation supplied by the provider for display.
+    pub summary: Option<String>,
+    /// Winning origin of the destination.
+    pub origin: UiPresetOrigin,
+    /// Current label of the preset that supplied the destination.
+    pub origin_label: String,
+    /// Current label of the node that provided the state.
+    pub provider_label: String,
+}
+
+/// The destinations matching one bounded hover request.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+pub struct UiPresetPreviewResponse {
+    /// Resolved targets and their display projections.
+    pub rows: Vec<UiPresetPreviewRow>,
 }
 
 /// Authored state of a resolved entry relative to its origin.
@@ -320,6 +467,18 @@ pub enum UiPresetQueryResult {
         /// A fraction between zero and one, or None when idle.
         elapsed_fraction: Option<f64>,
     },
+    /// Bounded rectangle in column-major request order.
+    MatrixCells {
+        /// One array per requested column, in row request order.
+        columns: Vec<Vec<UiPresetMatrixCell>>,
+    },
+    /// One page of declared and previously authored provider slots.
+    MatrixSlots {
+        /// Display labels and stable slot addresses.
+        rows: Vec<UiPresetSlotChoice>,
+        /// Total slots in this expansion.
+        total: u32,
+    },
 }
 
 /// Result of an accepted preset edit operation.
@@ -353,4 +512,6 @@ pub enum UiPresetEditResult {
     },
     /// The typed member option edit was accepted.
     SetMemberOption,
+    /// A stored Matrix cell edit was accepted.
+    SetCell,
 }

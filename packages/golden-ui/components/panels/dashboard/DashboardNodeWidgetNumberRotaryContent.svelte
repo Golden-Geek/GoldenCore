@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { appState } from '../../../store/workbench.svelte';
+	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
 	import EnableButton from '../../common/EnableButton.svelte';
 	import { createUiEditSession, sendSetParamIntent } from '../../../store/ui-intents';
 	import type { UiNodeDto } from '../../../types';
+	import PresetPreviewValue from '../presets/PresetPreviewValue.svelte';
 	import {
 		clampWidgetMaxDecimals,
 		getEffectiveWidgetScalarRange,
@@ -36,6 +38,7 @@
 		widgetNode ? (graph?.nodesById.get(widgetNode.node_id) ?? widgetNode) : null
 	);
 	let liveTargetNode = $derived(graph?.nodesById.get(targetNode.node_id) ?? targetNode);
+	const preview = $derived(session?.presetPreview);
 	let param = $derived(liveTargetNode.data.kind === 'parameter' ? liveTargetNode.data.param : null);
 	let enabled = $derived(liveTargetNode.meta.enabled);
 	let readOnly = $derived(Boolean(param?.read_only));
@@ -60,6 +63,7 @@
 
 	let draftValue = $state(0);
 	let isEditing = $state(false);
+	const destination = $derived(isEditing ? undefined : preview?.target(liveTargetNode.uuid));
 	let knobElement = $state(null as HTMLDivElement | null);
 	let valueInput = $state(null as HTMLInputElement | null);
 	let pointerId = $state<number | null>(null);
@@ -273,7 +277,9 @@
 	const indicatorAccentClass = $derived(centeredFill ? 'centered' : 'edge');
 </script>
 
-<div class="dashboard-node-widget-number-rotary">
+<div
+	class="dashboard-node-widget-number-rotary"
+	use:observePresetPreview={{ preview, kind: 'target', uuid: liveTargetNode.uuid, hover: true }}>
 	{#if showsEnableButton}
 		<div class="dashboard-node-widget-enable">
 			<EnableButton node={liveTargetNode} />
@@ -391,6 +397,7 @@
 			</div>
 		</div>
 	{/if}
+	{#if destination}<PresetPreviewValue row={destination} overlay />{/if}
 </div>
 
 <style>

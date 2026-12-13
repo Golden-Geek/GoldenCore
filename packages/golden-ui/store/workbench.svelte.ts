@@ -38,6 +38,7 @@ import {
 import { createWorkbenchDescriptionStore } from './session/descriptions.svelte';
 import { createWorkbenchCustomEventStore } from './session/custom-events.svelte';
 import { createWorkbenchFooterHoverStore } from './session/footer-hover.svelte';
+import { createPresetPreviewStore } from './session/preset-preview.svelte';
 import { createWorkbenchHistoryStore } from './session/history.svelte';
 import { invokeWorkbenchAppOperation } from './session/app-operations';
 import { createWorkbenchLoggerStore } from './session/logger.svelte';
@@ -181,6 +182,7 @@ export const createWorkbenchSession = (options: WorkbenchSessionOptions = {}): W
 		// Revoke gesture and intent ownership before the replacement snapshot arrives.
 		snapshotGeneration += 1;
 		editOperations.reset();
+		presetPreview.resetHover();
 		intentPipeline?.rejectPending(new DOMException(reason, 'AbortError'));
 		userActions.reset();
 	};
@@ -195,10 +197,15 @@ export const createWorkbenchSession = (options: WorkbenchSessionOptions = {}): W
 
 	const clearFooterHover = (token: symbol): void => {
 		footerHover.clearFooterHover(token);
+		presetPreview.clearHover(token);
 	};
 
 	const setFooterHover = (token: symbol, nodeId: NodeId): void => {
 		footerHover.setFooterHover(token, nodeId);
+		const node = graph.state.nodesById.get(nodeId);
+		if (node)
+			presetPreview.setHover(token, node.node_type === 'preset' ? 'preset' : 'target', node.uuid);
+		else presetPreview.clearHover(token);
 	};
 
 	const getFooterHoverInfo = (): FooterHoverInfo | null => {
@@ -308,6 +315,20 @@ export const createWorkbenchSession = (options: WorkbenchSessionOptions = {}): W
 		}
 	};
 	const client = (options.transportFactory ?? createDefaultUiClient)(transportOptions);
+	const presetPreview = createPresetPreviewStore({
+		read: client.presetPreview?.bind(client),
+		isLive: (uuid) => graph.state.nodesById.getByUuid(uuid) !== undefined,
+		scope: () => ({
+			projectGeneration,
+			snapshotGeneration,
+			historyRevision: history.currentHistoryStateId,
+			available:
+				status === 'connected' &&
+				!loading.state.visible &&
+				!history.hasActiveEditSession &&
+				editOperations.size === 0
+		})
+	});
 
 	const getNodeData = (nodeId: NodeId): UiNodeDto | null => {
 		return graph.state.nodesById.get(nodeId) ?? null;
@@ -331,6 +352,7 @@ export const createWorkbenchSession = (options: WorkbenchSessionOptions = {}): W
 	const applySnapshotToState = (snapshot: UiSnapshot): void => {
 		projectGeneration = snapshot.project_generation;
 		editOperations.reset();
+		presetPreview.resetHover();
 		userActions.resetEventBoundary(snapshot.at);
 		graph.loadSnapshot(snapshot);
 		snapshotGeneration += 1;
@@ -808,6 +830,7 @@ export const createWorkbenchSession = (options: WorkbenchSessionOptions = {}): W
 			customEvents.reset();
 			userActions.resetEventBoundary(null);
 			footerHover.reset();
+			presetPreview.resetHover();
 			history.reset();
 			selection.reset();
 			commandSuite.reset();
@@ -831,6 +854,7 @@ export const createWorkbenchSession = (options: WorkbenchSessionOptions = {}): W
 			return graph;
 		},
 		editOperations,
+		presetPreview,
 		get client(): UiClient {
 			return client;
 		},

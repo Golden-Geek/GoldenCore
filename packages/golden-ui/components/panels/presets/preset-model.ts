@@ -2,6 +2,7 @@ import type { GraphState } from '../../../store/graph.svelte';
 import type { UiNodeDto } from '../../../types';
 
 export const PRESET_MANAGER_PANEL = 'presetManager';
+export const PRESET_MATRIX_PANEL = 'presetMatrix';
 export const PRESET_MANAGER_TYPE = 'preset_manager';
 export const PRESET_GROUP_TYPE = 'preset_group';
 export const PRESET_MEMBER_TYPE = 'preset_member';
