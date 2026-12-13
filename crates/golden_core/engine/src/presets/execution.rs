@@ -124,7 +124,9 @@ impl<T: Node> Engine<T> {
             self.edits.push(edit);
         }
         let previous = std::mem::replace(&mut self.preset_runtime.applying_actions, true);
-        let result = self.apply_edits_without_history();
+        // A scheduled action can deliver inbox messages or enqueue callback-owned operations.
+        // Settle those notifications before running the next action or returning the recall.
+        let result = self.settle_runtime_edit_notifications(16);
         self.preset_runtime.applying_actions = previous;
         pending.append(&mut self.edits.pending);
         self.edits.pending = pending;

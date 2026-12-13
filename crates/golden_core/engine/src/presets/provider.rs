@@ -1,15 +1,17 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::{
     edit::Edit,
     engine::Engine,
-    node::{Node, NodeId, NodeUuid},
+    node::{Curve, Node, NodeId, NodeUuid},
     parameter::{ParamValue, ParameterConstraints},
 };
 
 use super::{
-    PRESET_MANAGER_TYPE, PresetDependency, PresetParameterState, PresetTarget, PresetValue, cache::PresetDependencies,
+    PRESET_MANAGER_TYPE, PresetDependency, PresetParameterState, PresetTarget, PresetValue, ResolvedPresetTarget,
+    cache::PresetDependencies, recall::destination_error,
 };
 
 /// Read-only access to the live graph during provider declaration, capture and preparation.
@@ -218,6 +220,15 @@ pub enum PresetPreparation {
     },
 }
 
+/// Timing already resolved for this recall, including any inherited custom curve.
+#[derive(Clone, Copy)]
+pub struct PresetRecallTransition<'a> {
+    /// Zero for immediate recall.
+    pub duration: Duration,
+    /// Normalized custom easing, if selected.
+    pub curve: Option<&'a Curve>,
+}
+
 /// Native provider for preset state. All methods here are read-only and side-effect-free.
 /// Runtime work is returned as prepared actions for execution by Golden.
 /// Declaration and expansion used by branch resolution depend on captured state, authored
@@ -271,6 +282,32 @@ pub trait PresetProvider: Send + Sync {
         context: PresetContext<'_>,
         resolved: &PresetCapture,
     ) -> Result<Option<PresetPreparation>, String>;
+
+    /// Preflights the selected live winners of one membership together.
+    ///
+    /// Emit one preparation per destination in input order. Grouped authored
+    /// work may be returned on one destination with empty work on the others.
+    /// The default preserves independent per-destination preparation.
+    fn prepare_member(
+        &self,
+        context: PresetContext<'_>,
+        _transition: PresetRecallTransition<'_>,
+        destinations: &[&ResolvedPresetTarget],
+        emit: &mut dyn FnMut(PresetPreparation) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for row in destinations {
+            let capture = PresetCapture {
+                target: row.target.clone(),
+                value: row.entry.value().expect("recall destinations supply a value").clone(),
+            };
+            let prepared = self
+                .prepare(context, &capture)
+                .map_err(|error| destination_error(row, &error))?
+                .ok_or_else(|| destination_error(row, "provider did not prepare a live target"))?;
+            emit(prepared)?;
+        }
+        Ok(())
+    }
 
     /// Describes a resolved destination without evaluating controllers or executing actions.
     fn preview(&self, _context: PresetContext<'_>, resolved: &PresetCapture) -> PresetPreview {

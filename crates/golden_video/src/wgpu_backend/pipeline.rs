@@ -593,7 +593,7 @@ impl LayerDraw {
             constants,
             initialization: Cell::new(Some(bytes)),
             opacity: layer.opacity,
-            envelope: layer.opacity_envelope,
+            envelope: layer.opacity_envelope.clone(),
             previous_opacity: Cell::new(None),
             blend: layer.blend,
             mesh,
@@ -605,7 +605,11 @@ impl LayerDraw {
         if let Some(pattern) = &self.pattern {
             pattern.update(queue, now);
         }
-        let opacity = self.opacity.get() * self.envelope.map_or(1.0, |envelope| envelope.sample(now).get());
+        let opacity = self.opacity.get()
+            * self
+                .envelope
+                .as_ref()
+                .map_or(1.0, |envelope| envelope.sample(now).get());
         let previous = self.previous_opacity.replace(Some(opacity));
         let updated = opacity.to_le_bytes();
         if let Some(mut initial) = self.initialization.take() {

@@ -9,8 +9,9 @@ use crate::{
 };
 
 use super::{
-    PresetAction, PresetCapture, PresetOrigin, PresetParameterControl, PresetParameterState, PresetPreparation,
-    PresetStateKey, PresetTarget, PresetUnresolvedReason, ResolvedPresetTarget, ResolvedPresetTransition,
+    PresetAction, PresetOrigin, PresetParameterControl, PresetParameterState, PresetPreparation,
+    PresetRecallTransition, PresetStateKey, PresetTarget, PresetUnresolvedReason, ResolvedPresetTarget,
+    ResolvedPresetTransition,
     actions::order_actions,
     controllers::prepare_controller_edits,
     options::{BranchOverrides, RECALL_MODE, RECALL_PERCENTAGE, provider_values},
@@ -163,7 +164,7 @@ impl<T: Node> Engine<T> {
         let mut plan = PreparedPresetRecall {
             preset: resolution.preset,
             transition,
-            curve,
+            curve: None,
             parameters: Vec::new(),
             parameter_values: Vec::new(),
             authored: Vec::new(),
@@ -181,7 +182,7 @@ impl<T: Node> Engine<T> {
 
         let overrides = BranchOverrides::read(self, &branch);
         let mut claims = HashMap::new();
-        for (uuid, rows) in by_member {
+        for (uuid, mut rows) in by_member {
             let member = self
                 .node_id_by_uuid(uuid)
                 .and_then(|id| self.nodes.get(id))
@@ -198,19 +199,26 @@ impl<T: Node> Engine<T> {
             let (provider, context) = member_provider(self, member, &options)
                 .map_err(|reason| format!("preset member {uuid:?} is unavailable during preparation: {reason:?}"))?;
 
-            for row in rows {
+            rows.retain(|row| {
                 if row.missing_target {
                     plan.warnings.push(warning(row, PresetRecallWarningKind::MissingTarget));
-                    continue;
                 }
-                let capture = PresetCapture {
-                    target: row.target.clone(),
-                    value: row.entry.value().expect("prepared rows supply a value").clone(),
-                };
-                let prepared = provider
-                    .prepare(context, &capture)
-                    .map_err(|error| destination_error(row, &error))?
-                    .ok_or_else(|| destination_error(row, "provider did not prepare a live target"))?;
+                !row.missing_target
+            });
+            if rows.is_empty() {
+                continue;
+            }
+            let transition = PresetRecallTransition {
+                duration: plan.transition.duration,
+                curve: curve.as_ref(),
+            };
+            let mut emitted = 0;
+            provider.prepare_member(context, transition, &rows, &mut |prepared| {
+                let row = rows
+                    .get(emitted)
+                    .copied()
+                    .ok_or("provider prepared more than the selected destinations")?;
+                emitted += 1;
                 plan.targets.insert(row.target.clone());
                 match prepared {
                     PresetPreparation::Parameter { node, state } => {
@@ -227,6 +235,13 @@ impl<T: Node> Engine<T> {
                         plan.actions.extend(timed);
                     }
                 }
+                Ok(())
+            })?;
+            if emitted != rows.len() {
+                return Err(destination_error(
+                    rows[emitted],
+                    "provider did not prepare a live target",
+                ));
             }
         }
 
@@ -265,6 +280,7 @@ impl<T: Node> Engine<T> {
             }
         }
         plan.controller_edits = prepare_controller_edits(self, &plan.parameters, &claims)?;
+        plan.curve = curve;
         Ok(plan)
     }
 
@@ -448,7 +464,7 @@ fn warning(row: &ResolvedPresetTarget, kind: PresetRecallWarningKind) -> PresetR
     }
 }
 
-fn destination_error(row: &ResolvedPresetTarget, error: &str) -> String {
+pub(super) fn destination_error(row: &ResolvedPresetTarget, error: &str) -> String {
     format!(
         "preset target {:?} from member {:?}: {error}",
         row.target, row.origin.member

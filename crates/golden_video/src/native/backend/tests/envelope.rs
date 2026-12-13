@@ -35,7 +35,7 @@ fn hardware_shared_time_fades_preserve_premultiplied_pixels_group_opacity_and_on
                     Duration::from_secs(1),
                     Opacity::new(from).unwrap(),
                     Opacity::new(to).unwrap(),
-                    curve,
+                    curve.clone(),
                 )
                 .unwrap(),
             )
@@ -146,9 +146,10 @@ fn hardware_shared_time_fades_preserve_premultiplied_pixels_group_opacity_and_on
                 backend.wait_for_completion(Duration::from_millis(1)).unwrap();
             }
             let t = (millis as f64 / 1000.0).min(1.0);
-            let t = match curve {
+            let t = match &curve {
                 InterpolationCurve::Linear => t,
                 InterpolationCurve::SmoothStep => t * t * (3.0 - 2.0 * t),
+                InterpolationCurve::Custom(curve) => curve.sample(t),
             };
             for (target, factor) in [(3, 1.0), (4, 0.4)] {
                 let expected = [

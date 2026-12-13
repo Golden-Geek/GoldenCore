@@ -39,7 +39,7 @@ pub(crate) use parameter::for_parameter;
 pub use provider::{
     PresetAction, PresetActionHandler, PresetActionKey, PresetActionSample, PresetActionTime, PresetCapture,
     PresetContext, PresetDeclaration, PresetOption, PresetPreparation, PresetPreview, PresetProvider,
-    PresetTargetDeclaration,
+    PresetRecallTransition, PresetTargetDeclaration,
 };
 pub use query::{PresetColumnSummary, PresetMemberSummary};
 pub use recall::{

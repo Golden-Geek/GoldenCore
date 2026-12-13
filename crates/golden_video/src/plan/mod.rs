@@ -19,7 +19,7 @@ pub use canvas::{
     CanvasPaint, CanvasPattern, CanvasPrimitive, CanvasShape, CanvasText, CanvasTextStyle, MAX_CANVAS_PRIMITIVES,
     MAX_CANVAS_TEXT_BYTES,
 };
-pub use envelope::{InterpolationCurve, OpacityEnvelope};
+pub use envelope::{InterpolationCurve, OpacityEnvelope, PreparedOpacityCurve};
 pub use error::{GraphLimit, PlanError};
 pub use mapping::{MappingError, Point, ProjectiveMapping, Quad};
 pub use overlay::{MAX_OVERLAY_PATH_POINTS, MAX_VIEW_OVERLAYS, OverlayPrimitive, OverlayShape};
@@ -92,7 +92,7 @@ impl Layer {
         if let LayerSource::Pattern(Pattern::Canvas(canvas)) = &mut result.source {
             canvas.sample_time(now);
         }
-        if let Some(envelope) = self.opacity_envelope {
+        if let Some(envelope) = &self.opacity_envelope {
             result.opacity =
                 Opacity::new(self.opacity.get() * envelope.sample(now).get()).expect("checked opacity product");
             result.opacity_envelope = None;

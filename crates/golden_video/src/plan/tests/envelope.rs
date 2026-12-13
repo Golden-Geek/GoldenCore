@@ -17,6 +17,38 @@ impl golden_time::Clock for Clock {
 }
 
 #[test]
+fn prepared_custom_envelope_samples_nonmonotone_weights_and_exact_endpoints() {
+    let mut time = TimeAuthority::new(Clock::default(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL).unwrap();
+    let anchor = time.sample().unwrap();
+    let curve = InterpolationCurve::Custom(PreparedOpacityCurve::new(|elapsed| match elapsed {
+        t if t < 0.4 => 0.8,
+        t if t < 0.6 => 0.2,
+        _ => f64::NAN,
+    }));
+    let rising = OpacityEnvelope::new(
+        anchor,
+        Duration::from_nanos(100),
+        Opacity::TRANSPARENT,
+        Opacity::OPAQUE,
+        curve.clone(),
+    )
+    .unwrap();
+    let falling = OpacityEnvelope::new(
+        anchor,
+        Duration::from_nanos(100),
+        Opacity::OPAQUE,
+        Opacity::TRANSPARENT,
+        curve,
+    )
+    .unwrap();
+    for (nanos, expected) in [(0, 0.0), (25, 0.8), (50, 0.2), (75, 0.75), (100, 1.0)] {
+        let time = anchor.at_monotonic(MonotonicTime::from_nanos(nanos)).unwrap();
+        assert_eq!(rising.sample(time).get(), expected);
+        assert!((falling.sample(time).get() - (1.0 - expected)).abs() < 0.00001);
+    }
+}
+
+#[test]
 fn shared_time_envelopes_clamp_interpolate_reverse_settle_and_survive_show_discontinuities() {
     let clock = Arc::new(Clock::default());
     let mut authority = TimeAuthority::new(clock.clone(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL).unwrap();
