@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// Current Golden project document format version.
 pub const PROJECT_FILE_VERSION: &str = "1.0";
 
-fn default_project_file_version() -> String {
+pub(crate) fn default_project_file_version() -> String {
     PROJECT_FILE_VERSION.to_string()
 }
 

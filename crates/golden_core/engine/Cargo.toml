@@ -27,7 +27,7 @@ arc-swap.workspace = true
 serde = { version = "1", features = ["derive", "rc"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 slotmap = "1.1.1"
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 golden_core_macros = { path = "../support/macros" }
 ts-rs.workspace = true
 thiserror = { workspace = true, optional = true }

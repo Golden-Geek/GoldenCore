@@ -21,6 +21,7 @@ pub(crate) struct CapturedProjectNode {
     pub(crate) user_role: UserNodeRole,
     pub(crate) meta: NodeMeta,
     pub(crate) data: Arc<serde_json::Value>,
+    pub(crate) preset_states: Option<crate::presets::PresetStates>,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Arc<[NodeId]>,
     pub(crate) referenced_uuids: Arc<[NodeUuid]>,
@@ -64,6 +65,7 @@ impl CapturedProjectNode {
             user_role: node.node_data().user_role,
             meta: node.node_data().meta.clone(),
             data: Arc::new(data),
+            preset_states: crate::presets::capture_states(node),
             parent: node.node_data().parent,
             children: children.into(),
             referenced_uuids: referenced_uuids.into(),
@@ -156,10 +158,15 @@ pub(crate) fn sparse_project_file_from_capture<T>(
 where
     T: ProjectNode + From<Folder>,
 {
-    let referenced_uuids = graph
-        .values()
-        .flat_map(|node| node.referenced_uuids.iter().copied())
-        .collect::<HashSet<_>>();
+    let mut referenced_uuids = HashSet::new();
+    for node in graph.values() {
+        referenced_uuids.extend(node.referenced_uuids.iter().copied());
+        if let Some(states) = &node.preset_states {
+            states.visit_referenced_uuids(|uuid| {
+                referenced_uuids.insert(uuid);
+            });
+        }
+    }
     let mut cache = CapturedSparseEncodeCache::default();
     let structural_root = cache.structural_baseline_for_node::<T>(graph, graph.root())?;
     let root = encode_sparse_node_record::<T>(
@@ -305,6 +312,7 @@ where
 
     if allow_omission
         && self_matches_parent_baseline
+        && captured.preset_states.is_none()
         && children.is_empty()
         && !baseline_has_user_items(baseline_children)
         && !referenced_uuids.contains(&captured.meta.uuid)
@@ -312,12 +320,13 @@ where
     {
         return Ok(None);
     }
-    let meta = project_meta_for_sparse_record(
+    let mut meta = project_meta_for_sparse_record(
         &captured.meta,
         matched_parent_baseline.map(|baseline| &baseline.meta),
         self_baseline.map(|baseline| &baseline.meta),
         allow_omission && matched_parent_baseline.is_some(),
     );
+    meta.preset_states = captured.preset_states.clone();
     let data = project_data_for_sparse_record(
         &node,
         matched_parent_baseline,

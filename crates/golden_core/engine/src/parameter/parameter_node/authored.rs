@@ -37,7 +37,7 @@ fn number_eq(left: f64, right: f64) -> bool {
     left == right || left.to_bits() == right.to_bits()
 }
 
-fn value_eq(left: &ParamValue, right: &ParamValue) -> bool {
+pub(crate) fn value_eq(left: &ParamValue, right: &ParamValue) -> bool {
     match left {
         ParamValue::Float(left) => matches!(right, ParamValue::Float(right) if number_eq(*left, *right)),
         ParamValue::CssValue(left) => {

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::parameter::ParameterAuthoredState;
+use crate::presets::PresetStates;
 
 /// Complete in-memory authored state for history and callback restoration.
 /// This is deliberately separate from project JSON: cloning a snapshot retains
@@ -12,6 +13,7 @@ pub struct NodeAuthoredData(Payload);
 enum Payload {
     Json(Arc<serde_json::Value>),
     Parameter(Arc<ParameterAuthoredState>),
+    Preset(PresetStates),
     Inherited(Arc<InheritedData>),
 }
 
@@ -60,6 +62,17 @@ impl NodeAuthoredData {
             _ => Err("expected a parameter authored snapshot".into()),
         }
     }
+
+    pub(crate) fn preset(states: PresetStates) -> Self {
+        Self(Payload::Preset(states))
+    }
+
+    pub(crate) fn into_preset(self) -> Result<PresetStates, String> {
+        match self.0 {
+            Payload::Preset(states) => Ok(states),
+            _ => Err("expected a preset authored snapshot".into()),
+        }
+    }
 }
 
 impl PartialEq for NodeAuthoredData {
@@ -67,6 +80,7 @@ impl PartialEq for NodeAuthoredData {
         match (&self.0, &other.0) {
             (Payload::Json(left), Payload::Json(right)) => Arc::ptr_eq(left, right) || left == right,
             (Payload::Parameter(left), Payload::Parameter(right)) => Arc::ptr_eq(left, right) || left == right,
+            (Payload::Preset(left), Payload::Preset(right)) => left == right,
             (Payload::Inherited(left), Payload::Inherited(right)) => Arc::ptr_eq(left, right) || left == right,
             _ => false,
         }
@@ -78,6 +92,7 @@ impl std::fmt::Debug for NodeAuthoredData {
         let kind = match self.0 {
             Payload::Json(_) => "JSON",
             Payload::Parameter(_) => "Parameter",
+            Payload::Preset(_) => "Preset",
             Payload::Inherited(_) => "Inherited",
         };
         formatter.debug_tuple("NodeAuthoredData").field(&kind).finish()

@@ -215,6 +215,7 @@ where
 
     if allow_omission
         && self_matches_parent_baseline
+        && crate::presets::states(node).is_none_or(crate::presets::PresetStates::is_empty)
         && children.is_empty()
         && !baseline_has_user_items(baseline_children)
         && !referenced_uuids.contains(&node.node_data().meta.uuid)
@@ -222,12 +223,13 @@ where
         return Ok(None);
     }
 
-    let meta = project_meta_for_sparse_record(
+    let mut meta = project_meta_for_sparse_record(
         &node.node_data().meta,
         matched_parent_baseline.map(|baseline| &baseline.meta),
         self_baseline.map(|baseline| &baseline.meta),
         allow_omission && matched_parent_baseline.is_some(),
     );
+    meta.preset_states = crate::presets::capture_states(node);
     let data = project_data_for_sparse_record(
         node,
         matched_parent_baseline,

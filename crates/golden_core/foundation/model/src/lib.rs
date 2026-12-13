@@ -19,7 +19,7 @@ pub use presentation::{NodeWarning, PresentationHint};
 pub struct NodeId(pub u64);
 
 /// Persistent UUID assigned to a model entity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 pub struct NodeUuid(pub Uuid);
 
 impl NodeUuid {

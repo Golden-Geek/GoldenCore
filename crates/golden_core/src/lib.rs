@@ -53,6 +53,9 @@ pub mod parameter {
     pub use golden_parameters::*;
 }
 
+/// Shared authored preset state.
+pub use golden_engine::presets;
+
 /// Event models and event inbox utilities.
 pub mod events {
     pub use golden_engine::events::*;

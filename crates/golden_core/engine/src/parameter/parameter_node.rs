@@ -16,6 +16,7 @@ use super::{
 };
 
 mod authored;
+pub(crate) use authored::value_eq as authored_value_eq;
 
 fn is_legacy_vec2_display_decl_id(decl_id: &str) -> bool {
     matches!(
@@ -836,6 +837,10 @@ impl Node for Parameter {
 
     fn engine_param_control_state(&self) -> Option<crate::parameter::ParameterControlState> {
         Some(self.control.clone())
+    }
+
+    fn preset_provider(&self) -> Option<&dyn crate::presets::PresetProvider> {
+        crate::presets::for_parameter(self)
     }
 
     fn engine_set_param_control_state(&mut self, state: crate::parameter::ParameterControlState) -> Result<(), String> {

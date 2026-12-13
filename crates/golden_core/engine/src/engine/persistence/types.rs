@@ -39,6 +39,10 @@ pub struct ProjectNodeMeta {
     /// Presentation hints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<PresentationHint>,
+    /// Typed project storage for a Golden preset. Captured pages stay shared through
+    /// project materialization, independently of node codec data and UI metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_states: Option<crate::presets::PresetStates>,
 }
 
 impl ProjectNodeMeta {
@@ -55,6 +59,7 @@ impl ProjectNodeMeta {
             && self.user_permissions.is_none()
             && self.semantics.is_none()
             && self.presentation.is_none()
+            && self.preset_states.is_none()
     }
 
     pub(crate) fn from_runtime(meta: &NodeMeta) -> Self {
@@ -71,6 +76,7 @@ impl ProjectNodeMeta {
             user_permissions: Some(meta.user_permissions.clone()),
             semantics: (meta.semantics != SemanticsHint::default()).then(|| meta.semantics.clone()),
             presentation: (meta.presentation != PresentationHint::default()).then(|| meta.presentation.clone()),
+            preset_states: None,
         }
     }
 
@@ -110,6 +116,8 @@ impl ProjectNodeMeta {
             // An empty override clears constructor hints; absence inherits them.
             presentation: (self.presentation != baseline.presentation)
                 .then(|| self.presentation.clone().unwrap_or_default()),
+            // Preset pages are captured separately from live node metadata.
+            preset_states: None,
         }
     }
 
@@ -144,6 +152,14 @@ impl ProjectNodeMeta {
                 .or_else(|| self.user_permissions.clone()),
             semantics: overlay.semantics.clone().or_else(|| self.semantics.clone()),
             presentation: overlay.presentation.clone().or_else(|| self.presentation.clone()),
+            preset_states: overlay.preset_states.clone(),
+        }
+    }
+
+    pub(crate) fn for_baseline_key(&self) -> Self {
+        Self {
+            preset_states: None,
+            ..self.clone()
         }
     }
 

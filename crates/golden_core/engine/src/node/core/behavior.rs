@@ -50,6 +50,11 @@ pub trait Node: Send + Any {
         None
     }
 
+    /// Native provider used when this node participates in Golden Presets.
+    fn preset_provider(&self) -> Option<&dyn crate::presets::PresetProvider> {
+        None
+    }
+
     /// Returns scripting host policy metadata for this node type.
     fn script_host_policy(&self) -> Option<ScriptHostPolicy> {
         None

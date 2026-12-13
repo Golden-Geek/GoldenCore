@@ -267,6 +267,11 @@ pub(super) fn collect_referenced_uuids<T: Node>(engine: &Engine<T>) -> HashSet<N
         node.engine_visit_references(&mut |reference| {
             referenced_uuids.insert(reference.uuid());
         });
+        if let Some(states) = crate::presets::states(node) {
+            states.visit_referenced_uuids(|uuid| {
+                referenced_uuids.insert(uuid);
+            });
+        }
     }
     referenced_uuids
 }

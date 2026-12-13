@@ -166,6 +166,7 @@ pub struct Engine<T: Node> {
     reference_filters: HashMap<String, Box<ReferenceFilterFn<T>>>,
     /// Unified catalog registry for blueprint-backed dynamic node types.
     blueprints: crate::blueprints::BlueprintRegistry<T>,
+    pub(crate) preset_providers: HashMap<String, Arc<dyn crate::presets::PresetProvider>>,
     extensions: Option<Arc<golden_extensions::ExtensionDiscovery>>,
     /// User-defined lexical context scopes and resolver cache.
     user_contexts: crate::contexts::UserContextRegistry,
@@ -373,6 +374,7 @@ impl<T: Node> Engine<T> {
             event_listeners: listener_index::ListenerIndex::default(),
             reference_filters: HashMap::new(),
             blueprints: crate::blueprints::BlueprintRegistry::new(),
+            preset_providers: HashMap::new(),
             extensions: None,
             user_contexts: crate::contexts::UserContextRegistry::new(),
             uuid_index,

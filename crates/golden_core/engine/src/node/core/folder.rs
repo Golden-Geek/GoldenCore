@@ -1,7 +1,9 @@
 use std::any::Any;
 
-use super::{EventPropagation, FOLDER_NODE_TYPE, Node, NodeData, UserContainerRules};
+use super::{EventPropagation, FOLDER_NODE_TYPE, Node, NodeData, UserContainerRules, UserCreatableItem};
+use crate::edit::NodeTree;
 use crate::events::{Event, EventFrame};
+use crate::presets::PresetCollection;
 
 mod persistence;
 
@@ -9,6 +11,7 @@ mod persistence;
 pub struct Folder {
     node_data: NodeData,
     schema_owned: bool,
+    preset_collection: Option<PresetCollection>,
 }
 
 impl Folder {
@@ -19,6 +22,7 @@ impl Folder {
         Self {
             node_data,
             schema_owned: false,
+            preset_collection: None,
         }
     }
 
@@ -30,11 +34,26 @@ impl Folder {
             ..Self::new(label)
         }
     }
+
+    pub(crate) fn new_preset_collection(label: &str, contents: PresetCollection) -> Self {
+        Self {
+            preset_collection: Some(contents),
+            ..Self::new_schema_owned(label)
+        }
+    }
 }
 
 impl Node for Folder {
     fn user_container_rules(&self) -> Option<UserContainerRules> {
-        self.schema_owned.then_some(UserContainerRules::new(&[]))
+        self.preset_collection
+            .map(PresetCollection::rules)
+            .or_else(|| self.schema_owned.then_some(UserContainerRules::new(&[])))
+    }
+    fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
+        self.preset_collection.map(PresetCollection::item).into_iter().collect()
+    }
+    fn create_user_item_tree(&self, node_type: &str) -> Option<NodeTree> {
+        self.preset_collection?.create(node_type)
     }
     fn node_data(&self) -> &NodeData {
         &self.node_data
@@ -58,10 +77,10 @@ impl Node for Folder {
         (node_type == FOLDER_NODE_TYPE).then(|| Self::new("Folder"))
     }
     fn project_encode_data(&self) -> Result<serde_json::Value, String> {
-        persistence::encode(self.schema_owned)
+        persistence::encode(self.schema_owned, self.preset_collection)
     }
     fn project_decode_data(&mut self, data: &serde_json::Value) -> Result<(), String> {
-        self.schema_owned = persistence::decode(data)?;
+        (self.schema_owned, self.preset_collection) = persistence::decode(data)?;
         Ok(())
     }
     fn event_propagation(&self, _: &Event, _: u32) -> EventPropagation {

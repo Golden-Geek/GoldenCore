@@ -22,6 +22,8 @@ pub mod node_macros;
 
 /// Parameter node implementations and value conversions.
 pub mod parameter;
+/// Shared authored preset state.
+pub mod presets;
 
 /// Event models and event inbox utilities.
 pub mod events;

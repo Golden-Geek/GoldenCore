@@ -654,7 +654,8 @@ impl<T: Node> Engine<T> {
             .ok_or(ProjectPersistenceError::MissingNode(node_id))?;
 
         let node_type = node.get_type().to_string();
-        let meta = ProjectNodeMeta::from_runtime(&node.node_data().meta);
+        let mut meta = ProjectNodeMeta::from_runtime(&node.node_data().meta);
+        meta.preset_states = crate::presets::capture_states(node);
         let uuid = node.node_data().meta.uuid;
 
         let data_value = encode_data(node).map_err(|message| ProjectPersistenceError::Codec {
@@ -770,6 +771,12 @@ impl<T: Node> Engine<T> {
         node_data.next_sibling = None;
         node_data.user_role = record.user_role;
         record.meta.apply_to_runtime(&mut node_data.meta, record.uuid);
+        crate::presets::attach_states(&mut node, &record.meta.preset_states).map_err(|message| {
+            ProjectPersistenceError::Codec {
+                node_type: record.node_type.clone(),
+                message: message.to_string(),
+            }
+        })?;
 
         Ok(node)
     }
@@ -968,6 +975,7 @@ fn remap_node_references<T: Node>(node: &mut T, uuid_map: &HashMap<NodeUuid, Nod
         reference.clear_cached_id();
         reference.clear_cached_name();
     });
+    crate::presets::remap_states(node, uuid_map);
 }
 
 fn generate_short_name(label: &str) -> String {

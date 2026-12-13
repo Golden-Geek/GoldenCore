@@ -133,7 +133,7 @@ fn sparse_expansion_baseline_cache_key(
         ),
         None => "root".to_string(),
     };
-    let meta = serde_json::to_string(&record.meta)?;
+    let meta = serde_json::to_string(&record.meta.for_baseline_key())?;
     Ok(format!(
         "parent:{parent}\nnode:{}|{:?}|{}\nmeta:{meta}",
         record.node_type,
