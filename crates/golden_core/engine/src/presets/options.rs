@@ -16,8 +16,8 @@ use super::{
 const OVERRIDES: &str = "member_overrides";
 const OPTIONS: &str = "options";
 const MEMBER: &str = "member";
-const RECALL_MODE: &str = "recall_mode";
-const RECALL_PERCENTAGE: &str = "recall_percentage";
+pub(super) const RECALL_MODE: &str = "recall_mode";
+pub(super) const RECALL_PERCENTAGE: &str = "recall_percentage";
 
 /// One editable member setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +72,25 @@ impl BranchOverrides {
 
     fn for_member(&self, member: NodeUuid) -> &[(NodeUuid, NodeId)] {
         self.by_member.get(&member).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    pub(super) fn standard_option<T: Node>(
+        &self,
+        engine: &Engine<T>,
+        member: &T,
+        name: &str,
+    ) -> Result<ResolvedPresetOption, String> {
+        let uuid = member.node_data().meta.uuid;
+        std::iter::once((uuid, member.id()))
+            .chain(self.for_member(uuid).iter().copied())
+            .rev()
+            .find_map(|(origin, node)| {
+                leaf(engine, node, name).map(|param| ResolvedPresetOption {
+                    value: param.value.clone(),
+                    origin: Some(origin),
+                })
+            })
+            .ok_or_else(|| format!("preset member setting '{name}' is missing"))
     }
 }
 
@@ -161,17 +180,6 @@ impl<T: Node> Engine<T> {
             .unwrap_or_default();
         let owners =
             || std::iter::once((member_uuid, member.id())).chain(overrides.for_member(member_uuid).iter().copied());
-        let standard = |name| {
-            owners()
-                .filter_map(|(origin, node)| {
-                    leaf(self, node, name).map(|param| ResolvedPresetOption {
-                        value: param.value.clone(),
-                        origin: Some(origin),
-                    })
-                })
-                .last()
-                .ok_or_else(|| format!("preset member setting '{name}' is missing"))
-        };
         let mut provider = BTreeMap::new();
         for (origin, node) in owners() {
             for parameter in provider_leaves(self, node) {
@@ -197,8 +205,8 @@ impl<T: Node> Engine<T> {
             }
         }
         Ok(ResolvedPresetMemberOptions {
-            recall_mode: standard(RECALL_MODE)?,
-            recall_percentage: standard(RECALL_PERCENTAGE)?,
+            recall_mode: overrides.standard_option(self, member, RECALL_MODE)?,
+            recall_percentage: overrides.standard_option(self, member, RECALL_PERCENTAGE)?,
             provider,
         })
     }

@@ -31,6 +31,7 @@ pub struct Parameter {
     /// Authored parameter value; runtime feedback is excluded from persistence and history.
     pub value: ParamValue,
     runtime_value: Option<Box<ParamValue>>,
+    pub(crate) preset_output: Option<Box<crate::presets::PresetOutput>>,
     runtime_range: Option<Box<super::RangeConstraint>>,
     runtime_range_source: Option<super::RuntimeScalarRange>,
     pub(crate) runtime_input_time: Option<crate::engine::EngineTime>,
@@ -68,6 +69,7 @@ impl Parameter {
             node_data,
             value,
             runtime_value: None,
+            preset_output: None,
             runtime_range: None,
             runtime_range_source: None,
             runtime_input_time: None,
@@ -118,6 +120,12 @@ impl Parameter {
 
     /// Returns the current parameter value.
     pub fn get(&self) -> &ParamValue {
+        self.preset_output
+            .as_ref()
+            .map_or_else(|| self.controller_value(), |output| &output.value)
+    }
+
+    pub(crate) fn controller_value(&self) -> &ParamValue {
         self.runtime_value.as_deref().unwrap_or(&self.value)
     }
 
@@ -310,6 +318,7 @@ fn current_parameter_project_data(parameter: &Parameter) -> ParameterAuthoredSta
         control,
         control_modes_enabled,
         runtime_value: _,
+        preset_output: _,
         runtime_range: _,
         runtime_range_source: _,
         runtime_input_time: _,
@@ -770,6 +779,10 @@ impl Node for Parameter {
     }
 
     fn inbox_requires_tree_snapshot(&self, _events: &EventFrame) -> bool {
+        false
+    }
+
+    fn has_inbox_callbacks(&self) -> bool {
         false
     }
 

@@ -254,6 +254,7 @@ impl<T: Node> HistoryTransaction<T> {
         if result.is_ok() {
             engine.history_replay = false;
             engine.commit_edit_checkpoint(checkpoint);
+            engine.retire_preset_recalls(&self.preset_generations);
             return result;
         }
 

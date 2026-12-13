@@ -832,6 +832,12 @@ pub trait Node: Send + Any {
         self.engine_param_snapshot().is_none()
     }
 
+    /// False when the node has no inbox callbacks or bound handles to synchronize.
+    /// Events still bubble and reach other subscribed nodes.
+    fn has_inbox_callbacks(&self) -> bool {
+        true
+    }
+
     /// Lists parameter references this inbox will read when a full tree snapshot is
     /// unnecessary. The engine resolves each UUID against the live node store and
     /// attaches only those parameter values to the callback context.

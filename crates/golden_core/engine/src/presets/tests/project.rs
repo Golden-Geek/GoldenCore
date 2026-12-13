@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use crate::{
     app::{
         ProjectGraphCapture, ProjectLifecycle, ProjectNode, from_sparse_project_json, sparse_project_file_from_capture,
@@ -24,6 +22,7 @@ impl ProjectLifecycle for TestNode {}
 mod cache;
 mod capture;
 mod options;
+mod recall;
 mod resolution;
 
 struct Document {
@@ -257,114 +256,4 @@ fn duplicating_group_remaps_members_and_preserves_external_targets() {
         states(engine.nodes.get(preset).unwrap()).unwrap().get(&key),
         Some(&value)
     );
-}
-
-#[test]
-#[ignore = "million-state project persistence measurement"]
-fn million_states_through_application_save_and_reload() {
-    const TARGET_COUNT: usize = 10_000;
-    const PRESET_COUNT: usize = 100;
-    let Document {
-        mut engine,
-        member,
-        presets,
-        ..
-    } = document();
-    let setup_start = Instant::now();
-    let source = child(&engine, member, "Source");
-    let member = uuid(&engine, member);
-    let target_folder = Folder::new("Fixture Targets");
-    let target_folder_uuid = target_folder.node_data().meta.uuid;
-    engine.add_node(target_folder.into(), None);
-    engine.apply_edits().unwrap();
-    let target_folder = engine.node_id_by_uuid(target_folder_uuid).unwrap();
-    set_reference(&mut engine, source, target_folder_uuid);
-    engine.apply_edits().unwrap();
-
-    let labels: Vec<_> = (1..=PRESET_COUNT).map(|index| format!("Scene {index}")).collect();
-    for label in &labels {
-        engine
-            .queue_catalog_create(presets, PRESET_TYPE, Some(label.clone()), None)
-            .unwrap();
-    }
-    engine.apply_edits().unwrap();
-    let preset_nodes: Vec<_> = labels.iter().map(|label| child(&engine, presets, label)).collect();
-    let mut targets = Vec::with_capacity(TARGET_COUNT);
-    for index in 0..TARGET_COUNT {
-        let mut parameter = Parameter::new(
-            &format!("Target {}", index + 1),
-            ParamValue::Float(0.0),
-            ParameterChangeCheck::ValueChange,
-        );
-        let target = NodeUuid(uuid::Uuid::from_u128((1 << 64) | index as u128));
-        parameter.node_data_mut().meta.uuid = target;
-        targets.push(target);
-        engine.add_node(parameter.into(), Some(target_folder));
-    }
-    engine.apply_edits().unwrap();
-    let targets = std::sync::Arc::new(targets);
-    let ids: Vec<_> = preset_nodes.iter().map(|&node| uuid(&engine, node)).collect();
-    let setup = setup_start.elapsed();
-    let start = Instant::now();
-    for (preset_index, node) in preset_nodes.into_iter().enumerate() {
-        let targets = targets.clone();
-        engine.edits.push(edit_states(node, move |states| {
-            for (target_index, &target) in targets.iter().enumerate() {
-                let key = PresetStateKey {
-                    member,
-                    target: PresetTarget {
-                        node: target,
-                        aspect: None,
-                    },
-                };
-                states.insert(
-                    key,
-                    PresetEntry::local(ParamValue::Float(value(preset_index, target_index))),
-                )?;
-            }
-            Ok(())
-        }));
-        engine.apply_edits().unwrap();
-    }
-    let build = start.elapsed();
-
-    let start = Instant::now();
-    let captured = ProjectGraphCapture::from_engine(&engine).unwrap();
-    let doc = golden_persistence::ApplicationProjectDocument {
-        application_id: TestNode::application_id().into(),
-        project: sparse_project_file_from_capture::<TestNode>(&captured, None).unwrap(),
-    };
-    let wire = golden_persistence::encode_application_project_document(&doc, TestNode::application_id()).unwrap();
-    let save = start.elapsed();
-    drop((captured, doc, engine));
-
-    let start = Instant::now();
-    let loaded = from_sparse_project_json::<TestNode>(&wire).unwrap();
-    let load = start.elapsed();
-    assert!(loaded.node_id_by_uuid(member).is_some());
-    for target in targets.iter() {
-        assert!(loaded.node_id_by_uuid(*target).is_some());
-    }
-    for (preset_index, id) in ids.into_iter().enumerate() {
-        let preset = loaded.node_id_by_uuid(id).unwrap();
-        let states = states(loaded.nodes.get(preset).unwrap()).unwrap();
-        assert_eq!(states.len(), TARGET_COUNT);
-        for (target_index, (key, entry)) in states.iter().enumerate() {
-            assert_eq!(key.member, member);
-            assert_eq!(key.target.node, targets[target_index]);
-            assert_eq!(
-                *entry,
-                PresetEntry::local(ParamValue::Float(value(preset_index, target_index)))
-            );
-        }
-    }
-    println!(
-        "{} project states, {} JSON bytes, setup {setup:?}, write {build:?}, save {save:?}, load {load:?}",
-        TARGET_COUNT * PRESET_COUNT,
-        wire.len()
-    );
-
-    fn value(preset_index: usize, target_index: usize) -> f64 {
-        (preset_index * TARGET_COUNT + target_index) as f64 / 256.0
-    }
 }

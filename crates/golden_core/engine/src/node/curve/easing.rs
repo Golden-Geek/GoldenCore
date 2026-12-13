@@ -176,6 +176,16 @@ impl CurveEasingNode {
         }
     }
 
+    pub(crate) fn seed_declared_choices(&mut self, kind: &str, step_mode: Option<&str>, phase_mode: Option<&str>) {
+        self.kind = crate::node::ParameterHandle::new(kind.into());
+        if let Some(step_mode) = step_mode {
+            self.step_mode = crate::node::ParameterHandle::new(step_mode.into());
+        }
+        if let Some(phase_mode) = phase_mode {
+            self.phase_mode = crate::node::ParameterHandle::new(phase_mode.into());
+        }
+    }
+
     fn defaults_from_easing(easing: &CurveEasing) -> CurveEasingDefaults {
         let kind = curve_easing_kind_id(easing);
         let out_position = match easing {

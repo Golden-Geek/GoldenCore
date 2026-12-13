@@ -178,13 +178,17 @@ impl<T: Node> Engine<T> {
                 .iter()
                 .max_by_key(|node| {
                     (
+                        self.preset_output(**node).is_none(),
                         self.param_last_change_counter.get(node).copied().unwrap_or(0),
                         std::cmp::Reverse(node.0),
                     )
                 })
                 .expect("nonempty component");
             let mut propagated = HashSet::from([source]);
-            let mut queue = VecDeque::from([(source, snapshots[&source].value.clone())]);
+            let source_value = self
+                .preset_controller_value(source)
+                .unwrap_or(&snapshots[&source].value);
+            let mut queue = VecDeque::from([(source, source_value.clone())]);
             while let Some((source, value)) = queue.pop_front() {
                 for &target in &neighbors[&source] {
                     if propagated.contains(&target) {
@@ -200,7 +204,11 @@ impl<T: Node> Engine<T> {
                         &mut errors,
                     ) {
                         propagated.insert(target);
-                        if converted != snapshots[&target].value {
+                        if &converted
+                            != self
+                                .preset_controller_value(target)
+                                .unwrap_or(&snapshots[&target].value)
+                        {
                             writes.push((target, converted.clone()));
                         }
                         queue.push_back((target, converted));

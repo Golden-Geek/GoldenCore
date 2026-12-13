@@ -1,15 +1,20 @@
 //! Shared preset model backed by Golden's typed parameter values.
 
+mod actions;
 mod cache;
 mod capture;
+mod controllers;
+mod execution;
 mod index;
 mod model;
 mod options;
 mod parameter;
 mod provider;
 mod query;
+mod recall;
 mod removal;
 mod resolution;
+mod runtime;
 mod storage;
 mod transition;
 mod tree;
@@ -17,6 +22,7 @@ mod value;
 
 pub(crate) use cache::{PresetDependency, PresetResolutionCache};
 pub use capture::{PresetCaptureMode, PresetCaptureReport, SkippedPresetMember};
+pub use execution::{PresetActionFailure, PresetRecallReport};
 pub(crate) use index::PresetStateIndex;
 pub use model::{PRESET_GROUP_TYPE, PRESET_MANAGER_TYPE, PRESET_MEMBER_TYPE, PRESET_TYPE, PresetNode, edit_states};
 pub(crate) use model::{PresetCollection, attach_states, capture_states, remap_states, states};
@@ -29,10 +35,15 @@ pub use provider::{
     PresetTargetDeclaration,
 };
 pub use query::{PresetColumnSummary, PresetMemberSummary};
+pub use recall::{
+    PreparedPresetParameter, PreparedPresetRecall, PresetRecallMode, PresetRecallScope, PresetRecallTiming,
+    PresetRecallWarning, PresetRecallWarningKind,
+};
 pub(crate) use removal::PresetMembershipRemoval;
 pub use resolution::{
     PresetOrigin, PresetResolution, PresetUnresolvedReason, ResolvedPresetTarget, UnresolvedPresetSlot,
 };
+pub(crate) use runtime::{ActivePresetRecall, PresetOutput, PresetRuntime, interpolate};
 pub use storage::{PresetEntry, PresetStateKey, PresetStates, PresetTarget};
 pub use transition::ResolvedPresetTransition;
 pub use value::{PresetAnimationNode, PresetParameterControl, PresetParameterState, PresetValue};

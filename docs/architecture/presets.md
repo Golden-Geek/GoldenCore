@@ -96,3 +96,53 @@ cells and override rows from the surviving presets in its group. The cleanup joi
 the originating edit journal, so one Undo restores the member, cells and overrides.
 Deleting the source leaves its persistent reference and saved state available for
 recovery.
+
+Recall preflight reads the resolved winners for the whole preset, one membership,
+or specific target addresses. It samples each live Parameter and resolves the
+winning member's timing from the selected branch. Timed recalls prepare the shared
+Curve and elapsed fractions. Automatic and interpolated choices use Set at End
+for discrete values and CSS values with different units. An immediate request
+prepares a zero-duration transition.
+
+The prepared value proposal uses the same coupled-parameter validation as ordinary
+atomic Golden edits. The plan carries persistent identities for unavailable targets,
+members and controller references. Provider actions use stable keys and a
+deterministic order. Preflight rejects duplicate actions, invalid fractions,
+unavailable prerequisites and cycles before invoking any action handler.
+
+Immediate recall builds controller settings as typed Golden nodes before opening the
+edit journal. It restores ordinary values, enablement, controller configuration and
+provider-owned authored edits in one transaction. Animation settings use Golden's
+declared parameter constraints, curve keys and gradient stops. Rebuilt settings keep
+their persistent identities when available, and references inside a copied controller
+follow the reconstructed settings.
+
+Provider handlers for a zero-duration recall run after commit. If recall is part of
+an enclosing application edit, its handlers wait for the enclosing commit. Undo and
+Redo replay the authored destinations through Golden history.
+
+Timed recall uses the same authored transaction. A temporary output on the live
+Parameter holds its previous value and enablement until its track advances. The
+engine clock samples the shared easing once per recall per tick. Interpolation
+supports numeric, vector, color and compatible CSS values. Discrete and percentage
+tracks release against elapsed time, including when a tick crosses the threshold.
+The output reaches normal node consumers and UI events without adding per-frame
+edits. Project saves contain the authored destination, and reload starts with no
+active transition.
+
+Active tracks blend toward the Parameter's current controller sample. Binding groups
+prefer a source outside the transition when available, so blended values cannot
+become the source of binding feedback. A new recall samples the visible value and
+takes ownership of its selected targets. Matching provider actions receive interruption
+and their previous completion actions are retired.
+
+Expressions and animations can publish a fresh controller sample during the current
+tick. An interpolated target combines it with the easing already evaluated for that
+tick. Committed target edits and deletion invalidate pending provider work for that
+identity. History records the recall's runtime generation so Undo also retires actions
+whose authored edits were made on other nodes. A rolled-back edit leaves scheduled work
+eligible to run.
+
+Runtime samples still reach the value cache, UI event stream and routed consumers.
+Live dispatch skips built-in parameters whose inboxes have no callbacks or handles
+to synchronize. Subscribed listeners and interested ancestors receive their events.

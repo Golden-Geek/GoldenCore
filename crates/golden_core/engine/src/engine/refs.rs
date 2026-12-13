@@ -45,6 +45,10 @@ impl<T: Node> Engine<T> {
 
     pub(crate) fn unregister_node_uuid_value(&mut self, node_id: NodeId, uuid: NodeUuid) {
         if self.uuid_index.get(&uuid).copied() == Some(node_id) {
+            self.note_preset_target_loss(uuid);
+            if !self.rollback_replay && self.preset_output(node_id).is_some() {
+                self.replace_preset_output(node_id, None);
+            }
             self.uuid_index.remove(&uuid);
             self.preset_state_index.remove(node_id);
             self.invalidate_preset_dependency(PresetDependency::Identity(uuid));

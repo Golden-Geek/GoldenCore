@@ -89,24 +89,7 @@ impl PresetProvider for ParameterPresetProvider {
         if parameter_target(parameter) != resolved.target {
             return Err("a parameter destination must identify the parameter itself".into());
         }
-        let mut state = resolved.value.parameter_state();
-        if !state.values_are_finite()
-            || std::mem::discriminant(&state.value) != std::mem::discriminant(&parameter.value)
-        {
-            return Err("stored parameter value is incompatible with its target".into());
-        }
-        if state.enabled.is_some() && !parameter.node_data().meta.can_be_disabled {
-            return Err("the destination parameter does not support enablement".into());
-        }
-        let mode = state.control.control_state().mode;
-        if (state.control != PresetParameterControl::Manual && !parameter.control_modes_enabled)
-            || !control_mode_supported_for_value(mode, &parameter.value)
-        {
-            return Err("the destination parameter does not support its stored controller mode".into());
-        }
-        // Leaf validation and normalization reuse ordinary engine parameter rules. Structural
-        // dependencies and cross-target validation are resolved by recall preflight.
-        state.value = parameter.engine_prepare_param_value(state.value)?;
+        let state = prepare_parameter_destination(parameter, resolved.value.parameter_state())?;
         Ok(Some(PresetPreparation::Parameter {
             node: parameter.id(),
             state,
@@ -138,6 +121,29 @@ fn checked_parameter(node: &dyn Node) -> Result<&Parameter, String> {
         .downcast_ref::<Parameter>()
         .filter(|parameter| eligible(parameter))
         .ok_or_else(|| format!("'{}' is not an eligible preset parameter", node.node_data().meta.label))
+}
+
+pub(super) fn prepare_parameter_destination(
+    parameter: &Parameter,
+    mut state: PresetParameterState,
+) -> Result<PresetParameterState, String> {
+    if !eligible(parameter)
+        || !state.values_are_finite()
+        || std::mem::discriminant(&state.value) != std::mem::discriminant(&parameter.value)
+    {
+        return Err("stored parameter value is incompatible with its target".into());
+    }
+    if state.enabled.is_some() && !parameter.node_data().meta.can_be_disabled {
+        return Err("the destination parameter does not support enablement".into());
+    }
+    let mode = state.control.control_state().mode;
+    if (state.control != PresetParameterControl::Manual && !parameter.control_modes_enabled)
+        || !control_mode_supported_for_value(mode, &parameter.value)
+    {
+        return Err("the destination parameter does not support its stored controller mode".into());
+    }
+    state.value = parameter.engine_prepare_param_value(state.value)?;
+    Ok(state)
 }
 
 fn capture_parameter(context: PresetContext<'_>, parameter: &Parameter) -> Result<PresetParameterState, String> {

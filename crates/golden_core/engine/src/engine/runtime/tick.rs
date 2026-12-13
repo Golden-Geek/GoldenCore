@@ -95,7 +95,7 @@ impl<T: Node> Engine<T> {
         let mut inbox_preprocess_ms = 0;
         if !self.inbox.events.is_empty() {
             let precompute_started = Instant::now();
-            let precomputed = self.precompute_inbox_dispatch();
+            let precomputed = self.live_inbox_dispatch();
             inbox_precompute_ms = precompute_started.elapsed().as_millis();
 
             let preprocess_started = Instant::now();
@@ -117,6 +117,11 @@ impl<T: Node> Engine<T> {
 
         let control_started = Instant::now();
         self.run_control_pass()?;
+        self.advance_preset_recalls();
+        if !self.edits.pending.is_empty() {
+            self.apply_edits_without_history()?;
+        }
+        self.resolve_if_needed()?;
         let control_ms = control_started.elapsed().as_millis();
 
         if pending_edits == 0

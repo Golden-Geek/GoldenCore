@@ -272,6 +272,9 @@ impl<T: Node> Engine<T> {
                         Edit::SetParam { node, value, behaviour } => {
                             let mut effects =
                                 self.apply_parameter_edit(edit_index, node, value, request.param_source)?;
+                            if capture_history {
+                                self.note_preset_value_edit(node);
+                            }
                             let (references, contexts) = self.parameter_effect_dependencies(effects.values());
                             missing_reference_warning_dirty |= references;
                             user_context_graph_dirty |= contexts;
@@ -335,6 +338,7 @@ impl<T: Node> Engine<T> {
                             let effect = self
                                 .apply_set_param_control_state(edit_index, node, state)?
                                 .capture_completion(&mut completion);
+                            self.note_preset_value_edit(node);
                             let changed = effect.is_some();
                             (Ok(effect.map(Into::into)), changed)
                         }
@@ -351,6 +355,9 @@ impl<T: Node> Engine<T> {
                                 value,
                                 request.param_source,
                             )?;
+                            if capture_history {
+                                self.note_preset_value_edit(node);
+                            }
                             let (references, contexts) = self.parameter_effect_dependencies(effects.values());
                             missing_reference_warning_dirty |= references;
                             user_context_graph_dirty |= contexts;
@@ -359,8 +366,15 @@ impl<T: Node> Engine<T> {
                             (Ok(effects.history()), changed)
                         }
                         Edit::SetParamsAtomic { values, behaviour } => {
+                            let edited = (capture_history && self.has_preset_actions_to_interrupt())
+                                .then(|| values.iter().map(|(node, _)| *node).collect::<Vec<_>>());
                             let effects =
                                 self.apply_set_params_atomic(edit_index, values, behaviour, request.param_source)?;
+                            if let Some(edited) = edited {
+                                for node in edited {
+                                    self.note_preset_value_edit(node);
+                                }
+                            }
                             let changed = !effects.is_empty();
                             let (references, contexts) = self.parameter_effect_dependencies(&effects);
                             missing_reference_warning_dirty |= references;
@@ -372,6 +386,9 @@ impl<T: Node> Engine<T> {
                             let effect =
                                 self.apply_set_param_constraints(edit_index, node, constraints, request.param_source)?;
                             let should_clear_redo = effect.is_some();
+                            if should_clear_redo {
+                                self.note_preset_value_edit(node);
+                            }
                             (Ok(effect.map(Into::into)), should_clear_redo)
                         }
                         Edit::SetParamEnumOptions {
@@ -809,6 +826,10 @@ impl<T: Node> Engine<T> {
     /// Pushes an engine event to the UI log and inbox, then advances the per-tick event sequence counter.
     pub(crate) fn emit_event(&mut self, kind: EventKind) {
         self.apply_event_side_effects(&kind);
+        self.publish_event(kind);
+    }
+
+    pub(super) fn publish_event(&mut self, kind: EventKind) {
         let time = self.time;
         let event = Event { time, kind };
         self.push_ui_event_log(event.clone());

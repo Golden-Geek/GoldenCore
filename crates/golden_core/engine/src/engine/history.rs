@@ -24,6 +24,7 @@ pub(crate) struct HistoryTransaction<T: Node> {
     before_state_id: Option<u64>,
     /// Content-state id after this transaction was applied.
     after_state_id: Option<u64>,
+    pub(super) preset_generations: Vec<u64>,
 }
 
 impl<T: Node> HistoryTransaction<T> {
@@ -33,6 +34,7 @@ impl<T: Node> HistoryTransaction<T> {
             steps: Vec::new(),
             before_state_id: None,
             after_state_id: None,
+            preset_generations: Vec::new(),
         }
     }
 
@@ -67,6 +69,9 @@ impl<T: Node> HistoryTransaction<T> {
     /// Continuous single-parameter gestures can restore the starting value on cancel.
     /// Do not leave a phantom Undo item when these coalescable writes join end to end.
     fn restored_single_parameter(&self) -> bool {
+        if !self.preset_generations.is_empty() {
+            return false;
+        }
         let Some(HistoryStep::SetParam(first)) = self.steps.first() else {
             return false;
         };
@@ -798,7 +803,10 @@ impl<T: Node> Engine<T> {
 
         // eprintln!("[gc-history] push undo tx: steps={} undo_before={} redo_current={}", transaction.steps.len(), self.undo_stack.len(), self.redo_stack.len());
 
-        if let Some(previous) = self.undo_stack.last_mut() {
+        if let Some(previous) = self.undo_stack.last_mut()
+            && previous.preset_generations.is_empty()
+            && transaction.preset_generations.is_empty()
+        {
             transaction.absorb_coalesced_set_params(previous);
             if transaction.is_empty() {
                 previous.set_after_state_id(after_state_id);

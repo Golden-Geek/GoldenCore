@@ -46,6 +46,11 @@ impl GradientNode {
         }
     }
 
+    pub(crate) fn with_authored_stops(mut self) -> Self {
+        self.default_stops_seeded = true;
+        self
+    }
+
     /// Inserts multiple stops using `(position, color, interpolation)` tuples.
     ///
     /// Returns created stop node ids in insertion order.

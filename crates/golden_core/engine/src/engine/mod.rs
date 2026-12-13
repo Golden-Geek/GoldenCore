@@ -26,6 +26,7 @@ mod apply_tree;
 mod change_targets;
 mod parameter_feedback;
 mod parameter_proposals;
+mod preset_value;
 pub(crate) mod tree_revisions;
 pub use tree_revisions::{SubtreeRevision, SubtreeStructureRevision};
 /// Unified node-type catalog and blueprint-backed dynamic type helpers.
@@ -34,6 +35,7 @@ mod blueprints;
 mod contexts;
 /// Parameter control-plane runtime evaluation helpers.
 mod controls;
+pub(crate) use controls::validate_authored_expression;
 /// Event bubbling and inbox dispatch orchestration.
 mod dispatch;
 /// Ordered history capture shared by applied-prefix drains and atomic operations.
@@ -169,6 +171,7 @@ pub struct Engine<T: Node> {
     pub(crate) preset_providers: HashMap<String, Arc<dyn crate::presets::PresetProvider>>,
     pub(crate) preset_resolution_cache: std::sync::Mutex<crate::presets::PresetResolutionCache>,
     pub(crate) preset_state_index: crate::presets::PresetStateIndex,
+    pub(crate) preset_runtime: crate::presets::PresetRuntime,
     extensions: Option<Arc<golden_extensions::ExtensionDiscovery>>,
     /// User-defined lexical context scopes and resolver cache.
     user_contexts: crate::contexts::UserContextRegistry,
@@ -222,7 +225,7 @@ pub struct Engine<T: Node> {
     lifecycle_limits: LifecycleLimits,
     lifecycle_budget: Option<lifecycle_budget::LifecycleBudget>,
     /// Accumulated wall-clock runtime elapsed while ticking.
-    runtime_elapsed: Duration,
+    pub(crate) runtime_elapsed: Duration,
     /// Last runtime timestamp at which each node received an update callback.
     last_update_elapsed_by_node: HashMap<NodeId, Duration>,
     /// Monotonic counter incremented on each successful parameter write.
@@ -379,6 +382,7 @@ impl<T: Node> Engine<T> {
             preset_providers: HashMap::new(),
             preset_resolution_cache: Default::default(),
             preset_state_index: Default::default(),
+            preset_runtime: Default::default(),
             extensions: None,
             user_contexts: crate::contexts::UserContextRegistry::new(),
             uuid_index,
@@ -770,7 +774,12 @@ impl<T: Node> Engine<T> {
             let Some(entry) = self.nodes.get(node_id) else {
                 return false;
             };
-            if !entry.node_data().meta.enabled {
+            let enabled = entry
+                .as_any()
+                .downcast_ref::<crate::parameter::Parameter>()
+                .and_then(|parameter| parameter.preset_output.as_ref()?.enabled)
+                .unwrap_or(entry.node_data().meta.enabled);
+            if !enabled {
                 return false;
             }
             current = entry.node_data().parent;

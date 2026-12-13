@@ -227,6 +227,25 @@ impl<T: Node> Engine<T> {
     ) -> Result<Option<SetParamEffect>, EngineEditError> {
         const OP: &str = "SetParam";
 
+        if self.preset_output(node).is_some() {
+            if source
+                .and_then(|source| self.nodes.get(source))
+                .is_some_and(|producer| {
+                    producer.get_type() == crate::node::PARAMETER_ANIMATION_CONTROL_NODE_TYPE
+                        && producer.node_data().parent == Some(node)
+                })
+                && self
+                    .nodes
+                    .get(node)
+                    .and_then(Node::engine_param_control_state)
+                    .is_some_and(|state| state.mode == crate::parameter::ParameterControlMode::Animation)
+            {
+                self.set_preset_controller_sample(node, Some(prepared_value));
+                return Ok(None);
+            }
+            return self.commit_param_with_preset_output(node, prepared_value, source);
+        }
+
         let transient = self
             .nodes
             .get(node)
@@ -496,6 +515,15 @@ impl<T: Node> Engine<T> {
         } else {
             Ok(())
         };
+        let completion = completion.and_then(|()| {
+            if patch.enabled.is_some() && !self.preset_runtime.committing && !self.rollback_replay {
+                self.release_preset_output(node)?;
+            }
+            Ok(())
+        });
+        if old_meta.enabled != new_meta.enabled {
+            self.note_preset_value_edit(node);
+        }
 
         let ui_patch = UiNodeMetaPatch::from(&patch);
         self.emit_inbox_event(EventKind::MetaChanged { node, patch });

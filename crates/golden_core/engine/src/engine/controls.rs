@@ -802,7 +802,7 @@ impl<T: Node> Engine<T> {
             };
 
             if let Some(value) = maybe_value
-                && snapshot.value != value
+                && self.preset_controller_value(*param).unwrap_or(&snapshot.value) != &value
             {
                 queued_writes.push((*param, value));
             }
@@ -814,7 +814,7 @@ impl<T: Node> Engine<T> {
         for (node, value) in binding_result.pending_writes {
             if param_snapshots
                 .get(&node)
-                .is_some_and(|snapshot| snapshot.value != value)
+                .is_some_and(|snapshot| self.preset_controller_value(node).unwrap_or(&snapshot.value) != &value)
             {
                 queued_writes.push((node, value));
             }
@@ -825,6 +825,12 @@ impl<T: Node> Engine<T> {
 
         let mut queued_any = false;
         for (node, value) in queued_writes {
+            if self.preset_output(node).is_some() {
+                if let Ok(value) = self.prepare_set_param_value(0, node, value) {
+                    self.set_preset_controller_sample(node, Some(value));
+                }
+                continue;
+            }
             self.edits.push(Edit::SetParam {
                 node,
                 value,
@@ -1819,6 +1825,18 @@ impl<T: Node> Engine<T> {
 
         !pending.is_empty()
     }
+}
+
+pub(crate) fn validate_authored_expression(expression: &str) -> Result<(), String> {
+    if expression.trim().is_empty() {
+        return Ok(());
+    }
+    let body = serde_json::to_string(&format!("return ({expression});")).map_err(|error| error.to_string())?;
+    let mut runtime = QuickJsRuntime::new(ScriptBudgets::default()).map_err(|error| error.to_string())?;
+    runtime
+        .load(&format!("void Function({body});"), EXPRESSION_RUNTIME_SOURCE_NAME, None)
+        .map(|_| ())
+        .map_err(|error| format!("invalid preset expression: {error}"))
 }
 
 fn build_expression_runtime_source(expression: &str) -> String {

@@ -104,6 +104,15 @@ impl<T: Node> Engine<T> {
         behaviour: ParameterEventBehaviour,
         source: Option<NodeId>,
     ) -> Result<Vec<SetParamEffect>, EngineEditError> {
+        let prepared = self.prepare_atomic_parameter_values(edit_index, values)?;
+        self.commit_prepared_proposal(edit_index, prepared, behaviour, source)
+    }
+
+    pub(crate) fn prepare_atomic_parameter_values(
+        &self,
+        edit_index: usize,
+        values: Vec<(NodeId, ParamValue)>,
+    ) -> Result<Vec<(NodeId, ParamValue)>, EngineEditError> {
         let mut proposed = HashMap::with_capacity(values.len());
         let mut prepared = Vec::with_capacity(values.len());
         for (node, value) in values {
@@ -116,8 +125,7 @@ impl<T: Node> Engine<T> {
         }
         let companions = self.gather_param_companions(edit_index, &prepared, Some(&proposed))?;
         prepared.extend(companions);
-        let prepared = self.prepare_param_proposal(edit_index, prepared)?;
-        self.commit_prepared_proposal(edit_index, prepared, behaviour, source)
+        self.prepare_param_proposal(edit_index, prepared)
     }
 
     fn gather_param_companions(
@@ -270,6 +278,7 @@ impl<T: Node> Engine<T> {
         self.prepare_history_parameter(node, &value)?;
         self.validate_param_owners(0, node, &value, None)?;
         self.commit_prepared_param_value(0, node, value, None)?;
+        self.note_preset_value_edit(node);
         Ok(())
     }
 
@@ -290,6 +299,7 @@ impl<T: Node> Engine<T> {
         // normalization/companions must never rewrite an earlier authored transaction.
         for (node, value) in values {
             self.commit_prepared_param_value(0, node, value, None)?;
+            self.note_preset_value_edit(node);
         }
         Ok(())
     }

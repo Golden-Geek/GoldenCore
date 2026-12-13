@@ -49,6 +49,11 @@ impl CurveNode {
         }
     }
 
+    pub(crate) fn with_authored_keys(mut self) -> Self {
+        self.default_keys_seeded = true;
+        self
+    }
+
     /// Enables/disables user-editable range controls.
     pub fn with_user_editable_range(mut self, user_can_edit_range: bool) -> Self {
         self.user_can_edit_range = user_can_edit_range;

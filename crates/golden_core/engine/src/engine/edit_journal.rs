@@ -1,9 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::history::{HistoryStep, HistoryTransaction};
 use super::{Engine, EngineEditError};
 use crate::edit::{CompletionToken, EditRequest};
-use crate::node::{Node, NodeId};
+use crate::node::{Node, NodeId, NodeUuid};
+use crate::presets::{ActivePresetRecall, PresetOutput};
 
 /// One ordered history collector shared by nested edits. Atomic scopes retain
 /// original-tree boundaries; ordinary drains retain their applied prefix.
@@ -15,6 +16,10 @@ pub(super) struct EditJournal<T: Node> {
     authored_dirty: bool,
     completions: Vec<CompletionToken>,
     replay_feedback: Vec<EditRequest>,
+    preset_recalls: Vec<ActivePresetRecall>,
+    preset_outputs: HashMap<NodeId, Option<Box<PresetOutput>>>,
+    preset_interruptions: HashMap<NodeUuid, u64>,
+    preset_generations: Vec<u64>,
 }
 
 pub(super) enum JournalMode {
@@ -51,6 +56,10 @@ impl<T: Node> Engine<T> {
             authored_dirty: false,
             completions: Vec::new(),
             replay_feedback: Vec::new(),
+            preset_recalls: Vec::new(),
+            preset_outputs: HashMap::new(),
+            preset_interruptions: HashMap::new(),
+            preset_generations: Vec::new(),
         });
     }
 
@@ -91,7 +100,68 @@ impl<T: Node> Engine<T> {
         for completion in journal.completions {
             completion.applied();
         }
+        self.preset_runtime.interruptions.extend(journal.preset_interruptions);
+        for recall in journal.preset_recalls {
+            let failures = self.activate_preset_recall(recall);
+            self.log_preset_action_failures(failures);
+        }
         self.edits.pending.extend(journal.replay_feedback);
+    }
+
+    pub(crate) fn record_preset_recall_generation(&mut self, generation: u64) {
+        if let Some(journal) = &mut self.edit_journal {
+            journal.preset_generations.push(generation);
+        }
+    }
+
+    pub(super) fn note_preset_value_edit(&mut self, node: NodeId) {
+        if !self.preset_runtime.committing
+            && !self.preset_runtime.applying_actions
+            && self.has_preset_actions_to_interrupt()
+            && let Some(uuid) = self.nodes.get(node).map(|node| node.node_data().meta.uuid)
+        {
+            self.note_preset_target_loss(uuid);
+        }
+    }
+
+    pub(super) fn has_preset_actions_to_interrupt(&self) -> bool {
+        self.preset_runtime.has_actions
+            || self
+                .edit_journal
+                .as_ref()
+                .is_some_and(|journal| journal.preset_recalls.iter().any(ActivePresetRecall::has_actions))
+    }
+
+    pub(super) fn note_preset_target_loss(&mut self, uuid: NodeUuid) {
+        if self.rollback_replay || !self.has_preset_actions_to_interrupt() {
+            return;
+        }
+        let sequence = self.preset_runtime.sequence;
+        if let Some(journal) = &mut self.edit_journal {
+            journal.preset_interruptions.insert(uuid, sequence);
+        } else {
+            self.preset_runtime.interruptions.insert(uuid, sequence);
+        }
+    }
+
+    pub(crate) fn stage_preset_recall(&mut self, recall: ActivePresetRecall) -> Option<ActivePresetRecall> {
+        if let Some(journal) = &mut self.edit_journal {
+            journal.preset_recalls.push(recall);
+            None
+        } else {
+            Some(recall)
+        }
+    }
+
+    pub(super) fn remember_preset_output(&mut self, node: NodeId, previous: Option<Box<PresetOutput>>) {
+        if let Some(journal) = &mut self.edit_journal
+            && journal
+                .original_nodes
+                .as_ref()
+                .is_some_and(|nodes| nodes.contains(&node))
+        {
+            journal.preset_outputs.entry(node).or_insert(previous);
+        }
     }
 
     pub(super) fn defer_replay_feedback(&mut self, request: EditRequest) {
@@ -128,7 +198,9 @@ impl<T: Node> Engine<T> {
             self.rebuild_user_context_registry_from_nodes();
             self.mark_user_context_graph_changed();
         }
-        let mut entries = std::mem::take(&mut self.edit_journal.as_mut().expect("edit journal is active").entries);
+        let journal = self.edit_journal.as_mut().expect("edit journal is active");
+        let mut entries = std::mem::take(&mut journal.entries);
+        let generations = std::mem::take(&mut journal.preset_generations);
         entries.sort_by_key(|(order, _)| *order);
         if entries.is_empty() {
             return;
@@ -137,11 +209,18 @@ impl<T: Node> Engine<T> {
             self.clear_redo_history();
         }
         if self.has_active_edit_session() {
+            self.active_edit_session
+                .as_mut()
+                .expect("active session")
+                .transaction
+                .preset_generations
+                .extend(generations);
             for (_, step) in entries {
                 self.push_step_into_active_history_transaction(step);
             }
         } else {
             let mut transaction = HistoryTransaction::new();
+            transaction.preset_generations = generations;
             for (_, step) in entries {
                 transaction.push(step);
             }
@@ -170,6 +249,16 @@ impl<T: Node> Engine<T> {
         }
         for (_, mut step) in journal.entries {
             step.dispose_detached(self);
+        }
+        let mut output_roots = Vec::new();
+        for (node, output) in journal.preset_outputs {
+            self.replace_preset_output(node, output);
+            output_roots.push(node);
+        }
+        for node in output_roots {
+            let changes = self.subtree_effective_enabled_changes(node);
+            self.queue_effective_enabled_callbacks(&changes)
+                .expect("rollback only refreshes cached enablement");
         }
         self.rollback_replay = false;
         let mut reactivated = std::collections::HashSet::new();

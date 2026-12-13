@@ -11,7 +11,8 @@ use crate::node::{
     PARAMETER_CONTROL_ITEM_KIND, curve_from_snapshot, gradient_from_snapshot, parameter_child_exists,
 };
 use crate::parameter::{
-    AnimationWaveform, ParamValue, Parameter, ParameterChangeCheck, ParameterEnumOption, RangeConstraint,
+    AnimationWaveform, ParamValue, Parameter, ParameterChangeCheck, ParameterEnumOption, ParameterEventBehaviour,
+    RangeConstraint,
 };
 use crate::process_ctx::ProcessCtx;
 
@@ -215,6 +216,18 @@ impl ParameterAnimationControlNode {
             update_rate_hz: DEFAULT_ANIMATION_UPDATE_RATE_HZ,
             elapsed_seconds: 0.0,
         }
+    }
+
+    pub(crate) fn default_setting(declaration: &str) -> Option<Parameter> {
+        Some(match declaration {
+            PARAMETER_ANIMATION_WAVEFORM_DECL_ID => make_animation_waveform_parameter(),
+            PARAMETER_ANIMATION_FREQUENCY_DECL_ID => make_animation_frequency_parameter(),
+            PARAMETER_ANIMATION_AMPLITUDE_DECL_ID => make_animation_amplitude_parameter(),
+            PARAMETER_ANIMATION_OFFSET_DECL_ID => make_animation_offset_parameter(),
+            PARAMETER_ANIMATION_PHASE_DECL_ID => make_animation_phase_parameter(),
+            PARAMETER_ANIMATION_UPDATE_RATE_DECL_ID => make_animation_update_rate_parameter(),
+            _ => return None,
+        })
     }
 
     fn bind_decl_child(&mut self, decl_id: &str, child: NodeId) {
@@ -585,7 +598,12 @@ impl Node for ParameterAnimationControlNode {
             return;
         }
 
-        ctx.set_param(parent_param, ParamValue::Float(value));
+        ctx.set_param_from(
+            self.id(),
+            parent_param,
+            ParamValue::Float(value),
+            ParameterEventBehaviour::Coalesce,
+        );
     }
 
     fn on_child_added_decl(&mut self, _ctx: &mut ProcessCtx, parent: NodeId, child: NodeId, decl_id: &DeclId) {

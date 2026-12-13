@@ -64,6 +64,14 @@ impl<T: Node> Engine<T> {
     /// `start` is clamped to the current inbox length. Uses `tick_scratch` routing buffers
     /// to avoid per-event heap allocations on the tick path.
     pub(crate) fn precompute_inbox_dispatch_since(&mut self, start: usize) -> Vec<(NodeId, EventFrame)> {
+        self.collect_inbox_batches(start, false)
+    }
+
+    pub(super) fn live_inbox_dispatch(&mut self) -> Vec<(NodeId, EventFrame)> {
+        self.collect_inbox_batches(0, true)
+    }
+
+    fn collect_inbox_batches(&mut self, start: usize, callbacks_only: bool) -> Vec<(NodeId, EventFrame)> {
         let mut index_by_node: HashMap<NodeId, usize> = HashMap::new();
         let mut per_node_events: Vec<(NodeId, EventFrame)> = Vec::new();
 
@@ -77,11 +85,17 @@ impl<T: Node> Engine<T> {
         for i in start..event_count {
             let event = &self.inbox.events[i];
             self.route_event_recipients_into(event, &mut recipients, &mut dedupe, &mut ancestry_depths);
-            let event = Arc::new(event.clone());
+            if callbacks_only {
+                recipients.retain(|node| self.nodes.get(*node).is_some_and(Node::has_inbox_callbacks));
+            }
             self.tick_scratch.stats.dispatch_events_routed += 1;
             self.tick_scratch.stats.dispatch_recipient_deliveries += recipients.len();
             self.tick_scratch.stats.dispatch_max_fanout =
                 self.tick_scratch.stats.dispatch_max_fanout.max(recipients.len());
+            if recipients.is_empty() {
+                continue;
+            }
+            let event = Arc::new(event.clone());
             for &recipient in &recipients {
                 let index = match index_by_node.get(&recipient).copied() {
                     Some(index) => index,
@@ -430,7 +444,7 @@ impl<T: Node> Engine<T> {
     ///
     /// Successfully dispatched inbox events are cleared from `self.inbox`.
     pub fn dispatch_inbox(&mut self, phase: ExecutionPhase) -> Result<(), EngineEditError> {
-        let per_node_events = self.precompute_inbox_dispatch();
+        let per_node_events = self.live_inbox_dispatch();
         self.dispatch_precomputed_inbox(phase, per_node_events)?;
         self.inbox.clear();
         Ok(())
@@ -465,9 +479,11 @@ impl<T: Node> Engine<T> {
         };
 
         if self.nodes.contains(origin) {
-            self.origin_ancestry_depths_into(origin, ancestry_depths);
             self.collect_bubbling_recipients(event, origin, recipients, dedupe);
-            self.collect_subscription_recipients(event, ancestry_depths, recipients, dedupe);
+            if !self.event_listeners.is_empty() {
+                self.origin_ancestry_depths_into(origin, ancestry_depths);
+                self.collect_subscription_recipients(event, ancestry_depths, recipients, dedupe);
+            }
         }
 
         // Moving away changes the former parent's membership just like a
@@ -476,9 +492,11 @@ impl<T: Node> Engine<T> {
         if let EventKind::ChildMoved { old_parent, .. } = &event.kind
             && self.nodes.contains(*old_parent)
         {
-            self.origin_ancestry_depths_into(*old_parent, ancestry_depths);
             self.collect_bubbling_recipients(event, *old_parent, recipients, dedupe);
-            self.collect_subscription_recipients(event, ancestry_depths, recipients, dedupe);
+            if !self.event_listeners.is_empty() {
+                self.origin_ancestry_depths_into(*old_parent, ancestry_depths);
+                self.collect_subscription_recipients(event, ancestry_depths, recipients, dedupe);
+            }
         }
     }
 

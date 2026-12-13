@@ -27,6 +27,10 @@ impl<T: Node> Engine<T> {
             },
             None => None,
         };
+        if self.preset_output(node).is_some() {
+            self.set_preset_controller_sample(node, value);
+            return;
+        }
         self.publish_color_animation_value(node, value, source);
     }
 
@@ -50,11 +54,11 @@ impl<T: Node> Engine<T> {
         }
     }
 
-    fn set_param_control_state_impl(
-        &mut self,
+    pub(crate) fn validate_parameter_control_state(
+        &self,
         param: NodeId,
-        mut state: ParameterControlState,
-    ) -> Result<bool, String> {
+        state: &ParameterControlState,
+    ) -> Result<ParameterControlState, String> {
         if !control_spec_matches_mode(state.mode, &state.spec) {
             return Err("parameter control state has a mode/spec mismatch".to_string());
         }
@@ -79,9 +83,16 @@ impl<T: Node> Engine<T> {
             return Err("control mode 'templateText' requires at least one visible context entry".to_string());
         }
 
-        let Some(current_state) = node.engine_param_control_state() else {
-            return Err(format!("node {} does not expose parameter control state", param.0));
-        };
+        node.engine_param_control_state()
+            .ok_or_else(|| format!("node {} does not expose parameter control state", param.0))
+    }
+
+    fn set_param_control_state_impl(
+        &mut self,
+        param: NodeId,
+        mut state: ParameterControlState,
+    ) -> Result<bool, String> {
+        let current_state = self.validate_parameter_control_state(param, &state)?;
         state.diagnostics.clear();
         self.sync_parameter_control_nodes(param, state.mode)?;
         if current_state == state {
@@ -156,37 +167,42 @@ impl<T: Node> Engine<T> {
         })
     }
 
-    fn apply_set_param_control_state_internal(
+    fn apply_parameter_control_configuration(
         &mut self,
         edit_index: usize,
         operation: &'static str,
         node: NodeId,
         state: ParameterControlState,
-    ) -> Result<AppliedEdit<Option<SetParamControlStateEffect>>, EngineEditError> {
+    ) -> Result<Option<SetParamControlStateEffect>, EngineEditError> {
         let old_state = self.read_param_control_state_for_edit(edit_index, operation, node)?;
         let changed = self
             .set_param_control_state_impl(node, state)
             .map_err(|message| self.param_control_rejected_error(edit_index, operation, node, message))?;
         if !changed {
-            return Ok(AppliedEdit {
-                effect: None,
-                completion: Ok(()),
-            });
+            return Ok(None);
         }
 
         let new_state = self.read_param_control_state_for_edit(edit_index, operation, node)?;
-        let effect = Some(SetParamControlStateEffect {
+        Ok(Some(SetParamControlStateEffect {
             node,
             old_state,
             new_state,
-        });
-        let _ = self.evaluate_parameter_controls();
-        let completion = if self.edits.pending.is_empty() {
-            Ok(())
-        } else {
-            self.apply_edits_without_history()
-        };
-        Ok(AppliedEdit { effect, completion })
+        }))
+    }
+
+    pub(crate) fn apply_recalled_parameter_controls(
+        &mut self,
+        controls: Vec<(NodeId, ParameterControlState)>,
+    ) -> Result<(), EngineEditError> {
+        for (index, (node, state)) in controls.into_iter().enumerate() {
+            let order = self
+                .edit_order()
+                .expect("preset controller applies inside an edit journal");
+            if let Some(effect) = self.apply_parameter_control_configuration(index, "RecallPreset", node, state)? {
+                self.capture_journal_step(order, effect.into());
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn apply_set_param_control_state(
@@ -195,7 +211,25 @@ impl<T: Node> Engine<T> {
         node: NodeId,
         state: ParameterControlState,
     ) -> Result<AppliedEdit<Option<SetParamControlStateEffect>>, EngineEditError> {
-        self.apply_set_param_control_state_internal(edit_index, "SetParamControlState", node, state)
+        let effect = self.apply_parameter_control_configuration(edit_index, "SetParamControlState", node, state)?;
+        let release = if self.preset_runtime.committing || self.rollback_replay {
+            Ok(())
+        } else {
+            self.release_preset_output(node)
+        };
+        let completion = if effect.is_none() {
+            release
+        } else {
+            release.and_then(|()| {
+                let _ = self.evaluate_parameter_controls();
+                if self.edits.pending.is_empty() {
+                    Ok(())
+                } else {
+                    self.apply_edits_without_history()
+                }
+            })
+        };
+        Ok(AppliedEdit { effect, completion })
     }
 
     pub(crate) fn apply_set_param_control_state_for_history(
@@ -233,10 +267,14 @@ impl<T: Node> Engine<T> {
                 new_state: state,
             });
         }
+        if !self.rollback_replay {
+            self.release_preset_output(node)?;
+            self.note_preset_value_edit(node);
+        }
         Ok(())
     }
 
-    fn make_expression_source_parameter(initial_expression: String) -> Parameter {
+    pub(crate) fn make_expression_source_parameter(initial_expression: String) -> Parameter {
         let mut source = Parameter::new(
             "Expression",
             ParamValue::Str(initial_expression),
@@ -252,7 +290,7 @@ impl<T: Node> Engine<T> {
         source
     }
 
-    pub(super) fn make_control_reference_parameter() -> Parameter {
+    pub(crate) fn make_control_reference_parameter() -> Parameter {
         let mut reference = Parameter::new(
             "Reference",
             ParamValue::Reference(NodeReference::default()),

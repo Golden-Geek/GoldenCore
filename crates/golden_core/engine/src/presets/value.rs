@@ -325,7 +325,7 @@ fn visit_value_reference_mut(value: &mut ParamValue, visit: &mut dyn FnMut(&mut 
     }
 }
 
-fn remap_reference(reference: &mut NodeReference, uuids: &HashMap<NodeUuid, NodeUuid>) {
+pub(super) fn remap_reference(reference: &mut NodeReference, uuids: &HashMap<NodeUuid, NodeUuid>) {
     if let Some(uuid) = uuids.get(&reference.uuid()) {
         reference.uuid = *uuid;
         reference.clear_cached_name();

@@ -1098,6 +1098,11 @@ macro_rules! define_node_enum {
             }
 
             #[inline(always)]
+            fn has_inbox_callbacks(&self) -> bool {
+                $crate::__dispatch_node_enum!(self, has_inbox_callbacks; $($variant),*)
+            }
+
+            #[inline(always)]
             fn visit_inbox_parameter_references(
                 &self,
                 events: &$crate::events::EventFrame,
