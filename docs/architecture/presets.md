@@ -47,3 +47,52 @@ Subtree duplication uses Golden's complete UUID map. States whose memberships or
 belong to the duplicate are remapped. References to nodes outside the duplicate retain
 their established identities, including missing targets. The workbench should query
 bounded ranges of preset data as needed.
+
+Resolution reads the selected branch and uses the group's authored member order. Providers
+expand each level's local inputs and exclusions, identifying the captured slot that
+produced each destination. The closest preset wins for each affected target. At that
+depth an explicit parameter wins, then the earliest member in the group. A winning
+exclusion leaves the target alone. Conflicts report only the other contenders at the
+winning depth. If a member or source is unavailable, its most recent stored entry is
+available for recovery on the unresolved query.
+
+Resolution is lazy. Repeated reads share a bounded cache of recent branches. The lookup
+records the levels, membership order, authored options, provider registrations and
+provider graph reads used by the branch. It also tracks where a live target sits in the
+hierarchy and the UUID of every target, including missing ones. Authored edits, moves
+and identity changes remove only the branches that depended on the changed input.
+Providers use the read context for authored inputs that influence declaration and
+expansion. The cache has no periodic work.
+
+Member and preset hierarchy pages follow the ordinary child order. Stored cell and
+resolved target pages seek exclusively after a stable key. Duration and curve requests
+walk the same branch and pick their closest overrides independently. An explicitly
+overridden, disabled Curve selects smoothstep.
+
+The engine indexes locally stored member and capture addresses by preset UUID. Writes
+and history replay compare the sparse store's page snapshots and skip shared pages.
+Reverse lookups are paged in preset UUID order and include exclusions and pins.
+Membership removal uses this index to find affected local cells. A branch query
+provides the effective targets after provider expansion and inheritance.
+
+Capture reads live authored state and validates the selected providers before committing
+one history edit. Changed Only compares each expanded address with the parent's resolved
+value or the provider's declared default, then removes equal local entries to restore
+inheritance. A parent exclusion counts as an explicit difference. Pins keep their
+status and bulk capture preserves exclusions. Explicitly capturing an excluded slot
+replaces it with a local value. Update refreshes existing local and pinned entries.
+Unavailable members and slots are reported and their stored values stay available.
+
+Each member owns its base timing and provider Parameters. A preset creates a real
+Member Overrides folder only when needed. Each row references its membership and
+contains the explicitly overridden typed Parameters. Effective options follow the
+selected branch independently by setting. Capture and expansion both use these
+options. Clearing an override removes its Parameter and any empty row, restoring
+the inherited value. Project duplication remaps the membership reference using the
+same reference rules as other authored nodes.
+
+Removing a membership through Golden's standard node edits removes its local stored
+cells and override rows from the surviving presets in its group. The cleanup joins
+the originating edit journal, so one Undo restores the member, cells and overrides.
+Deleting the source leaves its persistent reference and saved state available for
+recovery.

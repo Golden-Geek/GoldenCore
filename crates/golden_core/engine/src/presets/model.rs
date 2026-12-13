@@ -148,7 +148,7 @@ impl PresetNode {
     }
 }
 
-fn parameter(label: &str, declaration: &str, value: ParamValue) -> Parameter {
+pub(super) fn parameter(label: &str, declaration: &str, value: ParamValue) -> Parameter {
     let mut node = Parameter::new(label, value, ParameterChangeCheck::ValueChange);
     node.node_data_mut().meta.decl_id = DeclId(declaration.to_string());
     node.control_modes_enabled = false;

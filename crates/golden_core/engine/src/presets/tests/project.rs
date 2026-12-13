@@ -21,6 +21,11 @@ define_node_enum!(
 );
 impl ProjectLifecycle for TestNode {}
 
+mod cache;
+mod capture;
+mod options;
+mod resolution;
+
 struct Document {
     engine: Engine<TestNode>,
     manager: NodeId,
@@ -233,6 +238,12 @@ fn duplicating_group_remaps_members_and_preserves_external_targets() {
     assert_ne!(key.member, duplicate_key.member);
     assert_eq!(duplicated_states.get(&key), None);
     assert_eq!(duplicated_states.get(&duplicate_key), Some(&value));
+    assert_eq!(
+        engine
+            .presets_storing_member(duplicate_key.member, None, 2)
+            .collect::<Vec<_>>(),
+        [uuid(&engine, duplicated_preset)]
+    );
     let duplicate_source = child(&engine, duplicated_member, "Source");
     let source_value = engine
         .nodes

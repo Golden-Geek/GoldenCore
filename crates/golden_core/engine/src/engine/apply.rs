@@ -129,7 +129,21 @@ impl<T: Node> Engine<T> {
         }
 
         let mut result = Ok(());
+        let mut removed_preset_memberships = Vec::new();
+        let mut preset_removal_completions = Vec::new();
         for (edit_index, request) in requests.into_iter().enumerate() {
+            if !removed_preset_memberships.is_empty() && !matches!(&request.edit, Edit::RemoveNode { .. }) {
+                let cleanup = self.finish_preset_membership_removals(
+                    std::mem::take(&mut removed_preset_memberships),
+                    capture_history,
+                    creation_context,
+                );
+                if let Err(error) = cleanup {
+                    result = Err(error);
+                    break;
+                }
+                self.complete_edit_requests(std::mem::take(&mut preset_removal_completions));
+            }
             let journal_order = self.edit_order();
             let project_dirty_node = opaque_project_dirty_node(&request.edit);
             let coalesce_authored = matches!(&request.edit, Edit::CallNodeMutationCoalesced { .. });
@@ -141,6 +155,7 @@ impl<T: Node> Engine<T> {
                 }
             );
             let mut completion = Ok(());
+            let mut removed_memberships = Vec::new();
             // Keep recoverable exits inside the request boundary so the accepted
             // prefix always reaches history, reference, context, and UI finalization.
             let outcome = (|| -> Result<_, EngineEditError> {
@@ -539,6 +554,7 @@ impl<T: Node> Engine<T> {
                         Edit::RemoveNode { node } => {
                             missing_reference_warning_dirty = true;
                             user_context_graph_dirty = true;
+                            let memberships = self.removed_preset_memberships(node);
                             let result = if batch_destroyed {
                                 self.apply_remove_node_after_batch_destroy(edit_index, node, creation_context)
                             } else {
@@ -546,6 +562,7 @@ impl<T: Node> Engine<T> {
                             };
                             match result {
                                 Ok(effect) => {
+                                    removed_memberships = memberships;
                                     if emit_remove_batch_ui {
                                         removed_batch_ui.push((
                                             effect.node,
@@ -660,11 +677,25 @@ impl<T: Node> Engine<T> {
                 result = completion;
                 break;
             }
-            self.complete_edit_requests(request.completions);
+            if removed_memberships.is_empty() {
+                self.complete_edit_requests(request.completions);
+            } else {
+                removed_preset_memberships.extend(removed_memberships);
+                preset_removal_completions.extend(request.completions);
+            }
         }
 
         if emit_remove_batch_ui {
             self.push_removed_subtrees_ui_batch(removed_batch_ui);
+        }
+
+        if !removed_preset_memberships.is_empty() {
+            let cleanup_result =
+                self.finish_preset_membership_removals(removed_preset_memberships, capture_history, creation_context);
+            if cleanup_result.is_ok() {
+                self.complete_edit_requests(preset_removal_completions);
+            }
+            result = result.and(cleanup_result);
         }
 
         if missing_reference_warning_dirty {
@@ -679,6 +710,28 @@ impl<T: Node> Engine<T> {
             self.mark_user_context_graph_changed();
         }
 
+        result
+    }
+
+    fn finish_preset_membership_removals(
+        &mut self,
+        removed: Vec<crate::presets::PresetMembershipRemoval>,
+        capture_history: bool,
+        creation_context: Option<NodeCreationContext>,
+    ) -> Result<(), EngineEditError> {
+        let cleanup = self.preset_membership_cleanup_edits(removed);
+        if cleanup.is_empty() {
+            return Ok(());
+        }
+        // Finish the removals inside the same journal before processing the
+        // next intent. Other lifecycle edits retain their original queue order.
+        let mut deferred = std::mem::take(&mut self.edits.pending);
+        for edit in cleanup {
+            self.edits.push(edit);
+        }
+        let result = self.apply_edits_drain(capture_history, creation_context);
+        deferred.append(&mut self.edits.pending);
+        self.edits.pending = deferred;
         result
     }
 
@@ -701,12 +754,15 @@ impl<T: Node> Engine<T> {
     }
 
     fn apply_event_side_effects(&mut self, kind: &EventKind) {
+        use crate::presets::PresetDependency;
         let sequence = self.tree_revisions.next_change();
         let nodes = &self.nodes;
         let revisions = &mut self.tree_revisions;
         let dirty = &mut self.project_dirty_nodes;
+        let presets = self.preset_resolution_cache.get_mut().expect("preset resolution cache");
         let mut changed = false;
         super::change_targets::visit_changed_nodes(kind, &mut |node| {
+            presets.invalidate(PresetDependency::Node(node));
             dirty.insert(node);
             changed = true;
             if nodes.contains(node) {
@@ -714,6 +770,7 @@ impl<T: Node> Engine<T> {
             }
         });
         super::change_targets::visit_structure_changed_nodes(kind, &mut |node| {
+            presets.invalidate(PresetDependency::Structure(node));
             if nodes.contains(node) {
                 revisions.mark_structure(node, sequence);
             }

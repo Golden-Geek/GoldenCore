@@ -365,7 +365,13 @@ fn registered_native_provider_reads_options_and_prepares_actions_without_executi
     assert!(!declaration.explicit_parameter);
     assert_eq!(declaration.options[0].default, ParamValue::Bool(false));
     let captured = provider.capture(context).unwrap();
-    let resolved = provider.resolve(context, &captured).unwrap();
+    let mut resolved = Vec::new();
+    provider
+        .resolve(context, &captured, &mut |_, value| {
+            resolved.push(value.clone());
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(
         provider.preview(context, &resolved[0]).value,
         Some(ParamValue::Bool(true))

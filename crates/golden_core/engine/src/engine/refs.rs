@@ -7,6 +7,7 @@ use crate::parameter::{
     ParamValue, ParamValueCompatibility, ParameterControlMode, ReferenceConstraints, ReferenceRoot,
     ReferenceTargetKind, compatibility_for_binding_values, compatibility_for_values, default_param_value_for_type_id,
 };
+use crate::presets::PresetDependency;
 
 use super::Engine;
 
@@ -25,7 +26,14 @@ impl<T: Node> Engine<T> {
 
     pub(crate) fn register_node_uuid(&mut self, node_id: NodeId) {
         if let Some(node) = self.nodes.get(node_id) {
-            self.uuid_index.insert(node.node_data().meta.uuid, node_id);
+            let uuid = node.node_data().meta.uuid;
+            if self.uuid_index.insert(uuid, node_id) != Some(node_id) {
+                self.invalidate_preset_dependency(PresetDependency::Identity(uuid));
+                self.invalidate_preset_dependency(PresetDependency::Node(node_id));
+                self.invalidate_preset_dependency(PresetDependency::Structure(node_id));
+                self.invalidate_preset_dependency(PresetDependency::Placement(node_id));
+            }
+            self.update_preset_state_index(node_id);
         }
     }
 
@@ -38,6 +46,11 @@ impl<T: Node> Engine<T> {
     pub(crate) fn unregister_node_uuid_value(&mut self, node_id: NodeId, uuid: NodeUuid) {
         if self.uuid_index.get(&uuid).copied() == Some(node_id) {
             self.uuid_index.remove(&uuid);
+            self.preset_state_index.remove(node_id);
+            self.invalidate_preset_dependency(PresetDependency::Identity(uuid));
+            self.invalidate_preset_dependency(PresetDependency::Node(node_id));
+            self.invalidate_preset_dependency(PresetDependency::Structure(node_id));
+            self.invalidate_preset_dependency(PresetDependency::Placement(node_id));
         }
     }
 

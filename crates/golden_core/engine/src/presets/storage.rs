@@ -87,6 +87,46 @@ pub struct PresetStates {
 }
 
 impl PresetStates {
+    /// Visits the old and new keys in changed pages. Keys relocated by a page
+    /// split can occur on both sides and cancel when applying index deltas.
+    pub(super) fn visit_changed_pages<'a>(
+        &'a self,
+        previous: &'a Self,
+        mut visit: impl FnMut(&'a PresetStateKey, isize),
+    ) {
+        if Arc::ptr_eq(&previous.pages, &self.pages) {
+            return;
+        }
+        let mut old = previous.pages.iter().peekable();
+        let mut new = self.pages.iter().peekable();
+        loop {
+            use std::cmp::Ordering::*;
+            let (before, after) = match (old.peek(), new.peek()) {
+                (Some((before, _)), Some((after, _))) => match before.cmp(after) {
+                    Less => (old.next(), None),
+                    Equal => (old.next(), new.next()),
+                    Greater => (None, new.next()),
+                },
+                (Some(_), None) => (old.next(), None),
+                (None, Some(_)) => (None, new.next()),
+                (None, None) => return,
+            };
+            if matches!((before, after), (Some((_, before)), Some((_, after))) if Arc::ptr_eq(before, after)) {
+                continue;
+            }
+            if let Some((_, page)) = before {
+                for (key, _) in page.iter() {
+                    visit(key, -1);
+                }
+            }
+            if let Some((_, page)) = after {
+                for (key, _) in page.iter() {
+                    visit(key, 1);
+                }
+            }
+        }
+    }
+
     /// Number of stored entries, including exclusions.
     pub fn len(&self) -> usize {
         self.len
@@ -137,6 +177,49 @@ impl PresetStates {
         self.pages
             .values()
             .flat_map(|page| page.iter().map(|(key, entry)| (key, entry)))
+    }
+
+    /// Reads a bounded page in key order. The cursor is exclusive and remains
+    /// usable after removal of its entry.
+    pub fn page<'a>(
+        &'a self,
+        after: Option<&PresetStateKey>,
+        limit: usize,
+    ) -> impl Iterator<Item = (&'a PresetStateKey, &'a PresetEntry)> + use<'a> {
+        self.iter_after(after).take(limit)
+    }
+
+    pub(super) fn member_entries(&self, member: NodeUuid) -> impl Iterator<Item = (&PresetStateKey, &PresetEntry)> {
+        let start = PresetStateKey {
+            member,
+            target: PresetTarget {
+                node: NodeUuid::nil(),
+                aspect: None,
+            },
+        };
+        self.iter_after(Some(&start))
+            .take_while(move |(key, _)| key.member == member)
+    }
+
+    fn iter_after<'a>(
+        &'a self,
+        after: Option<&PresetStateKey>,
+    ) -> impl Iterator<Item = (&'a PresetStateKey, &'a PresetEntry)> + use<'a> {
+        let (bound, skip) = match after {
+            Some(key) => match self.page_for(key) {
+                Some((bound, page)) => (
+                    bound.clone(),
+                    find_in_page(page, key).map_or_else(|index| index, |index| index + 1),
+                ),
+                None => (Some(key.clone()), 0),
+            },
+            None => (None, 0),
+        };
+        self.pages
+            .range(bound..)
+            .enumerate()
+            .flat_map(move |(index, (_, page))| page.iter().skip(if index == 0 { skip } else { 0 }))
+            .map(|(key, entry)| (key, entry))
     }
 
     pub(crate) fn visit_referenced_uuids(&self, mut visit: impl FnMut(NodeUuid)) {
@@ -211,7 +294,7 @@ fn find_in_page(page: &[Record], key: &PresetStateKey) -> Result<usize, usize> {
     page.binary_search_by(|(candidate, _)| candidate.cmp(key))
 }
 
-fn validate_record(key: &PresetStateKey, entry: &PresetEntry) -> Result<(), &'static str> {
+pub(super) fn validate_record(key: &PresetStateKey, entry: &PresetEntry) -> Result<(), &'static str> {
     if key.member.is_nil() || key.target.node.is_nil() {
         return Err("preset state requires a membership and target UUID");
     }

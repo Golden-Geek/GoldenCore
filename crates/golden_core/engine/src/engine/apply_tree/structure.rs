@@ -172,6 +172,7 @@ impl<T: Node> Engine<T> {
                 .last_child = Some(node);
         }
 
+        self.invalidate_preset_dependency(crate::presets::PresetDependency::Placement(node));
         self.mark_schedule_dirty();
         Ok(())
     }
@@ -248,6 +249,7 @@ impl<T: Node> Engine<T> {
             node_data.next_sibling = None;
         }
 
+        self.invalidate_preset_dependency(crate::presets::PresetDependency::Placement(node));
         self.mark_schedule_dirty();
         Ok(parent)
     }

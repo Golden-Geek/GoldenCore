@@ -13,6 +13,42 @@ use super::{PresetEntry, PresetStateKey, PresetStates, PresetTarget};
 mod project;
 mod providers;
 
+#[test]
+fn stored_pages_seek_across_boundaries_and_accept_a_removed_cursor() {
+    let mut store = PresetStates::default();
+    let member = key(0).member;
+    let mut keys = (0..700)
+        .map(|index| {
+            let mut key = key(index);
+            key.member = member;
+            key
+        })
+        .collect::<Vec<_>>();
+    keys.push(key(900));
+    for (index, key) in keys.iter().enumerate() {
+        store
+            .insert(key.clone(), PresetEntry::local(ParamValue::Int(index as i32)))
+            .unwrap();
+    }
+
+    assert_eq!(store.member_entries(member).count(), 700);
+    assert_eq!(
+        store.page(Some(&keys[254]), 4).map(|(key, _)| key).collect::<Vec<_>>(),
+        vec![&keys[255], &keys[256], &keys[257], &keys[258],]
+    );
+    assert!(store.remove(&keys[255]).is_some());
+    assert_eq!(
+        store.page(Some(&keys[255]), 2).map(|(key, _)| key).collect::<Vec<_>>(),
+        vec![&keys[256], &keys[257]]
+    );
+    assert_eq!(store.member_entries(member).count(), 699);
+    assert_eq!(
+        store.page(Some(&keys[699]), 3).map(|(key, _)| key).collect::<Vec<_>>(),
+        vec![&keys[700]]
+    );
+    assert_eq!(store.page(None, 0).count(), 0);
+}
+
 fn key(index: u64) -> PresetStateKey {
     PresetStateKey {
         member: NodeUuid(Uuid::from_u128(u128::from(index) + 1)),

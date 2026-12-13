@@ -1,13 +1,26 @@
 //! Shared preset model backed by Golden's typed parameter values.
 
+mod cache;
+mod capture;
+mod index;
 mod model;
+mod options;
 mod parameter;
 mod provider;
+mod query;
+mod removal;
+mod resolution;
 mod storage;
+mod transition;
+mod tree;
 mod value;
 
+pub(crate) use cache::{PresetDependency, PresetResolutionCache};
+pub use capture::{PresetCaptureMode, PresetCaptureReport, SkippedPresetMember};
+pub(crate) use index::PresetStateIndex;
 pub use model::{PRESET_GROUP_TYPE, PRESET_MANAGER_TYPE, PRESET_MEMBER_TYPE, PRESET_TYPE, PresetNode, edit_states};
 pub(crate) use model::{PresetCollection, attach_states, capture_states, remap_states, states};
+pub use options::{PresetMemberOption, ResolvedPresetMemberOptions, ResolvedPresetOption};
 pub use parameter::ParameterPresetProvider;
 pub(crate) use parameter::for_parameter;
 pub use provider::{
@@ -15,7 +28,13 @@ pub use provider::{
     PresetContext, PresetDeclaration, PresetOption, PresetPreparation, PresetPreview, PresetProvider,
     PresetTargetDeclaration,
 };
+pub use query::{PresetColumnSummary, PresetMemberSummary};
+pub(crate) use removal::PresetMembershipRemoval;
+pub use resolution::{
+    PresetOrigin, PresetResolution, PresetUnresolvedReason, ResolvedPresetTarget, UnresolvedPresetSlot,
+};
 pub use storage::{PresetEntry, PresetStateKey, PresetStates, PresetTarget};
+pub use transition::ResolvedPresetTransition;
 pub use value::{PresetAnimationNode, PresetParameterControl, PresetParameterState, PresetValue};
 
 #[cfg(test)]

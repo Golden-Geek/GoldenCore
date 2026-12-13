@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -9,7 +8,9 @@ use crate::{
     parameter::{ParamValue, ParameterConstraints},
 };
 
-use super::{PRESET_MANAGER_TYPE, PresetParameterState, PresetTarget, PresetValue};
+use super::{
+    PRESET_MANAGER_TYPE, PresetDependency, PresetParameterState, PresetTarget, PresetValue, cache::PresetDependencies,
+};
 
 /// Read-only access to the live graph during provider declaration, capture and preparation.
 /// A provider should only inspect nodes in its own domain and explicitly addressed dependencies.
@@ -18,6 +19,7 @@ pub struct PresetContext<'a> {
     graph: &'a dyn PresetGraph,
     source: NodeId,
     options: &'a HashMap<String, ParamValue>,
+    dependencies: Option<&'a PresetDependencies>,
 }
 
 impl<'a> PresetContext<'a> {
@@ -29,11 +31,13 @@ impl<'a> PresetContext<'a> {
 
     /// Resolves an explicitly addressed live node.
     pub fn node(&self, id: NodeId) -> Option<&'a dyn Node> {
+        self.record(PresetDependency::Node(id));
         self.graph.node(id)
     }
 
     /// Resolves a persistent identity in the current graph.
     pub fn resolve(&self, uuid: NodeUuid) -> Option<NodeId> {
+        self.record(PresetDependency::Identity(uuid));
         self.graph.resolve(uuid)
     }
 
@@ -50,7 +54,11 @@ impl<'a> PresetContext<'a> {
 
     fn in_preset_tree(&self, source: NodeId) -> bool {
         let mut ancestor = Some(source);
-        while let Some(node) = ancestor.and_then(|id| self.node(id)) {
+        while let Some(id) = ancestor {
+            self.record(PresetDependency::Placement(id));
+            let Some(node) = self.graph.node(id) else {
+                return false;
+            };
             if node.get_type() == PRESET_MANAGER_TYPE {
                 return true;
             }
@@ -67,6 +75,12 @@ impl<'a> PresetContext<'a> {
             next = child.node_data().next_sibling;
             Some(child)
         })
+    }
+
+    fn record(&self, dependency: PresetDependency) {
+        if let Some(dependencies) = self.dependencies {
+            dependencies.record(dependency);
+        }
     }
 }
 
@@ -206,6 +220,9 @@ pub enum PresetPreparation {
 
 /// Native provider for preset state. All methods here are read-only and side-effect-free.
 /// Runtime work is returned as prepared actions for execution by Golden.
+/// Declaration and expansion used by branch resolution depend on captured state, authored
+/// options and authored graph reads through the context. Golden tracks those reads for reuse
+/// across unrelated edits.
 pub trait PresetProvider: Send + Sync {
     /// Lists available state and typed options for the current member.
     fn declare(&self, context: PresetContext<'_>) -> Result<PresetDeclaration, String>;
@@ -219,13 +236,33 @@ pub trait PresetProvider: Send + Sync {
     }
 
     /// Maps captured state to individually addressable recall targets.
-    /// Providers that capture addressable state directly may borrow the original slice.
-    fn resolve<'a>(
+    /// The input contains the local values from one preset level, so some member
+    /// slots may be absent. Identify the originating captured slot with each
+    /// output so Golden can preserve its pin and provenance.
+    fn resolve(
         &self,
         _context: PresetContext<'_>,
-        captured: &'a [PresetCapture],
-    ) -> Result<Cow<'a, [PresetCapture]>, String> {
-        Ok(Cow::Borrowed(captured))
+        captured: &[PresetCapture],
+        emit: &mut dyn FnMut(&PresetTarget, &PresetCapture) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for value in captured {
+            emit(&value.target, value)?;
+        }
+        Ok(())
+    }
+
+    /// Maps a local exclusion to the targets it blocks. Providers that expand
+    /// high-level slots should expand their exclusions to the same addresses.
+    fn resolve_exclusions(
+        &self,
+        _context: PresetContext<'_>,
+        excluded: &[PresetTarget],
+        emit: &mut dyn FnMut(&PresetTarget, &PresetTarget) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for target in excluded {
+            emit(target, target)?;
+        }
+        Ok(())
     }
 
     /// Preflights one resolved destination. Returns None for a missing target.
@@ -252,7 +289,9 @@ impl<T: Node> Engine<T> {
         node_type: impl Into<String>,
         provider: Arc<dyn PresetProvider>,
     ) -> Option<Arc<dyn PresetProvider>> {
-        self.preset_providers.insert(node_type.into(), provider)
+        let node_type = node_type.into();
+        self.invalidate_preset_dependency(PresetDependency::Provider(node_type.clone()));
+        self.preset_providers.insert(node_type, provider)
     }
 
     /// Resolves the native provider and read-only input for a live member source.
@@ -261,18 +300,31 @@ impl<T: Node> Engine<T> {
         source: NodeId,
         options: &'a HashMap<String, ParamValue>,
     ) -> Option<(&'a dyn PresetProvider, PresetContext<'a>)> {
-        let node = self.nodes.get(source)?;
+        self.read_preset_provider(source, options, None)
+    }
+
+    pub(super) fn read_preset_provider<'a>(
+        &'a self,
+        source: NodeId,
+        options: &'a HashMap<String, ParamValue>,
+        dependencies: Option<&'a PresetDependencies>,
+    ) -> Option<(&'a dyn PresetProvider, PresetContext<'a>)> {
         let context = PresetContext {
             graph: self,
             source,
             options,
+            dependencies,
         };
         if context.in_preset_tree(source) {
             return None;
         }
-        let provider = node
-            .preset_provider()
-            .or_else(|| self.preset_providers.get(node.get_type()).map(Arc::as_ref))?;
+        let node = context.node(source)?;
+        let provider = node.preset_provider().or_else(|| {
+            if let Some(dependencies) = dependencies {
+                dependencies.record(PresetDependency::Provider(node.get_type().to_owned()));
+            }
+            self.preset_providers.get(node.get_type()).map(Arc::as_ref)
+        })?;
         Some((provider, context))
     }
 }

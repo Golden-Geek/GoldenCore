@@ -378,7 +378,10 @@ impl<T: Node> Engine<T> {
                 node_type,
                 message,
             })?;
-        self.unregister_node_uuid(node);
+        let previous_uuid = target.node_data().meta.uuid;
+        if previous_uuid != state.meta.uuid {
+            self.unregister_node_uuid_value(node, previous_uuid);
+        }
         self.nodes.get_mut(node).expect("restored target").node_data_mut().meta = state.meta;
         self.nodes
             .get_mut(node)
@@ -386,6 +389,9 @@ impl<T: Node> Engine<T> {
             .node_data_mut()
             .user_role = state.user_role;
         self.register_node_uuid(node);
+        use crate::presets::PresetDependency;
+        self.invalidate_preset_dependency(PresetDependency::Node(node));
+        self.invalidate_preset_dependency(PresetDependency::Structure(node));
         self.populate_param_cache_entry(node);
         self.clear_tick_tree_snapshot();
         Ok(())

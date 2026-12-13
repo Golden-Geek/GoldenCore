@@ -1,0 +1,411 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use crate::{
+    edit::{Edit, NodeTree},
+    engine::{Engine, EngineEditError},
+    node::{DeclId, Folder, Node, NodeId, NodeUuid},
+    parameter::{NodeReference, ParamValue, Parameter, ParameterEventBehaviour},
+};
+
+use super::{
+    PRESET_MEMBER_TYPE,
+    model::parameter,
+    tree::{PresetBranch, PresetRead, child_by_decl, children, collection_folder, member_provider},
+};
+
+const OVERRIDES: &str = "member_overrides";
+const OPTIONS: &str = "options";
+const MEMBER: &str = "member";
+const RECALL_MODE: &str = "recall_mode";
+const RECALL_PERCENTAGE: &str = "recall_percentage";
+
+/// One editable member setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetMemberOption<'a> {
+    /// Standard timing mode.
+    RecallMode,
+    /// Standard elapsed percentage used by the percentage mode.
+    RecallPercentage,
+    /// A typed option declared by the member's provider.
+    Provider(&'a str),
+}
+
+/// An effective typed option, with its authored origin when present.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedPresetOption {
+    /// Effective typed value.
+    pub value: ParamValue,
+    /// Member or preset defining this value. None identifies a provider default.
+    pub origin: Option<NodeUuid>,
+}
+
+/// Independently resolved member settings for a selected preset or its group defaults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedPresetMemberOptions {
+    /// Standard recall mode.
+    pub recall_mode: ResolvedPresetOption,
+    /// Standard elapsed percentage, from 0 to 100.
+    pub recall_percentage: ResolvedPresetOption,
+    /// Provider settings by stable declaration name.
+    pub provider: BTreeMap<String, ResolvedPresetOption>,
+}
+
+#[derive(Default)]
+pub(super) struct BranchOverrides {
+    by_member: HashMap<NodeUuid, Vec<(NodeUuid, NodeId)>>,
+}
+
+impl BranchOverrides {
+    pub(super) fn read<T: Node>(engine: &Engine<T>, branch: &PresetBranch<'_>) -> Self {
+        Self::read_from(PresetRead::untracked(engine), branch)
+    }
+
+    pub(super) fn read_from<T: Node>(read: PresetRead<'_, T>, branch: &PresetBranch<'_>) -> Self {
+        let mut result = Self::default();
+        for level in &branch.levels {
+            for (member, row) in read_override_rows(read, level.id) {
+                result.by_member.entry(member).or_default().push((level.preset, row));
+            }
+        }
+        result
+    }
+
+    fn for_member(&self, member: NodeUuid) -> &[(NodeUuid, NodeId)] {
+        self.by_member.get(&member).map(Vec::as_slice).unwrap_or_default()
+    }
+}
+
+pub(super) fn provider_values<T: Node>(
+    engine: &Engine<T>,
+    member: &T,
+    overrides: &BranchOverrides,
+) -> HashMap<String, ParamValue> {
+    read_provider_values(PresetRead::untracked(engine), member, overrides)
+}
+
+pub(super) fn read_provider_values<T: Node>(
+    read: PresetRead<'_, T>,
+    member: &T,
+    overrides: &BranchOverrides,
+) -> HashMap<String, ParamValue> {
+    let rows = overrides.for_member(member.node_data().meta.uuid);
+    std::iter::once(member.id())
+        .chain(rows.iter().map(|(_, node)| *node))
+        .flat_map(|owner| read_provider_leaves(read, owner))
+        .map(|parameter| (parameter.node_data().meta.decl_id.0.clone(), parameter.value.clone()))
+        .collect()
+}
+
+fn provider_leaves<T: Node>(engine: &Engine<T>, owner: NodeId) -> impl Iterator<Item = &Parameter> {
+    read_provider_leaves(PresetRead::untracked(engine), owner)
+}
+
+fn read_provider_leaves<T: Node>(read: PresetRead<'_, T>, owner: NodeId) -> impl Iterator<Item = &Parameter> {
+    read.folder_by_decl(owner, OPTIONS)
+        .into_iter()
+        .flat_map(move |parent| read.children(parent))
+        .filter_map(move |node| read.node(node.id()))
+        .filter_map(|node| node.as_any().downcast_ref::<Parameter>())
+}
+
+pub(super) fn override_rows<T: Node>(engine: &Engine<T>, preset: NodeId) -> impl Iterator<Item = (NodeUuid, NodeId)> {
+    read_override_rows(PresetRead::untracked(engine), preset)
+}
+
+fn read_override_rows<T: Node>(read: PresetRead<'_, T>, preset: NodeId) -> impl Iterator<Item = (NodeUuid, NodeId)> {
+    read.folder_by_decl(preset, OVERRIDES)
+        .into_iter()
+        .flat_map(move |parent| read.children(parent))
+        .filter_map(move |row| {
+            if row.get_type() != "folder" {
+                return None;
+            }
+            let member = read.child_by_decl(row.id(), MEMBER)?.id();
+            let member = read.node(member)?.as_any().downcast_ref::<Parameter>()?;
+            match &member.value {
+                ParamValue::Reference(member) => Some((member.uuid(), row.id())),
+                _ => None,
+            }
+        })
+}
+
+pub(super) fn override_removal_roots<T: Node>(
+    engine: &Engine<T>,
+    preset: NodeId,
+    members: &HashSet<NodeUuid>,
+) -> Vec<NodeId> {
+    let rows: Vec<_> = override_rows(engine, preset)
+        .filter_map(|(member, row)| members.contains(&member).then_some(row))
+        .collect();
+    if !rows.is_empty()
+        && let Some(parent) = folder(engine, preset, OVERRIDES)
+        && children(engine, parent).count() == rows.len()
+    {
+        return vec![parent];
+    }
+    rows
+}
+
+impl<T: Node> Engine<T> {
+    /// Inspects the member's settings and their origins. Pass a preset to
+    /// apply its sparse overrides from root to leaf.
+    pub fn preset_member_options(
+        &self,
+        member: NodeId,
+        preset: Option<NodeId>,
+    ) -> Result<ResolvedPresetMemberOptions, String> {
+        let (member, branch) = self.option_branch(member, preset)?;
+        let member_uuid = member.node_data().meta.uuid;
+        let overrides = branch
+            .map(|branch| BranchOverrides::read(self, &branch))
+            .unwrap_or_default();
+        let owners =
+            || std::iter::once((member_uuid, member.id())).chain(overrides.for_member(member_uuid).iter().copied());
+        let standard = |name| {
+            owners()
+                .filter_map(|(origin, node)| {
+                    leaf(self, node, name).map(|param| ResolvedPresetOption {
+                        value: param.value.clone(),
+                        origin: Some(origin),
+                    })
+                })
+                .last()
+                .ok_or_else(|| format!("preset member setting '{name}' is missing"))
+        };
+        let mut provider = BTreeMap::new();
+        for (origin, node) in owners() {
+            for parameter in provider_leaves(self, node) {
+                provider.insert(
+                    parameter.node_data().meta.decl_id.0.clone(),
+                    ResolvedPresetOption {
+                        value: parameter.value.clone(),
+                        origin: Some(origin),
+                    },
+                );
+            }
+        }
+        let supplied = provider
+            .iter()
+            .map(|(name, option)| (name.clone(), option.value.clone()))
+            .collect();
+        if let Ok((native, context)) = member_provider(self, member, &supplied) {
+            for option in native.declare(context)?.options {
+                provider.entry(option.name.into()).or_insert(ResolvedPresetOption {
+                    value: option.default,
+                    origin: None,
+                });
+            }
+        }
+        Ok(ResolvedPresetMemberOptions {
+            recall_mode: standard(RECALL_MODE)?,
+            recall_percentage: standard(RECALL_PERCENTAGE)?,
+            provider,
+        })
+    }
+
+    /// Edits a setting through Golden history. A preset ID writes a sparse
+    /// override, and a None value restores inheritance or the member default.
+    pub fn set_preset_member_option(
+        &mut self,
+        member: NodeId,
+        preset: Option<NodeId>,
+        option: PresetMemberOption<'_>,
+        value: Option<ParamValue>,
+    ) -> Result<(), String> {
+        self.apply_edits().map_err(|error| error.to_string())?;
+        let (member_node, branch) = self.option_branch(member, preset)?;
+        let member_uuid = member_node.node_data().meta.uuid;
+        let row = preset
+            .and_then(|preset| override_rows(self, preset).find_map(|(id, row)| (id == member_uuid).then_some(row)));
+        let is_provider = matches!(option, PresetMemberOption::Provider(_));
+        let name = match option {
+            PresetMemberOption::RecallMode => RECALL_MODE,
+            PresetMemberOption::RecallPercentage => RECALL_PERCENTAGE,
+            PresetMemberOption::Provider(name) => name,
+        };
+        let owner = if preset.is_some() { row } else { Some(member) };
+        let target_folder = if is_provider {
+            owner.and_then(|node| folder(self, node, OPTIONS))
+        } else {
+            owner
+        };
+        let existing = target_folder.and_then(|node| leaf(self, node, name));
+        let edit = if let Some(value) = value {
+            let mut parameter = self.option_parameter(member_node, branch.as_ref(), option)?;
+            // Existing Golden Parameter constraints remain authoritative on a known leaf.
+            if let Some(existing) = existing {
+                Some(set_param(existing.id(), value))
+            } else {
+                parameter.value = parameter.engine_prepare_param_value(value)?;
+                Some(insert_option(
+                    self,
+                    preset.map(|id| (id, member_uuid)),
+                    owner,
+                    is_provider,
+                    parameter,
+                ))
+            }
+        } else if let Some(existing) = existing {
+            if preset.is_none() && !is_provider {
+                Some(set_param(existing.id(), existing.default_value.clone()))
+            } else {
+                let mut removed = existing.id();
+                if is_provider
+                    && let Some(parent) = target_folder
+                    && children(self, parent).count() == 1
+                {
+                    removed = parent;
+                }
+                if let Some(row) = row
+                    && children(self, row).all(|node| node.id() == removed || node.node_data().meta.decl_id.0 == MEMBER)
+                {
+                    removed = row;
+                    if let Some(parent) = preset.and_then(|preset| folder(self, preset, OVERRIDES))
+                        && children(self, parent).count() == 1
+                    {
+                        removed = parent;
+                    }
+                }
+                Some(Edit::RemoveNode { node: removed })
+            }
+        } else {
+            None
+        };
+        if let Some(edit) = edit {
+            self.apply_atomic_edit_operation(|engine| -> Result<(), EngineEditError> {
+                engine.edits.push(edit);
+                engine.apply_edits()
+            })
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn option_branch(&self, id: NodeId, preset: Option<NodeId>) -> Result<(&T, Option<PresetBranch<'_>>), String> {
+        let member = self
+            .nodes
+            .get(id)
+            .filter(|node| node.get_type() == PRESET_MEMBER_TYPE)
+            .ok_or("invalid preset member")?;
+        let members = member.node_data().parent.ok_or("preset member has no group")?;
+        let group = self
+            .nodes
+            .get(members)
+            .and_then(|node| node.node_data().parent)
+            .ok_or("preset member has no group")?;
+        if collection_folder(self, group, "members") != Some(members) {
+            return Err("preset member is outside its group's Members folder".into());
+        }
+        let branch = preset.map(|preset| PresetBranch::read(self, preset)).transpose()?;
+        if branch.as_ref().is_some_and(|branch| branch.group != group) {
+            return Err("preset and member belong to different groups".into());
+        }
+        Ok((member, branch))
+    }
+
+    fn option_parameter(
+        &self,
+        member: &T,
+        branch: Option<&PresetBranch<'_>>,
+        option: PresetMemberOption<'_>,
+    ) -> Result<Parameter, String> {
+        let definition = match option {
+            PresetMemberOption::RecallMode => leaf(self, member.id(), RECALL_MODE),
+            PresetMemberOption::RecallPercentage => leaf(self, member.id(), RECALL_PERCENTAGE),
+            PresetMemberOption::Provider(name) => {
+                let overrides = branch
+                    .map(|branch| BranchOverrides::read(self, branch))
+                    .unwrap_or_default();
+                let values = provider_values(self, member, &overrides);
+                let (provider, context) =
+                    member_provider(self, member, &values).map_err(|_| "preset member provider is unavailable")?;
+                let option = provider
+                    .declare(context)?
+                    .options
+                    .into_iter()
+                    .find(|option| option.name == name)
+                    .ok_or_else(|| format!("the provider does not declare option '{name}'"))?;
+                let mut parameter = parameter(option.label, option.name, option.default);
+                parameter.constraints = option.constraints;
+                return Ok(parameter);
+            }
+        }
+        .ok_or("standard preset member setting is missing")?;
+        let meta = &definition.node_data().meta;
+        let mut parameter = parameter(&meta.label, &meta.decl_id.0, definition.default_value.clone());
+        parameter.constraints = definition.constraints.clone();
+        Ok(parameter)
+    }
+}
+
+fn insert_option<T: Node>(
+    engine: &Engine<T>,
+    preset: Option<(NodeId, NodeUuid)>,
+    owner: Option<NodeId>,
+    is_provider: bool,
+    option_parameter: Parameter,
+) -> Edit {
+    let mut tree = NodeTree::new(option_parameter);
+    if is_provider {
+        if let Some(destination) = owner.and_then(|owner| folder(engine, owner, OPTIONS)) {
+            return add_tree(engine, destination, tree);
+        }
+        tree = settings_folder("Options", OPTIONS).with_child(tree);
+    }
+    if let Some(destination) = owner {
+        return add_tree(engine, destination, tree);
+    }
+    let (preset, member_uuid) = preset.expect("only sparse overrides lack an existing option owner");
+    let mut reference = parameter(
+        "Membership",
+        MEMBER,
+        ParamValue::Reference(NodeReference::new(member_uuid)),
+    );
+    reference.read_only = true;
+    reference.persist_read_only_value = true;
+    tree = settings_folder("Member Override", &format!("member_{}", member_uuid.0.simple()))
+        .with_child(NodeTree::new(reference))
+        .with_child(tree);
+    if let Some(parent) = folder(engine, preset, OVERRIDES) {
+        add_tree(engine, parent, tree)
+    } else {
+        add_tree(
+            engine,
+            preset,
+            settings_folder("Member Overrides", OVERRIDES).with_child(tree),
+        )
+    }
+}
+
+fn settings_folder(label: &str, declaration: &str) -> NodeTree {
+    let mut folder = Folder::new_schema_owned(label);
+    folder.node_data_mut().meta.decl_id = DeclId(declaration.to_string());
+    NodeTree::new(folder)
+}
+
+fn add_tree<T: Node>(engine: &Engine<T>, parent: NodeId, tree: NodeTree) -> Edit {
+    let prev_sibling = engine.nodes.get(parent).and_then(|node| node.node_data().last_child);
+    Edit::AddNodeTree {
+        tree,
+        parent,
+        prev_sibling,
+    }
+}
+
+fn set_param(node: NodeId, value: ParamValue) -> Edit {
+    Edit::SetParam {
+        node,
+        value,
+        behaviour: ParameterEventBehaviour::Coalesce,
+    }
+}
+
+fn folder<T: Node>(engine: &Engine<T>, parent: NodeId, declaration: &str) -> Option<NodeId> {
+    PresetRead::untracked(engine).folder_by_decl(parent, declaration)
+}
+
+fn leaf<'a, T: Node>(engine: &'a Engine<T>, parent: NodeId, declaration: &str) -> Option<&'a Parameter> {
+    child_by_decl(engine, parent, declaration)?
+        .as_any()
+        .downcast_ref::<Parameter>()
+}

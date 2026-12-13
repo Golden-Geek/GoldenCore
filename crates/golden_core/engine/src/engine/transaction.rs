@@ -156,6 +156,7 @@ impl<T: Node> Engine<T> {
             return Ok(());
         };
         let result = self.rollback_edit_journal();
+        *self.preset_resolution_cache.get_mut().expect("preset resolution cache") = Default::default();
         for (node, value) in checkpoint.parameter_values.iter() {
             if let Some(target) = self.nodes.get_mut(node) {
                 target.engine_set_param_value(value.clone());

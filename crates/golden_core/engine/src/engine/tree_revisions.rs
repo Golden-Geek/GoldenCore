@@ -262,6 +262,10 @@ impl TreeRevisions {
 
 impl<T: crate::node::Node> super::Engine<T> {
     pub(super) fn mark_tree_changed(&mut self, node: NodeId) {
+        use crate::presets::PresetDependency;
+        self.invalidate_preset_dependency(PresetDependency::Node(node));
+        self.invalidate_preset_dependency(PresetDependency::Structure(node));
+        self.update_preset_state_index(node);
         let sequence = self.tree_revisions.next_change();
         // An opaque/direct write may alter lookup structure without semantic events.
         self.tree_revisions.mark_structure(node, sequence);
