@@ -92,6 +92,7 @@ impl WgpuConfig {
 }
 
 pub(crate) struct WgpuBackend {
+    raster_origin: golden_time::MonotonicTime,
     outputs: HashMap<OutputId, ReadbackOutput>,
     plan_readbacks: HashMap<OutputId, ReadbackSink>,
     windows: Option<WindowOutputs>,
@@ -151,6 +152,7 @@ impl WgpuBackend {
                 .map(|output| (output.id, output.frames))
                 .collect(),
             windows: config.windows,
+            raster_origin: golden_time::MonotonicTime::default(),
             device_generation,
             device: None,
             notify,
@@ -192,6 +194,10 @@ fn readback_for<'a>(
 
 impl Backend for WgpuBackend {
     type Resources = Resources;
+
+    fn reset_output_cadence(&mut self, origin: TimeSnapshot) {
+        self.raster_origin = origin.monotonic();
+    }
 
     fn base_resource_bytes(&self) -> Result<u64, BackendError> {
         Ok(canvas::PACKET_BYTES + 4)
@@ -379,14 +385,14 @@ impl Backend for WgpuBackend {
                 }
                 RenderOperation::Clear(_) | RenderOperation::Sample { .. } => (0, 0),
                 RenderOperation::Procedure(invocation) => {
-                    if invocation
-                        .wgsl()
-                        .is_none_or(|code| code.textures.count_ones() > limits.max_sampled_textures_per_shader_stage)
-                        || !device
-                            .adapter
-                            .get_downlevel_capabilities()
-                            .flags
-                            .contains(procedure_flags)
+                    if invocation.wgsl().is_none_or(|code| {
+                        code.textures.count_ones().max(code.raster_textures.count_ones())
+                            > limits.max_sampled_textures_per_shader_stage
+                    }) || !device
+                        .adapter
+                        .get_downlevel_capabilities()
+                        .flags
+                        .contains(procedure_flags)
                         || u64::from(invocation.layout.bytes()) > limits.max_buffer_size
                         || u64::from(invocation.layout.bytes()) > limits.max_storage_buffer_binding_size
                     {
@@ -404,6 +410,23 @@ impl Backend for WgpuBackend {
                         .copied()
                         .ok_or(BackendError::UnsupportedPlan)?;
                     bytes = bytes.checked_add(uniforms).ok_or(BackendError::ResourceSizeOverflow)?;
+                    (0, 0)
+                }
+                RenderOperation::ProcedureRaster(draw) => {
+                    bytes = draw
+                        .attachment_bytes(pass.descriptor.extent)
+                        .and_then(|depth| bytes.checked_add(depth))
+                        .ok_or(BackendError::ResourceSizeOverflow)?;
+                    for (index, source) in draw.sources.iter().enumerate() {
+                        let uniforms = procedure_uniforms.get(source).ok_or(BackendError::UnsupportedPlan)?;
+                        let count = draw.tile_count() as u64
+                            + u64::from(draw.mode.weighted())
+                            + u64::from(draw.deferred && index == 0);
+                        bytes = uniforms
+                            .checked_mul(count)
+                            .and_then(|n| bytes.checked_add(n))
+                            .ok_or(BackendError::ResourceSizeOverflow)?;
+                    }
                     (0, 0)
                 }
                 RenderOperation::Composite { layers } => {
@@ -563,6 +586,13 @@ impl Backend for WgpuBackend {
                         &textures,
                     )?)
                 }
+                RenderOperation::ProcedureRaster(draw) => Draw::ProcedureBatch(device.procedures.batch(
+                    &device.gpu,
+                    &procedures,
+                    view.clone(),
+                    draw,
+                    &textures,
+                )?),
                 RenderOperation::Sample { source, filter } => Draw::Sample {
                     target: view.clone(),
                     pipeline: device.pipelines.sample_for(format).clone(),
@@ -701,6 +731,11 @@ impl Backend for WgpuBackend {
             }
         }
         for draw in &resources.draws {
+            if let Draw::ProcedureBatch(batch) = draw
+                && !batch.due(now, self.raster_origin)
+            {
+                continue;
+            }
             draw.encode(&mut encoder, &device.queue, now, primary);
         }
         for output in &resources.outputs {

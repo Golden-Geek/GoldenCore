@@ -23,13 +23,53 @@ float4 pixel() : SV_Target { return float4(1, 0, 0, 1); }
 "#;
 
 #[test]
+fn camera_counter_stage_is_bounded_charged_and_preserved_by_raster_specialization() {
+    let program = ProcedureProgram::compile_hlsl_with_setup(FIXTURE).unwrap();
+    let code = program.d3d11().unwrap();
+    let kernel = compile(
+        "RWStructuredBuffer<uint> counts:register(u1); [numthreads(64,1,1)] void count(uint i:SV_GroupIndex) { InterlockedAdd(counts[i%4],1); }",
+        s!("count"),
+        s!("cs_5_0"),
+    ).unwrap();
+    let profile = program.with_d3d11_counters(&kernel).unwrap();
+    let specialized = profile.with_d3d11_raster(&code.vertex, &code.pixel).unwrap();
+    assert_eq!(
+        specialized.d3d11().unwrap().counters.as_deref(),
+        Some(kernel.as_slice())
+    );
+    assert!(code.counters.is_none());
+    let layout = ProcedureLayout::new(67, 16, 3).unwrap();
+    let charge = |p| {
+        Procedure::new(p, layout, [[0.0; 4]; PROCEDURE_PARAMETERS])
+            .unwrap()
+            .retained_bytes()
+    };
+    assert_eq!(charge(specialized), charge(program.clone()) + kernel.len());
+    assert!(program.with_d3d11_counters(b"").is_err());
+    let mut invalid = vec![0u8; MAX_STAGE_BYTES + 1];
+    invalid[..4].copy_from_slice(b"DXBC");
+    assert!(program.with_d3d11_counters(&invalid).is_err());
+}
+
+#[test]
 fn procedure_admits_only_bounded_layout_and_finite_constants() {
     let program =
         ProcedureProgram::compile_hlsl_with_setup(FIXTURE).expect("valid setup, compute, vertex and pixel stages");
     assert!(ProcedureProgram::compile_hlsl("not a shader").is_err());
-    for (count, stride, vertices) in [(0, 32, 6), (262_145, 32, 6), (1, 3, 6), (1, 260, 6), (1, 32, 4)] {
+    for (count, stride, vertices) in [
+        (0, 32, 6),
+        (1_048_577, 32, 6),
+        (262_145, 256, 6),
+        (1, 3, 6),
+        (1, 260, 6),
+        (1, 32, 4),
+    ] {
         assert!(ProcedureLayout::new(count, stride, vertices).is_none());
     }
+    assert_eq!(
+        ProcedureLayout::new(1_048_576, 64, 6).unwrap().bytes(),
+        64 * 1024 * 1024
+    );
     let layout = ProcedureLayout::new(768, 16, 3).unwrap();
     let mut constants = [[0.0; 4]; PROCEDURE_PARAMETERS];
     let pass = Procedure::new(program.clone(), layout, constants).unwrap();

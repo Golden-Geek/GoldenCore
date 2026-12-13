@@ -89,7 +89,7 @@ fn shared_geometry_stays_pending_for_each_output_until_its_delivery() {
     let slow = OutputId::new(1).unwrap();
     let fast = OutputId::new(2).unwrap();
 
-    presentation.begin(false, |_| Draw);
+    presentation.begin(false, |_, _| Draw);
     presentation.accepted(0);
     presentation.accepted(1);
     assert!(placement.update(
@@ -100,16 +100,16 @@ fn shared_geometry_stays_pending_for_each_output_until_its_delivery() {
         UnitRect::FULL
     ));
 
-    presentation.begin(true, |id| if id == slow { Hidden } else { Draw });
+    presentation.begin(true, |id, _| if id == slow { Hidden } else { Draw });
     assert_eq!(presentation.output(0), Hidden);
     assert_eq!(presentation.output(1), Draw);
     assert!(!presentation.pass(0));
     assert!(presentation.pass(1));
     assert!(!presentation.pass(2));
     presentation.accepted(1);
-    assert_eq!(presentation.pending_outputs().collect::<Vec<_>>(), [slow]);
+    assert_eq!(presentation.pending_outputs().collect::<Vec<_>>(), [(slow, false)]);
 
-    presentation.begin(true, |id| {
+    presentation.begin(true, |id, _| {
         assert_ne!(id, fast, "an unrelated placement retry must not consume pacing");
         Draw
     });
@@ -123,6 +123,39 @@ fn shared_geometry_stays_pending_for_each_output_until_its_delivery() {
 }
 
 #[test]
+fn a_busy_window_retries_its_rendered_output_without_consuming_another_tick() {
+    use OutputDemand::{Draw, None as NotDue};
+
+    let placement = RegionPlacement::new(UnitRect::FULL, UnitRect::FULL).unwrap();
+    let plan = scene(&placement);
+    let mut presentation = Presentation::new(&plan, None);
+    let window = OutputId::new(1).unwrap();
+    let peer = OutputId::new(2).unwrap();
+
+    presentation.begin(false, |_, _| Draw);
+    presentation.accepted(0);
+    presentation.accepted(1);
+    presentation.window_retry(0, true);
+
+    presentation.begin(false, |id, retry| {
+        assert!(!retry);
+        if id == peer { Draw } else { NotDue }
+    });
+    assert_eq!(presentation.pending_outputs().collect::<Vec<_>>(), [(window, true)]);
+    presentation.begin(true, |id, retry| {
+        assert_eq!(id, window);
+        assert!(retry);
+        Draw
+    });
+    assert_eq!(presentation.output(0), Draw);
+    assert_eq!(presentation.output(1), NotDue);
+    assert!((0..4).all(|index| !presentation.pass(index)));
+    presentation.window_retry(0, false);
+    presentation.accepted(0);
+    assert!(!presentation.pending());
+}
+
+#[test]
 fn a_skipped_dependency_is_refreshed_on_the_next_placement_delivery() {
     use OutputDemand::{Draw, None as NotDue};
 
@@ -131,10 +164,10 @@ fn a_skipped_dependency_is_refreshed_on_the_next_placement_delivery() {
     let mut presentation = Presentation::new(&plan, None);
     let slow = OutputId::new(1).unwrap();
 
-    presentation.begin(false, |_| Draw);
+    presentation.begin(false, |_, _| Draw);
     presentation.accepted(0);
     presentation.accepted(1);
-    presentation.begin(false, |id| if id == slow { NotDue } else { Draw });
+    presentation.begin(false, |id, _| if id == slow { NotDue } else { Draw });
     assert!((0..3).all(|index| !presentation.pass(index)));
     assert!(presentation.pass(3));
     assert!(placement.update(
@@ -144,7 +177,7 @@ fn a_skipped_dependency_is_refreshed_on_the_next_placement_delivery() {
         },
         UnitRect::FULL
     ));
-    presentation.begin(true, |_| Draw);
+    presentation.begin(true, |_, _| Draw);
     assert!((0..3).all(|index| presentation.pass(index)));
     assert!(!presentation.pass(3));
 }
@@ -163,7 +196,7 @@ fn live_geometry_redraws_its_dependent_passes_and_output_without_redoing_sources
             observed.fetch_add(1, Ordering::SeqCst);
         })),
     );
-    presentation.begin(false, |_| Draw);
+    presentation.begin(false, |_, _| Draw);
     presentation.accepted(0);
     presentation.accepted(1);
     assert!(!presentation.pending());
@@ -176,7 +209,7 @@ fn live_geometry_redraws_its_dependent_passes_and_output_without_redoing_sources
     ));
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
     assert!(presentation.pending());
-    presentation.begin(true, |_| Draw);
+    presentation.begin(true, |_, _| Draw);
     assert!(
         presentation.pending(),
         "a sampled batch does not establish endpoint acceptance"
@@ -212,7 +245,7 @@ fn live_geometry_redraws_its_dependent_passes_and_output_without_redoing_sources
         "the next changed cohort rearms its one-shot wake"
     );
     assert!(presentation.pending());
-    presentation.begin(false, |_| Draw);
+    presentation.begin(false, |_, _| Draw);
     presentation.accepted(0);
     assert!(!presentation.pending());
     assert!((0..plan.passes().len()).all(|i| presentation.pass(i)));

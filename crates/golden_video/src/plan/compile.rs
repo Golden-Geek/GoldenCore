@@ -198,13 +198,35 @@ pub(super) fn compile(
                     output: pass.output,
                 });
             }
-            if let RenderOperation::ProcedureView { source, parameters } = &pass.operation {
+            let (sources, prefix_len) = match &pass.operation {
+                RenderOperation::ProcedureView { source, parameters } => {
+                    (std::slice::from_ref(source), parameters.len())
+                }
+                RenderOperation::ProcedureRaster(draw) => {
+                    if !draw.valid_extent(pass.descriptor.extent) {
+                        return Err(PlanError::InvalidProcedureView {
+                            pass: pass.id,
+                            source: draw.sources[0],
+                        });
+                    }
+                    (
+                        draw.sources.as_ref(),
+                        draw.tiles.iter().map(|tile| tile.parameters.len()).max().unwrap_or(0),
+                    )
+                }
+                _ => continue,
+            };
+            let deferred = matches!(&pass.operation, RenderOperation::ProcedureRaster(draw) if draw.deferred);
+            let mut shading_program = None;
+            for source in sources {
                 let owner = resources.get(source).and_then(|resource| match resource.writer {
                     Writer::Pass(index) => Some(&plan.passes[index].operation),
                     Writer::External => None,
                 });
                 if !matches!(owner, Some(RenderOperation::Procedure(procedure))
-                    if parameters.len() <= procedure.parameter_count())
+                    if prefix_len <= procedure.parameter_count()
+                        && (!deferred || (procedure.has_surface_inputs()
+                            && *shading_program.get_or_insert(procedure.program_identity()) == procedure.program_identity())))
                 {
                     return Err(PlanError::InvalidProcedureView {
                         pass: pass.id,
@@ -461,6 +483,16 @@ fn footprint(
     }
     let mut images = BTreeSet::new();
     for pass in plan.passes.iter().filter(|pass| demanded.contains(&pass.output)) {
+        #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+        if let RenderOperation::ProcedureRaster(draw) = &pass.operation {
+            let attachment_bytes = draw
+                .attachment_bytes(pass.descriptor.extent)
+                .ok_or(PlanError::TextureFootprintOverflow)?;
+            footprint.target_texture_bytes = footprint
+                .target_texture_bytes
+                .checked_add(attachment_bytes)
+                .ok_or(PlanError::TextureFootprintOverflow)?;
+        }
         #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
         if let RenderOperation::Compute(invocation) = &pass.operation {
             let internal_textures = invocation.texture_bytes() - resources[&pass.output].bytes;

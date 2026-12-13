@@ -21,7 +21,7 @@ fn event(signaled: bool) -> (Readiness, HANDLE) {
 fn ready_outputs_deliver_before_window_retry_and_late_present_busy_is_not_retried() {
     let (mut pending, pending_event) = event(false);
     let (mut late_busy, _) = event(true);
-    let (mut hidden, _) = event(true);
+    let (hidden, _) = event(true);
     let mut schedule = OutputSchedule::new(4);
     let mut outcomes = Vec::new();
     let mut conversion_counts = [0; 4];
@@ -85,7 +85,7 @@ fn ready_outputs_deliver_before_window_retry_and_late_present_busy_is_not_retrie
 
 #[test]
 fn many_unsignaled_windows_share_one_positive_timeout_and_record_one_final_outcome_each() {
-    let mut windows = (0..128).map(|_| event(false).0).collect::<Vec<_>>();
+    let windows = (0..128).map(|_| event(false).0).collect::<Vec<_>>();
     let mut schedule = OutputSchedule::new(windows.len());
     let mut final_counts = vec![0; windows.len()];
     let mut positive_timeouts = Vec::new();

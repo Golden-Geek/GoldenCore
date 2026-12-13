@@ -1,6 +1,8 @@
 //! Build-script support helpers for Golden workspaces.
 
 pub mod build_cache;
+#[cfg(all(windows, feature = "d3d11"))]
+pub mod d3d11;
 pub mod ui_bundle;
 
 use std::collections::HashSet;

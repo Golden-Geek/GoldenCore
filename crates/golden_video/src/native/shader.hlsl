@@ -235,6 +235,11 @@ float4 load_source(int2 position) {
     if (coverage == 0) {
         return 0;
     }
+    // Linear premultiplied samples are already in the compositing space.
+    // Dividing then multiplying by coverage can lose a half-float step.
+    if (source_alpha == ALPHA_PREMULTIPLIED && source_encoding != ENCODING_SRGB) {
+        return float4(stored.rgb, coverage);
+    }
     float3 straight = source_alpha == ALPHA_PREMULTIPLIED ? stored.rgb / coverage : stored.rgb;
     if (source_encoding == ENCODING_SRGB) {
         straight = decode_rgb(straight);
@@ -309,6 +314,14 @@ float4 finish_pixel(Vertex input, float4 result) {
     return encode_target(result);
 }
 
+float4 ps_weighted(Vertex input) : SV_Target {
+    int3 at = int3(input.position.xy, 0);
+    float4 sum = min(source_image.Load(at), 65504.0);
+    if (sum.a <= 0.0) return 0.0;
+    float alpha = saturate(1.0 - exp2(-previous_image.Load(at).r));
+    return float4(min(sum.rgb / sum.a, 65504.0) * alpha, alpha);
+}
+
 float4 ps_main(Vertex input) : SV_Target {
     return finish_pixel(input, sample_source(source_rect.xy + input.uv * source_rect.zw) * opacity);
 }
@@ -316,9 +329,7 @@ float4 ps_main(Vertex input) : SV_Target {
 float4 ps_straight_srgb(Vertex input) : SV_Target {
     float4 stored = source_image.Load(int3(int2(input.position.xy), 0));
     if (stored.a == 0) return 0;
-    // Keep the generic path's linear premultiplication round trip before transfer.
-    float3 premultiplied = (stored.rgb / stored.a) * stored.a;
-    return float4(encode_rgb(premultiplied / stored.a), stored.a);
+    return float4(encode_rgb(stored.rgb / stored.a), stored.a);
 }
 
 float4 ps_mapped(Vertex input) : SV_Target {

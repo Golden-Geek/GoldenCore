@@ -8,6 +8,8 @@ mod history;
 mod mapping;
 mod pattern;
 mod placement;
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+mod raster_clock;
 mod region_fit;
 mod regions;
 mod text;

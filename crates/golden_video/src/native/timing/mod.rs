@@ -2,9 +2,11 @@
 //! cross-context critical path or scanout. Diagnostic pressure cannot affect frame admission.
 
 mod clock;
+mod counters;
 mod cpu;
 mod event;
 mod gpu;
+mod passes;
 mod plan;
 mod queue;
 mod scheduler;
@@ -15,6 +17,7 @@ pub(crate) use clock::Clock;
 pub(crate) use cpu::CpuScope;
 pub use event::*;
 pub(crate) use gpu::GpuTiming;
+pub(crate) use passes::PassQueries;
 pub use queue::OutputQueueBound;
 pub(crate) use scheduler::ScheduleClockSource;
 pub(crate) use sink::Recorder;

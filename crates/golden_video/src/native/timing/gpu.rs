@@ -5,7 +5,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::core::{Error, HRESULT, Interface, Result};
 
-use super::{DiagnosticContext, DiagnosticEvent, GpuSampleStatus, GpuTrace, Recorder};
+use super::{DiagnosticContext, DiagnosticEvent, GpuSampleStatus, GpuTrace, PassQueries, Recorder};
 use crate::runtime::CompletionToken;
 
 struct Slot {
@@ -18,6 +18,7 @@ struct Slot {
 }
 
 struct RendererQueries {
+    passes: Option<PassQueries>,
     inputs_end: ID3D11Query,
     render_end: ID3D11Query,
     state: MarkerState,
@@ -53,6 +54,14 @@ pub(crate) struct GpuScope<'a> {
 }
 
 impl GpuScope<'_> {
+    pub(crate) fn passes(&self) -> Option<&PassQueries> {
+        self.owner.slots.as_ref()?[self.active?]
+            .renderer
+            .as_ref()?
+            .passes
+            .as_ref()
+    }
+
     pub(crate) fn inputs_complete(&mut self) {
         self.mark_renderer(RendererStage::Inputs);
     }
@@ -95,7 +104,7 @@ impl Drop for GpuScope<'_> {
     }
 }
 
-fn query(device: &ID3D11Device, kind: D3D11_QUERY) -> Result<ID3D11Query> {
+pub(super) fn query(device: &ID3D11Device, kind: D3D11_QUERY) -> Result<ID3D11Query> {
     let mut result = None;
     // SAFETY: query allocation precedes commands; the owned result remains on this worker.
     unsafe {
@@ -110,7 +119,7 @@ fn query(device: &ID3D11Device, kind: D3D11_QUERY) -> Result<ID3D11Query> {
     result.ok_or_else(|| Error::from_hresult(HRESULT(0x80004005_u32 as i32)))
 }
 
-unsafe fn read<T: Default>(context: &ID3D11DeviceContext, query: &ID3D11Query) -> Result<Option<T>> {
+pub(super) unsafe fn read<T: Default>(context: &ID3D11DeviceContext, query: &ID3D11Query) -> Result<Option<T>> {
     let mut value = T::default();
     // SAFETY: each caller selects the exact query payload. Use the generated public vtable:
     // Result<()> erases S_FALSE, which must never fabricate an available zero timestamp.
@@ -163,6 +172,7 @@ impl GpuTiming {
                 submitted_qpc: None,
                 renderer: if context == DiagnosticContext::Renderer {
                     Some(RendererQueries {
+                        passes: None,
                         inputs_end: query(device, D3D11_QUERY_TIMESTAMP)?,
                         render_end: query(device, D3D11_QUERY_TIMESTAMP)?,
                         state: MarkerState::Empty,
@@ -189,8 +199,17 @@ impl GpuTiming {
         }
     }
 
+    pub(crate) fn enable_passes(&mut self, device: &ID3D11Device) {
+        for slot in self.slots.iter_mut().flatten() {
+            if let Some(renderer) = &mut slot.renderer {
+                renderer.passes = Some(PassQueries::new(device));
+            }
+        }
+    }
+
     fn unavailable(&self, token: CompletionToken, status: GpuSampleStatus) {
         self.recorder.push(DiagnosticEvent::Gpu(GpuTrace {
+            passes: None,
             token,
             context: self.context,
             status,
@@ -215,6 +234,9 @@ impl GpuTiming {
             slot.submitted_qpc = self.recorder.stamp();
             if let Some(markers) = &mut slot.renderer {
                 markers.state = MarkerState::Empty;
+                if let Some(passes) = &mut markers.passes {
+                    passes.reset();
+                }
             }
             // SAFETY: the slot is unused and exactly one disjoint scope is active at a time.
             unsafe {
@@ -275,9 +297,10 @@ impl GpuTiming {
                 }
                 Ok::<_, Error>(Some((begin, end, clock, inputs_end, render_end)))
             })();
-            let row = match result {
+            let mut row = match result {
                 Ok(None) => continue,
                 Ok(Some((begin, end, clock, inputs_end, render_end))) => GpuTrace {
+                    passes: None,
                     token,
                     context: self.context,
                     status: validity(begin, end, clock.Frequency, clock.Disjoint.as_bool()),
@@ -290,6 +313,7 @@ impl GpuTiming {
                     renderer_render_end: render_end,
                 },
                 Err(error) => GpuTrace {
+                    passes: None,
                     token,
                     context: self.context,
                     status: GpuSampleStatus::Failed {
@@ -307,6 +331,9 @@ impl GpuTiming {
             // The real event completed this batch, so neither a failed read nor slot reuse
             // can release/rewrite a query still used by queued GPU commands.
             slot.pending = None;
+            if let Some(passes) = slot.renderer.as_ref().and_then(|markers| markers.passes.as_ref()) {
+                row.passes = Some(passes.collect(context, &row, &self.recorder));
+            }
             self.recorder.push(DiagnosticEvent::Gpu(row));
         }
     }
@@ -321,6 +348,11 @@ impl GpuTiming {
             for slot in slots {
                 if let Some(token) = take_completed(&mut slot.pending, completed) {
                     self.recorder.push(DiagnosticEvent::Gpu(GpuTrace {
+                        passes: slot
+                            .renderer
+                            .as_ref()
+                            .and_then(|r| r.passes.as_ref())
+                            .map(|p| p.missing(GpuSampleStatus::Uncollected)),
                         token,
                         context: self.context,
                         status: GpuSampleStatus::Uncollected,
@@ -344,6 +376,11 @@ impl GpuTiming {
             for slot in slots {
                 if let Some(token) = slot.pending.take() {
                     self.recorder.push(DiagnosticEvent::Gpu(GpuTrace {
+                        passes: slot
+                            .renderer
+                            .as_ref()
+                            .and_then(|r| r.passes.as_ref())
+                            .map(|p| p.missing(GpuSampleStatus::Uncollected)),
                         token,
                         context: self.context,
                         status: GpuSampleStatus::Uncollected,

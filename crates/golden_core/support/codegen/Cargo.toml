@@ -9,6 +9,9 @@ repository.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[features]
+d3d11 = ["dep:windows"]
+
 [dependencies]
 golden_extensions.workspace = true
 golden_graph = { path = "../../../golden_graph" }
@@ -18,3 +21,6 @@ ts-rs.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.61.3", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }

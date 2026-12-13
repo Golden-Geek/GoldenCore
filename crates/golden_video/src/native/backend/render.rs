@@ -2,11 +2,26 @@
 use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext;
 
 use crate::LinearColor;
-use crate::plan::{BlendMode, CompiledPlan, RenderOperation, ShaderTexture};
+use crate::plan::{BlendMode, CompiledPlan, RasterPhase, RasterPurpose, RenderOperation, ShaderTexture};
 
 use super::D3d11Resources;
 use super::presentation::Presentation;
-use crate::native::pipeline::{Backdrop, Pipeline, ProcedureFrame};
+use crate::native::pipeline::{Backdrop, Pipeline, ProcedureFrame, ProcedureView};
+use crate::native::timing::{GpuStage, GpuWork, PassQueries};
+
+fn first_stage(operation: &RenderOperation) -> GpuStage {
+    match operation {
+        RenderOperation::Clear(_) | RenderOperation::Retain => GpuStage::Clear,
+        RenderOperation::Compute(_) => GpuStage::Compute,
+        RenderOperation::Procedure(_) => GpuStage::Procedure,
+        RenderOperation::ProcedureView { .. } => GpuStage::Raster(Default::default()),
+        RenderOperation::ProcedureRaster(draw) => GpuStage::Raster(draw.purpose),
+        RenderOperation::Shader { .. } => GpuStage::Shader,
+        RenderOperation::Sample { .. } => GpuStage::Sample,
+        RenderOperation::Composite { .. } => GpuStage::Composite,
+        RenderOperation::Regions { .. } => GpuStage::Regions,
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Work {
@@ -21,6 +36,8 @@ pub(super) fn execute(
     context: &ID3D11DeviceContext,
     pipeline: &Pipeline,
     presentation: &Presentation,
+    raster_origin: golden_time::MonotonicTime,
+    passes: Option<&PassQueries>,
     primary: bool,
 ) -> Work {
     let ProcedureFrame { token, time, .. } = frame;
@@ -41,10 +58,20 @@ pub(super) fn execute(
             work.reused += 1;
             continue;
         }
-        if !cache.needs_render(index, output.last_write.get(), written) {
+        if !cache.raster_due(index, output.last_write.get(), time, raster_origin)
+            || !cache.needs_render(index, output.last_write.get(), written)
+        {
             work.reused += 1;
             continue;
         }
+        let span = |stage| GpuWork::Render {
+            pass: pass.id,
+            target: pass.output,
+            width: pass.descriptor.extent.width(),
+            height: pass.descriptor.extent.height(),
+            stage,
+        };
+        let mut current = passes.and_then(|p| p.span(context, span(first_stage(&pass.operation))));
         match &pass.operation {
             RenderOperation::Clear(color) => pipeline.clear(context, output, *color),
             RenderOperation::Compute(invocation) => {
@@ -77,9 +104,87 @@ pub(super) fn execute(
                     output,
                     &resources.procedures[source],
                     frame,
-                    Some((pass.output, parameters)),
+                    Some(ProcedureView {
+                        target: pass.output,
+                        parameters,
+                        batch: None,
+                        viewport: None,
+                        phase: RasterPhase::Direct,
+                        frame_parameters: None,
+                    }),
                     &[const { None }; crate::procedure::MAX_PROCEDURE_TEXTURES],
                 );
+            }
+            RenderOperation::ProcedureRaster(draw) => {
+                let depth = draw
+                    .mode
+                    .uses_depth()
+                    .then(|| resources.procedure_depth[&pass.id].as_ref());
+                if let Some(depth) = depth {
+                    depth.clear(context);
+                }
+                pipeline.clear(context, output, draw.clear);
+                let inputs = draw.textures.map(|id| id.map(|id| resources.textures[&id].srv.clone()));
+                for phase in std::iter::once(draw.first_phase())
+                    .chain(draw.deferred.then_some(RasterPhase::Lighting))
+                    .chain(draw.mode.weighted().then_some(RasterPhase::Transparent))
+                {
+                    if let Some(queries) = passes {
+                        let stage = match phase {
+                            RasterPhase::Lighting => Some(GpuStage::Lighting),
+                            RasterPhase::Transparent => Some(GpuStage::Transparency),
+                            _ => None,
+                        };
+                        if let Some(stage) = stage {
+                            drop(current.take());
+                            current = queries.span(context, span(stage));
+                        }
+                    }
+                    for (tile_index, tile) in draw.tiles.iter().enumerate() {
+                        let viewport = draw.viewport(pass.descriptor.extent, tile_index);
+                        let sources = if phase == RasterPhase::Lighting {
+                            &draw.sources[..1]
+                        } else {
+                            &draw.sources
+                        };
+                        for source in sources {
+                            pipeline.draw_procedure(
+                                context,
+                                output,
+                                &resources.procedures[source],
+                                frame,
+                                Some(ProcedureView {
+                                    target: pass.output,
+                                    parameters: &tile.parameters,
+                                    batch: Some((draw, depth)),
+                                    viewport: Some(viewport),
+                                    phase,
+                                    frame_parameters: tile.frame.as_deref(),
+                                }),
+                                &inputs,
+                            );
+                        }
+                    }
+                    // Measure the exact camera uniforms before deferred lighting or
+                    // another view can overwrite b0. Each pool owns distinct storage.
+                    if let Some(queries) = passes
+                        && phase == draw.first_phase()
+                        && !draw.fullscreen
+                        && draw.tiles.len() == 1
+                        && matches!(draw.purpose, RasterPurpose::Geometry | RasterPurpose::Sprites)
+                    {
+                        for source in draw.sources.iter() {
+                            let (prepared, procedure) = &resources.procedures[source];
+                            if prepared.has_counters() {
+                                drop(current.take());
+                                prepared.count(context, queries, span(GpuStage::Counters(*source)), procedure);
+                            }
+                        }
+                    }
+                }
+                if let Some(depth) = depth {
+                    depth.resolve(context, pipeline, output);
+                }
             }
             RenderOperation::Shader {
                 inputs,
@@ -205,6 +310,7 @@ pub(super) fn execute(
                 }
             }
         }
+        drop(current);
         // Same-context ordering protects these queued writes and all subsequent reads;
         // ordinary submission completion still retains the resources and input leases.
         output.last_write.set(Some(token));

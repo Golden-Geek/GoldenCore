@@ -103,6 +103,7 @@ fn compile_native_shaders() {
         ("VERTEX", s!("vs_main"), s!("vs_5_0"), "vs_main.dxbc"),
         ("MESH_VERTEX", s!("vs_mesh"), s!("vs_5_0"), "vs_mesh.dxbc"),
         ("PIXEL", s!("ps_main"), s!("ps_5_0"), "ps_main.dxbc"),
+        ("WEIGHTED_PIXEL", s!("ps_weighted"), s!("ps_5_0"), "ps_weighted.dxbc"),
         (
             "STRAIGHT_SRGB_PIXEL",
             s!("ps_straight_srgb"),

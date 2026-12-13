@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::rc::Rc;
@@ -152,7 +153,7 @@ impl WindowOutput {
             buffer_count: self.buffer_count,
             maximum_frame_latency: self.maximum_frame_latency,
             sync_interval: PRESENT_INTERVAL,
-            admission_permit: self.readiness.permit,
+            admission_permit: self.readiness.permit.get(),
         }
     }
 
@@ -173,7 +174,7 @@ impl WindowOutput {
             .map(|addresses| super::super::timing::WindowPresentIdentity { generation, addresses })
     }
 
-    pub(super) fn admit(&mut self, timeout_ms: u32) -> std::result::Result<(), Delivery> {
+    pub(super) fn admit(&self, timeout_ms: u32) -> std::result::Result<(), Delivery> {
         let available = self.available().map_err(|error| Delivery::Failed(error.code()))?;
         self.readiness.admit(available, timeout_ms)
     }
@@ -199,7 +200,10 @@ impl WindowOutput {
     }
 
     pub(super) fn present(&mut self, recorder: Option<&Recorder>, consumer_api: &mut Option<CpuInterval>) -> Delivery {
-        debug_assert!(self.readiness.permit, "delivery requires an admitted frame permit");
+        debug_assert!(
+            self.readiness.permit.get(),
+            "delivery requires an admitted frame permit"
+        );
         // SAFETY: this owned chain and its admitted slot remain on the render worker. The
         // pipeline unbound its prepared backbuffer view after drawing directly into it.
         unsafe {
@@ -214,26 +218,29 @@ impl WindowOutput {
 /// One acquired frame-latency signal, retained until an actual presentation consumes it.
 pub(super) struct Readiness {
     handle: OwnedHandle,
-    permit: bool,
+    permit: Cell<bool>,
 }
 
 impl Readiness {
     pub(super) fn new(handle: OwnedHandle) -> Self {
-        Self { handle, permit: false }
+        Self {
+            handle,
+            permit: Cell::new(false),
+        }
     }
 
-    pub(super) fn admit(&mut self, available: bool, timeout_ms: u32) -> std::result::Result<(), Delivery> {
+    pub(super) fn admit(&self, available: bool, timeout_ms: u32) -> std::result::Result<(), Delivery> {
         if !available {
             return Err(Delivery::Unavailable);
         }
-        if self.permit {
+        if self.permit.get() {
             return Ok(());
         }
         // SAFETY: the owned handle stays retained; the caller bounds the aggregate timeout
         // after ready outputs deliver. A successful signal grants exactly one permit.
         match unsafe { WaitForSingleObject(HANDLE(self.handle.as_raw_handle()), timeout_ms) } {
             WAIT_OBJECT_0 => {
-                self.permit = true;
+                self.permit.set(true);
                 Ok(())
             }
             WAIT_TIMEOUT => Err(Delivery::Busy),
@@ -246,7 +253,7 @@ impl Readiness {
         if result == DXGI_ERROR_WAS_STILL_DRAWING {
             return Delivery::Busy;
         }
-        self.permit = false;
+        self.permit.set(false);
         if result == DXGI_STATUS_OCCLUDED {
             return Delivery::Unavailable;
         }

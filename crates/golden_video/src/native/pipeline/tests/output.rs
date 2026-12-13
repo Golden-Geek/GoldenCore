@@ -3,6 +3,51 @@ use crate::native::tests::pixels::readback;
 
 #[test]
 #[ignore = "requires explicitly available Windows hardware D3D11"]
+fn hardware_linear_premultiplied_samples_keep_exact_half_float_rgb() {
+    use crate::native::tests::pixels::readback_raw;
+    let descriptor = TextureDescriptor {
+        extent: Extent2D::new(8, 8).unwrap(),
+        format: PixelFormat::Rgba16Float,
+        color_encoding: ColorEncoding::Linear,
+        alpha_mode: AlphaMode::Premultiplied,
+    };
+    // Include soft edges with very low coverage and an HDR component.
+    let values: [u16; 8] = [0x0000, 0x0013, 0x1bf8, 0x2d27, 0x310b, 0x3667, 0x3883, 0x3c00];
+    let mut expected = Vec::new();
+    let mut bytes = Vec::new();
+    for alpha in values {
+        for component in values {
+            let pixel = [component, alpha.min(component), alpha, alpha];
+            bytes.extend(pixel.into_iter().flat_map(u16::to_le_bytes));
+            let stored = if alpha == 0 { [0; 4] } else { pixel };
+            expected.extend(stored.into_iter().flat_map(u16::to_le_bytes));
+        }
+    }
+    let image = crate::image::ImageData::new(descriptor, bytes).unwrap();
+    for adapter in adapters().unwrap().into_iter().filter(|adapter| !adapter.software) {
+        let gpu = Device::new(adapter.id).unwrap();
+        let pipeline = Pipeline::new(&gpu.device).unwrap();
+        let source = Texture::from_image(&gpu.device, &image).unwrap();
+        let target = Texture::new(&gpu.device, descriptor).unwrap();
+        for filter in [SampleFilter::Nearest, SampleFilter::Linear] {
+            pipeline.draw(
+                &gpu.context,
+                &source,
+                None,
+                (&target).into(),
+                1.0,
+                BlendMode::Normal,
+                filter,
+            );
+            let actual = readback_raw::<8>(&gpu, &target);
+            assert_eq!(actual.as_flattened(), &expected, "{} {filter:?}", adapter.description);
+        }
+        eprintln!("Exact linear premultiplied samples on {}", adapter.description);
+    }
+}
+
+#[test]
+#[ignore = "requires explicitly available Windows hardware D3D11"]
 fn hardware_straight_srgb_output_matches_generic_color_and_alpha() {
     let extent = Extent2D::new(8, 8).unwrap();
     let descriptor = TextureDescriptor {

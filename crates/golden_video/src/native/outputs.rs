@@ -430,10 +430,21 @@ impl OutputPool {
 
     /// Latch demand once before building the batch's render mask.
     /// Clock replacement and device recovery begin a fresh phase; stalls never catch up.
-    pub(super) fn demand(&mut self, id: OutputId, now: golden_time::TimeSnapshot) -> OutputDemand {
+    pub(super) fn demand(&mut self, id: OutputId, now: golden_time::TimeSnapshot, window_retry: bool) -> OutputDemand {
         let Some(binding) = self.bindings.get_mut(&id) else {
             return OutputDemand::None;
         };
+        if window_retry {
+            return match binding.endpoint.value() {
+                Some(Output::Window(window)) => match window.admit(0) {
+                    Ok(()) => OutputDemand::Draw,
+                    Err(Delivery::Busy) => OutputDemand::None,
+                    Err(Delivery::Unavailable) => OutputDemand::Hidden,
+                    Err(_) => OutputDemand::Draw,
+                },
+                _ => OutputDemand::None,
+            };
+        }
         if !binding.pacing.due(now) {
             return OutputDemand::None;
         }
@@ -451,6 +462,18 @@ impl OutputPool {
     }
     pub(super) fn ready(&self, id: OutputId, now: golden_time::TimeSnapshot) -> bool {
         self.bindings.get(&id).is_some_and(|binding| binding.pacing.ready(now))
+    }
+
+    pub(super) fn window_retry_ready(&self, id: OutputId) -> bool {
+        self.bindings.get(&id).is_some_and(|binding| {
+            matches!(binding.endpoint.value(), Some(Output::Window(window)) if window.admit(0) != Err(Delivery::Busy))
+        })
+    }
+
+    pub(super) fn is_window(&self, id: OutputId) -> bool {
+        self.bindings
+            .get(&id)
+            .is_some_and(|binding| matches!(binding.config, OutputBinding::Window { .. }))
     }
 
     pub(super) fn presentation_retry_delay(&self, id: OutputId) -> std::time::Duration {

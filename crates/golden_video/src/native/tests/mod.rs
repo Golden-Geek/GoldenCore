@@ -15,6 +15,7 @@ fn embedded_native_shader_compiles_all_real_entrypoints() {
     for (entry, profile) in [
         (s!("vs_main"), s!("vs_5_0")),
         (s!("ps_main"), s!("ps_5_0")),
+        (s!("ps_weighted"), s!("ps_5_0")),
         (s!("ps_mapped"), s!("ps_5_0")),
         (s!("ps_pattern"), s!("ps_5_0")),
     ] {

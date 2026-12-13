@@ -22,8 +22,8 @@ use super::outputs::{OutputDemand, OutputPool};
 use super::pipeline::{FIXED_BUFFER_BYTES, Pipeline};
 use super::texture::Texture;
 use super::timing::{
-    CpuScope, DiagnosticContext, DiagnosticEvent, FrameCpuTrace, GpuTiming, OutputTrace, PublicationTiming, Recorder,
-    SourceUseTrace,
+    CpuScope, DiagnosticContext, DiagnosticEvent, FrameCpuTrace, GpuTiming, GpuWork, OutputTrace, PublicationTiming,
+    Recorder, SourceUseTrace,
 };
 use super::{D3d11Config, D3d11Control, InputLimits, NativeFailure, OutputAttachment, OutputBinding};
 mod input_observation;
@@ -84,6 +84,7 @@ pub(crate) struct D3d11Backend {
     diagnostics: Option<Recorder>,
     schedule_clock: super::timing::ScheduleClockSource,
     schedule_epoch: Option<golden_time::TimeEpoch>,
+    raster_origin: MonotonicTime,
 }
 
 pub(crate) struct D3d11Resources {
@@ -95,6 +96,7 @@ pub(crate) struct D3d11Resources {
     scratch: BTreeMap<PassId, Rc<Texture>>,
     shaders: BTreeMap<PassId, Rc<super::pipeline::ShaderPass>>,
     procedures: BTreeMap<TextureId, (super::pipeline::ProcedureDraw, crate::native::Procedure)>,
+    procedure_depth: BTreeMap<PassId, Rc<super::pipeline::ProcedureDepth>>,
     computes: BTreeMap<PassId, Rc<resources::ComputeOwner>>,
     history: BTreeMap<TextureId, (usize, Rc<history::History>)>,
     outputs: BTreeMap<OutputId, Rc<Texture>>,
@@ -212,6 +214,7 @@ impl D3d11Backend {
             diagnostics,
             schedule_clock: super::timing::ScheduleClockSource::new(false),
             schedule_epoch: None,
+            raster_origin: MonotonicTime::default(),
         }
     }
 
@@ -325,10 +328,13 @@ impl D3d11Backend {
             self.config.adapter = selected;
             let pipeline = Pipeline::new(&device.device)?;
             let completion = EventCompletion::new(&device)?;
-            let timing = self
-                .diagnostics
-                .as_ref()
-                .map(|recorder| GpuTiming::new(&device.device, recorder.clone(), DiagnosticContext::Renderer));
+            let timing = self.diagnostics.as_ref().map(|recorder| {
+                let mut timing = GpuTiming::new(&device.device, recorder.clone(), DiagnosticContext::Renderer);
+                if self.control.profile_passes {
+                    timing.enable_passes(&device.device);
+                }
+                timing
+            });
             let mut outputs = OutputPool::new(
                 &device.device,
                 self.config.clone(),
@@ -473,6 +479,7 @@ impl Backend for D3d11Backend {
     }
 
     fn reset_output_cadence(&mut self, origin: TimeSnapshot) {
+        self.raster_origin = origin.monotonic();
         if let Some(native) = &mut self.native {
             native.outputs.reset_cadence(origin);
         }
@@ -707,7 +714,13 @@ impl Backend for D3d11Backend {
                 .presentation
                 .borrow()
                 .pending_outputs()
-                .any(|id| native.outputs.ready(id, time))
+                .any(|(id, window_retry)| {
+                    if window_retry {
+                        native.outputs.window_retry_ready(id)
+                    } else {
+                        native.outputs.ready(id, time)
+                    }
+                })
         } else {
             plan.outputs()
                 .iter()
@@ -729,7 +742,7 @@ impl Backend for D3d11Backend {
             .presentation
             .borrow()
             .pending_outputs()
-            .map(|output| native.outputs.presentation_retry_delay(output))
+            .map(|(output, _)| native.outputs.presentation_retry_delay(output))
             .min()
     }
 
@@ -783,7 +796,9 @@ impl D3d11Backend {
         let recorder = self.diagnostics.as_ref();
         let cpu = recorder.map(CpuScope::new);
         let mut presentation = resources.presentation.borrow_mut();
-        presentation.begin(presentation_only, |id| native.outputs.demand(id, output_time));
+        presentation.begin(presentation_only, |id, window_retry| {
+            native.outputs.demand(id, output_time, window_retry)
+        });
         if primary {
             presentation.demand_primary_compute();
         }
@@ -974,12 +989,15 @@ impl D3d11Backend {
             context,
             pipeline,
             &presentation,
+            self.raster_origin,
+            gpu.as_ref().and_then(|gpu| gpu.passes()),
             primary,
         );
         if let Some(gpu) = &mut gpu {
             gpu.render_complete();
         }
         let render = recorder.and_then(|recorder| recorder.interval(render_begin));
+        let passes = gpu.as_ref().and_then(|gpu| gpu.passes());
         native.output_schedule.submit(plan.outputs().len(), |index, attempt| {
             let demand = presentation.output(index);
             if demand == OutputDemand::None {
@@ -1026,7 +1044,9 @@ impl D3d11Backend {
                         } else {
                             SampleFilter::Linear
                         };
+                        let span = passes.and_then(|p| p.span(context, GpuWork::Convert(output.id, output.source)));
                         pipeline.draw(context, source, None, target, 1.0, BlendMode::Normal, filter);
+                        drop(span);
                         if let Some(target) = converted {
                             target.last_write.set(Some(token));
                             cache.converted(conversion_slot, token, written);
@@ -1042,6 +1062,7 @@ impl D3d11Backend {
                         tap.record(context, input, converted, token);
                     }
                     let delivery_begin = recorder.and_then(Recorder::stamp);
+                    let span = passes.and_then(|p| p.span(context, GpuWork::Deliver(output.id, output.source)));
                     let delivered = admitted.deliver(
                         converted,
                         recorder,
@@ -1049,12 +1070,16 @@ impl D3d11Backend {
                         context,
                         resources.generation.identity,
                     );
+                    drop(span);
                     window_present = delivered.window_present;
                     publication_queue = delivered.publication_queue;
                     let delivery = recorder.and_then(|recorder| recorder.interval(delivery_begin));
                     (conversion, delivery, delivered.outcome, delivered.spout_image)
                 }
             };
+            if native.outputs.is_window(output.id) {
+                presentation.window_retry(index, outcome == super::outputs::Delivery::Busy);
+            }
             if outcome == super::outputs::Delivery::Accepted {
                 presentation.accepted(index);
                 for placement in &resources.presented_regions[&output.id] {

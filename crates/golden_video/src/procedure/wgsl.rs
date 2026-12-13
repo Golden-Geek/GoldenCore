@@ -4,6 +4,9 @@ use naga::{AddressSpace, ArraySize, ScalarKind, ShaderStage, StorageAccess, Type
 
 use super::{Code, MAX_PROCEDURE_PARAMETERS, MAX_PROCEDURE_TEXTURES, ProcedureProgram, WORKGROUP};
 
+pub(crate) const COMPUTE_TEXTURE_START: u32 = 3;
+pub(crate) const RASTER_TEXTURE_START: u32 = COMPUTE_TEXTURE_START + MAX_PROCEDURE_TEXTURES as u32;
+
 pub(crate) struct Wgsl {
     #[cfg(feature = "wgpu-backend")]
     pub text: Box<str>,
@@ -14,6 +17,7 @@ pub(crate) struct Wgsl {
     pub stride: u32,
     pub parameters: usize,
     pub textures: u16,
+    pub raster_textures: u16,
 }
 
 impl Wgsl {
@@ -38,7 +42,8 @@ impl ProcedureProgram {
     /// registers as the native backend. Binding 1 is the compute read/write pool, and binding 2
     /// aliases it as a read-only pool for raster. Both are runtime-sized arrays with the same
     /// element stride. For example, compute can use an atomic counter where raster uses a `u32`.
-    /// Bindings 3 through 18 optionally declare compute-only `texture_2d<f32>` loads. The caller
+    /// Bindings 3 through 18 optionally declare compute `texture_2d<f32>` loads.
+    /// Bindings 19 through 34 independently declare raster `texture_2d<f32>` loads. The caller
     /// owns padded-lane bounds, initial state on reset, and premultiplied RGBA output.
     pub fn compile_wgsl(source: &str) -> Result<Self, String> {
         if source.trim().is_empty() || source.len() > crate::shader::MAX_SOURCE_BYTES {
@@ -70,6 +75,7 @@ impl ProcedureProgram {
         let mut rw = None;
         let mut ro = None;
         let mut textures = 0u16;
+        let mut raster_textures = 0u16;
         for (handle, global) in module.global_variables.iter() {
             use naga::Scalar;
             let Some(binding) = global.binding else { continue };
@@ -149,10 +155,16 @@ impl ProcedureProgram {
                                 multi: false,
                             },
                     },
-                ) if (3..3 + MAX_PROCEDURE_TEXTURES as u32).contains(&slot)
-                    && visibility(|stage| stage == ShaderStage::Compute) =>
-                {
-                    textures |= 1 << (slot - 3);
+                ) if (COMPUTE_TEXTURE_START..RASTER_TEXTURE_START + MAX_PROCEDURE_TEXTURES as u32).contains(&slot) => {
+                    if slot < RASTER_TEXTURE_START && visibility(|stage| stage == ShaderStage::Compute) {
+                        textures |= 1 << (slot - COMPUTE_TEXTURE_START);
+                    } else if slot >= RASTER_TEXTURE_START && visibility(|stage| stage != ShaderStage::Compute) {
+                        raster_textures |= 1 << (slot - RASTER_TEXTURE_START);
+                    } else {
+                        return Err(format!(
+                            "GPU procedure texture has incorrect stage access at binding {slot}"
+                        ));
+                    }
                 }
                 _ => {
                     return Err(format!(
@@ -178,6 +190,7 @@ impl ProcedureProgram {
             stride,
             parameters,
             textures,
+            raster_textures,
         }))))
     }
 }
@@ -196,7 +209,11 @@ fn compile_native(
         .map(|binding| {
             // Group zero uses b0 for uniforms, u0 for the writable pool, and t0
             // for the raster alias. Plan textures follow the pool in t1..t16.
-            let register = binding.binding.saturating_sub(2);
+            let register = if binding.binding >= RASTER_TEXTURE_START {
+                binding.binding - RASTER_TEXTURE_START + 1
+            } else {
+                binding.binding.saturating_sub(2)
+            };
             (
                 binding,
                 hlsl::BindTarget {
@@ -209,6 +226,7 @@ fn compile_native(
     let compile =
         |stage, entry| crate::shader::native_wgsl::compile(module, info, stage, entry, bindings.clone()).map(Vec::from);
     Ok(super::Bytecode {
+        counters: None,
         setup: setup.then(|| compile(ShaderStage::Compute, "setup")).transpose()?,
         compute: compile(ShaderStage::Compute, "advance")?,
         vertex: compile(ShaderStage::Vertex, "vertex")?,

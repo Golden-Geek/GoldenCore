@@ -136,6 +136,7 @@ struct OutputRegistry {
 /// Metadata-only native observation reader. It never retains devices, contexts or textures.
 #[derive(Clone, Default)]
 pub struct D3d11Control {
+    pub(crate) profile_passes: bool,
     pub(crate) topology: super::outputs::topology::Mailbox,
     #[cfg(all(test, feature = "qualification"))]
     pub(super) completion_gate: super::tests::completion_gate::CompletionGate,
@@ -168,6 +169,13 @@ pub struct SourceObservationSnapshot {
 }
 
 impl D3d11Control {
+    pub(crate) fn profiling_passes() -> Self {
+        Self {
+            profile_passes: true,
+            ..Default::default()
+        }
+    }
+
     /// Actual owner metadata, with aliases uncharged and driver physical size unknown.
     pub fn allocations_snapshot(&self) -> super::NativeAllocationSnapshot {
         let plan = self.texture_allocations.snapshot();

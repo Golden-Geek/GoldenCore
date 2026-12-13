@@ -541,6 +541,15 @@ impl Drop for Fixture {
 }
 
 pub(in crate::native) fn readback(gpu: &Device, texture: &Texture) -> Vec<[u8; 4]> {
+    let mut pixels = readback_raw::<4>(gpu, texture);
+    for pixel in &mut pixels {
+        *pixel = storage_order(*pixel, texture.descriptor.format);
+    }
+    pixels
+}
+
+pub(in crate::native) fn readback_raw<const N: usize>(gpu: &Device, texture: &Texture) -> Vec<[u8; N]> {
+    assert_eq!(texture.descriptor.format.bytes_per_pixel(), N as u64);
     let extent = texture.descriptor.extent;
     assert!(extent.width() <= 8 && extent.height() <= 8);
     let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -627,28 +636,25 @@ pub(in crate::native) fn readback(gpu: &Device, texture: &Texture) -> Vec<[u8; 4
     if map_busy != 0 {
         eprintln!("finite readback Map busy polls={map_busy}");
     }
-    if mapped.pData.is_null() || mapped.RowPitch < extent.width() * 4 {
+    if mapped.pData.is_null() || mapped.RowPitch < extent.width() * N as u32 {
         // SAFETY: successful map must always be unmapped, including an invalid-layout failure.
         unsafe { gpu.context.Unmap(&staging, 0) };
         panic!("invalid finite readback layout");
     }
     let width = extent.width() as usize;
     let height = extent.height() as usize;
-    let mut pixels = vec![[0; 4]; width * height];
+    let mut pixels = vec![[0; N]; width * height];
     // SAFETY: the matching staging descriptor supplies every mapped row. Copy only its
     // initialized pixels, respecting native row padding and the exact destination extent.
     unsafe {
         for row in 0..height {
             std::ptr::copy_nonoverlapping(
                 mapped.pData.cast::<u8>().add(row * mapped.RowPitch as usize),
-                pixels.as_mut_ptr().cast::<u8>().add(row * width * 4),
-                width * 4,
+                pixels.as_mut_ptr().cast::<u8>().add(row * width * N),
+                width * N,
             );
         }
         gpu.context.Unmap(&staging, 0);
-    }
-    for pixel in &mut pixels {
-        *pixel = storage_order(*pixel, texture.descriptor.format);
     }
     pixels
 }

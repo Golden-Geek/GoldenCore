@@ -252,6 +252,7 @@ pub(super) fn prepare(
         scratch: Default::default(),
         shaders: Default::default(),
         procedures: Default::default(),
+        procedure_depth: Default::default(),
         computes: Default::default(),
         history: Default::default(),
         outputs: Default::default(),
@@ -413,6 +414,16 @@ pub(super) fn prepare(
                         .prepare(device, generation.identity.project, pass.id, procedure, recorder)?,
                     procedure.clone(),
                 ),
+            );
+        }
+        if let RenderOperation::ProcedureRaster(draw) = &pass.operation
+            && draw.mode.uses_depth()
+        {
+            resources.procedure_depth.insert(
+                pass.id,
+                native
+                    .procedures
+                    .depth(device, pass.descriptor.extent, draw.mode.weighted(), draw.deferred)?,
             );
         }
     }

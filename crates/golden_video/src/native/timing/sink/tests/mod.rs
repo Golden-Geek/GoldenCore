@@ -6,6 +6,7 @@ use crate::runtime::{CompletionToken, DeviceGeneration};
 
 fn row(serial: u64) -> DiagnosticEvent {
     DiagnosticEvent::Gpu(GpuTrace {
+        passes: None,
         token: CompletionToken {
             device: DeviceGeneration::new(Uuid::nil(), 1),
             serial,

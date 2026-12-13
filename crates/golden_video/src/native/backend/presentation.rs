@@ -20,13 +20,18 @@ struct Output {
     producer: Option<usize>,
     watches: Vec<(usize, Option<u64>)>,
     demand: OutputDemand,
+    window_retry: bool,
 }
 
 impl Output {
-    fn pending(&self, watches: &[Watch]) -> bool {
+    fn placement_pending(&self, watches: &[Watch]) -> bool {
         self.watches
             .iter()
             .any(|(watch, presented)| *presented != Some(watches[*watch].reader.current()))
+    }
+
+    fn pending(&self, watches: &[Watch]) -> bool {
+        self.window_retry || self.placement_pending(watches)
     }
 }
 
@@ -74,6 +79,7 @@ impl Presentation {
                 producer: producers.get(&output.source).copied(),
                 watches: Vec::new(),
                 demand: OutputDemand::None,
+                window_retry: false,
             })
             .collect();
         let mut watches = Vec::new();
@@ -143,11 +149,15 @@ impl Presentation {
         self.pending_outputs().next().is_some()
     }
 
-    pub(super) fn pending_outputs(&self) -> impl Iterator<Item = OutputId> + '_ {
+    pub(super) fn pending_outputs(&self) -> impl Iterator<Item = (OutputId, bool)> + '_ {
         self.outputs
             .iter()
             .filter(|output| output.pending(&self.watches))
-            .map(|output| output.id)
+            .map(|output| (output.id, output.window_retry))
+    }
+
+    pub(super) fn window_retry(&mut self, index: usize, pending: bool) {
+        self.outputs[index].window_retry = pending;
     }
 
     pub(super) fn accepted(&mut self, index: usize) {
@@ -158,7 +168,7 @@ impl Presentation {
 
     /// Latch before any placement is sampled. An update during this batch invalidates its
     /// rearmed guard and remains pending for another wake, even when sampling saw it already.
-    pub(super) fn begin(&mut self, presentation: bool, mut demand: impl FnMut(OutputId) -> OutputDemand) {
+    pub(super) fn begin(&mut self, presentation: bool, mut demand: impl FnMut(OutputId, bool) -> OutputDemand) {
         self.passes.fill(false);
         self.dirty.fill(false);
         if !presentation {
@@ -166,11 +176,15 @@ impl Presentation {
         }
         for output in &mut self.outputs {
             output.demand = if !presentation || output.pending(&self.watches) {
-                demand(output.id)
+                demand(output.id, presentation && output.window_retry)
             } else {
                 OutputDemand::None
             };
             if output.demand != OutputDemand::Draw {
+                continue;
+            }
+            if presentation && output.window_retry && !output.placement_pending(&self.watches) {
+                // The content batch already rendered this output before trying to present it.
                 continue;
             }
             if let Some(producer) = output.producer

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use golden_time::{Clock, MonotonicTime, PlaybackRate, ShowPosition, TimeAuthority, TimeError};
 
 use super::super::*;
-use crate::plan::{PlanError, PlanLimits, PlanOutput, RasterParameters, RenderPass, RenderPlan};
+use crate::plan::{PlanError, PlanLimits, PlanOutput, ProcedureRaster, RasterParameters, RenderPass, RenderPlan};
 use crate::procedure::{Procedure, ProcedureBlend, ProcedureLayout, ProcedureProgram};
 use crate::readback::readback_channel;
 use crate::runtime::{GenerationId, PlanRevision, ProjectEpoch};
@@ -138,6 +138,106 @@ fn compute_texture_bindings_are_bounded_and_plan_ordered() {
 }
 
 #[test]
+fn depth_batch_demands_its_pools_and_raster_textures_and_charges_depth_storage() {
+    let source = format!(
+        "@group(0) @binding(19) var image: texture_2d<f32>;\n{}",
+        FIXTURE.replace("display[0].x, uniforms", "textureLoad(image, vec2i(0), 0).r, uniforms")
+    );
+    let program = ProcedureProgram::compile_wgsl(&source).unwrap();
+    assert!(ProcedureProgram::compile_wgsl(&source.replace("@binding(19)", "@binding(18)")).is_err());
+    let id = |id| TextureId::new(id).unwrap();
+    let descriptor = TextureDescriptor {
+        extent: extent(),
+        format: PixelFormat::Rgba8Unorm,
+        color_encoding: ColorEncoding::Linear,
+        alpha_mode: AlphaMode::Premultiplied,
+    };
+    let pass = |number, operation| RenderPass {
+        id: PassId::new(number).unwrap(),
+        output: id(number),
+        descriptor,
+        operation,
+    };
+    let owner = RenderOperation::Procedure(invocation(program, false, 0).without_raster());
+    let mut inputs = [None; crate::procedure::MAX_PROCEDURE_TEXTURES];
+    inputs[0] = Some(id(3));
+    let batch = ProcedureRaster::new(&[id(1), id(2)], RasterParameters::new(&[]).unwrap(), 36, inputs).unwrap();
+    let image = RenderOperation::Clear(LinearColor::TRANSPARENT);
+    let plan = RenderPlan {
+        passes: vec![
+            pass(4, RenderOperation::ProcedureRaster(batch)),
+            pass(3, image.clone()),
+            pass(2, owner.clone()),
+            pass(1, owner),
+        ],
+        outputs: vec![PlanOutput {
+            id: OutputId::new(1).unwrap(),
+            source: id(4),
+        }],
+        ..Default::default()
+    };
+    let limits = PlanLimits {
+        max_passes: 4,
+        max_external_textures: 0,
+        max_outputs: 1,
+        max_dependencies: 5,
+        max_texture_dimension: 16,
+        max_texture_bytes: 5 * 8 * 8 * 4,
+    };
+    let compiled = plan.clone().compile(&limits).unwrap();
+    assert_eq!(
+        compiled.passes().iter().map(|pass| pass.output).collect::<Vec<_>>(),
+        [id(1), id(2), id(3), id(4)]
+    );
+    assert_eq!(compiled.footprint().target_texture_bytes, 5 * 8 * 8 * 4);
+    let mut strips = plan.clone();
+    let draw = |mode| ProcedureRaster::with_mode(&[id(1), id(2)], RasterParameters::new(&[]).unwrap(), 4, inputs, mode);
+    use crate::plan::ProcedureRasterMode::{BlendedStrip, DepthTriangles};
+    assert!(draw(DepthTriangles).is_none());
+    let strip = draw(BlendedStrip).unwrap();
+    assert_eq!(strip.vertices(), 4);
+    assert_eq!(strip.sources(), &[id(1), id(2)]);
+    strips.passes[0].operation = RenderOperation::ProcedureRaster(strip);
+    let compiled = strips
+        .compile(&PlanLimits {
+            max_texture_bytes: 4 * 8 * 8 * 4,
+            ..limits
+        })
+        .unwrap();
+    assert_eq!(compiled.footprint().target_texture_bytes, 4 * 8 * 8 * 4);
+    let mut weighted = plan.clone();
+    use crate::plan::ProcedureRasterMode::{WeightedStrip, WeightedTriangles};
+    assert!(draw(WeightedTriangles).is_none());
+    weighted.passes[0].operation = RenderOperation::ProcedureRaster(draw(WeightedStrip).unwrap());
+    let weighted_bytes = (4 * 4 + 4 + 8 + 2) * 8 * 8;
+    let compiled = weighted
+        .clone()
+        .compile(&PlanLimits {
+            max_texture_bytes: weighted_bytes,
+            ..limits
+        })
+        .unwrap();
+    assert_eq!(compiled.footprint().target_texture_bytes, weighted_bytes);
+    assert!(matches!(
+        weighted.compile(&PlanLimits {
+            max_texture_bytes: weighted_bytes - 1,
+            ..limits
+        }),
+        Err(PlanError::TextureBudgetExceeded { .. })
+    ));
+    let mut invalid = plan.clone();
+    invalid.passes[2].operation = image;
+    assert!(matches!(invalid.compile(&limits), Err(PlanError::InvalidProcedureView { source, .. }) if source == id(2)));
+    assert!(matches!(
+        plan.compile(&PlanLimits {
+            max_texture_bytes: limits.max_texture_bytes - 1,
+            ..limits
+        }),
+        Err(PlanError::TextureBudgetExceeded { .. })
+    ));
+}
+
+#[test]
 fn portable_procedure_validates_abi_and_view_owner_without_a_device() {
     let program = ProcedureProgram::compile_wgsl(FIXTURE).unwrap();
     let atomic_alias = FIXTURE
@@ -208,6 +308,9 @@ impl Clock for ManualTime {
         Ok(MonotonicTime::from_nanos(self.0.load(Ordering::Relaxed)))
     }
 }
+
+mod atlas;
+mod weighted;
 
 #[test]
 #[ignore = "requires a compute-capable portable adapter, including software Vulkan"]

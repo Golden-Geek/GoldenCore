@@ -361,9 +361,91 @@ pub enum GpuSampleStatus {
     Uncollected,
 }
 
+/// Work measured inside one executed render pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GpuStage {
+    /// Clear or initialization of a retained target.
+    Clear,
+    /// Generic compute invocation.
+    Compute,
+    /// Procedure owner, including its state update and any inline draw.
+    Procedure,
+    /// Diagnostic reduction of one camera's instance source. Carries the owner texture ID.
+    Counters(TextureId),
+    /// First raster phase, including attachment clears.
+    Raster(crate::plan::RasterPurpose),
+    /// Deferred lighting.
+    Lighting,
+    /// Weighted transparency, including its final resolve.
+    Transparency,
+    /// Full-screen fragment shader.
+    Shader,
+    /// Filtered texture read.
+    Sample,
+    /// Layer composition.
+    Composite,
+    /// Output region assembly.
+    Regions,
+}
+
+/// Exact renderer work bracket. IDs are local to the FrameCpu generation with the same token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GpuWork {
+    /// A physical render phase, with the dimensions of its actual attachment.
+    Render {
+        /// Logical plan pass.
+        pass: crate::PassId,
+        /// Written texture.
+        target: TextureId,
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+        /// Work performed inside this interval.
+        stage: GpuStage,
+    },
+    /// Draw into the destination format, omitted on conversion reuse.
+    Convert(OutputId, TextureId),
+    /// Renderer-context commands around a consumer call. May include GPU idle time.
+    /// Consumer completion, encoder latency and scanout require separate evidence.
+    Deliver(OutputId, TextureId),
+}
+
+/// One timed command interval in the enclosing renderer disjoint scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuPassTrace {
+    /// Renderer batch including its device lifetime.
+    pub token: CompletionToken,
+    /// Zero-based chronological index for detecting lost or duplicate rows.
+    pub ordinal: u32,
+    /// Commands covered by the query pair.
+    pub work: GpuWork,
+    /// The four unsigned results for a completed counter dispatch, in application order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counters: Option<[u32; 4]>,
+    /// Raw start timestamp on the matching GPU row's counter.
+    pub begin: u64,
+    /// Raw end timestamp on the same counter.
+    pub end: u64,
+}
+
+/// Compare both counts with the observed sequence of pass rows before aggregating.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuPassCoverage {
+    /// Number of executed intervals, including work beyond the bounded pool.
+    pub requested: u32,
+    /// Number of valid intervals offered to the bounded diagnostic sink.
+    pub recorded: u32,
+    /// First allocation or sampling failure. Counts indicate truncation independently.
+    pub status: GpuSampleStatus,
+}
+
 /// One context-local GPU span. It is neither a cross-context critical path nor display age.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct GpuTrace {
+    /// Extra renderer intervals when requested and a frame query slot was available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passes: Option<GpuPassCoverage>,
     /// Exact context-local batch/device lifetime.
     pub token: CompletionToken,
     /// Context whose commands enclose the timestamps.
@@ -417,6 +499,8 @@ pub enum DiagnosticEvent {
     SourceCpu(SourceCpuTrace),
     /// Context-local GPU timing and explicit coverage status.
     Gpu(GpuTrace),
+    /// Renderer work within the matching GPU frame.
+    GpuPass(GpuPassTrace),
 }
 
 /// A metadata-only observation of one procedure draw. No buffer is read by this trace.
@@ -429,6 +513,10 @@ pub struct ProcedureTrace {
     /// Alternate raster target, with `pass` still identifying the owner of the buffer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_target: Option<crate::TextureId>,
+    /// Structured elements in this pool, including any application control records.
+    pub elements: u32,
+    /// Submitted vertices per instance. Compute-only owners submit zero.
+    pub vertices_per_instance: u32,
     /// Physical structured buffer incarnation.
     pub storage: uuid::Uuid,
     /// Content snapshot used by the pass, even when presenting cached content.

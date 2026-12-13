@@ -129,23 +129,21 @@ impl VideoRuntime {
     /// Starts native execution on an explicitly selected hardware adapter. Native resources
     /// are created on the render worker after baseline admission, never on the caller/UI.
     #[cfg(all(windows, feature = "d3d11"))]
-    pub fn spawn_d3d11(
-        mut config: RuntimeConfig,
-        native: crate::native::D3d11Config,
-    ) -> Result<Self, RuntimeStartError> {
-        native.validate(&config)?;
-        config
-            .additional_frame_rates
-            .extend(native.output_rates.iter().map(|(_, rate)| *rate));
-        let source = crate::native::timing::ScheduleClockSource::new(native.diagnostics.is_some());
-        Self::spawn(
-            config,
-            source.clock(),
-            BackendStart::D3d11(native, Default::default(), source),
-        )
+    pub fn spawn_d3d11(config: RuntimeConfig, native: crate::native::D3d11Config) -> Result<Self, RuntimeStartError> {
+        Self::spawn_d3d11_with_control(config, native, Default::default())
     }
 
-    #[cfg(all(test, windows, feature = "d3d11"))]
+    /// Also measure individual executed phases when native diagnostics are enabled.
+    /// Reserves up to 96 timestamp pairs per in-flight renderer submission at device startup.
+    #[cfg(all(windows, feature = "d3d11"))]
+    pub fn spawn_d3d11_with_pass_timing(
+        config: RuntimeConfig,
+        native: crate::native::D3d11Config,
+    ) -> Result<Self, RuntimeStartError> {
+        Self::spawn_d3d11_with_control(config, native, crate::native::D3d11Control::profiling_passes())
+    }
+
+    #[cfg(all(windows, feature = "d3d11"))]
     pub(crate) fn spawn_d3d11_with_control(
         mut config: RuntimeConfig,
         native: crate::native::D3d11Config,
@@ -554,7 +552,7 @@ impl VideoRuntime {
         self.wake();
         Ok(receipt)
     }
-    /// Wakes an injected-clock service after the caller advances its fake source.
+    /// Wakes an injected-clock service after the caller advances its clock.
     pub fn wake(&self) {
         self.shared.wake();
     }

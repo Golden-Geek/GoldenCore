@@ -26,6 +26,12 @@ pub use overlay::{MAX_OVERLAY_PATH_POINTS, MAX_VIEW_OVERLAYS, OverlayPrimitive, 
 pub use pattern::{GridPattern, LayerSource, Pattern};
 pub use placement::{MAX_REGION_TILES, RegionGeometry, RegionPlacement, RegionTile};
 pub use raster_parameters::{MAX_RASTER_PARAMETERS, RasterParameters};
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+mod procedure_raster;
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+pub use procedure_raster::{ProcedureRaster, ProcedureRasterMode, ProcedureRasterTile, RasterPurpose};
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+pub(crate) use procedure_raster::{RasterClock, RasterPhase};
 pub use region::{BlitRegion, UnitRect};
 pub use region_fit::RegionFit;
 pub use supersampling::{RasterTile, supersample_tiles};
@@ -123,6 +129,9 @@ pub enum RenderOperation {
         /// all remaining authored registers are resolved from the owning procedure.
         parameters: RasterParameters,
     },
+    /// Draw several procedure pools into a single color target, optionally sharing depth.
+    #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+    ProcedureRaster(ProcedureRaster),
     /// Run one GPU simulation and publish its own output texture to the graph.
     #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
     Compute(crate::compute::ComputeInvocation),
@@ -196,6 +205,8 @@ impl RenderOperation {
             #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
             Self::ProcedureView { .. } => 1,
             #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+            Self::ProcedureRaster(draw) => draw.sources.len() + draw.textures.iter().flatten().count(),
+            #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
             Self::Compute(_) => 1,
             Self::Clear(_) | Self::Retain => 0,
             Self::Sample { .. } => 1,
@@ -218,6 +229,8 @@ impl RenderOperation {
             Self::Procedure(_) | Self::Compute(_) => (None, &[][..], &[][..]),
             #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
             Self::ProcedureView { source, .. } => (Some(*source), &[][..], &[][..]),
+            #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+            Self::ProcedureRaster(_) => (None, &[][..], &[][..]),
             Self::Clear(_) | Self::Retain => (None, &[][..], &[][..]),
             Self::Sample { source, .. } => (Some(*source), &[][..], &[][..]),
             Self::Composite { layers } => (None, layers.as_slice(), &[][..]),
@@ -230,10 +243,18 @@ impl RenderOperation {
         #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
         let procedure = match self {
             Self::Procedure(procedure) => procedure.compute_textures().as_slice(),
+            Self::ProcedureRaster(draw) => draw.textures.as_slice(),
             _ => &[],
         };
         #[cfg(not(any(all(windows, feature = "d3d11"), feature = "wgpu-backend")))]
         let procedure: &[Option<TextureId>] = &[];
+        #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+        let pools = match self {
+            Self::ProcedureRaster(draw) => draw.sources.as_ref(),
+            _ => &[],
+        };
+        #[cfg(not(any(all(windows, feature = "d3d11"), feature = "wgpu-backend")))]
+        let pools: &[TextureId] = &[];
         #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
         let compute = match self {
             Self::Compute(invocation) => invocation.texture_input().map(|(_, input)| input),
@@ -247,6 +268,7 @@ impl RenderOperation {
             .chain(regions.iter().map(|region| region.source))
             .chain(current)
             .chain(procedure.iter().flatten().copied())
+            .chain(pools.iter().copied())
             .chain(compute)
     }
 

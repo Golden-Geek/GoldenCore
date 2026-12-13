@@ -1,6 +1,6 @@
 //! Pass contents belong to actual target writes, not a submission clock or source request.
 use crate::TextureId;
-use crate::plan::{CompiledPlan, LayerSource, Pattern, RenderOperation};
+use crate::plan::{CompiledPlan, LayerSource, Pattern, RasterClock, RenderOperation};
 use crate::runtime::CompletionToken;
 
 pub(super) struct Cache {
@@ -9,6 +9,7 @@ pub(super) struct Cache {
 }
 
 struct Pass {
+    raster_clock: Option<Box<RasterClock>>,
     sources: Vec<(TextureId, Option<CompletionToken>)>,
     written: Option<CompletionToken>,
     dynamic: bool,
@@ -32,6 +33,7 @@ impl Cache {
                         RenderOperation::Regions { .. }
                         | RenderOperation::Shader { .. }
                         | RenderOperation::ProcedureView { .. }
+                        | RenderOperation::ProcedureRaster(_)
                         | RenderOperation::Procedure(_)
                         | RenderOperation::Compute(_) => true,
                         RenderOperation::Composite { layers } => layers.iter().any(|layer| {
@@ -41,6 +43,12 @@ impl Cache {
                         RenderOperation::Clear(_) | RenderOperation::Retain | RenderOperation::Sample { .. } => false,
                     } || pass.operation.sources().any(|source| untracked.contains(&source));
                     Pass {
+                        raster_clock: match &pass.operation {
+                            RenderOperation::ProcedureRaster(draw) => {
+                                draw.update_rate().map(|r| Box::new(RasterClock::new(r)))
+                            }
+                            _ => None,
+                        },
                         sources: pass.operation.sources().map(|source| (source, None)).collect(),
                         written: None,
                         dynamic,
@@ -51,12 +59,28 @@ impl Cache {
                 .outputs()
                 .iter()
                 .map(|output| Pass {
+                    raster_clock: None,
                     sources: vec![(output.source, None)],
                     written: None,
                     dynamic: untracked.contains(&output.source),
                 })
                 .collect(),
         }
+    }
+
+    pub(super) fn raster_due(
+        &self,
+        index: usize,
+        actual_output: Option<CompletionToken>,
+        time: golden_time::TimeSnapshot,
+        origin: golden_time::MonotonicTime,
+    ) -> bool {
+        let pass = &self.passes[index];
+        // A compatible plan can share an allocation. Only retain pixels this
+        // prepared pass actually wrote and that no other generation replaced.
+        pass.raster_clock.as_ref().is_none_or(|clock| clock.due(time, origin))
+            || pass.written.is_none()
+            || pass.written != actual_output
     }
 
     pub(super) fn needs_render(

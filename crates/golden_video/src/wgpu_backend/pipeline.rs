@@ -347,6 +347,7 @@ pub(super) enum Draw {
     },
     Composite(CompositeDraw),
     Procedure(super::procedure::Draw),
+    ProcedureBatch(super::procedure::Batch),
     Compute(
         std::rc::Rc<std::cell::RefCell<crate::compute::portable::PortableCompute>>,
         crate::compute::ComputeInvocation,
@@ -365,6 +366,7 @@ impl Draw {
             } => sample(encoder, target, pipeline, source),
             Self::Composite(composite) => composite.encode(encoder, queue, now),
             Self::Procedure(procedure) => procedure.encode(encoder, queue, now),
+            Self::ProcedureBatch(batch) => batch.encode(encoder, queue, now),
             Self::Compute(owner, invocation, input) => {
                 owner
                     .borrow_mut()

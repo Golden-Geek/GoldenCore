@@ -43,6 +43,10 @@ impl RenderPlan {
                     bytes = bytes.checked_add(parameters.retained_bytes())?;
                 }
                 #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+                RenderOperation::ProcedureRaster(draw) => {
+                    bytes = bytes.checked_add(draw.retained_bytes())?;
+                }
+                #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
                 RenderOperation::Compute(invocation) => {
                     bytes = bytes.checked_add(invocation.metadata_bytes()?)?;
                     if computes.insert(invocation.program_identity()) {

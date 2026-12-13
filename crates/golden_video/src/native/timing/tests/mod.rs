@@ -4,6 +4,7 @@ use super::*;
 use crate::runtime::{CompletionToken, DeviceGeneration};
 
 mod hardware;
+mod passes;
 mod submission;
 
 #[test]
@@ -134,6 +135,7 @@ fn gpu_validity_and_offline_rows_preserve_missing_disjoint_and_exact_context_ide
         serial: 4,
     };
     let row = DiagnosticEvent::Gpu(GpuTrace {
+        passes: None,
         token,
         context: DiagnosticContext::FixtureProducer { id: Uuid::nil() },
         status: GpuSampleStatus::Failed { hresult: -1 },

@@ -97,6 +97,26 @@ fn contents() -> BTreeMap<TextureId, Option<CompletionToken>> {
 }
 
 #[test]
+fn paced_raster_may_only_hold_an_unchanged_target_from_its_own_generation() {
+    use golden_time::{MonotonicTime, PlaybackRate, RationalRate, ShowPosition, SystemClock, TimeAuthority};
+    let plan = plan(RenderOperation::Clear(LinearColor::TRANSPARENT), true);
+    let mut cache = Cache::new(&plan);
+    cache.passes[1].raster_clock = Some(Box::new(RasterClock::new(RationalRate::new(30, 1).unwrap())));
+    let now = TimeAuthority::new(SystemClock::new(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL)
+        .unwrap()
+        .sample()
+        .unwrap();
+    let origin = MonotonicTime::default();
+    assert!(cache.raster_due(1, Some(token(1)), now, origin));
+    assert!(cache.raster_due(1, None, now, origin));
+    cache.rendered(1, token(2), |_| None);
+    assert!(!cache.raster_due(1, Some(token(2)), now, origin));
+    assert!(cache.raster_due(1, Some(token(3)), now, origin));
+    assert!(cache.raster_due(1, None, now, origin));
+    assert!(cache.raster_due(0, Some(token(1)), now, origin));
+}
+
+#[test]
 fn held_inputs_reuse_targets_and_actual_changes_propagate_only_to_dependents() {
     let plan = plan(RenderOperation::Composite { layers: vec![layer()] }, true);
     let mut cache = Cache::new(&plan);

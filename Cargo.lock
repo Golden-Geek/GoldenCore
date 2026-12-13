@@ -2580,6 +2580,7 @@ dependencies = [
  "golden_script_contract",
  "tempfile",
  "ts-rs",
+ "windows 0.61.3",
 ]
 
 [[package]]

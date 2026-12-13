@@ -3,6 +3,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, ID3D11Buffer, ID3D11ComputeShader,
+};
 
 use super::super::*;
 use crate::native::{adapters, completion::EventCompletion, device::Device, texture::Texture};
@@ -15,6 +18,170 @@ struct Drain<'a> {
     timing: &'a mut GpuTiming,
     generation: DeviceGeneration,
     submitted: u64,
+}
+
+// Each dispatch adds 16 to each counter per workgroup. Unequal dispatches catch
+// stale UAV contents or a staging offset associated with the wrong pass.
+fn counter_fixture(device: &Device) -> (ID3D11ComputeShader, ID3D11Buffer, Texture) {
+    let program = crate::procedure::ProcedureProgram::compile_hlsl(
+        r#"
+        RWStructuredBuffer<uint> counts : register(u1);
+        [numthreads(64,1,1)] void advance(uint index : SV_GroupIndex) {
+            InterlockedAdd(counts[index & 3], 1);
+        }
+        float4 vertex() : SV_Position { return float4(0, 0, 0, 1); }
+        float4 pixel() : SV_Target { return 0; }
+    "#,
+    )
+    .unwrap();
+    let mut shader = None;
+    let mut constants = None;
+    // SAFETY: the test kernel is compiled above. Its unused b0 has the minimum aligned size.
+    unsafe {
+        device
+            .device
+            .CreateComputeShader(&program.d3d11().unwrap().compute, None, Some(&mut shader))
+            .unwrap();
+        device
+            .device
+            .CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: 16,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut constants),
+            )
+            .unwrap();
+    }
+    let source = Texture::new(
+        &device.device,
+        TextureDescriptor {
+            extent: Extent2D::new(1, 1).unwrap(),
+            format: PixelFormat::Rgba8Unorm,
+            color_encoding: ColorEncoding::Linear,
+            alpha_mode: AlphaMode::Premultiplied,
+        },
+    )
+    .unwrap();
+    (shader.unwrap(), constants.unwrap(), source)
+}
+
+#[test]
+#[ignore = "requires hardware D3D11"]
+fn hardware_pass_queries_bound_work_and_reset_only_on_completed_submissions() {
+    let adapter = adapters().unwrap().into_iter().find(|a| !a.software).unwrap().id;
+    let device = Device::new(adapter).unwrap();
+    let recorder = Recorder::new(DiagnosticsConfig {
+        capacity: NonZeroUsize::new(256).unwrap(),
+    });
+    let mut timing = GpuTiming::new(&device.device, recorder.clone(), DiagnosticContext::Renderer);
+    timing.enable_passes(&device.device);
+    let mut completion = EventCompletion::new(&device).unwrap();
+    let generation = DeviceGeneration::new(Uuid::new_v4(), 1);
+    let mut drain = Drain {
+        device: &device,
+        completion: &mut completion,
+        timing: &mut timing,
+        generation,
+        submitted: 0,
+    };
+    let target = crate::TextureId::new(7).unwrap();
+    let capacity = passes::CAPACITY as u32;
+    let (shader, constants, source) = counter_fixture(&device);
+    for (serial, requested) in [(1, capacity + 9), (2, 2), (3, 6), (4, 0)] {
+        let token = CompletionToken {
+            device: generation,
+            serial,
+        };
+        drain.submitted = serial;
+        {
+            let _completion = drain.completion.begin(&device, token);
+            let mut scope = drain.timing.begin(&device.context, token);
+            scope.inputs_complete();
+            if serial == 3 {
+                scope.passes().unwrap().counter_unavailable(-7);
+                scope.passes().unwrap().counter_unavailable(-8);
+            }
+            for index in 1..requested {
+                let work = GpuWork::Render {
+                    pass: crate::PassId::new(index as u64).unwrap(),
+                    target,
+                    width: 8,
+                    height: 8,
+                    stage: if index % 2 == 1 {
+                        GpuStage::Counters(target)
+                    } else {
+                        GpuStage::Lighting
+                    },
+                };
+                let queries = scope.passes().unwrap();
+                if index % 2 == 1 {
+                    queries.counters(&device.context, work, &shader, &source.srv, &constants, index * 64);
+                } else {
+                    let span = queries.span(&device.context, work);
+                    assert_eq!(span.is_some(), index <= capacity);
+                }
+            }
+            scope.render_complete();
+            if requested > 0 {
+                let work = GpuWork::Convert(crate::OutputId::new(2).unwrap(), target);
+                let _span = scope.passes().unwrap().span(&device.context, work);
+            }
+        }
+        drain.timing.poll(
+            &device.context,
+            CompletionToken {
+                device: DeviceGeneration::new(Uuid::new_v4(), 1),
+                serial,
+            },
+        );
+        assert_eq!(recorder.snapshot().queued, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while recorder.snapshot().queued == 0 {
+            let completed = drain.completion.completed(&device, generation).unwrap();
+            drain.timing.poll(&device.context, completed);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut rows = Vec::new();
+        recorder.drain(&mut rows, NonZeroUsize::new(256).unwrap());
+        let DiagnosticEvent::Gpu(frame) = rows.pop().unwrap() else {
+            panic!("missing frame")
+        };
+        assert_eq!(frame.token, token);
+        assert_eq!(frame.status, GpuSampleStatus::Valid);
+        let recorded = requested.min(capacity);
+        assert_eq!(
+            frame.passes,
+            Some(GpuPassCoverage {
+                requested: if serial == 3 { requested + 2 } else { requested },
+                recorded,
+                status: if serial == 3 {
+                    GpuSampleStatus::Failed { hresult: -7 }
+                } else {
+                    GpuSampleStatus::Valid
+                }
+            })
+        );
+        assert_eq!(rows.len(), recorded as usize);
+        for (index, row) in rows.into_iter().enumerate() {
+            let DiagnosticEvent::GpuPass(pass) = row else {
+                panic!("missing interval")
+            };
+            assert_eq!(pass.token, token);
+            assert_eq!(pass.ordinal as usize, index);
+            let expected = (index % 2 == 0 && index + 1 < requested as usize).then_some([16 * (index as u32 + 1); 4]);
+            assert_eq!(pass.counters, expected);
+            assert!(pass.begin <= pass.end);
+            assert_eq!(
+                matches!(pass.work, GpuWork::Convert(..)),
+                index + 1 == requested as usize
+            );
+        }
+    }
+    assert_eq!(recorder.snapshot().dropped_full, 0);
 }
 
 impl Drop for Drain<'_> {

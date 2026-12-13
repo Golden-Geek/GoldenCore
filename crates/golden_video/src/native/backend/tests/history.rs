@@ -62,9 +62,9 @@ fn previous_only_writer_is_scheduled_even_when_it_follows_the_reader() {
     })
     .unwrap();
     let mut presentation = Presentation::new(&plan, None);
-    presentation.begin(false, |_| OutputDemand::Draw);
+    presentation.begin(false, |_, _| OutputDemand::Draw);
     assert!(presentation.pass(0) && presentation.pass(1));
-    presentation.begin(false, |_| OutputDemand::None);
+    presentation.begin(false, |_, _| OutputDemand::None);
     assert!(!presentation.pass(0) && !presentation.pass(1));
 }
 
