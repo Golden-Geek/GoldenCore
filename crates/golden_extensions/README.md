@@ -74,6 +74,13 @@ To open an installed editor from application UI, pass `extensionPanelRequest(pan
 targetUuid)` from `golden_ui/extensions/panel` to the workbench panel controller. The target
 UUID is optional. Panels opened from the dock menu follow workbench selection.
 
+Panels can require `golden.extensions.panel-controls` version `1` and call
+`panel.showControls({ inspector: ['brush'], outliner: ['strokes'] })` to add native
+controls next to their custom content. `inspector` lists schema-relative parameter and
+folder paths to show with the standard Golden Inspector. `outliner` lists collections
+whose live records should appear as selectable Outliner rows. The controls follow the
+panel's target and edit the same nodes as the main workbench.
+
 Use lowercase ASCII letters, numbers, periods, underscores and hyphens in file names, with
 forward slashes between path components. The same names must work on Windows, macOS and Linux.
 Packages support up to 512 file and directory entries and 32 MiB of file contents.

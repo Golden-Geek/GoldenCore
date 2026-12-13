@@ -5,7 +5,7 @@ import type { UiAppendExtensionRecord } from '../generated/rust_protocol/UiAppen
 import type { UiExtensionRecord } from '../generated/rust_protocol/UiExtensionRecord';
 import { isRecord, toRustParamValue } from '../transport/codecs/values';
 import type { NodeId, ParamValue, UiEditIntent, UiExtensionPanel, UiNodeDto } from '../types';
-import type { ExtensionPanelTarget } from './panel';
+import type { ExtensionPanelControls, ExtensionPanelTarget } from './panel';
 
 export const extensionPanelCatalogContext = Symbol('Golden extension panel catalog');
 const emptyReference = '00000000-0000-0000-0000-000000000000';
@@ -45,7 +45,23 @@ export function resolvePanelTarget(
 	}
 }
 
-function panelFields(session: WorkbenchSession, target: UiNodeDto): Map<string, UiNodeDto> {
+export function readPanelControls(value: unknown): ExtensionPanelControls {
+	if (!isRecord(value)) throw new Error('Invalid extension panel controls');
+	const paths = (list: unknown): string[] | undefined => {
+		if (list === undefined) return undefined;
+		if (
+			!Array.isArray(list) ||
+			list.length > 32 ||
+			!list.every((path) => typeof path === 'string' && path.length > 0 && path.length <= 256)
+		) {
+			throw new Error('Invalid extension panel control paths');
+		}
+		return [...new Set<string>(list)];
+	};
+	return { inspector: paths(value.inspector), outliner: paths(value.outliner) };
+}
+
+export function panelNodes(session: WorkbenchSession, target: UiNodeDto): Map<string, UiNodeDto> {
 	const fields = new Map<string, UiNodeDto>();
 	const children = [...target.children].reverse();
 	while (children.length) {
@@ -54,11 +70,18 @@ function panelFields(session: WorkbenchSession, target: UiNodeDto): Map<string, 
 		if (node.data.kind === 'parameter') {
 			fields.set(node.decl_id, node);
 		} else if (node.node_type === 'folder') {
+			fields.set(node.decl_id, node);
 			for (let index = node.children.length - 1; index >= 0; index--)
 				children.push(node.children[index]);
 		}
 	}
 	return fields;
+}
+
+function panelFields(session: WorkbenchSession, target: UiNodeDto): Map<string, UiNodeDto> {
+	return new Map(
+		[...panelNodes(session, target)].filter(([, node]) => node.data.kind === 'parameter')
+	);
 }
 
 export function projectPanelTarget(

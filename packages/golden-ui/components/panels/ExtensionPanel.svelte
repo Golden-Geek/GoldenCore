@@ -4,6 +4,7 @@
 	import {
 		extensionPanelProtocol,
 		extensionPanelTypePrefix,
+		type ExtensionPanelControls,
 		type ExtensionPanelMessage,
 		type ExtensionPanelTarget
 	} from '../../extensions/panel';
@@ -12,6 +13,7 @@
 		extensionPanelCatalogContext,
 		newPanelNonce,
 		projectPanelTarget,
+		readPanelControls,
 		resolvePanelTarget,
 		type ExtensionPanelCatalog
 	} from '../../extensions/panel-host';
@@ -21,6 +23,7 @@
 	} from '../../extensions/panel-frame';
 	import { appState } from '../../store/workbench.svelte';
 	import { isRecord } from '../../transport/codecs/values';
+	import ExtensionPanelControlsView from './ExtensionPanelControls.svelte';
 
 	let { panelApi, panelType, params, title }: PanelProps = $props();
 	const catalog = getContext<ExtensionPanelCatalog>(extensionPanelCatalogContext);
@@ -35,14 +38,14 @@
 		return typeof uuid === 'string' ? uuid : undefined;
 	});
 	const session = $derived(appState.session);
-	const panelTarget = $derived(
-		session && descriptor
-			? projectPanelTarget(session, resolvePanelTarget(session, descriptor, boundUuid))
-			: null
+	const targetNode = $derived(
+		session && descriptor ? resolvePanelTarget(session, descriptor, boundUuid) : undefined
 	);
+	const panelTarget = $derived(session ? projectPanelTarget(session, targetNode) : null);
 	let frame = $state<HTMLIFrameElement>();
 	let src = $state<string>();
 	let connection = $state.raw<MessagePort>();
+	let controls = $state.raw<ExtensionPanelControls>();
 	let visible = $state(false);
 	let frameRequest: AbortController | undefined;
 	let lastPublished: { port: MessagePort; target: ExtensionPanelTarget | null } | undefined;
@@ -96,6 +99,19 @@
 					return;
 				const requestId = data.id;
 				if (pending.has(requestId)) return;
+				if (data.kind === 'controls') {
+					try {
+						controls = readPanelControls(data.controls);
+						reply({ kind: 'result', id: requestId, value: null });
+					} catch (error) {
+						reply({
+							kind: 'error',
+							id: requestId,
+							message: error instanceof Error ? error.message : String(error)
+						});
+					}
+					return;
+				}
 				if (pending.size >= 8) {
 					reply({ kind: 'error', id: requestId, message: 'Too many active panel requests' });
 					return;
@@ -172,6 +188,7 @@
 			window.removeEventListener('message', connect);
 			closeConnection?.();
 			connection = undefined;
+			controls = undefined;
 			src = undefined;
 		};
 	});
@@ -226,14 +243,21 @@
 </script>
 
 {#if src && descriptor}
-	{#key src}
-		<iframe
-			bind:this={frame}
-			{src}
-			title={descriptor.label}
-			sandbox="allow-scripts"
-			referrerpolicy="no-referrer"></iframe>
-	{/key}
+	<div class="editor">
+		<div class="layout">
+			{#key src}
+				<iframe
+					bind:this={frame}
+					{src}
+					title={descriptor.label}
+					sandbox="allow-scripts"
+					referrerpolicy="no-referrer"></iframe>
+			{/key}
+			{#if session && targetNode && controls}
+				<ExtensionPanelControlsView {session} target={targetNode} {controls} />
+			{/if}
+		</div>
+	</div>
 {:else}
 	<p class="status" role="status">
 		{#if catalog.status === 'loading'}
@@ -247,11 +271,31 @@
 {/if}
 
 <style>
-	iframe {
-		display: block;
+	.editor {
 		inline-size: 100%;
 		block-size: 100%;
+		container-type: inline-size;
+	}
+
+	.layout {
+		display: flex;
+		block-size: 100%;
+		min-block-size: 0;
+	}
+
+	iframe {
+		display: block;
+		flex: 1;
+		min-inline-size: 0;
+		inline-size: 100%;
+		min-block-size: 0;
 		border: 0;
+	}
+
+	@container (max-width: 35rem) {
+		.layout {
+			flex-direction: column;
+		}
 	}
 
 	.status {

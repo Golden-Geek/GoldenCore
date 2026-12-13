@@ -46,10 +46,19 @@ export interface ExtensionPanelFrame {
 	extent: { width: number; height: number };
 }
 
+/** Host-rendered controls identified by paths in the panel target's schema. */
+export interface ExtensionPanelControls {
+	/** Parameter or folder paths to render with Golden's standard Inspector. */
+	inspector?: readonly string[];
+	/** Collection paths to expose as a selectable Outliner. */
+	outliner?: readonly string[];
+}
+
 export type ExtensionPanelCall =
 	| { kind: 'edit'; target: string; edits: ExtensionPanelEdit[]; label?: string }
 	| { kind: 'select'; target: string; path?: string }
 	| { kind: 'appendRecord'; target: string; collection: string; record: ExtensionPanelRecord }
+	| { kind: 'controls'; controls: ExtensionPanelControls }
 	| { kind: 'frame'; after?: string }
 	| { kind: 'invoke'; operation: string; input: JsonValue };
 
@@ -66,6 +75,8 @@ export interface ExtensionPanelConnection {
 	observeTarget(listener: (target: ExtensionPanelTarget | null) => void): () => void;
 	/** Observe dock visibility to suspend work that is only needed while editing. */
 	observeVisibility(listener: (visible: boolean) => void): () => void;
+	/** Show native workbench controls alongside the sandboxed panel content. */
+	showControls(controls: ExtensionPanelControls): Promise<void>;
 	/** Submit parameter changes through Golden history as one edit. */
 	edit(target: string, edits: ExtensionPanelEdit[], label?: string): Promise<void>;
 	/** Append a record to a collection declared on the target. Returns the new row UUID. */
@@ -158,6 +169,9 @@ export function connectExtensionPanel(): ExtensionPanelConnection {
 			visibilityListeners.add(listener);
 			listener(visible);
 			return () => visibilityListeners.delete(listener);
+		},
+		async showControls(controls) {
+			await request({ kind: 'controls', controls });
 		},
 		async edit(node, edits, label) {
 			await request({ kind: 'edit', target: node, edits, label });

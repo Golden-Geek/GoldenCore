@@ -29,6 +29,7 @@
 		level = 0,
 		maxLevels = undefined,
 		mode = 'outliner',
+		labelOverride = null,
 		rowSupplementComponent: RowSupplementComponent = null,
 		canRenderNodeChildren = (_candidate: UiNodeDto) => true,
 		initiallyExpandedDepth = 5,
@@ -62,6 +63,7 @@
 		level?: number;
 		maxLevels?: number;
 		mode?: 'outliner' | 'tree';
+		labelOverride?: string | null;
 		rowSupplementComponent?: Component<{ node: UiNodeDto }> | null;
 		canRenderNodeChildren?: (candidate: UiNodeDto) => boolean;
 		initiallyExpandedDepth?: number;
@@ -475,7 +477,7 @@
 							}
 						}}
 						onclick={(event) => selectNode(node, event)}
-						ondblclick={() => startRename()}>{meta?.label ?? ''}</button>
+						ondblclick={() => startRename()}>{labelOverride ?? meta?.label ?? ''}</button>
 				{/if}
 				<span class="outliner-item-trailing">
 					<NodeWarningBadge {warnings} />

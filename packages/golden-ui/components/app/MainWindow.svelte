@@ -23,6 +23,8 @@
 		nodeIcons?: NodeIconSet;
 		/** App-owned controls in the shared top bar. */
 		header?: Snippet;
+		/** App-owned menus alongside the File menu in the shared top bar. */
+		headerMenus?: Snippet;
 		/** App-owned runtime presentation; ordinary engine status remains in the shared footer. */
 		footer?: Snippet<[WorkbenchSession]>;
 	}>();
@@ -43,6 +45,7 @@
 				{session}
 				application={props.application}
 				icon={props.appIcon}
+				menus={props.headerMenus}
 				contribution={props.header} />
 			<MainComponent
 				userPanels={props.userPanels}

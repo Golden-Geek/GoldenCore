@@ -23,11 +23,12 @@
 
 	const DRAG_EXCLUDED_SELECTOR = 'button, input, textarea, select, a, [data-no-drag]';
 
-	const { session, application, icon, contribution } = $props<{
+	const { session, application, icon, menus, contribution } = $props<{
 		application: UiApplicationInfoDto;
 		icon?: string;
 		session?: WorkbenchSession | null;
 		contribution?: Snippet;
+		menus?: Snippet;
 	}>();
 	const hasProjectSettings = $derived(
 		Boolean(session && workbenchSettingsNode(session.graph, 'project_settings'))
@@ -166,6 +167,7 @@
 	use:bindHeaderInteraction>
 	<div class="header-start">
 		<FileMenu {hasProjectSettings} checkUpdates={desktopUpdate?.openCheck} />
+		{@render menus?.()}
 		{#if icon}<img class="app-icon" src={icon} alt="" draggable="false" />{/if}
 		<div class="app-title">
 			<span class="project-title">{projectTitle}</span>
