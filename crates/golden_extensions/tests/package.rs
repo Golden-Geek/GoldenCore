@@ -93,6 +93,30 @@ fn package_round_trips_bytes_and_installs_for_discovery() {
 }
 
 #[test]
+fn uninstall_removes_only_the_selected_package_and_allows_reinstall() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("dev");
+    developer_package(&source, &manifest());
+    let archive = temp.path().join("example.golden-extension");
+    ExtensionPackage::from_directory(&source)
+        .unwrap()
+        .write_archive(&archive)
+        .unwrap();
+    let store = ExtensionStore::new(temp.path().join("installed"));
+    let installed = store.install(&archive, &host()).unwrap();
+    assert!(matches!(store.uninstall("../dev"), Err(StoreError::NotInstalled(_))));
+    store.uninstall("example.tools").unwrap();
+    assert!(!installed.exists());
+    assert!(source.join("extension.json").is_file());
+    assert_eq!(store.discover(&host(), &[]).unwrap().packages().count(), 0);
+    assert!(matches!(
+        store.uninstall("example.tools"),
+        Err(StoreError::NotInstalled(_))
+    ));
+    assert_eq!(store.install(&archive, &host()).unwrap(), installed);
+}
+
+#[test]
 fn incompatible_and_broken_packages_are_reported_individually() {
     let temp = tempfile::tempdir().unwrap();
     let incompatible = temp.path().join("incompatible");

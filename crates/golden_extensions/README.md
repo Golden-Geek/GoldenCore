@@ -15,6 +15,11 @@ declares the major versions of its public APIs and the extension points it suppo
 and built-in headless launches use the `extensions` directory under the app data directory.
 Standalone transport hosts can attach an explicit `ExtensionHostConfig` to `UiServerConfig`.
 
+Desktop applications using the Golden workbench can expose **File → Manage Extensions**
+by allowing the `extension_library` command in the main window's desktop permissions.
+The manager installs local archives, lists installed versions, and removes packages from
+the app's store. Reopen the app to activate changes to the startup catalog.
+
 Run the app with `--install-extension FILE` to install a validated local archive and exit.
 `--extension-dev PATH` adds a developer directory for a single launch and can be repeated.
 The host discovers packages once and reports per-package diagnostics. An installed package

@@ -518,6 +518,7 @@ where
         return run_result.and(watched);
     }
 
+    let extensions = config.extension_host.clone();
     let (startup_tx, startup_rx) = mpsc::channel::<std::io::Result<()>>();
     let (runtime_tx, runtime_rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -577,6 +578,7 @@ where
             native_presentation: presentation,
             plugins: desktop_plugins,
             updates: desktop_updates.filter(|_| !frontend_assets.is_empty() && configured_frontend_url.is_none()),
+            extensions,
         },
     );
     drop(background);

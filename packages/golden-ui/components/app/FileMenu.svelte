@@ -9,7 +9,8 @@
 		projectFileState,
 		uploadProjectFileAndLoad
 	} from '../../store/project-files.svelte';
-	import { hasDesktopHost } from '../../host/desktop';
+	import { hasDesktopHost, hasExtensionLibrary } from '../../host/desktop';
+	import ExtensionLibrary from './ExtensionLibrary.svelte';
 	import {
 		isProjectFileFormatReady,
 		projectFileExtensionLabel,
@@ -21,6 +22,7 @@
 		checkUpdates
 	}: { hasProjectSettings?: boolean; checkUpdates?: () => void } = $props();
 	let menuOpen = $state(false);
+	let extensionsOpen = $state(false);
 	let triggerElement: HTMLButtonElement | null = $state(null);
 	let uploadInputElement: HTMLInputElement | null = $state(null);
 
@@ -111,6 +113,14 @@
 		const settings = [commandMenuItem('file.preferences', false)];
 		if (hasProjectSettings)
 			settings.unshift(commandMenuItem('file.projectSettings', fileActionsBlocked));
+		if (hasExtensionLibrary()) {
+			settings.push({
+				label: 'Manage Extensions…',
+				action: () => {
+					extensionsOpen = true;
+				}
+			});
+		}
 		if (hasDesktopDialogs) {
 			return [
 				commandMenuItem('file.new', fileActionsBlocked),
@@ -163,6 +173,10 @@
 		];
 	});
 </script>
+
+{#if extensionsOpen}
+	<ExtensionLibrary onclose={() => (extensionsOpen = false)} />
+{/if}
 
 <div class="gc-file-menu">
 	<button

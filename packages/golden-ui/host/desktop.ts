@@ -25,6 +25,24 @@ const normalizeDialogPath = (value: unknown): string | null => {
 
 export const hasDesktopHost = (): boolean => typeof window !== 'undefined' && isTauri();
 
+export const hasExtensionLibrary = (): boolean =>
+	hasDesktopHost() &&
+	(window as Window & { __GOLDEN_DESKTOP_EXTENSIONS__?: boolean }).__GOLDEN_DESKTOP_EXTENSIONS__ ===
+		true;
+
+export type ExtensionLibraryAction =
+	{ kind: 'list' | 'install' | 'openFolder' } | { kind: 'uninstall'; id: string };
+
+export interface ExtensionLibrarySnapshot {
+	folder: string;
+	restartRequired: boolean;
+	packages: { id: string; name: string; version: string }[];
+	issues: string[];
+}
+
+export const extensionLibrary = (action: ExtensionLibraryAction) =>
+	invoke<ExtensionLibrarySnapshot | null>('extension_library', { action });
+
 export const hasDesktopUpdates = (): boolean =>
 	hasDesktopHost() &&
 	(window as Window & { __GOLDEN_DESKTOP_UPDATES__?: boolean }).__GOLDEN_DESKTOP_UPDATES__ === true;

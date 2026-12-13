@@ -38,6 +38,21 @@ impl ExtensionHostConfig {
         ExtensionStore::new(&self.store).install(archive, &self.capabilities)
     }
 
+    /// Path to the per-user package store configured by the host.
+    pub fn store_path(&self) -> &Path {
+        &self.store
+    }
+
+    /// Inspect packages on disk independently of the active startup catalog.
+    pub fn installed(&self) -> Result<ExtensionDiscovery, StoreError> {
+        ExtensionStore::new(&self.store).discover(&self.capabilities, &[])
+    }
+
+    /// Remove an installed package for future sessions.
+    pub fn uninstall(&self, id: &str) -> Result<(), StoreError> {
+        ExtensionStore::new(&self.store).uninstall(id)
+    }
+
     pub(super) fn attach<T: Node>(&self, engine: &mut Engine<T>) {
         let discovery = match ExtensionStore::new(&self.store).discover(&self.capabilities, &self.developer_directories)
         {

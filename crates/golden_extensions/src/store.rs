@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use crate::{
     ExtensionPackage, PackageError,
+    manifest::valid_namespace,
     package::{at, io_error},
 };
 
@@ -55,6 +56,8 @@ pub enum StoreError {
     Duplicate(String),
     #[error("installed folder does not match package ID `{0}`")]
     WrongFolder(String),
+    #[error("`{0}` is not an installed extension package")]
+    NotInstalled(String),
 }
 
 #[derive(Debug)]
@@ -90,6 +93,38 @@ pub struct ExtensionStore {
 impl ExtensionStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
+    }
+
+    /// Remove an installed package from discovery. Developer folders and project files
+    /// are outside the store and cannot be selected by this operation.
+    pub fn uninstall(&self, id: &str) -> Result<(), StoreError> {
+        if !valid_namespace(id) {
+            return Err(StoreError::NotInstalled(id.into()));
+        }
+        let package = self.root.join(id);
+        let metadata = match fs::symlink_metadata(&package) {
+            Ok(metadata) if metadata.file_type().is_dir() => metadata,
+            Ok(_) => return Err(StoreError::NotInstalled(id.into())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(StoreError::NotInstalled(id.into())),
+            Err(error) => return Err(io_error(&package, error).into()),
+        };
+        // A junction is a directory reparse point on Windows and may name a developer folder.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(StoreError::NotInstalled(id.into()));
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = metadata;
+        let trash = at(
+            &self.root,
+            tempfile::Builder::new().prefix(".uninstall-").tempdir_in(&self.root),
+        )?;
+        // Publish the removal only when the whole package has moved outside discovery.
+        at(&package, fs::rename(&package, trash.path().join(id)))?;
+        Ok(())
     }
 
     /// Validate before publishing. Failed writes leave the active package directory intact.
