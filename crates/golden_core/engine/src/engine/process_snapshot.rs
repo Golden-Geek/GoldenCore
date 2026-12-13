@@ -176,6 +176,7 @@ impl<T: Node> Engine<T> {
             tags: data.meta.tags.clone(),
             presentation: data.meta.presentation.clone(),
             enabled: data.effective_enabled,
+            locally_enabled: data.meta.enabled,
             can_be_disabled: data.meta.can_be_disabled,
             child_count: 0,
             param_value,

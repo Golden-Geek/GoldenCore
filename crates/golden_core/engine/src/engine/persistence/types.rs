@@ -332,7 +332,7 @@ pub enum ProjectLoadRecoveryStage {
     ProjectFile,
     /// A saved node could not be decoded during sparse expansion.
     NodeDecode,
-    /// Load-time lifecycle replay emitted invalid rebuild edits.
+    /// Load-time lifecycle replay removed saved nodes or emitted invalid rebuild edits.
     LifecycleReplay,
     /// Host runtime startup emitted invalid edits or failed to resolve.
     RuntimeStartup,

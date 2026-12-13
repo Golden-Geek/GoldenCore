@@ -1,9 +1,15 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { FileExplorerEntry } from '../../../generated/file-explorer/FileExplorerEntry';
 	import { readProjectThumbnail } from '../../../host/file-explorer';
 	import FileExplorerEntryIcon from './FileExplorerEntryIcon.svelte';
 
-	const { entry, root }: { entry: FileExplorerEntry; root: string } = $props();
+	const {
+		entry,
+		root,
+		overlay
+	}: { entry: FileExplorerEntry; root: string; overlay?: Snippet<[FileExplorerEntry, string]> } =
+		$props();
 	let target = $state<HTMLSpanElement>();
 	let thumbnail = $state<string>();
 
@@ -11,7 +17,7 @@
 		const element = target;
 		const path = entry.path;
 		const directory = root;
-		if (!element || entry.directory || !/\.(png|jpe?g|webp)$/i.test(entry.name)) return;
+		if (!element || entry.directory) return;
 		let active = true;
 		let objectUrl: string | undefined;
 		const observer = new IntersectionObserver((changes) => {
@@ -41,10 +47,12 @@
 	{:else}
 		<FileExplorerEntryIcon {entry} />
 	{/if}
+	{@render overlay?.(entry, root)}
 </span>
 
 <style>
 	.thumbnail {
+		position: relative;
 		display: grid;
 		place-items: center;
 		aspect-ratio: 4 / 3;

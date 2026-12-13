@@ -61,6 +61,8 @@ impl<T: Node> Engine<T> {
             Some(creation_context),
             shared_snapshot.clone(),
         )?;
+        // Attachment callbacks can remove or replace loaded children.
+        loaded_node_ids = collect_nodes(self)?;
         self.reconcile_loaded_declared_children(loaded_node_ids.as_slice(), creation_context)?;
         loaded_node_ids = collect_nodes(self)?;
         self.prune_loaded_duplicate_declared_children(loaded_node_ids.as_slice())?;

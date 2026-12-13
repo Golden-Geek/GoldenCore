@@ -1,10 +1,14 @@
 //! Full application project I/O and generic subtree serialization.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use crate::engine::{Engine, PROJECT_FILE_VERSION, ProjectFile, ProjectLoadRecoveryReport, ProjectPersistenceError};
-use crate::node::{Folder, Node, NodeId};
+use crate::engine::{
+    Engine, PROJECT_FILE_VERSION, ProjectFile, ProjectLoadRecoveryProblem, ProjectLoadRecoveryReport,
+    ProjectLoadRecoveryStage, ProjectNodeRecord, ProjectPersistenceError,
+};
+use crate::node::{Folder, Node, NodeId, NodeUuid};
 
 use super::sparse::{
     SparseEncodeCache, collect_referenced_uuids, encode_sparse_node_record, expand_sparse_project_file,
@@ -119,10 +123,21 @@ where
         message,
     })?;
     let parse_elapsed = parse_started.elapsed();
-    let ui_state = project.ui_state.clone();
     let expand_started = std::time::Instant::now();
     let limits = T::project_lifecycle_limits();
-    let (expanded, mut recovery) = expand_sparse_project_file_with_report::<T>(project, limits, skip_unreadable_nodes)?;
+    let (expanded, mut recovery) =
+        expand_sparse_project_file_with_report::<T>(&project, limits, skip_unreadable_nodes)?;
+    // Sparse expansion reports its own skips. Track which saved records made
+    // it to rebuild so we can report losses there without counting schema defaults.
+    let expanded_uuids = skip_unreadable_nodes.then(|| {
+        let mut uuids = HashSet::new();
+        let mut pending = vec![&expanded.root];
+        while let Some(record) = pending.pop() {
+            uuids.insert(record.uuid);
+            pending.extend(&record.children);
+        }
+        uuids
+    });
     let expand_elapsed = expand_started.elapsed();
     let build_started = std::time::Instant::now();
     let engine = Engine::<T>::from_project_file_with_options_at(
@@ -142,8 +157,40 @@ where
     );
     engine.map(|(engine, rebuild)| {
         recovery.problems.extend(rebuild.problems);
-        (engine, ui_state, recovery)
+        if let Some(expanded_uuids) = expanded_uuids {
+            report_removed_project_nodes(&engine, &project.root, &expanded_uuids, &mut recovery);
+        }
+        (engine, project.ui_state, recovery)
     })
+}
+
+fn report_removed_project_nodes<T: Node>(
+    engine: &Engine<T>,
+    root: &ProjectNodeRecord,
+    expanded_uuids: &HashSet<NodeUuid>,
+    recovery: &mut ProjectLoadRecoveryReport,
+) {
+    let mut pending = vec![root];
+    while let Some(record) = pending.pop() {
+        if expanded_uuids.contains(&record.uuid) && engine.node_id_by_uuid(record.uuid).is_none() {
+            let label = record
+                .meta
+                .label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .or_else(|| record.meta.decl_id.as_ref().map(|id| id.0.as_str()))
+                .unwrap_or(&record.node_type);
+            recovery.problems.push(ProjectLoadRecoveryProblem {
+                stage: ProjectLoadRecoveryStage::LifecycleReplay,
+                message: format!(
+                    "Could not restore '{label}' ({}). This node was removed during project rebuild.",
+                    record.node_type
+                ),
+            });
+        } else {
+            pending.extend(record.children.iter().rev());
+        }
+    }
 }
 
 /// Loads one sparse project file by first expanding declared deltas against the

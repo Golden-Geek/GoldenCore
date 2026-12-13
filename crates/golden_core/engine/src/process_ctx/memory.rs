@@ -147,6 +147,7 @@ fn node(node: &ProcessTreeNodeSnapshot) -> usize {
         tags,
         presentation,
         enabled,
+        locally_enabled,
         can_be_disabled,
         child_count,
         param_value,
@@ -163,6 +164,7 @@ fn node(node: &ProcessTreeNodeSnapshot) -> usize {
         first_child,
         next_sibling,
         enabled,
+        locally_enabled,
         can_be_disabled,
         child_count,
     );

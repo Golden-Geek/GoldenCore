@@ -50,6 +50,42 @@ crate::define_node_enum!(
 );
 
 #[test]
+fn snapshots_distinguish_local_enablement_under_a_disabled_parent() {
+    let root: EnabledHistoryNode = Folder::new("root").into();
+    let mut engine = Engine::new(root);
+    engine.add_node(Folder::new("rig").into(), None);
+    engine.apply_edits().expect("rig attaches");
+    let parent = engine.nodes.get(engine.root).unwrap().node_data().first_child.unwrap();
+    engine.add_node(Folder::new("member").into(), Some(parent));
+    engine.apply_edits().expect("member attaches");
+    let child = engine.nodes.get(parent).unwrap().node_data().first_child.unwrap();
+
+    let enabled = |engine: &mut Engine<EnabledHistoryNode>| {
+        let snapshot = engine.canonical_process_snapshot();
+        let node = snapshot.node(child).unwrap();
+        (node.enabled, node.locally_enabled)
+    };
+    assert_eq!(enabled(&mut engine), (true, true));
+
+    for (node, value, expected) in [
+        (parent, false, (false, true)),
+        (child, false, (false, false)),
+        (child, true, (false, true)),
+        (parent, true, (true, true)),
+    ] {
+        engine.edits.push(Edit::PatchMeta {
+            node,
+            patch: NodeMetaPatch {
+                enabled: Some(value),
+                ..Default::default()
+            },
+        });
+        engine.apply_edits().expect("enablement edit applies");
+        assert_eq!(enabled(&mut engine), expected);
+    }
+}
+
+#[test]
 fn metadata_history_replays_effective_enabled_state_and_callbacks() {
     let _test_guard = ENABLED_HISTORY_TEST_LOCK.lock().expect("test lock poisoned");
     ENABLED_CALLBACKS.lock().expect("callback log poisoned").clear();

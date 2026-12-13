@@ -9,6 +9,8 @@ use std::{
 };
 use ts_rs::{Config, TS};
 
+mod system_thumbnail;
+
 const PAGE_SIZE: usize = 96;
 const MAX_SUFFIXES: usize = 32;
 const THUMBNAIL_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
@@ -49,6 +51,10 @@ fn root_path(folder: Option<&str>, project: Option<&str>) -> Option<PathBuf> {
 }
 
 fn within(root: &Path, path: &Path) -> io::Result<()> {
+    canonical_within(root, path).map(|_| ())
+}
+
+fn canonical_within(root: &Path, path: &Path) -> io::Result<PathBuf> {
     if !root.is_absolute() || !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -56,13 +62,23 @@ fn within(root: &Path, path: &Path) -> io::Result<()> {
         ));
     }
     let root = root.canonicalize()?;
-    if !path.canonicalize()?.starts_with(root) {
+    let path = path.canonicalize()?;
+    if !path.starts_with(root) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Path is outside the project folder",
         ));
     }
-    Ok(())
+    Ok(path)
+}
+
+/// Resolves an existing regular file within a desktop Explorer root.
+pub fn resolve_explorer_file(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    let path = canonical_within(root, path)?;
+    if !path.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected a file"));
+    }
+    Ok(path)
 }
 
 fn key(name: &str, directory: bool) -> (bool, String, String) {
@@ -150,21 +166,30 @@ fn file_suffixes(mut suffixes: Vec<String>) -> Result<Vec<String>, String> {
 }
 
 fn thumbnail(root: &Path, path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    within(root, path)?;
-    let metadata = path.metadata()?;
-    if !metadata.is_file() || metadata.len() > THUMBNAIL_SOURCE_BYTES {
+    let file = resolve_explorer_file(root, path)?;
+    let _worker = THUMBNAIL_WORKER.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(image) = system_thumbnail::read(path) {
+        return encode_thumbnail(image);
+    }
+    if file.metadata()?.len() > THUMBNAIL_SOURCE_BYTES {
         return Err("File exceeds the thumbnail budget".into());
     }
-    let _worker = THUMBNAIL_WORKER.lock().unwrap_or_else(|error| error.into_inner());
+    encode_thumbnail(decode_thumbnail(&file)?)
+}
+
+fn decode_thumbnail(path: &Path) -> Result<image::DynamicImage, Box<dyn std::error::Error>> {
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode()?.thumbnail(144, 108);
+    Ok(reader.decode()?)
+}
+
+fn encode_thumbnail(image: image::DynamicImage) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut output = io::Cursor::new(Vec::new());
-    image.write_to(&mut output, ImageFormat::Png)?;
+    image.thumbnail(320, 320).write_to(&mut output, ImageFormat::Png)?;
     Ok(output.into_inner())
 }
 

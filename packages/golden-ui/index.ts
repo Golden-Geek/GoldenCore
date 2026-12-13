@@ -169,6 +169,7 @@ export { default as LoggerPanel } from './components/panels/logger/LoggerPanel.s
 export { default as WarningsPanel } from './components/panels/warnings/WarningsPanel.svelte';
 export { default as DashboardPanel } from './components/panels/dashboard/DashboardPanel.svelte';
 export { default as FileExplorerPanel } from './components/panels/file-explorer/FileExplorerPanel.svelte';
+export type { FileExplorerEntry } from './generated/file-explorer/FileExplorerEntry';
 export { default as DashboardViewer } from './components/panels/dashboard/DashboardViewer.svelte';
 export {
 	registerNodeInspector,

@@ -18,6 +18,7 @@ fn snapshot_node(id: NodeId, uuid: NodeUuid, value: Option<ParamValue>) -> Proce
         tags: Vec::new(),
         presentation: PresentationHint::default(),
         enabled: true,
+        locally_enabled: true,
         can_be_disabled: false,
         child_count: 0,
         param_value: value,

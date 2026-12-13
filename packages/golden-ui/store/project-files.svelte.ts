@@ -245,7 +245,7 @@ const formatProjectRecoveryProblems = (recovery: UiProjectLoadRecovery): string 
 	recovery.problems
 		.map((problem) => problem.message)
 		.filter((message) => message.length > 0)
-		.join('; ');
+		.join('\n');
 
 const confirmProjectRecovery = async (
 	displayName: string,
@@ -283,12 +283,12 @@ const appendRecoveryDiagnostics = (
 	appendProjectFileLog(
 		session,
 		'warning',
-		`Loaded project with recovery (${sourceLabel}): ${formatProjectRecoveryProblems(recovery)}`
+		`Loaded project with recovery (${sourceLabel})\n${formatProjectRecoveryProblems(recovery)}`
 	);
 };
 
-const skippedProjectNodes = (recovery: UiProjectLoadRecovery | null | undefined) =>
-	recovery?.problems.filter((problem) => problem.stage === 'node_decode') ?? [];
+const projectContentProblems = (recovery: UiProjectLoadRecovery | null | undefined) =>
+	recovery?.problems.filter((problem) => problem.stage !== 'project_file') ?? [];
 
 const finishLoadedProject = async (
 	session: WorkbenchSession,
@@ -298,7 +298,7 @@ const finishLoadedProject = async (
 ): Promise<boolean> => {
 	const { path, recovery } = loadResult;
 	const name = projectFileDisplayName(path);
-	const skipped = skippedProjectNodes(recovery);
+	const skipped = projectContentProblems(recovery);
 	restoreProjectUiState(loadResult.ui_state);
 	loading.finish({
 		title: recovery ? 'Project loaded with recovery' : 'Project loaded',
@@ -307,14 +307,10 @@ const finishLoadedProject = async (
 	});
 
 	if (skipped.length > 0) {
-		const details = skipped.slice(0, 6).map(({ message }) => message);
-		if (skipped.length > details.length) {
-			details.push(`See the project log for ${skipped.length - details.length} more problems.`);
-		}
 		const action = await requestConfirmation({
 			title: 'Project opened with warnings',
 			message: `Some content in "${name}" could not be loaded. Do you want to keep the recovered project open? Keeping it open won't overwrite the file.`,
-			errorMessage: details.join('\n'),
+			errorMessage: formatProjectRecoveryProblems({ problems: skipped }),
 			includeCancel: false,
 			actions: [
 				{ id: 'discard', label: 'Discard and Open New', tone: 'neutral' },
@@ -457,7 +453,7 @@ const saveProjectAtPath = async (
 	const startedAt = nowMs();
 	try {
 		if (
-			skippedProjectNodes(projectFileState.lastRecovery).length > 0 &&
+			projectContentProblems(projectFileState.lastRecovery).length > 0 &&
 			normalizedPath === projectFileState.currentPath
 		) {
 			const action = await requestConfirmation({

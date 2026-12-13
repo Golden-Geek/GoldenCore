@@ -18,7 +18,7 @@ pub(in crate::app) fn expand_sparse_project_file<T>(
 where
     T: ProjectNode + From<Folder>,
 {
-    let (project, recovery) = expand_sparse_project_file_with_report::<T>(project, limits, true)?;
+    let (project, recovery) = expand_sparse_project_file_with_report::<T>(&project, limits, true)?;
     for problem in recovery.problems {
         crate::logwarning!(problem.message);
     }
@@ -26,7 +26,7 @@ where
 }
 
 pub(in crate::app) fn expand_sparse_project_file_with_report<T>(
-    project: ProjectFile,
+    project: &ProjectFile,
     limits: crate::engine::LifecycleLimits,
     skip_unreadable: bool,
 ) -> Result<(ProjectFile, ProjectLoadRecoveryReport), ProjectPersistenceError>
@@ -39,8 +39,8 @@ where
         ..Default::default()
     };
     let project = ProjectFile {
-        version: project.version,
-        ui_state: project.ui_state,
+        version: project.version.clone(),
+        ui_state: project.ui_state.clone(),
         root: expand_sparse_node_record::<T>(&project.root, None, None, None, &mut cache)?,
     };
     Ok((project, cache.recovery))

@@ -336,6 +336,14 @@ impl<T: Node> Engine<T> {
         // duplicate effects that history has itself replayed.
         for (edit_index, request) in ctx.edits.drain().into_iter().enumerate() {
             match request.edit {
+                crate::edit::Edit::SetParamFeedback { .. }
+                | crate::edit::Edit::SetNodeWarning { .. }
+                | crate::edit::Edit::ClearNodeWarning { .. } => {
+                    // Telemetry must reflect replayed values. Publish it only after
+                    // the replay commits, so a failed replay cannot leak stale feedback.
+                    self.defer_replay_feedback(request);
+                    continue;
+                }
                 crate::edit::Edit::RequestAppOperation { pending } => {
                     // Deliver rejection after replay. Dropping this request's unapplied
                     // completion token fences the queued application work as failed.

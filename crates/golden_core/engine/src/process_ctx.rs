@@ -91,6 +91,8 @@ pub struct ProcessTreeNodeSnapshot {
     ///
     /// This is `true` only when the node itself and every ancestor are enabled.
     pub enabled: bool,
+    /// Node's own enabled setting, independent of inherited enablement.
+    pub locally_enabled: bool,
     /// Whether the enabled flag may be toggled by UI/editor code.
     pub can_be_disabled: bool,
     /// Number of direct children.

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import type { PanelProps, PanelState } from '../../../dockview/panel-types';
 	import {
@@ -27,7 +27,12 @@
 	import refreshIcon from '../../../style/icons/reset.svg';
 
 	type ExplorerView = 'tree' | 'thumbnails';
-	let props: PanelProps & { fileSuffixes?: readonly string[] } = $props();
+	let props: PanelProps & {
+		fileSuffixes?: readonly string[];
+		thumbnailSize?: number;
+		thumbnailControls?: Snippet;
+		thumbnailOverlay?: Snippet<[FileExplorerEntry, string]>;
+	} = $props();
 	const title = $derived(props.title ?? 'File Explorer');
 	const persistedView = (params: PanelProps['params']): ExplorerView =>
 		readPanelPersistedState<{ view?: ExplorerView }>(params)?.view === 'thumbnails'
@@ -302,6 +307,7 @@
 				onclick={() => chooseView('thumbnails')} />
 		</div>
 	</div>
+	{#if view === 'thumbnails'}{@render props.thumbnailControls?.()}{/if}
 	{#if visibleDirectory}
 		<nav class="location" aria-label="Folder path">
 			<img class="location-icon" src={folderIcon} alt="" draggable="false" />
@@ -339,7 +345,12 @@
 			{@render tree(root)}
 		{:else if current}
 			{@const page = pages.get(current)}
-			<ul class="tiles">
+			<ul
+				class="tiles"
+				class:fixed-thumbnail-size={props.thumbnailSize != null}
+				style:--thumbnail-size={props.thumbnailSize == null
+					? undefined
+					: props.thumbnailSize + 'px'}>
 				{#each page?.entries ?? [] as entry (entry.path)}
 					<li>
 						<button
@@ -352,7 +363,7 @@
 							onclick={entry.directory ? () => enter(entry.path) : undefined}
 							ondragstart={entry.directory ? undefined : (event) => startDrag(event, entry)}
 							ondragend={endExplorerFileDrag}>
-							<FileExplorerThumbnail {entry} {root} />
+							<FileExplorerThumbnail {entry} {root} overlay={props.thumbnailOverlay} />
 							<span class="name">{entry.name}</span>
 						</button>
 					</li>
@@ -506,6 +517,9 @@
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(min(5.4rem, 100%), 1fr));
 		gap: 0.3rem;
+	}
+	.tiles.fixed-thumbnail-size {
+		grid-template-columns: repeat(auto-fill, min(100%, var(--thumbnail-size)));
 	}
 	.tile {
 		inline-size: 100%;

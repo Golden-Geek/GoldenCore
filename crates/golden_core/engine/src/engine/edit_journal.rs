@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::history::{HistoryStep, HistoryTransaction};
 use super::{Engine, EngineEditError};
-use crate::edit::CompletionToken;
+use crate::edit::{CompletionToken, EditRequest};
 use crate::node::{Node, NodeId};
 
 /// One ordered history collector shared by nested edits. Atomic scopes retain
@@ -14,6 +14,7 @@ pub(super) struct EditJournal<T: Node> {
     added_nodes: HashSet<NodeId>,
     authored_dirty: bool,
     completions: Vec<CompletionToken>,
+    replay_feedback: Vec<EditRequest>,
 }
 
 pub(super) enum JournalMode {
@@ -49,6 +50,7 @@ impl<T: Node> Engine<T> {
             added_nodes: HashSet::new(),
             authored_dirty: false,
             completions: Vec::new(),
+            replay_feedback: Vec::new(),
         });
     }
 
@@ -88,6 +90,13 @@ impl<T: Node> Engine<T> {
         let journal = self.edit_journal.take().expect("edit journal is active");
         for completion in journal.completions {
             completion.applied();
+        }
+        self.edits.pending.extend(journal.replay_feedback);
+    }
+
+    pub(super) fn defer_replay_feedback(&mut self, request: EditRequest) {
+        if let Some(journal) = &mut self.edit_journal {
+            journal.replay_feedback.push(request);
         }
     }
 

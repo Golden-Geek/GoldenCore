@@ -29,7 +29,8 @@ fn image_thumbnail_is_a_bounded_png() {
     image::RgbImage::new(600, 400).save(&path).unwrap();
     let preview = thumbnail(root.path(), &path).unwrap();
     let decoded = image::load_from_memory_with_format(&preview, ImageFormat::Png).unwrap();
-    assert_eq!((decoded.width(), decoded.height()), (144, 96));
+    assert!(decoded.width() <= 320 && decoded.height() <= 320);
+    assert!(decoded.width() >= 144 && decoded.height() >= 96);
 }
 
 #[test]
