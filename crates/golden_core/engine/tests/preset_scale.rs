@@ -2,6 +2,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[path = "preset_scale/qualification.rs"]
+mod qualification;
+
 use golden_engine::{
     app::{ProjectLifecycle, from_sparse_project_json, to_sparse_project_json_pretty},
     define_node_enum,
@@ -19,7 +22,11 @@ use golden_engine::{
 define_node_enum!(
     enum ScaleNode {}
 );
-impl ProjectLifecycle for ScaleNode {}
+impl ProjectLifecycle for ScaleNode {
+    fn presets_enabled() -> bool {
+        true
+    }
+}
 
 struct Document {
     engine: Engine<ScaleNode>,
@@ -382,6 +389,7 @@ fn ten_thousand_targets_at_sixty_hz() {
 #[test]
 #[ignore = "million-state project persistence measurement"]
 fn million_states_through_application_save_and_reload() {
+    const SAMPLES: usize = 10;
     let ScaleFixture {
         engine,
         targets,
@@ -391,14 +399,25 @@ fn million_states_through_application_save_and_reload() {
         build,
         ..
     } = scale_fixture();
-    let start = Instant::now();
-    let wire = to_sparse_project_json_pretty(&engine).unwrap();
-    let save = start.elapsed();
+    let mut save = Vec::with_capacity(SAMPLES);
+    let mut wire = String::new();
+    for _ in 0..SAMPLES {
+        drop(wire);
+        let start = Instant::now();
+        wire = to_sparse_project_json_pretty(&engine).unwrap();
+        save.push(start.elapsed());
+    }
     drop(engine);
 
-    let start = Instant::now();
-    let loaded = from_sparse_project_json::<ScaleNode>(&wire).unwrap();
-    let load = start.elapsed();
+    let mut load = Vec::with_capacity(SAMPLES);
+    let mut loaded = None;
+    for _ in 0..SAMPLES {
+        drop(loaded.take());
+        let start = Instant::now();
+        loaded = Some(from_sparse_project_json::<ScaleNode>(&wire).unwrap());
+        load.push(start.elapsed());
+    }
+    let loaded = loaded.unwrap();
     assert!(loaded.node_id_by_uuid(member).is_some());
     for target in targets.iter() {
         assert!(loaded.node_id_by_uuid(*target).is_some());
@@ -418,8 +437,14 @@ fn million_states_through_application_save_and_reload() {
         }
     }
     println!(
-        "{} project states, {} JSON bytes, setup {setup:?}, write {build:?}, save {save:?}, load {load:?}",
-        targets.len() * preset_count,
-        wire.len()
+        "preset-codec {}",
+        serde_json::json!({
+            "states": targets.len() * preset_count,
+            "json_bytes": wire.len(),
+            "setup_ms": setup.as_secs_f64() * 1000.0,
+            "write_ms": build.as_secs_f64() * 1000.0,
+            "save": qualification::measurements(save),
+            "load": qualification::measurements(load)
+        })
     );
 }

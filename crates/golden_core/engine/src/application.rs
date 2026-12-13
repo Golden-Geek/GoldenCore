@@ -454,13 +454,14 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .control
             .call(move |state| {
                 let before = state.engine.ui_event_log().last().map(|event| event.time);
+                state.engine.begin_ui_tick_capture();
                 let outcome = state.run_tick(elapsed).and_then(|()| {
                     T::settle_pending_operations(&mut state.engine)
                         .map_err(|message| EngineRuntimeError::AppOperation { message })?;
                     service_script_app_operations(&mut state.engine).map_err(Into::into)
                 });
                 let engine = &mut state.engine;
-                let capture = read_model.collect_event_batch(engine, before);
+                let capture = read_model.collect_tick_event_batch(engine, before);
                 apply_preferences_runtime_limits(engine);
                 let next_interval = engine.runtime_limits().loop_cap_interval().max(Duration::from_nanos(1));
                 let events = publish_event_capture(&project_document, &read_model, &publication_hook, engine, capture);

@@ -3,7 +3,8 @@ use crate::native::{InputLimits, OutputBinding, adapters};
 use crate::{
     AlphaMode, ColorEncoding, Extent2D, LinearColor, Opacity, PixelFormat,
     plan::{
-        InterpolationCurve, Layer, OpacityEnvelope, PlanLimits, PlanOutput, RenderOperation, RenderPass, RenderPlan,
+        InterpolationCurve, Layer, OpacityEnvelope, PlanLimits, PlanOutput, PreparedOpacityCurve, RenderOperation,
+        RenderPass, RenderPlan,
     },
 };
 use golden_time::{PlaybackRate, ShowPosition, SystemClock, TimeAuthority};
@@ -17,6 +18,7 @@ fn hardware_shared_time_fades_preserve_premultiplied_pixels_group_opacity_and_on
         .into_iter()
         .find(|adapter| !adapter.software)
         .unwrap();
+    eprintln!("D3D11 fade qualification on {}", adapter.description);
     let descriptor = TextureDescriptor {
         extent: Extent2D::new(2, 2).unwrap(),
         format: PixelFormat::Rgba8Unorm,
@@ -24,7 +26,12 @@ fn hardware_shared_time_fades_preserve_premultiplied_pixels_group_opacity_and_on
         alpha_mode: AlphaMode::Premultiplied,
     };
     let texture = |id| TextureId::new(id).unwrap();
-    for curve in [InterpolationCurve::Linear, InterpolationCurve::SmoothStep] {
+    let custom = PreparedOpacityCurve::new(|elapsed| elapsed + 0.3 * (std::f64::consts::TAU * elapsed).sin());
+    for curve in [
+        InterpolationCurve::Linear,
+        InterpolationCurve::SmoothStep,
+        InterpolationCurve::Custom(custom),
+    ] {
         let mut authority =
             TimeAuthority::new(SystemClock::new(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL).unwrap();
         let anchor = authority.sample().unwrap();

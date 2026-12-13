@@ -66,6 +66,7 @@ pub struct UiEventCapture {
     user_contexts: Option<UiUserContextsDto>,
     custom_payload_weights: HashMap<EngineTime, usize>,
     custom_byte_capacity: usize,
+    tick_value_count: usize,
 }
 
 impl UiEventCapture {
@@ -523,8 +524,30 @@ impl UiReadModel {
                 })
                 .collect(),
             custom_byte_capacity: engine.ui_event_log_custom_byte_capacity(),
+            tick_value_count: 0,
         };
         engine.finish_ui_event_capture();
+        capture
+    }
+
+    pub(crate) fn collect_tick_event_batch<T: Node>(
+        &self,
+        engine: &mut Engine<T>,
+        previous_event_time: Option<EngineTime>,
+    ) -> UiEventCapture {
+        let mut capture = self.collect_event_batch(engine, previous_event_time);
+        capture.tick_value_count = capture
+            .batch
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.kind, UiEventKind::ParamChanged { ref new_value, .. } if !matches!(
+                        new_value, crate::parameter::ParamValue::Trigger()
+                    )
+                )
+            })
+            .count();
         capture
     }
 
@@ -540,6 +563,7 @@ impl UiReadModel {
             user_contexts,
             custom_payload_weights,
             custom_byte_capacity,
+            tick_value_count,
         } = capture;
         batch.runtime = self.runtime_stats();
         let batch_time = batch.events.iter().map(|event| event.time).max();
@@ -572,6 +596,7 @@ impl UiReadModel {
             batch.events.iter().cloned(),
             &custom_payload_weights,
             custom_byte_capacity,
+            self.event_capacity.max(tick_value_count),
         );
 
         if let Some(t) = batch_time {
@@ -718,6 +743,7 @@ impl UiReadModel {
         events: impl IntoIterator<Item = UiEventDto>,
         weights: &HashMap<EngineTime, usize>,
         byte_capacity: usize,
+        event_capacity: usize,
     ) {
         let mut evicted_through: Option<EngineTime> = None;
         let nodes = self.projection.read().expect("ui read model poisoned").nodes.clone();
@@ -725,11 +751,11 @@ impl UiReadModel {
             let mut guard = self.events.lock().expect("ui read model event log poisoned");
             for event in events {
                 let weight = weights.get(&event.time).copied().unwrap_or(0);
-                if let Some(evicted) = guard.append(&nodes, event, self.event_capacity, byte_capacity, weight) {
+                if let Some(evicted) = guard.append(&nodes, event, event_capacity, byte_capacity, weight) {
                     evicted_through = Some(evicted_through.map_or(evicted, |time| time.max(evicted)));
                 }
             }
-            if let Some(evicted) = guard.trim_to(self.event_capacity, byte_capacity) {
+            if let Some(evicted) = guard.trim_to(event_capacity, byte_capacity) {
                 evicted_through = Some(evicted_through.map_or(evicted, |time| time.max(evicted)));
             }
             if let Some(evicted_through) = evicted_through {

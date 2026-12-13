@@ -111,6 +111,69 @@ fn publish_engine_events_since_survives_event_log_compaction() {
 }
 
 #[test]
+fn live_tick_capture_preserves_all_values_when_replay_capacity_is_smaller_than_the_burst() {
+    let mut root = Parameter::new("root", ParamValue::Int(0), ParameterChangeCheck::None);
+    root.event_behaviour = ParameterEventBehaviour::Append;
+    let mut engine = Engine::new(root);
+    engine.set_ui_event_log_capacity(3);
+    let mut model = UiReadModel::from_engine(&engine, UiProjectFileSpec::default());
+    model.set_event_capacity_for_tests(3);
+    engine.begin_ui_tick_capture();
+    for value in 1..=7 {
+        apply_param_change(&mut engine, value);
+    }
+
+    let capture = model.collect_tick_event_batch(&mut engine, None);
+    assert_eq!(engine.ui_event_log().len(), 3);
+    assert_eq!(
+        batch_param_values(&model.apply_event_capture(capture)),
+        (1..=7).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        batch_param_values(&model.replay(None, UiSubscriptionScope::WholeGraph)),
+        (1..=7).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn replay_compaction_keeps_latest_custom_indexes_and_coalescing_barriers() {
+    let mut engine = Engine::new(Parameter::new("root", ParamValue::Int(0), ParameterChangeCheck::None));
+    let model = UiReadModel::from_engine(&engine, UiProjectFileSpec::default());
+    let emit_latest = |engine: &mut Engine<Parameter>, value| {
+        let before = engine.ui_event_log().last().map(|event| event.time);
+        engine.edits.push(Edit::EmitCustomEvent {
+            event: CustomEvent::latest("test.retained", None, serde_json::json!(value)),
+        });
+        engine.apply_edits().unwrap();
+        model.publish_engine_events_since(engine, before);
+    };
+    emit_latest(&mut engine, "earlier");
+    for value in 1..=4300 {
+        let before = engine.ui_event_log().last().map(|event| event.time);
+        apply_param_change(&mut engine, value);
+        model.publish_engine_events_since(&mut engine, before);
+    }
+    let before = model.replay(None, UiSubscriptionScope::WholeGraph);
+    assert_eq!(batch_param_values(&before), vec![4300]);
+    emit_latest(&mut engine, "replacement");
+    let next = engine.ui_event_log().last().map(|event| event.time);
+    apply_param_change(&mut engine, 4301);
+    model.publish_engine_events_since(&mut engine, next);
+    let after = model.replay(None, UiSubscriptionScope::WholeGraph);
+    assert_eq!(batch_param_values(&after), vec![4300, 4301]);
+    let retained = after
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(&event.kind,
+                UiEventKind::Custom { topic, .. } if topic == "test.retained"
+            )
+        })
+        .count();
+    assert_eq!(retained, 1);
+}
+
+#[test]
 fn retained_ui_event_logs_keep_latest_only_for_coalescable_value_params() {
     let mut engine = Engine::new(Parameter::new("root", ParamValue::Int(0), ParameterChangeCheck::None));
     let read_model = UiReadModel::from_engine(&engine, UiProjectFileSpec::default());

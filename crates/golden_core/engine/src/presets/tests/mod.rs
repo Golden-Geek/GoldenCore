@@ -10,6 +10,7 @@ use crate::{
 
 use super::{PresetEntry, PresetStateKey, PresetStates, PresetTarget};
 
+mod allocations;
 mod project;
 mod providers;
 

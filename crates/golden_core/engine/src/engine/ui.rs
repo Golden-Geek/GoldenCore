@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::events::{CustomEvent, CustomEventRetention, Event, EventKind};
 use crate::node::{Node, NodeId};
-use crate::parameter::{ParamValue, ParameterEventBehaviour};
+use crate::parameter::{ParamValue, Parameter, ParameterEventBehaviour};
 use crate::ui_sync::{UiChildrenOrderPatch, UiGraphOp, UiGraphTransaction};
 
 use super::{Engine, EngineTime};
@@ -53,7 +53,15 @@ impl<T: Node> Engine<T> {
     /// been captured. Byte trimming is deferred until this boundary so a mutation
     /// turn cannot evict its own newly published events before live forwarding.
     pub fn finish_ui_event_capture(&mut self) {
+        self.ui_tick_capture_start = None;
         self.trim_ui_event_log(true);
+    }
+
+    pub(crate) fn begin_ui_tick_capture(&mut self) {
+        // The read model already owns the previous tick and coalesces its replay
+        // values with this batch. Avoid shifting the engine log to replace them.
+        self.ui_pending_param_event_times.clear();
+        self.ui_tick_capture_start = Some(self.time);
     }
 
     pub(crate) fn ui_event_log_start_index(&self, after: Option<EngineTime>) -> usize {
@@ -350,8 +358,13 @@ impl<T: Node> Engine<T> {
             return None;
         }
 
-        let snapshot = self.nodes.get(*param)?.engine_param_snapshot()?;
-        (snapshot.event_behaviour == ParameterEventBehaviour::Coalesce).then_some(*param)
+        let node = self.nodes.get(*param)?;
+        let behaviour = if let Some(parameter) = node.as_any().downcast_ref::<Parameter>() {
+            parameter.event_behaviour
+        } else {
+            node.engine_param_snapshot()?.event_behaviour
+        };
+        (behaviour == ParameterEventBehaviour::Coalesce).then_some(*param)
     }
 
     fn trim_ui_event_log(&mut self, enforce_bytes: bool) {
@@ -359,6 +372,9 @@ impl<T: Node> Engine<T> {
         while self.ui_event_log.len().saturating_sub(eviction_end) > 1
             && (self.ui_event_log.len() - eviction_end > self.ui_event_log_capacity
                 || (enforce_bytes && self.ui_event_log_custom_bytes > self.ui_event_log_custom_byte_capacity as u128))
+            && self
+                .ui_tick_capture_start
+                .is_none_or(|start| self.ui_event_log[eviction_end].time < start)
         {
             self.ui_event_log_custom_bytes -= custom_payload_bytes(&self.ui_event_log[eviction_end]);
             eviction_end += 1;

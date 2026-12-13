@@ -258,3 +258,19 @@ request publishes the standard reply envelope internally on the transient
 `golden.presets.commandResult` event. Hosted scripts can call the command's
 `execute(requestId)` method or use `gc.invokeAppOperation` directly. Inspect leaves
 the document and its history unchanged.
+
+## Runtime publication and qualification
+
+The production actor forwards a complete tick to the UI read model before
+trimming the engine's replay history. The read model keeps a full value burst
+available for scoped replay and coalesces it with previous values in time
+order. Replay slots use indexed replacement and compact unused space without
+changing cursors or crossing authored event boundaries. Large recalls update
+the current projection even when one tick exceeds the usual replay capacity.
+
+The `preset_scale` fixture stores one million entries across 100 presets.
+The production workload paces 10,000 live targets for one minute at 60 Hz
+and verifies the live values and the UI projection. It also measures cold
+and cached recall, interruption, capture, and previews of 64 visible targets.
+The codec test measures save and load across repeated samples and checks each
+restored entry. The basic interpolation kernel has a separate allocation test.
