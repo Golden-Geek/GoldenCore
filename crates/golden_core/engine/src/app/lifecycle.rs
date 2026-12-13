@@ -85,6 +85,11 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         None
     }
 
+    /// Installs the shared project-owned Preset Manager and its authoring operations.
+    fn presets_enabled() -> bool {
+        false
+    }
+
     /// Opt in to the desktop and headless extension host with app-specific capabilities.
     /// The standard Golden extension API is added by the host.
     fn extension_capabilities() -> Option<golden_extensions::HostCapabilities> {

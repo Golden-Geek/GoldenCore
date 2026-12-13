@@ -1,6 +1,8 @@
 import type { GraphState } from '../../store/graph.svelte';
 import type { WorkbenchSession } from '../../store/workbench.svelte';
 import type { UiNodeDto, UiNodeMetaDto } from '../../types';
+import type { UiPresetQueryResult } from '../../generated/rust_protocol/UiPresetQueryResult';
+import { presetContextMenu } from '../panels/presets/preset-context-menu';
 import { normalizeContextMenuItems, type ContextMenuItem } from './context-menu';
 
 export interface NodeContextMenuContributorContext {
@@ -8,6 +10,7 @@ export interface NodeContextMenuContributorContext {
 	parentNode: UiNodeDto | null;
 	graphState: GraphState | null;
 	session: WorkbenchSession | null;
+	presetSource?: Extract<UiPresetQueryResult, { kind: 'forSource' }> | null;
 	closeMenu: () => void;
 	patchMeta: (node: number, patch: Partial<UiNodeMetaDto>) => Promise<boolean>;
 }
@@ -22,6 +25,9 @@ export interface NodeContextMenuContributorEntry {
 export type NodeContextMenuContributorRegistry = Record<string, NodeContextMenuContributorEntry>;
 
 const customNodeContextMenuContributorRegistry = new Map<string, NodeContextMenuContributorEntry>();
+const builtinNodeContextMenuContributors: readonly NodeContextMenuContributorEntry[] = [
+	presetContextMenu
+];
 
 const normalizeContributorKey = (key: string): string => key.trim();
 
@@ -56,7 +62,10 @@ export const resolveNodeContextMenuItems = (
 	context: NodeContextMenuContributorContext
 ): ContextMenuItem[] => {
 	const items: ContextMenuItem[] = [];
-	for (const entry of customNodeContextMenuContributorRegistry.values()) {
+	for (const entry of [
+		...builtinNodeContextMenuContributors,
+		...customNodeContextMenuContributorRegistry.values()
+	]) {
 		if (entry.match && !entry.match(context)) {
 			continue;
 		}

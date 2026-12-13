@@ -3,6 +3,11 @@ use crate::{
     application::apply_project_intent,
     edit::NodeTree,
     node::{Folder, Node, UserContainerRules, UserCreatableItem},
+    parameter::ParamValue,
+    presets::{
+        PRESET_GROUP_TYPE, PRESET_MEMBER_TYPE, PRESET_TYPE, PresetEntry, PresetNode, PresetStateKey, PresetTarget,
+        edit_states,
+    },
     ui_sync::UiEditIntent,
 };
 
@@ -54,6 +59,77 @@ crate::define_node_enum!(
     }
 );
 impl ProjectLifecycle for CaptureNode {}
+
+#[test]
+fn preset_history_republishes_the_saved_typed_cells() {
+    let mut engine = Engine::<CaptureNode>::new(Folder::new("Root").into());
+    engine.add_node(PresetNode::manager().into(), None);
+    engine.apply_edits().unwrap();
+    let manager = engine.nodes.get(engine.root).unwrap().node_data().first_child.unwrap();
+    engine
+        .queue_catalog_create(manager, PRESET_GROUP_TYPE, None, None)
+        .unwrap();
+    engine.apply_edits().unwrap();
+    let container = |engine: &Engine<CaptureNode>, declaration: &str| {
+        engine
+            .nodes
+            .iter()
+            .find(|(_, node)| node.node_data().meta.decl_id.0 == declaration)
+            .unwrap()
+            .0
+    };
+    let members = container(&engine, "members");
+    let presets = container(&engine, "presets");
+    engine
+        .queue_catalog_create(members, PRESET_MEMBER_TYPE, None, None)
+        .unwrap();
+    engine.queue_catalog_create(presets, PRESET_TYPE, None, None).unwrap();
+    engine.apply_edits().unwrap();
+    let member = engine.nodes.get(members).unwrap().node_data().first_child.unwrap();
+    let preset = engine.nodes.get(presets).unwrap().node_data().first_child.unwrap();
+    let key = PresetStateKey {
+        member: engine.nodes.get(member).unwrap().node_data().meta.uuid,
+        target: PresetTarget {
+            node: engine.nodes.get(engine.root).unwrap().node_data().meta.uuid,
+            aspect: None,
+        },
+    };
+    let projection = ProjectDocumentReadModel::from_engine(&mut engine).unwrap();
+    let check = |engine: &mut Engine<CaptureNode>, value: f64| {
+        projection.synchronize(engine).unwrap();
+        let captured = projection.capture().unwrap();
+        assert_eq!(
+            captured
+                .graph
+                .get(&preset)
+                .unwrap()
+                .preset_states
+                .as_ref()
+                .unwrap()
+                .get(&key),
+            Some(&PresetEntry::local(ParamValue::Float(value)))
+        );
+        let persisted = captured.materialize::<CaptureNode>(None).unwrap();
+        let live = crate::app::capture_sparse_project_file_with_ui_state(engine, None).unwrap();
+        assert_eq!(
+            serde_json::to_value(persisted).unwrap(),
+            serde_json::to_value(live).unwrap()
+        );
+    };
+    for value in [1.0, 2.0] {
+        let key = key.clone();
+        engine.edits.push(edit_states(preset, move |states| {
+            states.insert(key, PresetEntry::local(ParamValue::Float(value)))?;
+            Ok(())
+        }));
+        engine.apply_edits().unwrap();
+        check(&mut engine, value);
+    }
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    check(&mut engine, 1.0);
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Redo).success);
+    check(&mut engine, 2.0);
+}
 
 #[test]
 fn catalog_creation_publishes_every_prepared_descendant_to_the_project_capture() {

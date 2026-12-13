@@ -61,7 +61,15 @@ pub(super) fn execute<T: ProjectLifecycle, R>(
     };
     let append_record =
         namespace == crate::extensions::RECORDS_NAMESPACE && operation == crate::extensions::APPEND_RECORD_OPERATION;
-    if !append_record && let Some(result) = T::query_app_operation(engine, namespace, operation, &payload) {
+    let presets = T::presets_enabled() && namespace == golden_protocol::PRESET_OPERATION_NAMESPACE;
+    let query = if presets {
+        (operation == "inspect").then(|| crate::presets::authoring::query(engine, &payload))
+    } else if append_record {
+        None
+    } else {
+        T::query_app_operation(engine, namespace, operation, &payload)
+    };
+    if let Some(result) = query {
         let result = result.map_err(|message| reject(engine, message))?;
         return admit_result(result).map_err(|message| reject(engine, message));
     }
@@ -73,6 +81,8 @@ pub(super) fn execute<T: ProjectLifecycle, R>(
     engine.apply_implicit_ui_edit_session(&label, "__app-operation", client, |engine| {
         let result = if append_record {
             crate::extensions::append_record(engine, payload)
+        } else if presets {
+            crate::presets::authoring::apply(engine, operation, payload)
         } else {
             T::apply_app_operation(engine, namespace, operation, payload)
         }

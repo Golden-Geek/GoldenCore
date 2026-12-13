@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     edit::{Edit, NodeMutationScope, NodeTree},
+    engine::Engine,
     events::{Event, EventFrame},
     node::{
         CurveNode, DeclId, EventPropagation, Folder, Node, NodeAuthoredData, NodeData, NodeId, NodeUserPermissions,
@@ -12,7 +13,7 @@ use crate::{
     parameter::{NodeReference, ParamValue, Parameter, ParameterChangeCheck, ParameterEnumOption, RangeConstraint},
 };
 
-use super::PresetStates;
+use super::{PRESET_COMMAND_TYPE, PresetCommandNode, PresetStates};
 
 /// Runtime node type for the project's preset manager.
 pub const PRESET_MANAGER_TYPE: &str = "preset_manager";
@@ -24,6 +25,26 @@ pub const PRESET_MEMBER_TYPE: &str = "preset_member";
 pub const PRESET_TYPE: &str = "preset";
 
 const SOURCE: &str = "source";
+
+pub(super) fn project_manager<T: Node>(engine: &Engine<T>) -> Option<NodeId> {
+    super::tree::children(engine, engine.root)
+        .find(|node| node.get_type() == PRESET_MANAGER_TYPE)
+        .map(Node::id)
+}
+
+pub(crate) fn ensure_project_preset_manager<T: Node>(engine: &mut Engine<T>) {
+    let queued = engine.edits.pending.iter().any(|request| {
+        matches!(&request.edit, Edit::AddNodeTree { tree, parent, .. }
+            if *parent == engine.root && tree.node.get_type() == PRESET_MANAGER_TYPE)
+    });
+    if project_manager(engine).is_none() && !queued {
+        engine.edits.push(Edit::AddNodeTree {
+            tree: NodeTree::new(PresetNode::manager()),
+            parent: engine.root,
+            prev_sibling: None,
+        });
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -267,17 +288,26 @@ impl Node for PresetNode {
 
     fn user_container_rules(&self) -> Option<UserContainerRules> {
         Some(UserContainerRules::new(match self.kind {
-            Kind::Manager => &[PRESET_GROUP_TYPE],
+            Kind::Manager => &[PRESET_GROUP_TYPE, PRESET_COMMAND_TYPE],
             Kind::Preset => &[PRESET_TYPE],
             _ => &[],
         }))
     }
 
     fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
+        if self.kind == Kind::Manager {
+            return vec![
+                Kind::Group.catalog_item(),
+                UserCreatableItem::new(PRESET_COMMAND_TYPE, PRESET_COMMAND_TYPE, "Preset Command"),
+            ];
+        }
         self.child_kind().map(Kind::catalog_item).into_iter().collect()
     }
 
     fn create_user_item_tree(&self, node_type: &str) -> Option<NodeTree> {
+        if self.kind == Kind::Manager && node_type == PRESET_COMMAND_TYPE {
+            return Some(NodeTree::new(PresetCommandNode::new()));
+        }
         let child = self.child_kind()?;
         (node_type == child.node_type()).then(|| Self::state_tree(child))
     }

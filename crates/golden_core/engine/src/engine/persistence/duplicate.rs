@@ -3,8 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::blueprints::{BlueprintInstanceMeta, BlueprintRegistry};
 use crate::edit::NodeTree;
 use crate::node::{
-    DeclId, FOLDER_NODE_TYPE, Node, NodeCreationContext, NodeId, NodeMeta, NodeReference, NodeUserPermissions,
-    NodeUuid, UserNodeRole,
+    DeclId, Node, NodeCreationContext, NodeId, NodeMeta, NodeReference, NodeUserPermissions, NodeUuid, UserNodeRole,
 };
 use crate::parameter::ParamValue;
 
@@ -276,7 +275,7 @@ impl<T: Node> Engine<T> {
             });
         }
 
-        let factory_node_id = self.catalog_factory_node_for_preflight(parent).ok_or_else(|| {
+        let factory_node_id = self.catalog_factory_node(parent).ok_or_else(|| {
             ProjectPersistenceError::Engine(EngineEditError::UserItemTypeUnavailable {
                 edit_index: 0,
                 operation,
@@ -391,18 +390,6 @@ impl<T: Node> Engine<T> {
         if node_data.meta.user_permissions == NodeUserPermissions::default() {
             node_data.meta.user_permissions = NodeUserPermissions::all();
         }
-    }
-
-    fn catalog_factory_node_for_preflight(&self, parent: NodeId) -> Option<NodeId> {
-        let mut cursor = Some(parent);
-        while let Some(node_id) = cursor {
-            let node = self.nodes.get(node_id)?;
-            if node.get_type() != FOLDER_NODE_TYPE {
-                return Some(node_id);
-            }
-            cursor = node.node_data().parent;
-        }
-        None
     }
 
     fn stage_tree_with_initial_params(

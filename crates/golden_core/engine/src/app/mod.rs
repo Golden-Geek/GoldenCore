@@ -471,6 +471,9 @@ where
     let mut engine = create_configured_engine::<T>(extensions)?;
     T::initialize_new_project(&mut engine)?;
     ensure_project_settings(&mut engine);
+    if T::presets_enabled() {
+        crate::presets::ensure_project_preset_manager(&mut engine);
+    }
     Ok(engine)
 }
 
@@ -481,6 +484,9 @@ where
 {
     T::configure_engine(engine)?;
     ensure_project_settings(engine);
+    if T::presets_enabled() {
+        crate::presets::ensure_project_preset_manager(engine);
+    }
     T::project_opened(engine)
 }
 

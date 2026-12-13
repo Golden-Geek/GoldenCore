@@ -80,9 +80,20 @@ pub struct PresetResolution {
     pub group: NodeUuid,
     targets: BTreeMap<PresetTarget, ResolvedPresetTarget>,
     unresolved: BTreeMap<PresetStateKey, UnresolvedPresetSlot>,
+    conflict_count: usize,
 }
 
 impl PresetResolution {
+    /// Number of target rows with same-depth competing memberships.
+    pub fn conflict_count(&self) -> usize {
+        self.conflict_count
+    }
+
+    /// Number of slots with an unavailable member or provider.
+    pub fn unresolved_count(&self) -> usize {
+        self.unresolved.len()
+    }
+
     pub(super) fn row_cost(&self) -> usize {
         self.unresolved.len() + self.targets.values().map(|row| 1 + row.conflicts.len()).sum::<usize>()
     }
@@ -221,6 +232,7 @@ fn resolve_branch<T: Node>(read: PresetRead<'_, T>, preset: NodeId) -> Result<Pr
     }
 
     let mut targets = BTreeMap::new();
+    let mut conflict_count = 0;
     for (target, mut ranked) in candidates {
         let live = read.resolve(target.node);
         if read.in_preset_tree(live) {
@@ -229,6 +241,7 @@ fn resolve_branch<T: Node>(read: PresetRead<'_, T>, preset: NodeId) -> Result<Pr
                 target.node.0
             ));
         }
+        conflict_count += usize::from(!ranked.competitors.is_empty());
         ranked
             .competitors
             .sort_unstable_by_key(|(rank, _)| std::cmp::Reverse(*rank));
@@ -248,6 +261,7 @@ fn resolve_branch<T: Node>(read: PresetRead<'_, T>, preset: NodeId) -> Result<Pr
         group,
         targets,
         unresolved,
+        conflict_count,
     })
 }
 

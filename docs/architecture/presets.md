@@ -146,3 +146,69 @@ eligible to run.
 Runtime samples still reach the value cache, UI event stream and routed consumers.
 Live dispatch skips built-in parameters whose inboxes have no callbacks or handles
 to synchronize. Subscribed listeners and interested ancestors receive their events.
+
+## Project authoring operations
+
+An application enables Presets with `ProjectLifecycle::presets_enabled`. Golden seeds
+one project-owned Manager at startup and adds it to older projects on load. The
+Manager and its descendants use the ordinary graph, creation catalog and Inspector.
+The saved Manager keeps its UUID across load.
+
+Workbenches and automation use `invokeAppOperation` with the `golden.presets`
+namespace. Scripts call `gc.invokeAppOperation` with the same operation and payload,
+and receive the result in `onAppOperationResult`. The requests and results have shared
+Rust and generated TypeScript contracts in `golden_protocol` and `golden_ui`.
+
+| Operation | Payload kinds |
+| --- | --- |
+| `edit` | `addMember`, `capture`, `recall`, `setMemberOption` |
+| `inspect` | `preset`, `slots`, `memberOptions`, `forSource`, `progress` |
+
+Operate on groups, members, presets and targets by UUID. The standard node intents
+still own rename, reorder, nested preset creation and removal. `addMember` can create
+a group and assign its first source in one transaction. Repeating an add to the same
+group returns the existing membership. Native source providers declare the typed
+options that are initially materialized on the member.
+
+`capture` supports include all, changed only, manual selection of memberships or
+individual slots, and update of all local entries or one membership's local entries.
+`recall` accepts immediate or timed mode and can apply
+all destinations, one membership's winning destinations, or explicit target addresses.
+The enclosing application transaction owns history. A rejected operation rolls back
+authored changes, and recall handlers run after commit.
+
+`inspect` preserves history. It reads resolved timing and target origins, including
+competing members, effective member options, provider slot choices and active recall
+progress from the engine clock. The resolved rows and slot choices return bounded
+pages. Clients refresh progress on demand while a recall is active.
+
+## Workbench
+
+Projects with a Preset Manager expose the shared dock panel. The group selector,
+nested preset list and member list use the live Golden tree. Item creation, reordering,
+selection and deletion use ordinary workbench operations. Selection opens the same
+members or presets in the Inspector. The Inspector can materialize an inherited
+member option as a typed override and remove it to restore inheritance.
+
+The node context menu checks provider eligibility and direct memberships for the
+selected source. Its Presets submenu can add or remove a membership, show the
+membership or a preset, capture or update the selected member and recall that
+member's winning targets. On membership creation the backend returns both its
+persistent and runtime identities, so the workbench can select the exact new node
+after the corresponding graph events project.
+
+## Preset Command
+
+Add a Preset Command under the Manager and assign its Preset reference. Execute
+reads the typed Operation and the optional Member reference. Capture Member
+requires a membership. Update and recall use all eligible entries or only the
+assigned member. Inspect reads the first 16 targets and returns the next page
+cursor alongside the timing and conflict summary.
+
+Commands pass through the same bounded application operation service as the
+workbench and scripts. They start after their originating edit commits and retire
+queued work when the node is disabled or removed. Each accepted or rejected
+request publishes the standard reply envelope internally on the transient
+`golden.presets.commandResult` event. Hosted scripts can call the command's
+`execute(requestId)` method or use `gc.invokeAppOperation` directly. Inspect leaves
+the document and its history unchanged.

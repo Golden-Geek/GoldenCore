@@ -146,7 +146,6 @@ impl<T: Node> Engine<T> {
                     }
                     .into(),
                 );
-                self.project_dirty_nodes.insert(node);
                 self.publish_authored_node_change(node, old_param, None)?;
             }
         }
@@ -427,6 +426,7 @@ impl<T: Node> Engine<T> {
         old: Option<ParameterSnapshot>,
         source: Option<NodeId>,
     ) -> Result<(), EngineEditError> {
+        self.project_dirty_nodes.insert(node);
         self.mark_tree_changed(node);
         self.populate_param_cache_entry(node);
         self.clear_tick_tree_snapshot();

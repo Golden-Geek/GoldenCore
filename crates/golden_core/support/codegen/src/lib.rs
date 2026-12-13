@@ -183,6 +183,10 @@ pub fn generate_ui_protocol_bindings(out_dir: &Path) {
     export_binding::<UiErrorResponse>(&config, "UiErrorResponse");
     export_binding::<UiAck>(&config, "UiAck");
     export_binding::<UiEditIntent>(&config, "UiEditIntent");
+    export_binding::<golden_protocol::UiPresetEdit>(&config, "UiPresetEdit");
+    export_binding::<golden_protocol::UiPresetEditResult>(&config, "UiPresetEditResult");
+    export_binding::<golden_protocol::UiPresetQuery>(&config, "UiPresetQuery");
+    export_binding::<golden_protocol::UiPresetQueryResult>(&config, "UiPresetQueryResult");
     export_binding::<UiReferenceTargetsDto>(&config, "UiReferenceTargetsDto");
     export_binding::<UiReferenceDropDto>(&config, "UiReferenceDropDto");
     export_binding::<UiParamControlInfoDto>(&config, "UiParamControlInfoDto");

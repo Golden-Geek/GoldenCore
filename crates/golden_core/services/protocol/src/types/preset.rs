@@ -1,0 +1,356 @@
+use super::*;
+
+/// Shared workbench, automation and script operation namespace.
+pub const PRESET_OPERATION_NAMESPACE: &str = "golden.presets";
+
+/// Persistent address of a parameter or a provider-defined aspect.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UiPresetTarget {
+    /// Persistent identity of the affected node.
+    pub node: NodeUuid,
+    /// Provider-defined aspect, or None for the node itself.
+    pub aspect: Option<String>,
+}
+
+/// A captured slot owned by one membership.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct UiPresetSlot {
+    /// Membership owning the captured slot.
+    pub member: NodeUuid,
+    /// Address emitted by that membership's provider.
+    pub target: UiPresetTarget,
+}
+
+/// Capture scope and comparison policy.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UiPresetCaptureMode {
+    /// Capture every eligible group member.
+    IncludeAll,
+    /// Compare against the resolved parent and provider defaults.
+    ChangedOnly,
+    /// Capture selected members or individual slots.
+    ManualSelection {
+        /// Memberships to capture in full.
+        members: Vec<NodeUuid>,
+        /// Selected provider slots, including explicitly selected exclusions.
+        slots: Vec<UiPresetSlot>,
+    },
+    /// Refresh existing local and pinned cells.
+    Update,
+    /// Refresh one membership's existing local and pinned cells.
+    UpdateMember {
+        /// Membership whose local entries should be refreshed.
+        member: NodeUuid,
+    },
+}
+
+/// Recall timing policy.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum UiPresetRecallMode {
+    /// Apply the destination at once.
+    Immediate,
+    /// Use the duration and curve resolved from the preset hierarchy.
+    Timed,
+}
+
+/// Selection applied to a preset's resolved destinations.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UiPresetRecallScope {
+    /// All resolved destinations.
+    All,
+    /// Destinations supplied by one membership.
+    Member {
+        /// Membership that must supply the winning value.
+        member: NodeUuid,
+    },
+    /// Destinations addressed individually.
+    Targets {
+        /// Resolved target addresses.
+        targets: Vec<UiPresetTarget>,
+    },
+}
+
+/// Destination for one new membership.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UiPresetMembershipDestination {
+    /// Reuse an authored group.
+    ExistingGroup {
+        /// Persistent identity of the group.
+        group: NodeUuid,
+    },
+    /// Create a group and add the membership in the same transaction.
+    NewGroup {
+        /// Requested group name.
+        label: String,
+    },
+}
+
+/// Address of a typed member option.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UiPresetMemberOption {
+    /// Standard recall behavior.
+    RecallMode,
+    /// Elapsed percentage for the percentage behavior.
+    RecallPercentage,
+    /// A setting declared by the provider.
+    Provider {
+        /// Stable provider option identifier.
+        name: String,
+    },
+}
+
+/// Payload for the `golden.presets.edit` operation. Each request is one edit boundary.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UiPresetEdit {
+    /// Add a source to a group or locate its existing membership there.
+    AddMember {
+        /// Node participating in presets.
+        source: NodeUuid,
+        /// Existing or new group.
+        destination: UiPresetMembershipDestination,
+    },
+    /// Store the current authored state in a preset.
+    Capture {
+        /// Preset to write.
+        preset: NodeUuid,
+        /// Scope and comparison policy.
+        mode: UiPresetCaptureMode,
+    },
+    /// Restore a preset destination.
+    Recall {
+        /// Preset to resolve and apply.
+        preset: NodeUuid,
+        /// Timing policy.
+        mode: UiPresetRecallMode,
+        /// Resolved destinations to apply.
+        scope: UiPresetRecallScope,
+    },
+    /// Edit a typed option on a membership or its preset override.
+    SetMemberOption {
+        /// Preset receiving the sparse override. None edits the group member.
+        preset: Option<NodeUuid>,
+        /// Membership owning the setting.
+        member: NodeUuid,
+        /// Option address.
+        option: UiPresetMemberOption,
+        /// Typed value. None restores inheritance or the declared default.
+        value: Option<ParamValue>,
+    },
+}
+
+/// Payload for the history-free `golden.presets.inspect` operation.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum UiPresetQuery {
+    /// Inspect a preset and page through its resolved targets.
+    Preset {
+        /// Preset to resolve.
+        preset: NodeUuid,
+        /// Last target from the previous page.
+        after: Option<UiPresetTarget>,
+        /// Requested number of rows, capped by the server.
+        limit: u16,
+    },
+    /// Inspect the provider's selectable slots with effective member settings.
+    Slots {
+        /// Preset supplying the member overrides.
+        preset: NodeUuid,
+        /// Membership supplying the provider and source.
+        member: NodeUuid,
+        /// Number of slots to skip in provider order.
+        offset: u32,
+        /// Requested number of slots, capped by the server.
+        limit: u16,
+    },
+    /// Inspect effective typed member options.
+    MemberOptions {
+        /// Preset supplying resolved overrides, if selected.
+        preset: Option<NodeUuid>,
+        /// Membership supplying base options.
+        member: NodeUuid,
+    },
+    /// Inspect eligibility and direct memberships for a source.
+    ForSource {
+        /// Persistent identity of the selected node.
+        source: NodeUuid,
+    },
+    /// Read progress from the engine clock.
+    Progress {
+        /// Preset whose active recalls should be inspected.
+        preset: NodeUuid,
+    },
+}
+
+/// Authoring origin of a resolved value or competing membership.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPresetOrigin {
+    /// Preset defining the entry.
+    pub preset: NodeUuid,
+    /// Membership providing the state.
+    pub member: NodeUuid,
+    /// Captured slot before provider expansion.
+    pub slot: UiPresetTarget,
+    /// Current label of the membership.
+    pub member_label: String,
+}
+
+/// Authored state of a resolved entry relative to its origin.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum UiPresetEntryState {
+    /// Captured value.
+    Local,
+    /// Explicit value retained when it matches the parent.
+    Pinned,
+    /// Inheritance is blocked.
+    Excluded,
+}
+
+/// One resolved target in a preset inspection page.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPresetResolvedRow {
+    /// Resolved target address.
+    pub target: UiPresetTarget,
+    /// Display name of the target.
+    pub label: String,
+    /// Winning authored entry state.
+    pub state: UiPresetEntryState,
+    /// Stored typed value when the entry supplies one.
+    pub value: Option<ParamValue>,
+    /// Origin of the winning state.
+    pub origin: UiPresetOrigin,
+    /// Other memberships competing at the winning depth, in precedence order.
+    pub conflicts: Vec<UiPresetOrigin>,
+    /// The addressed node is no longer available.
+    pub missing_target: bool,
+}
+
+/// Selectable provider slot for manual capture.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPresetSlotChoice {
+    /// Address of the captured slot.
+    pub target: UiPresetTarget,
+    /// Display name supplied by the provider.
+    pub label: String,
+}
+
+/// Effective typed member option and its authoring origin.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPresetOptionValue {
+    /// Stable option address.
+    pub option: UiPresetMemberOption,
+    /// Inspector label.
+    pub label: String,
+    /// Effective typed value.
+    pub value: ParamValue,
+    /// Member or preset defining the value. None identifies a provider default.
+    pub origin: Option<NodeUuid>,
+}
+
+/// A membership and the group that owns it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPresetMembership {
+    /// Persistent group identity.
+    pub group: NodeUuid,
+    /// Persistent membership identity.
+    pub member: NodeUuid,
+}
+
+/// Bounded read replies for workbenches and automation.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum UiPresetQueryResult {
+    /// Resolved timing, local state counts and one page of targets.
+    Preset {
+        /// Selected preset.
+        preset: NodeUuid,
+        /// Owning group.
+        group: NodeUuid,
+        /// Number of entries stored directly in the preset.
+        local_count: u32,
+        /// Number of targets with competing members at the winning depth.
+        conflict_count: u32,
+        /// Number of captured slots with unavailable members or providers.
+        unresolved_count: u32,
+        /// Resolved transition duration in seconds.
+        duration_seconds: f64,
+        /// Group or preset defining the duration.
+        duration_origin: NodeUuid,
+        /// Enabled Custom Curve, or None for smoothstep.
+        curve: Option<NodeUuid>,
+        /// Group or preset defining the curve option.
+        curve_origin: NodeUuid,
+        /// Requested targets in address order.
+        rows: Vec<UiPresetResolvedRow>,
+        /// Cursor for the following page, if any.
+        next: Option<UiPresetTarget>,
+    },
+    /// Bounded page of slots for manual capture.
+    Slots {
+        /// Provider slots in declaration order.
+        rows: Vec<UiPresetSlotChoice>,
+        /// Offset of the following page, if any.
+        next: Option<u32>,
+    },
+    /// Effective settings on a member or preset.
+    MemberOptions {
+        /// Basic and native provider options.
+        options: Vec<UiPresetOptionValue>,
+    },
+    /// Eligibility and direct group memberships.
+    ForSource {
+        /// The node supports a native preset provider.
+        eligible: bool,
+        /// All direct memberships of this source in authored order.
+        memberships: Vec<UiPresetMembership>,
+    },
+    /// Elapsed progress of the least advanced active recall of the preset.
+    Progress {
+        /// A fraction between zero and one, or None when idle.
+        elapsed_fraction: Option<f64>,
+    },
+}
+
+/// Result of an accepted preset edit operation.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum UiPresetEditResult {
+    /// The source now belongs to the group.
+    AddedMember {
+        /// Created or existing membership.
+        membership: UiPresetMembership,
+        /// Runtime identity for workbench selection after the graph edit arrives.
+        member_node: NodeId,
+    },
+    /// Capture results and availability warnings.
+    Captured {
+        /// Number of entries written or refreshed.
+        written: u32,
+        /// Number of redundant local entries removed.
+        inherited: u32,
+        /// Remaining number of local entries, including pins and exclusions.
+        local_count: u32,
+        /// Reasons members or slots could not be captured.
+        warnings: Vec<String>,
+    },
+    /// Authored destinations were committed for recall.
+    Recalled {
+        /// Number of ordinary parameter destinations.
+        parameters: u32,
+        /// Unavailable destinations and inputs.
+        warnings: Vec<String>,
+    },
+    /// The typed member option edit was accepted.
+    SetMemberOption,
+}

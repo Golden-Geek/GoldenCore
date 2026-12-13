@@ -60,10 +60,13 @@
 	import LoggerPanel from '../panels/logger/LoggerPanel.svelte';
 	import WarningsPanel from '../panels/warnings/WarningsPanel.svelte';
 	import DashboardPanel from '../panels/dashboard/DashboardPanel.svelte';
+	import PresetManagerPanel from '../panels/presets/PresetManagerPanel.svelte';
+	import { PRESET_MANAGER_PANEL, presetManagerNode } from '../panels/presets/preset-model';
 	import GroupPanelAddAction from './GroupPanelAddAction.svelte';
 	import inspectorIcon from '../../style/icons/panels/inspector.svg';
 	import outlinerIcon from '../../style/icons/panels/outliner.svg';
 	import dashboardIcon from '../../style/icons/node/dashboard.svg';
+	import managerIcon from '../../style/icons/node/manager.svg';
 	import loggerIcon from '../../style/icons/panels/logger.svg';
 	import warningsIcon from '../../style/icons/warning.svg';
 	import textEditorIcon from '../../style/icons/node/script.svg';
@@ -111,6 +114,13 @@
 			title: 'Dashboard',
 			icon: dashboardIcon,
 			component: DashboardPanel,
+			origin: 'golden'
+		},
+		[PRESET_MANAGER_PANEL]: {
+			panelType: PRESET_MANAGER_PANEL,
+			title: 'Preset Manager',
+			icon: managerIcon,
+			component: PresetManagerPanel,
 			origin: 'golden'
 		},
 		logger: {
@@ -234,7 +244,13 @@
 		return extensionPanelDefinition(id, id);
 	};
 	const availablePanelDefinitions = $derived(
-		Object.values(panelDefinitions).sort((first, second) => first.title.localeCompare(second.title))
+		Object.values(panelDefinitions)
+			.filter(
+				(definition) =>
+					definition.panelType !== PRESET_MANAGER_PANEL ||
+					presetManagerNode(appState.session?.graph.state ?? null)
+			)
+			.sort((first, second) => first.title.localeCompare(second.title))
 	);
 
 	let containerElement: HTMLDivElement | undefined;

@@ -29,6 +29,7 @@ macro_rules! __dispatch_node_enum {
             Self::CurveEasing(node) => node.$method(),
             Self::Gradient(node) => node.$method(),
             Self::PresetFeature(node) => node.$method(),
+            Self::PresetCommand(node) => node.$method(),
             Self::GradientStop(node) => node.$method(),
             Self::Script(node) => node.$method(),
             $(Self::$variant(node) => node.$method(),)*
@@ -62,6 +63,7 @@ macro_rules! __dispatch_node_enum {
             Self::CurveEasing(node) => node.$method($arg1),
             Self::Gradient(node) => node.$method($arg1),
             Self::PresetFeature(node) => node.$method($arg1),
+            Self::PresetCommand(node) => node.$method($arg1),
             Self::GradientStop(node) => node.$method($arg1),
             Self::Script(node) => node.$method($arg1),
             $(Self::$variant(node) => node.$method($arg1),)*
@@ -95,6 +97,7 @@ macro_rules! __dispatch_node_enum {
             Self::CurveEasing(node) => node.$method($arg1, $arg2),
             Self::Gradient(node) => node.$method($arg1, $arg2),
             Self::PresetFeature(node) => node.$method($arg1, $arg2),
+            Self::PresetCommand(node) => node.$method($arg1, $arg2),
             Self::GradientStop(node) => node.$method($arg1, $arg2),
             Self::Script(node) => node.$method($arg1, $arg2),
             $(Self::$variant(node) => node.$method($arg1, $arg2),)*
@@ -128,6 +131,7 @@ macro_rules! __dispatch_node_enum {
             Self::CurveEasing(node) => node.$method($arg1, $arg2, $arg3),
             Self::Gradient(node) => node.$method($arg1, $arg2, $arg3),
             Self::PresetFeature(node) => node.$method($arg1, $arg2, $arg3),
+            Self::PresetCommand(node) => node.$method($arg1, $arg2, $arg3),
             Self::GradientStop(node) => node.$method($arg1, $arg2, $arg3),
             Self::Script(node) => node.$method($arg1, $arg2, $arg3),
             $(Self::$variant(node) => node.$method($arg1, $arg2, $arg3),)*
@@ -161,6 +165,7 @@ macro_rules! __dispatch_node_enum {
             Self::CurveEasing(node) => node.$method($arg1, $arg2, $arg3, $arg4),
             Self::Gradient(node) => node.$method($arg1, $arg2, $arg3, $arg4),
             Self::PresetFeature(node) => node.$method($arg1, $arg2, $arg3, $arg4),
+            Self::PresetCommand(node) => node.$method($arg1, $arg2, $arg3, $arg4),
             Self::GradientStop(node) => node.$method($arg1, $arg2, $arg3, $arg4),
             Self::Script(node) => node.$method($arg1, $arg2, $arg3, $arg4),
             $(Self::$variant(node) => node.$method($arg1, $arg2, $arg3, $arg4),)*
@@ -194,6 +199,7 @@ macro_rules! __dispatch_node_enum {
             Self::CurveEasing(node) => node.$method($arg1, $arg2, $arg3, $arg4, $arg5),
             Self::Gradient(node) => node.$method($arg1, $arg2, $arg3, $arg4, $arg5),
             Self::PresetFeature(node) => node.$method($arg1, $arg2, $arg3, $arg4, $arg5),
+            Self::PresetCommand(node) => node.$method($arg1, $arg2, $arg3, $arg4, $arg5),
             Self::GradientStop(node) => node.$method($arg1, $arg2, $arg3, $arg4, $arg5),
             Self::Script(node) => node.$method($arg1, $arg2, $arg3, $arg4, $arg5),
             $(Self::$variant(node) => node.$method($arg1, $arg2, $arg3, $arg4, $arg5),)*
@@ -671,6 +677,7 @@ macro_rules! define_node_enum {
             CurveEasing(Box<$crate::node::CurveEasingNode>),
             Gradient(Box<$crate::node::GradientNode>),
             PresetFeature(Box<$crate::presets::PresetNode>),
+            PresetCommand(Box<$crate::presets::PresetCommandNode>),
             GradientStop(Box<$crate::node::GradientStopNode>),
             Script(Box<$crate::script::ScriptNode>),
             $($variant(Box<$node_ty>),)*
@@ -721,6 +728,7 @@ macro_rules! define_node_enum {
                     Self::CurveEasing(node) => node.as_ref(),
                     Self::Gradient(node) => node.as_ref(),
                     Self::PresetFeature(node) => node.as_ref(),
+                    Self::PresetCommand(node) => node.as_ref(),
                     Self::GradientStop(node) => node.as_ref(),
                     Self::Script(node) => node.as_ref(),
                     $(Self::$variant(node) => node.as_ref(),)*
@@ -756,6 +764,7 @@ macro_rules! define_node_enum {
                     Self::CurveEasing(node) => node.as_mut(),
                     Self::Gradient(node) => node.as_mut(),
                     Self::PresetFeature(node) => node.as_mut(),
+                    Self::PresetCommand(node) => node.as_mut(),
                     Self::GradientStop(node) => node.as_mut(),
                     Self::Script(node) => node.as_mut(),
                     $(Self::$variant(node) => node.as_mut(),)*
@@ -1276,6 +1285,7 @@ macro_rules! define_node_enum {
                 $crate::__downcast_node_enum_variant!(any, CurveEasing, $crate::node::CurveEasingNode);
                 $crate::__downcast_node_enum_variant!(any, Gradient, $crate::node::GradientNode);
                 $crate::__downcast_node_enum_variant!(any, PresetFeature, $crate::presets::PresetNode);
+                $crate::__downcast_node_enum_variant!(any, PresetCommand, $crate::presets::PresetCommandNode);
                 $crate::__downcast_node_enum_variant!(any, GradientStop, $crate::node::GradientStopNode);
                 $crate::__downcast_node_enum_variant!(any, Script, $crate::script::ScriptNode);
 
@@ -1292,6 +1302,9 @@ macro_rules! define_node_enum {
             fn project_create_node(node_type: &str) -> Option<Self> {
                 if let Some(node) = <$crate::presets::PresetNode as $crate::node::Node>::project_create(node_type) {
                     return Some(Self::PresetFeature(Box::new(node)));
+                }
+                if let Some(node) = <$crate::presets::PresetCommandNode as $crate::node::Node>::project_create(node_type) {
+                    return Some(Self::PresetCommand(Box::new(node)));
                 }
                 if let Some(node) = <$crate::node::Folder as $crate::node::Node>::project_create(node_type) {
                     return Some(Self::Folder(Box::new(node)));
@@ -1403,6 +1416,11 @@ macro_rules! define_node_enum {
             }
 
             fn project_decode_node(node_type: &str, data: &serde_json::Value, meta: &$crate::node::NodeMeta) -> Result<Self, String> {
+                if let Some(mut node) = <$crate::presets::PresetCommandNode as $crate::node::Node>::project_create(node_type) {
+                    $crate::node::Node::node_data_mut(&mut node).meta.label = meta.label.clone();
+                    $crate::node::Node::project_decode_data(&mut node, data)?;
+                    return Ok(Self::PresetCommand(Box::new(node)));
+                }
                 if let Some(mut node) = <$crate::presets::PresetNode as $crate::node::Node>::project_create(node_type) {
                     $crate::node::Node::node_data_mut(&mut node).meta.label = meta.label.clone();
                     $crate::node::Node::project_decode_data(&mut node, data)?;
@@ -1723,6 +1741,12 @@ macro_rules! define_node_enum {
         impl From<$crate::presets::PresetNode> for $enum_name {
             fn from(node: $crate::presets::PresetNode) -> Self {
                 Self::PresetFeature(Box::new(node))
+            }
+        }
+
+        impl From<$crate::presets::PresetCommandNode> for $enum_name {
+            fn from(node: $crate::presets::PresetCommandNode) -> Self {
+                Self::PresetCommand(Box::new(node))
             }
         }
 

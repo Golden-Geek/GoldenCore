@@ -384,6 +384,7 @@
 
 	.manager-list-search {
 		flex: 1 1 auto;
+		min-inline-size: 0;
 		padding: 0.25rem;
 		box-sizing: border-box;
 	}

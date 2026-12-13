@@ -47,6 +47,7 @@ struct ScheduledAction {
 
 pub(crate) struct ActivePresetRecall {
     generation: u64,
+    preset: NodeUuid,
     duration: Duration,
     started: Duration,
     curve: Option<Curve>,
@@ -68,6 +69,16 @@ impl ActivePresetRecall {
 }
 
 impl<T: Node> Engine<T> {
+    /// Returns elapsed progress for the least advanced active recall of this preset.
+    pub fn preset_recall_progress(&self, preset: NodeUuid) -> Option<f64> {
+        self.preset_runtime
+            .active
+            .iter()
+            .filter(|recall| recall.preset == preset)
+            .map(|recall| recall.elapsed(self.runtime_elapsed))
+            .min_by(f64::total_cmp)
+    }
+
     pub(super) fn prepare_preset_runtime(&mut self, plan: &mut PreparedPresetRecall) -> ActivePresetRecall {
         self.preset_runtime.sequence += 1;
         let duration = plan.transition.duration;
@@ -111,6 +122,7 @@ impl<T: Node> Engine<T> {
         }
         ActivePresetRecall {
             generation: self.preset_runtime.sequence,
+            preset: plan.preset,
             started: self.runtime_elapsed,
             duration,
             curve: plan.curve.take(),

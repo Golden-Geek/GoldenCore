@@ -301,7 +301,7 @@ impl<T: Node> Engine<T> {
                 .any(|item| item.item_kind == item_kind)
     }
 
-    fn catalog_factory_node(&self, parent: NodeId) -> Option<NodeId> {
+    pub(crate) fn catalog_factory_node(&self, parent: NodeId) -> Option<NodeId> {
         let mut cursor = Some(parent);
         while let Some(node_id) = cursor {
             let node = self.nodes.get(node_id)?;

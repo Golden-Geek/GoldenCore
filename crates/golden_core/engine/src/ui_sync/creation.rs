@@ -481,7 +481,7 @@ impl<T: Node> Engine<T> {
         self.settle_edit_notifications(16)
     }
 
-    pub(super) fn ui_apply_create_user_item(
+    pub(crate) fn ui_apply_create_user_item(
         &mut self,
         parent: NodeId,
         node_type: String,

@@ -30,6 +30,8 @@ pub enum PresetCaptureMode {
     },
     /// Refresh only previously stored local and pinned values.
     Update,
+    /// Refresh only previously stored local and pinned values of one membership.
+    UpdateMember(NodeUuid),
 }
 
 /// Membership that could not be captured.
@@ -84,7 +86,7 @@ impl<T: Node> Engine<T> {
     ) -> Result<(PresetStates, PresetCaptureReport), String> {
         let branch = PresetBranch::read(self, preset)?;
         let current = branch.levels.last().expect("a validated preset has local state").states;
-        if current.is_empty() && *mode == PresetCaptureMode::Update {
+        if current.is_empty() && matches!(mode, PresetCaptureMode::Update | PresetCaptureMode::UpdateMember(_)) {
             return Err("this preset has no local state; choose a capture mode before using Update".into());
         }
         let mut report = PresetCaptureReport {
@@ -195,6 +197,16 @@ struct CaptureSelection {
 impl CaptureSelection {
     fn read<T: Node>(mode: &PresetCaptureMode, group_members: &[&T]) -> Result<Self, String> {
         let mut result = Self::default();
+        if let PresetCaptureMode::UpdateMember(selected) = mode
+            && !group_members
+                .iter()
+                .any(|member| member.node_data().meta.uuid == *selected)
+        {
+            return Err(format!(
+                "selected member {} does not belong to this preset group",
+                selected.0
+            ));
+        }
         let PresetCaptureMode::ManualSelection { members, slots } = mode else {
             return Ok(result);
         };
@@ -231,7 +243,8 @@ impl CaptureSelection {
             PresetCaptureMode::ManualSelection { .. } => {
                 CaptureSlots::Selected(self.slots.get(&member).cloned().unwrap_or_default())
             }
-            PresetCaptureMode::Update => CaptureSlots::Selected(
+            PresetCaptureMode::UpdateMember(selected) if *selected != member => CaptureSlots::Selected(HashSet::new()),
+            PresetCaptureMode::Update | PresetCaptureMode::UpdateMember(_) => CaptureSlots::Selected(
                 current
                     .member_entries(member)
                     .filter_map(|(key, entry)| entry.value().map(|_| key.target.clone()))

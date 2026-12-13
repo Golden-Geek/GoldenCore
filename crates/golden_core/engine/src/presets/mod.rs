@@ -1,8 +1,10 @@
 //! Shared preset model backed by Golden's typed parameter values.
 
 mod actions;
+pub(crate) mod authoring;
 mod cache;
 mod capture;
+mod command;
 mod controllers;
 mod execution;
 mod index;
@@ -22,10 +24,13 @@ mod value;
 
 pub(crate) use cache::{PresetDependency, PresetResolutionCache};
 pub use capture::{PresetCaptureMode, PresetCaptureReport, SkippedPresetMember};
+pub use command::{PRESET_COMMAND_RESULT_TOPIC, PRESET_COMMAND_TYPE, PresetCommandNode};
 pub use execution::{PresetActionFailure, PresetRecallReport};
 pub(crate) use index::PresetStateIndex;
 pub use model::{PRESET_GROUP_TYPE, PRESET_MANAGER_TYPE, PRESET_MEMBER_TYPE, PRESET_TYPE, PresetNode, edit_states};
-pub(crate) use model::{PresetCollection, attach_states, capture_states, remap_states, states};
+pub(crate) use model::{
+    PresetCollection, attach_states, capture_states, ensure_project_preset_manager, remap_states, states,
+};
 pub use options::{PresetMemberOption, ResolvedPresetMemberOptions, ResolvedPresetOption};
 pub use parameter::ParameterPresetProvider;
 pub(crate) use parameter::for_parameter;

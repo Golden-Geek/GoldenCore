@@ -33,6 +33,13 @@
 	import deleteIcon from '../../style/icons/delete.svg';
 	import { resolveActionIcon } from './action-icons';
 	import watchIcon from '../../style/icons/watch.svg';
+	import type { UiPresetQueryResult } from '../../generated/rust_protocol/UiPresetQueryResult';
+	import {
+		presetAncestor,
+		presetManagerNode,
+		PRESET_MANAGER_TYPE
+	} from '../panels/presets/preset-model';
+	import { currentPresetProject, inspectPreset } from '../panels/presets/preset-operations';
 
 	interface ResolvedNodeTarget {
 		nodeId: NodeId;
@@ -269,6 +276,35 @@
 			activeNode?.meta.user_permissions.can_edit_constraints && activeNode.data.kind === 'parameter'
 		)
 	);
+	let presetCandidate = $derived(
+		presetManagerNode(graphState) && !presetAncestor(graphState, activeNode, PRESET_MANAGER_TYPE)
+			? (activeNode?.uuid ?? null)
+			: null
+	);
+	let activePresetSource = $state.raw<{
+		source: string;
+		value: Extract<UiPresetQueryResult, { kind: 'forSource' }>;
+	} | null>(null);
+	$effect(() => {
+		const owner = session;
+		const generation = owner?.projectGeneration ?? null;
+		const source = presetCandidate;
+		void owner?.currentHistoryStateId;
+		let cancelled = false;
+		activePresetSource = null;
+		if (owner && source && owner.status === 'connected' && !owner.loading.visible) {
+			void inspectPreset<'forSource'>(owner, { kind: 'forSource', source }).then(
+				(result) => {
+					if (!cancelled && currentPresetProject(owner, generation))
+						activePresetSource = { source, value: result };
+				},
+				() => {}
+			);
+		}
+		return () => {
+			cancelled = true;
+		};
+	});
 	let customNodeContextMenuItems = $derived.by((): ContextMenuItem[] => {
 		if (!activeNode) {
 			return [];
@@ -278,6 +314,8 @@
 			parentNode,
 			graphState,
 			session,
+			presetSource:
+				activePresetSource?.source === activeNode.uuid ? activePresetSource.value : null,
 			closeMenu,
 			patchMeta: sendPatchMetaIntent
 		});

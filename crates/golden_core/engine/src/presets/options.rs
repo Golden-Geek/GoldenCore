@@ -289,7 +289,11 @@ impl<T: Node> Engine<T> {
         Ok(())
     }
 
-    fn option_branch(&self, id: NodeId, preset: Option<NodeId>) -> Result<(&T, Option<PresetBranch<'_>>), String> {
+    pub(super) fn option_branch(
+        &self,
+        id: NodeId,
+        preset: Option<NodeId>,
+    ) -> Result<(&T, Option<PresetBranch<'_>>), String> {
         let member = self
             .nodes
             .get(id)
@@ -311,7 +315,7 @@ impl<T: Node> Engine<T> {
         Ok((member, branch))
     }
 
-    fn option_parameter(
+    pub(super) fn option_parameter(
         &self,
         member: &T,
         branch: Option<&PresetBranch<'_>>,

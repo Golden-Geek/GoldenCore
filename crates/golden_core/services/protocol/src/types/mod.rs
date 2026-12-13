@@ -17,6 +17,7 @@ mod edit;
 mod event;
 mod intent;
 mod message;
+mod preset;
 mod session;
 mod snapshot;
 
@@ -26,6 +27,7 @@ pub use edit::*;
 pub use event::*;
 pub use intent::*;
 pub use message::*;
+pub use preset::*;
 pub use session::*;
 pub use snapshot::*;
 
