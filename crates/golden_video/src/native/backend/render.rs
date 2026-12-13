@@ -50,7 +50,10 @@ pub(super) fn execute(
             RenderOperation::Compute(invocation) => {
                 let mut compute = resources.computes[&pass.id].compute.borrow_mut();
                 // SAFETY: this worker owns the device context and draws unbind their textures.
-                let progress = unsafe { compute.record_invocation(context, invocation, time, primary) };
+                let input = invocation
+                    .texture_input()
+                    .map(|(_, id)| &resources.textures[&id].texture);
+                let progress = unsafe { compute.record_invocation(context, invocation, time, primary, input) };
                 if progress == crate::compute::ComputeProgress::Held {
                     work.reused += 1;
                     continue;

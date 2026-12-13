@@ -186,6 +186,18 @@ pub(super) fn compile(
     #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
     {
         for pass in &plan.passes {
+            if let RenderOperation::Compute(invocation) = &pass.operation
+                && let Some((slot, input)) = invocation.texture_input()
+                && !resources.get(&input).is_some_and(|resource| {
+                    matches!(resource.writer, Writer::Pass(index)
+                        if Some(plan.passes[index].descriptor) == invocation.texture_input_descriptor(slot))
+                })
+            {
+                return Err(PlanError::InvalidTargetContract {
+                    pass: pass.id,
+                    output: pass.output,
+                });
+            }
             if let RenderOperation::ProcedureView { source, parameters } = &pass.operation {
                 let owner = resources.get(source).and_then(|resource| match resource.writer {
                     Writer::Pass(index) => Some(&plan.passes[index].operation),

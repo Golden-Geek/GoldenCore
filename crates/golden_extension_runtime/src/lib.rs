@@ -2,6 +2,8 @@
 
 mod guest;
 
+pub use guest::CompiledOperation;
+
 use std::{
     mem::size_of,
     num::NonZeroUsize,

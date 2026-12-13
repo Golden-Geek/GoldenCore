@@ -526,7 +526,10 @@ impl Backend for WgpuBackend {
                     })
                     .map_err(|_| BackendError::AllocationFailed)?;
                 textures.insert(pass.output, owner.borrow().output(invocation));
-                draws.push(Draw::Compute(owner, invocation.clone()));
+                let input = invocation
+                    .texture_input()
+                    .map(|(_, id)| textures[&id].texture().clone());
+                draws.push(Draw::Compute(owner, invocation.clone(), input));
                 continue;
             }
             let format = texture_format(pass.descriptor).ok_or(BackendError::UnsupportedPlan)?;
@@ -534,7 +537,7 @@ impl Backend for WgpuBackend {
                 &device.gpu,
                 pass.descriptor.extent,
                 format,
-                wgpu::TextureUsages::TEXTURE_BINDING,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             );
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
             let draw = match &pass.operation {

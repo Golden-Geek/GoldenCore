@@ -350,6 +350,7 @@ pub(super) enum Draw {
     Compute(
         std::rc::Rc<std::cell::RefCell<crate::compute::portable::PortableCompute>>,
         crate::compute::ComputeInvocation,
+        Option<wgpu::Texture>,
     ),
 }
 
@@ -364,9 +365,11 @@ impl Draw {
             } => sample(encoder, target, pipeline, source),
             Self::Composite(composite) => composite.encode(encoder, queue, now),
             Self::Procedure(procedure) => procedure.encode(encoder, queue, now),
-            Self::Compute(owner, invocation) => owner
-                .borrow_mut()
-                .record_invocation(encoder, queue, invocation, now, primary),
+            Self::Compute(owner, invocation, input) => {
+                owner
+                    .borrow_mut()
+                    .record_invocation(encoder, queue, invocation, now, primary, input.as_ref())
+            }
         }
     }
 }

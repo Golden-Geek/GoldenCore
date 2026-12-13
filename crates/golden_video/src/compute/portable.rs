@@ -16,6 +16,7 @@ pub struct PortableCompute {
     step: Vec<Dispatch>,
     clock: ProcedureClock,
     uniforms: UniformState,
+    force_step: bool,
 }
 
 enum Resource {
@@ -67,6 +68,7 @@ impl PortableCompute {
             step,
             clock: ProcedureClock::default(),
             uniforms: UniformState::default(),
+            force_step: false,
         })
     }
 
@@ -104,12 +106,17 @@ impl PortableCompute {
         invocation: &ComputeInvocation,
         time: TimeSnapshot,
         primary: bool,
+        input: Option<&wgpu::Texture>,
     ) {
         if invocation.uses_primary_ticks() && !primary && self.clock.ready() {
             return;
         }
+        if let (Some((slot, _)), Some(input)) = (invocation.texture_input(), input) {
+            let target = self.texture(slot).expect("validated input slot");
+            encoder.copy_texture_to_texture(input.as_image_copy(), target.as_image_copy(), target.size());
+        }
         let resources = &self.resources;
-        self.uniforms.update(invocation, |index, bytes| {
+        self.force_step = self.uniforms.update(invocation, |index, bytes| {
             let Resource::Buffer(buffer) = &resources[index] else {
                 unreachable!("validated uniform index")
             };
@@ -137,7 +144,10 @@ impl PortableCompute {
         paused: bool,
         reset_revision: u64,
     ) -> ComputeProgress {
-        let work = self.clock.sample(time, paused, reset_revision);
+        let mut work = self.clock.sample(time, paused, reset_revision);
+        if std::mem::take(&mut self.force_step) && matches!(work, Work::Hold) {
+            work = Work::Step(0);
+        }
         let passes = match work {
             Work::Reset => &self.reset,
             Work::Step(_) => &self.step,
@@ -191,7 +201,8 @@ impl Resource {
                     format: format.wgpu(),
                     usage: wgpu::TextureUsages::STORAGE_BINDING
                         | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC,
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 });
                 let view = texture.create_view(&Default::default());

@@ -1,10 +1,10 @@
 use std::{
     collections::{BTreeMap, HashMap},
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
-use crate::{AlphaMode, ColorEncoding, Extent2D, PassId, TextureDescriptor, runtime::ProjectEpoch};
+use crate::{AlphaMode, ColorEncoding, Extent2D, PassId, TextureDescriptor, TextureId, runtime::ProjectEpoch};
 
 use super::{Access, Binding, ComputeError, ComputeProgram, ComputeResource, Prepared, PreparedPass};
 
@@ -20,6 +20,8 @@ pub struct ComputeInvocation {
     pub paused: bool,
     /// Advance this revision to reinitialize state at the next content tick.
     pub reset_revision: u64,
+    texture_input: Option<(usize, TextureId)>,
+    live_uniform: Option<(usize, LiveUniform)>,
 }
 
 impl ComputeInvocation {
@@ -65,6 +67,8 @@ impl ComputeInvocation {
             primary_ticks: false,
             paused: false,
             reset_revision: 0,
+            texture_input: None,
+            live_uniform: None,
         })
     }
 
@@ -91,9 +95,52 @@ impl ComputeInvocation {
         Ok(())
     }
 
+    /// Attach transient CPU input to an already prepared simulation without rebuilding its render plan.
+    pub fn set_live_uniform(&mut self, index: usize, input: LiveUniform) -> Result<(), ComputeError> {
+        self.program.validate_uniform(index, input.bytes)?;
+        self.live_uniform = Some((index, input));
+        Ok(())
+    }
+
     /// The render pass must declare this exact extent, format and color contract.
     pub fn output_descriptor(&self) -> TextureDescriptor {
         self.descriptor
+    }
+
+    /// Copy an upstream render target to a read-only slot on the same GPU before dispatch.
+    pub fn set_texture_input(&mut self, slot: usize, source: TextureId) -> Result<(), ComputeError> {
+        let valid = self
+            .program
+            .0
+            .reset
+            .iter()
+            .chain(&self.program.0.step)
+            .flat_map(|pass| &pass.bindings)
+            .filter(|binding| binding.resource == slot)
+            .all(|binding| matches!(binding.access, Access::ReadTexture));
+        if !valid || self.texture_input_descriptor(slot).is_none() {
+            return Err(ComputeError::Definition(
+                "Compute input requires a read-only color texture".into(),
+            ));
+        }
+        self.texture_input = Some((slot, source));
+        Ok(())
+    }
+
+    pub(crate) fn texture_input(&self) -> Option<(usize, TextureId)> {
+        self.texture_input
+    }
+
+    pub(crate) fn texture_input_descriptor(&self, slot: usize) -> Option<TextureDescriptor> {
+        let ComputeResource::Texture { width, height, format } = *self.program.0.resources.get(slot)? else {
+            return None;
+        };
+        Some(TextureDescriptor {
+            extent: Extent2D::new(width, height).ok()?,
+            format: format.video()?,
+            color_encoding: ColorEncoding::Linear,
+            alpha_mode: AlphaMode::Premultiplied,
+        })
     }
 
     pub(crate) fn texture_bytes(&self) -> u64 {
@@ -165,28 +212,81 @@ impl ComputeInvocation {
 
 type Uniforms = Arc<BTreeMap<usize, Box<[u8]>>>;
 
+/// One fixed-size uniform stream shared by an input producer and the renderer.
+#[derive(Clone, Debug)]
+pub struct LiveUniform {
+    bytes: usize,
+    state: Arc<Mutex<(u64, Arc<[u8]>)>>,
+}
+
+impl LiveUniform {
+    /// Create a transient uniform block up to the compute API's 4096-byte limit.
+    pub fn new(bytes: usize) -> Result<Self, ComputeError> {
+        if !(16..=4096).contains(&bytes) || !bytes.is_multiple_of(16) {
+            return Err(ComputeError::Definition("Invalid transient uniform size".into()));
+        }
+        Ok(Self {
+            bytes,
+            state: Arc::new(Mutex::new((0, vec![0; bytes].into()))),
+        })
+    }
+
+    /// Publish input for the next primary tick. Readers only observe complete blocks.
+    pub fn publish(&self, data: Vec<u8>) -> Result<(), ComputeError> {
+        if data.len() != self.bytes {
+            return Err(ComputeError::Definition(
+                "Invalid transient uniform payload size".into(),
+            ));
+        }
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| ComputeError::Backend("Transient uniform is unavailable".into()))?;
+        state.0 = state.0.wrapping_add(1).max(1);
+        state.1 = data.into();
+        Ok(())
+    }
+}
+
 #[derive(Default)]
-pub(super) struct UniformState(Option<Uniforms>);
+pub(super) struct UniformState {
+    authored: Option<Uniforms>,
+    live: Option<Arc<[u8]>>,
+}
 
 impl UniformState {
-    pub(super) fn update(&mut self, invocation: &ComputeInvocation, mut write: impl FnMut(usize, &[u8])) {
-        if self
-            .0
+    pub(super) fn update(&mut self, invocation: &ComputeInvocation, mut write: impl FnMut(usize, &[u8])) -> bool {
+        if !self
+            .authored
             .as_ref()
             .is_some_and(|previous| Arc::ptr_eq(previous, &invocation.uniforms))
         {
-            return;
-        }
-        for (&index, data) in invocation.uniforms.iter() {
-            if self
-                .0
-                .as_ref()
-                .is_none_or(|previous| previous.get(&index) != Some(data))
-            {
-                write(index, data);
+            for (&index, data) in invocation.uniforms.iter() {
+                if invocation.live_uniform.as_ref().is_some_and(|(slot, _)| *slot == index) {
+                    continue;
+                }
+                if self
+                    .authored
+                    .as_ref()
+                    .is_none_or(|previous| previous.get(&index) != Some(data))
+                {
+                    write(index, data);
+                }
             }
+            self.authored = Some(invocation.uniforms.clone());
         }
-        self.0 = Some(invocation.uniforms.clone());
+        let Some((index, input)) = &invocation.live_uniform else {
+            return false;
+        };
+        let Ok(state) = input.state.lock() else { return false };
+        let (revision, data) = (state.0, state.1.clone());
+        drop(state);
+        if self.live.as_ref().is_some_and(|current| Arc::ptr_eq(current, &data)) {
+            return false;
+        }
+        write(*index, &data);
+        self.live = Some(data);
+        revision != 0
     }
 }
 

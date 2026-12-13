@@ -41,6 +41,8 @@ pub struct NativeCompute {
     clock: ProcedureClock,
     initialized: bool,
     uniforms: UniformState,
+    force_step: bool,
+    imported_slot: Option<usize>,
 }
 
 enum Resource {
@@ -87,6 +89,8 @@ impl NativeCompute {
             clock: ProcedureClock::default(),
             initialized: false,
             uniforms: UniformState::default(),
+            force_step: false,
+            imported_slot: None,
         })
     }
 
@@ -105,12 +109,18 @@ impl NativeCompute {
         invocation: &ComputeInvocation,
         time: TimeSnapshot,
         primary: bool,
+        input: Option<&ID3D11Texture2D>,
     ) -> ComputeProgress {
         if invocation.uses_primary_ticks() && !primary && self.clock.ready() {
             return ComputeProgress::Held;
         }
+        if let (Some((slot, _)), Some(input)) = (invocation.texture_input(), input) {
+            // SAFETY: the render plan validated the matching descriptors and declared the dependency.
+            unsafe { context.CopyResource(self.texture(slot).expect("validated input slot"), input) };
+            self.imported_slot = Some(slot);
+        }
         let resources = &self.resources;
-        self.uniforms.update(invocation, |index, bytes| {
+        self.force_step = self.uniforms.update(invocation, |index, bytes| {
             let Resource::Uniform(buffer) = &resources[index] else {
                 unreachable!("validated uniform index")
             };
@@ -152,21 +162,25 @@ impl NativeCompute {
         paused: bool,
         reset_revision: u64,
     ) -> ComputeProgress {
-        let work = self.clock.sample(time, paused, reset_revision);
+        let mut work = self.clock.sample(time, paused, reset_revision);
+        if std::mem::take(&mut self.force_step) && matches!(work, Work::Hold) {
+            work = Work::Step(0);
+        }
         let passes = match work {
             Work::Reset => &self.reset,
             Work::Step(_) => &self.step,
             Work::Hold => return work.into(),
         };
         if !self.initialized {
-            for resource in &self.resources {
+            for (slot, resource) in self.resources.iter().enumerate() {
                 // SAFETY: the caller owns this context and these views are free for writing.
                 unsafe {
                     match resource {
                         Resource::Buffer(views) => context.ClearUnorderedAccessViewUint(&views.write, &[0; 4]),
-                        Resource::Texture { views, .. } => {
+                        Resource::Texture { views, .. } if self.imported_slot != Some(slot) => {
                             context.ClearUnorderedAccessViewFloat(&views.write, &[0.0; 4]);
                         }
+                        Resource::Texture { .. } => {}
                         Resource::Uniform(_) => {}
                     }
                 }

@@ -12,6 +12,33 @@ const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TABLE_ELEMENTS: usize = 4096;
 const FUEL: u64 = 10_000_000;
 
+/// A bounded, import-free package operation prepared for execution on an app worker.
+#[derive(Clone)]
+pub struct CompiledOperation {
+    module: Module,
+    entry: String,
+}
+
+impl CompiledOperation {
+    /// Validate and compile a package module with the standard Golden operation ABI.
+    pub fn prepare(source: &[u8], entry: &str) -> Result<Self, OperationError> {
+        let engine = GuestEngine::new()?;
+        let module = engine.compile(source)?;
+        Ok(Self {
+            module,
+            entry: entry.into(),
+        })
+    }
+
+    /// Execute immutable data on the calling worker with the standard fuel and memory limits.
+    pub fn run(&self, input: &[u8]) -> Result<Vec<u8>, OperationError> {
+        if input.len() > MAX_OPERATION_BYTES {
+            return Err(OperationError::InputTooLarge);
+        }
+        execute(self.module.engine(), &self.module, &self.entry, input)
+    }
+}
+
 struct CompiledModule {
     package: String,
     path: String,

@@ -60,6 +60,7 @@ export type ExtensionPanelCall =
 	| { kind: 'appendRecord'; target: string; collection: string; record: ExtensionPanelRecord }
 	| { kind: 'controls'; controls: ExtensionPanelControls }
 	| { kind: 'frame'; after?: string }
+	| { kind: 'input'; name: string; bytes: Uint8Array }
 	| { kind: 'invoke'; operation: string; input: JsonValue };
 
 export type ExtensionPanelMessage =
@@ -85,6 +86,8 @@ export interface ExtensionPanelConnection {
 	select(target: string, path?: string): Promise<void>;
 	/** Pull the latest frame for this editor's target. Returns null when no new frame is available. */
 	pullFrame(after?: string): Promise<ExtensionPanelFrame | null>;
+	/** Submit opaque input to a named endpoint provided by the embedding app. */
+	writeInput(name: string, bytes: Uint8Array): Promise<void>;
 	/** Invoke a WebAssembly operation listed in this panel's manifest declaration. */
 	invoke(operation: string, input: JsonValue): Promise<JsonValue>;
 	close(): void;
@@ -192,6 +195,9 @@ export function connectExtensionPanel(): ExtensionPanelConnection {
 		},
 		pullFrame(after) {
 			return request<ExtensionPanelFrame | null>({ kind: 'frame', after });
+		},
+		async writeInput(name, bytes) {
+			await request({ kind: 'input', name, bytes });
 		},
 		invoke(operation, input) {
 			return request<JsonValue>({ kind: 'invoke', operation, input });

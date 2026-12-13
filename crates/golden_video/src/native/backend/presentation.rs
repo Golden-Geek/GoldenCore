@@ -222,7 +222,19 @@ impl Presentation {
 
     pub(super) fn demand_primary_compute(&mut self) {
         for &pass in &self.primary_computes {
-            self.passes[pass] = true;
+            if !self.passes[pass] {
+                self.passes[pass] = true;
+                self.pending_passes.push(pass);
+            }
+        }
+        while let Some(pass) = self.pending_passes.pop() {
+            self.current[pass] = true;
+            for &input in self.dependencies[pass].iter().chain(&self.history_dependencies[pass]) {
+                if !self.passes[input] {
+                    self.passes[input] = true;
+                    self.pending_passes.push(input);
+                }
+            }
         }
     }
 

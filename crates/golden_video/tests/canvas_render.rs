@@ -86,8 +86,8 @@ fn brush_plan() -> RenderPlan {
     .unwrap();
     let canvas = CanvasPattern::with_image(
         vec![
-            CanvasPrimitive::brush_dab(placement(0.0, 0.0, 0.5, 0.5), hard, red).unwrap(),
-            CanvasPrimitive::brush_dab(placement(0.5, 0.0, 0.5, 0.5), soft, red).unwrap(),
+            CanvasPrimitive::feathered_ellipse(placement(0.0, 0.0, 0.5, 0.5), hard, red).unwrap(),
+            CanvasPrimitive::feathered_ellipse(placement(0.5, 0.0, 0.5, 0.5), soft, red).unwrap(),
             CanvasPrimitive::rectangle(placement(0.0, 0.5, 0.25, 0.5), half_red).unwrap(),
             CanvasPrimitive::rectangle(placement(0.0, 0.5, 0.25, 0.5), solid(0.0, 1.0, 0.0, 0.5)).unwrap(),
             CanvasPrimitive::image(placement(0.25, 0.5, 0.5, 0.5), hard).unwrap(),

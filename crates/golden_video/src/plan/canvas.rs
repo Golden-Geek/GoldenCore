@@ -33,7 +33,7 @@ pub enum CanvasShape {
     /// Fixed-font text, optionally tiled or resolved from render-boundary telemetry.
     Text,
     /// A filled elliptical brush mark with a feathered edge.
-    BrushDab,
+    FeatheredEllipse,
 }
 
 /// A finite color or shared-clock rainbow; product layout and timing policy remain app-owned.
@@ -124,8 +124,8 @@ impl CanvasPrimitive {
         Some(result)
     }
     /// A filled elliptical mark. Hardness controls how much of the radius uses full paint opacity.
-    pub fn brush_dab(bounds: UnitRect, hardness: Opacity, paint: CanvasPaint) -> Option<Self> {
-        let mut result = Self::new(CanvasShape::BrushDab, bounds, paint)?;
+    pub fn feathered_ellipse(bounds: UnitRect, hardness: Opacity, paint: CanvasPaint) -> Option<Self> {
+        let mut result = Self::new(CanvasShape::FeatheredEllipse, bounds, paint)?;
         result.geometry[0][0] = hardness.get();
         Some(result)
     }

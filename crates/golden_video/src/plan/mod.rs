@@ -234,12 +234,20 @@ impl RenderOperation {
         };
         #[cfg(not(any(all(windows, feature = "d3d11"), feature = "wgpu-backend")))]
         let procedure: &[Option<TextureId>] = &[];
+        #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+        let compute = match self {
+            Self::Compute(invocation) => invocation.texture_input().map(|(_, input)| input),
+            _ => None,
+        };
+        #[cfg(not(any(all(windows, feature = "d3d11"), feature = "wgpu-backend")))]
+        let compute = None;
         sample
             .into_iter()
             .chain(layers.iter().filter_map(|layer| layer.source.texture()))
             .chain(regions.iter().map(|region| region.source))
             .chain(current)
             .chain(procedure.iter().flatten().copied())
+            .chain(compute)
     }
 
     pub(crate) fn history_sources(&self) -> impl Iterator<Item = TextureId> + '_ {

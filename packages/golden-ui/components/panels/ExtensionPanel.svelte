@@ -22,11 +22,23 @@
 		type ExtensionPanelFrameProvider
 	} from '../../extensions/panel-frame';
 	import { appState } from '../../store/workbench.svelte';
+	import {
+		extensionPanelInputContext,
+		extensionPanelViewContext,
+		type ExtensionPanelInputProvider,
+		type ExtensionPanelViewProvider
+	} from '../../extensions/panel-view';
 	import { isRecord } from '../../transport/codecs/values';
 	import ExtensionPanelControlsView from './ExtensionPanelControls.svelte';
 
 	let { panelApi, panelType, params, title }: PanelProps = $props();
 	const catalog = getContext<ExtensionPanelCatalog>(extensionPanelCatalogContext);
+	const viewProvider = getContext<ExtensionPanelViewProvider | undefined>(
+		extensionPanelViewContext
+	);
+	const inputProvider = getContext<ExtensionPanelInputProvider | undefined>(
+		extensionPanelInputContext
+	);
 	const frameProvider = getContext<ExtensionPanelFrameProvider | undefined>(
 		extensionPanelFrameContext
 	);
@@ -42,6 +54,9 @@
 		session && descriptor ? resolvePanelTarget(session, descriptor, boundUuid) : undefined
 	);
 	const panelTarget = $derived(session ? projectPanelTarget(session, targetNode) : null);
+	const nativeView = $derived(descriptor && viewProvider?.(descriptor, targetNode));
+	const View = $derived(nativeView?.component);
+	const embedPackage = $derived(nativeView?.embedPackage === true);
 	let frame = $state<HTMLIFrameElement>();
 	let src = $state<string>();
 	let connection = $state.raw<MessagePort>();
@@ -68,7 +83,14 @@
 		const panel = descriptor;
 		const generation = active?.projectGeneration;
 		const targetUuid = boundUuid;
-		if (!active || active.status !== 'connected' || !panel || generation == null) return;
+		if (
+			!active ||
+			active.status !== 'connected' ||
+			!panel ||
+			generation == null ||
+			(View && !embedPackage)
+		)
+			return;
 		const challenge = newPanelNonce();
 		let closeConnection: (() => void) | undefined;
 		const connect = (event: MessageEvent<unknown>): void => {
@@ -162,13 +184,37 @@
 					return;
 				}
 				pending.add(requestId);
-				void dispatchPanelCall(data, {
-					session: active,
-					panel,
-					generation,
-					boundUuid: targetUuid,
-					signal: lifetime.signal
-				})
+				const run = async () => {
+					if (data.kind === 'input') {
+						const target = resolvePanelTarget(active, panel, targetUuid);
+						if (
+							!inputProvider ||
+							!visible ||
+							!target ||
+							typeof data.name !== 'string' ||
+							data.name.length > 64 ||
+							!(data.bytes instanceof Uint8Array) ||
+							data.bytes.byteLength > 4096
+						)
+							throw new Error('Panel input is unavailable');
+						await inputProvider({
+							session: active,
+							panel,
+							target,
+							name: data.name,
+							bytes: data.bytes
+						});
+						return null;
+					}
+					return dispatchPanelCall(data, {
+						session: active,
+						panel,
+						generation,
+						boundUuid: targetUuid,
+						signal: lifetime.signal
+					});
+				};
+				void run()
 					.then(
 						(value) => reply({ kind: 'result', id: requestId, value }),
 						(error: unknown) =>
@@ -242,17 +288,29 @@
 	}
 </script>
 
-{#if src && descriptor}
+{#snippet packagePanel()}
+	{#if src && descriptor}
+		{#key src}
+			<iframe
+				bind:this={frame}
+				{src}
+				title={descriptor.label}
+				sandbox="allow-scripts"
+				referrerpolicy="no-referrer"></iframe>
+		{/key}
+	{/if}
+{/snippet}
+
+{#if View && session}
+	<View
+		{session}
+		target={targetNode ?? undefined}
+		{visible}
+		packagePanel={embedPackage ? packagePanel : undefined} />
+{:else if src && descriptor}
 	<div class="editor">
 		<div class="layout">
-			{#key src}
-				<iframe
-					bind:this={frame}
-					{src}
-					title={descriptor.label}
-					sandbox="allow-scripts"
-					referrerpolicy="no-referrer"></iframe>
-			{/key}
+			{@render packagePanel()}
 			{#if session && targetNode && controls}
 				<ExtensionPanelControlsView {session} target={targetNode} {controls} />
 			{/if}

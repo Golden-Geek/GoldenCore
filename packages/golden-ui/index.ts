@@ -61,6 +61,8 @@ export {
 export { default as MainComponent } from './components/app/MainComponent.svelte';
 export { default as AppHeader } from './components/app/AppHeader.svelte';
 export { default as HeaderMenu } from './components/app/HeaderMenu.svelte';
+export { provideExtensionPanelInputs, provideExtensionPanelViews, type ExtensionPanelViewProps } from './extensions/panel-view';
+export { default as ExtensionPanelControls } from './components/panels/ExtensionPanelControls.svelte';
 export { default as WorkbenchSessionRoot } from './components/app/WorkbenchSessionRoot.svelte';
 export { default as WorkbenchLoadingOverlay } from './components/app/WorkbenchLoadingOverlay.svelte';
 export { default as WorkbenchOverlayHost } from './components/app/WorkbenchOverlayHost.svelte';

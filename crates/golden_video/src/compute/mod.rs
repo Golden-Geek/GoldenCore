@@ -13,9 +13,9 @@ mod invocation;
 #[cfg(feature = "wgpu-backend")]
 pub mod portable;
 
-pub use invocation::ComputeInvocation;
 pub(crate) use invocation::InstanceCache;
 use invocation::UniformState;
+pub use invocation::{ComputeInvocation, LiveUniform};
 
 const MAX_RESOURCES: usize = 32;
 const MAX_PASSES: usize = 16;
