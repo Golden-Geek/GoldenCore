@@ -87,6 +87,7 @@
 	let max = $derived(viewRange?.kind === 'uniform' ? viewRange.max : undefined);
 	let step = $derived(constraints?.step);
 	let stepBase = $derived(constraints?.step_base);
+	let implicitIntegerStep = $derived(isInteger && step === undefined);
 	let hasRange = $derived(min !== undefined && max !== undefined);
 
 	let numberInput = $state(null as HTMLInputElement | null);
@@ -294,8 +295,8 @@
 				value={displayedSliderValue}
 				{min}
 				{max}
-				{step}
-				{stepBase}
+				step={implicitIntegerStep ? 1 : step}
+				stepBase={implicitIntegerStep ? 0 : stepBase}
 				orientation={presentation.slider_orientation ?? 'horizontal'}
 				{readOnly}
 				disabled={!enabled}

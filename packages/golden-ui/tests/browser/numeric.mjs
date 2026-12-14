@@ -260,6 +260,18 @@ try {
 	assert.equal(result.records.filter((intent) => intent.kind === 'beginEdit').length, 2);
 	checks.push('ordinary integer and zero-start vector regression');
 	await reset();
+	await drag('Implicit integer step', 1);
+	assert.deepEqual((await state()).values[9], { kind: 'int', value: 3 });
+	await drag('Implicit integer step', 10);
+	assert.equal((await state()).values[9].value, 4);
+	await drag('Implicit integer step', -1);
+	assert.equal((await state()).values[9].value, 3);
+	await drag('Unbounded integer', -1);
+	assert.deepEqual((await state()).values[10], { kind: 'int', value: -1 });
+	await region('Unbounded integer').getByRole('slider').press('ArrowRight');
+	assert.equal((await state()).values[10].value, 0);
+	checks.push('one-pixel drags and arrow keys work on integers without a declared step');
+	await reset();
 	await drag('Dashboard', 20);
 	assert((await state()).values[1].value > 1.25);
 	checks.push('actual shared Dashboard consumer');

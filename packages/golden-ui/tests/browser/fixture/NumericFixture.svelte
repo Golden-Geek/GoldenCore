@@ -69,7 +69,11 @@
 				range: { kind: 'uniform', min: -10, max: 10 },
 				step: 0.25
 			}),
-			node(10, 'Free precision', { kind: 'float', value: 1.234567 }, 'time', 's')
+			node(10, 'Free precision', { kind: 'float', value: 1.234567 }, 'time', 's'),
+			node(11, 'Implicit integer step', { kind: 'int', value: 2 }, '', '', {
+				range: { kind: 'uniform', min: -4, max: 4 }
+			}),
+			node(12, 'Unbounded integer', { kind: 'int', value: 0 }, '', '')
 		];
 		if (nodes[4].data.kind === 'parameter') nodes[4].data.param.read_only = true;
 		nodes[5].meta.enabled = false;
