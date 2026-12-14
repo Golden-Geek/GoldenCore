@@ -241,6 +241,8 @@ pub enum UiPresetQuery {
         /// Preset whose active recalls should be inspected.
         preset: NodeUuid,
     },
+    /// Read all active whole-preset loads in one engine-clock sample.
+    ActiveLoads,
     /// Resolve a bounded rectangle of currently visible Matrix cells.
     MatrixCells {
         /// Group that owns the requested axes.
@@ -439,6 +441,19 @@ pub struct UiPresetMembership {
     pub member: NodeUuid,
 }
 
+/// Progress of the latest active whole-preset load for one preset.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPresetLoadProgress {
+    /// Preset whose load is running.
+    pub preset: NodeUuid,
+    /// Runtime identity of the load, used to reset animations on restart.
+    #[ts(type = "number")]
+    pub generation: u64,
+    /// Elapsed time as a fraction of the configured duration.
+    pub elapsed_fraction: f64,
+}
+
 /// Bounded read replies for workbenches and automation.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -498,6 +513,11 @@ pub enum UiPresetQueryResult {
     Progress {
         /// A fraction between zero and one, or None when idle.
         elapsed_fraction: Option<f64>,
+    },
+    /// One clock sample for the active whole-preset loads.
+    ActiveLoads {
+        /// Newest active load for each running preset.
+        loads: Vec<UiPresetLoadProgress>,
     },
     /// Bounded rectangle in column-major request order.
     MatrixCells {

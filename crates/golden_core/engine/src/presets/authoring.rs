@@ -286,6 +286,9 @@ pub(crate) fn query<T: Node>(engine: &Engine<T>, payload: &Value) -> Result<Valu
         UiPresetQuery::Progress { preset } => UiPresetQueryResult::Progress {
             elapsed_fraction: engine.preset_recall_progress(preset),
         },
+        UiPresetQuery::ActiveLoads => UiPresetQueryResult::ActiveLoads {
+            loads: engine.active_preset_loads(),
+        },
         UiPresetQuery::MatrixCells { group, presets, rows } => super::matrix::cells(engine, group, presets, rows)?,
         UiPresetQuery::MatrixSlots {
             preset,

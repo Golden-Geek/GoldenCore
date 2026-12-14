@@ -22,6 +22,7 @@
 		PRESET_TYPE
 	} from './preset-model';
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
+	import { presetLoadProgress } from './preset-load-progress.svelte';
 	import { presetSave } from './preset-save.svelte';
 
 	let { panelId, panelApi, params }: PanelProps = $props();
@@ -36,6 +37,7 @@
 		})
 	);
 	const session = $derived(appState.session);
+	$effect(() => (visible && session ? presetLoadProgress(session).observe() : undefined));
 	const graph = $derived(session?.graph.state ?? null);
 	const manager = $derived(presetManagerNode(graph));
 	const selected = $derived(session?.getFirstSelectedNode());

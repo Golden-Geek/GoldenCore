@@ -66,6 +66,7 @@
 	}
 	.overlay {
 		position: absolute;
+		pointer-events: none;
 		inset-block-end: 0.25rem;
 		inset-inline-start: 0.25rem;
 		max-inline-size: calc(100% - 0.5rem);

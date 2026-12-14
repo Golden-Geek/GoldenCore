@@ -219,8 +219,10 @@ group's authored order drives the compact member list.
 shared preset operation after the trigger is admitted. A whole-preset load
 retires active transitions belonging to descendant presets. A descendant's
 remaining tracks hand off to their committed destinations. Unrelated presets
-can keep transitioning. The Outliner marks the newest load's progress in pink
-and other in-progress loads in blue. A preset's enabled
+can keep transitioning. The Outliner and Matrix column headers mark the newest
+load in Golden pink and other active loads in blue. They share one engine-clock
+progress query while presets are transitioning. The bars animate along the
+bottom edge of each row and column header. A preset's enabled
 Duration and Interpolation Curve take precedence over their inherited settings.
 Group Duration and Curve supply the fallback. Loading an older project upgrades
 the former transition toggles and gives its editable stored values ordinary
@@ -251,8 +253,10 @@ precedence.
 
 The Preset Matrix follows selection within a preset group and keeps that group
 when selection moves elsewhere. Its panel tab can lock the displayed group.
-The Matrix reads the ordered preset tree from the ordinary Golden graph and
-renders a window of member and slot rows and preset columns with fixed-size
+Double-click a preset's column label or focus it and press F2 to rename the
+preset through the ordinary Golden node edit. The Matrix reads the ordered
+preset tree from the ordinary Golden graph and renders a window of member and
+slot rows and preset columns with fixed-size
 cells and pinned headers. The pinned **Member** column shows each ordinary
 parameter's live Golden editor. Editing it changes the source value directly.
 Direct parameter members occupy one row. Expanding an aggregate member reads

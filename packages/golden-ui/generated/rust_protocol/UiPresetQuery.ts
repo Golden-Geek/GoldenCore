@@ -58,7 +58,7 @@ presets: Array<NodeUuid>, } | { "kind": "progress",
 /**
  * Preset whose active recalls should be inspected.
  */
-preset: NodeUuid, } | { "kind": "matrixCells",
+preset: NodeUuid, } | { "kind": "activeLoads" } | { "kind": "matrixCells",
 /**
  * Group that owns the requested axes.
  */

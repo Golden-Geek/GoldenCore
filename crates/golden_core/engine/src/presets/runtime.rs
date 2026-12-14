@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use golden_protocol::UiPresetLoadProgress;
+
 use crate::{
     engine::{Engine, EngineEditError},
     events::{CustomEvent, EventKind},
@@ -80,6 +82,23 @@ impl<T: Node> Engine<T> {
             .filter(|recall| recall.preset == preset)
             .map(|recall| recall.elapsed(self.runtime_elapsed))
             .min_by(f64::total_cmp)
+    }
+
+    pub(super) fn active_preset_loads(&self) -> Vec<UiPresetLoadProgress> {
+        let mut seen = HashSet::new();
+        self.preset_runtime
+            .active
+            .iter()
+            .rev()
+            .filter(|recall| {
+                recall.whole_preset && seen.insert(recall.preset) && self.node_id_by_uuid(recall.preset).is_some()
+            })
+            .map(|recall| UiPresetLoadProgress {
+                preset: recall.preset,
+                generation: recall.generation,
+                elapsed_fraction: recall.elapsed(self.runtime_elapsed),
+            })
+            .collect()
     }
 
     pub(super) fn prepare_preset_runtime(&mut self, plan: &mut PreparedPresetRecall) -> ActivePresetRecall {

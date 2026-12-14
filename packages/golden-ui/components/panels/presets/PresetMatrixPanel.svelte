@@ -21,6 +21,9 @@
 	import plusIcon from '../../../style/icons/preset/plus.svg';
 	import { presetValueControl } from './preset-model';
 	import PresetPreviewValue from './PresetPreviewValue.svelte';
+	import PresetLoadProgress from './PresetLoadProgress.svelte';
+	import PresetMatrixLabel from './PresetMatrixLabel.svelte';
+	import { presetLoadProgress } from './preset-load-progress.svelte';
 	import {
 		axisEnd,
 		axisStart,
@@ -136,6 +139,7 @@
 	let expanded = $state.raw(new Map<string, MatrixExpansion>());
 	const layout = $derived(matrixRows(members, expanded));
 	let visible = $state(false);
+	$effect(() => (visible && session ? presetLoadProgress(session).observe() : undefined));
 	let viewport = $state<HTMLDivElement>();
 	let width = $state(0);
 	let height = $state(0);
@@ -621,6 +625,7 @@
 							class="column-header"
 							class:last-loaded={lastLoaded === column.preset.uuid}
 							aria-current={lastLoaded === column.preset.uuid ? 'true' : undefined}
+							aria-label={column.preset.meta.label}
 							role="columnheader"
 							aria-colindex={columnStart + index + 2}
 							title={lastLoaded === column.preset.uuid
@@ -634,7 +639,8 @@
 								uuid: column.preset.uuid,
 								hover: true
 							}}>
-							{column.preset.meta.label}
+							<PresetMatrixLabel preset={column.preset} />
+							<PresetLoadProgress preset={column.preset.uuid} />
 							{#if preview}<PresetPreviewValue row={preview} overlay />{/if}
 						</div>
 					{/each}
@@ -818,6 +824,7 @@
 	}
 	.column-header {
 		box-sizing: border-box;
+		padding-inline-end: 0.45rem;
 		block-size: 100%;
 		border-radius: 0.44rem;
 		border: 1px solid var(--preset-matrix-edge);

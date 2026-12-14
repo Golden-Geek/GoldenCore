@@ -497,6 +497,7 @@ fn preset_authoring_is_available_through_the_project_intent_path() {
     engine.run_tick(Duration::from_millis(500)).unwrap();
     let progress = query(&mut engine, json!({"kind":"progress","preset":preset}));
     assert_eq!(progress["elapsedFraction"], 0.5);
+    assert_eq!(query(&mut engine, json!({"kind":"activeLoads"}))["loads"], json!([]));
     assert_eq!(value(&engine, level), ParamValue::Float(0.5));
     assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
     assert_eq!(value(&engine, level), ParamValue::Float(0.0));
@@ -843,13 +844,17 @@ fn nested_members_save_and_remove_atomically_and_track_whole_preset_loads() {
         json!({"kind":"recall","preset":child_uuid,"mode":"timed","scope":{"kind":"all"}}),
     );
     engine.run_tick(Duration::from_secs(1)).unwrap();
-    assert!(engine.preset_recall_progress(child_uuid).is_some());
+    let active = query(&mut engine, json!({"kind":"activeLoads"}));
+    let loads = active["loads"].as_array().unwrap();
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["preset"], json!(child_uuid));
+    assert_eq!(loads[0]["elapsedFraction"], 0.25);
     assert_ne!(value(&engine, unused), ParamValue::Float(1.0));
     edit(
         &mut engine,
         json!({"kind":"recall","preset":parent_uuid,"mode":"immediate","scope":{"kind":"all"}}),
     );
-    assert_eq!(engine.preset_recall_progress(child_uuid), None);
+    assert_eq!(query(&mut engine, json!({"kind":"activeLoads"}))["loads"], json!([]));
     assert_eq!(
         query(&mut engine, json!({"kind":"forSource","source":unused}))["lastLoaded"],
         json!(parent_uuid)
