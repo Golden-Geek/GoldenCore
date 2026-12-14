@@ -350,6 +350,10 @@ impl<T: Node> Engine<T> {
             }
         }
 
+        if !self.rollback_replay && !transient && old_value != new_value {
+            self.update_stored_preset_parameter(node, &new_value);
+        }
+
         // Trigger pulses and transient writes are intents, not authored state. Replaying
         // them through history would execute a command or rewind live runtime state.
         if transient || old_value == new_value {

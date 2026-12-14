@@ -1,14 +1,22 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import type { PanelProps, PanelState } from '../../../dockview/panel-types';
+	import {
+		readPanelPersistedState,
+		writePanelPersistedState
+	} from '../../../dockview/panel-persistence';
 	import type { UiPresetCellChange } from '../../../generated/rust_protocol/UiPresetCellChange';
 	import type { UiPresetEdit } from '../../../generated/rust_protocol/UiPresetEdit';
 	import type { UiPresetMatrixCell } from '../../../generated/rust_protocol/UiPresetMatrixCell';
 	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
 	import { appState } from '../../../store/workbench.svelte';
-	import { fromRustParamValue, toRustParamValue } from '../../../transport/codecs/values';
+	import { fromRustParamValue } from '../../../transport/codecs/values';
 	import { formatParamValue } from '../dashboard/dashboard-model';
-	import ParameterDraftEditor from '../inspector/parameters/ParameterDraftEditor.svelte';
+	import PresetValueControl from './PresetValueControl.svelte';
+	import ContextMenu from '../../common/ContextMenu.svelte';
+	import type { ContextMenuAnchor, ContextMenuItem } from '../../common/context-menu';
+	import plusIcon from '../../../style/icons/preset/plus.svg';
+	import { presetValueControl } from './preset-model';
 	import PresetPreviewValue from './PresetPreviewValue.svelte';
 	import {
 		axisEnd,
@@ -30,6 +38,7 @@
 	} from './preset-matrix-model';
 	import {
 		isPresetMember,
+		presetAncestor,
 		presetMemberRows,
 		presetChildren,
 		presetManagerNode,
@@ -37,8 +46,16 @@
 	} from './preset-model';
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
 
-	let { panelId, panelApi }: PanelProps = $props();
-	export function setPanelState(_next: PanelState): void {}
+	let { panelId, panelApi, params }: PanelProps = $props();
+	type MatrixBinding = { matrixGroup?: string | null; matrixDocument?: string | null };
+	let binding = $state.raw<Partial<MatrixBinding>>({});
+	const readBinding = (value: PanelState['params']) => {
+		binding = readPanelPersistedState<MatrixBinding>(value);
+	};
+	export function setPanelState(next: PanelState): void {
+		readBinding(next.params);
+	}
+	$effect(() => readBinding(params));
 
 	const domId = $props.id();
 	const session = $derived(appState.session);
@@ -48,8 +65,55 @@
 			(node) => node.node_type === PRESET_GROUP_TYPE
 		)
 	);
-	let groupId = $state('');
-	const group = $derived(groups.find((node) => node.uuid === groupId) ?? groups[0]);
+	const documentUuid = $derived(
+		graph?.rootId == null ? null : (graph.nodesById.get(graph.rootId)?.uuid ?? null)
+	);
+	const selectedGroup = $derived(
+		presetAncestor(graph, session?.getFirstSelectedNode(), PRESET_GROUP_TYPE)
+	);
+	let lastSelection = $state.raw<{
+		owner: typeof session;
+		generation: number | null;
+		group: string;
+	}>();
+	const locked = $derived(
+		typeof binding.matrixGroup === 'string' && typeof binding.matrixDocument === 'string'
+	);
+	const followedGroup = $derived(
+		selectedGroup ??
+			(lastSelection?.owner === session && lastSelection?.generation === session?.projectGeneration
+				? groups.find((node) => node.uuid === lastSelection?.group)
+				: undefined) ??
+			groups[0]
+	);
+	const group = $derived(
+		locked
+			? binding.matrixDocument === documentUuid
+				? groups.find((node) => node.uuid === binding.matrixGroup)
+				: undefined
+			: followedGroup
+	);
+	$effect(() => {
+		if (selectedGroup && session)
+			lastSelection = {
+				owner: session,
+				generation: session.projectGeneration,
+				group: selectedGroup.uuid
+			};
+	});
+	function toggleLock() {
+		if (!locked && (!documentUuid || !group)) return;
+		const next = {
+			matrixGroup: locked ? null : (group?.uuid ?? null),
+			matrixDocument: locked ? null : documentUuid
+		};
+		binding = next;
+		writePanelPersistedState(panelApi, next);
+	}
+	$effect(() => {
+		panelApi.setContentBinding({ locked, canLock: !!group, toggle: toggleLock });
+		return () => panelApi.setContentBinding(null);
+	});
 	const folders = $derived(presetChildren(graph, group));
 	const members = $derived(
 		presetMemberRows(
@@ -100,14 +164,23 @@
 	let readError = $state('');
 	let issue = $state('');
 	let pending = $state<symbol | null>(null);
-	let editing = $state<string | null>(null);
+	let menuAnchor = $state<ContextMenuAnchor | null>(null);
+	let menuOpen = $state(false);
+	const columnKeys = $derived(columns.map(({ preset }) => preset.uuid).join(','));
+	const visibleColumnKeys = $derived(shownColumns.map(({ preset }) => preset.uuid).join(','));
+	const visibleRowKeys = $derived(
+		JSON.stringify(
+			shownRows.flatMap((row) => {
+				const address = matrixQueryRow(row);
+				return address ? [address] : [];
+			})
+		)
+	);
 	const projectionScope = $derived({
 		session,
 		group: group?.uuid,
 		generation: session?.projectGeneration,
-		snapshot: session?.snapshotGeneration,
-		history: session?.currentHistoryStateId,
-		revision
+		snapshot: session?.snapshotGeneration
 	});
 	const data = $derived(projection?.scope === projectionScope ? projection.cells : undefined);
 	const selectedRow = $derived(matrixRowAt(layout.blocks, active.row));
@@ -118,15 +191,6 @@
 	const cell = $derived(selectedKey ? data?.get(selectedKey) : undefined);
 	const selectedSlot = $derived(
 		selectedRow && cell?.target ? { member: selectedRow.member.uuid, target: cell.target } : null
-	);
-	const editorNode = $derived(
-		selectedSlot ? graph?.nodesById.getByUuid(selectedSlot.target.node) : undefined
-	);
-	const editorValue = $derived(
-		cell?.editableValue ? fromRustParamValue(cell.value ?? cell.editableValue) : null
-	);
-	const editable = $derived(
-		editorValue && editorNode?.data.kind === 'parameter' && editorValue.kind !== 'trigger'
 	);
 	const ready = $derived(visible && session?.status === 'connected' && !session.loading.visible);
 	const activeId = $derived(
@@ -145,16 +209,11 @@
 	);
 
 	$effect(() => {
-		void session?.projectGeneration;
-		groupId = '';
-	});
-
-	$effect(() => {
 		void group?.uuid;
 		void session?.snapshotGeneration;
 		expanded = new Map();
 		active = { row: 0, column: 0 };
-		editing = null;
+		menuOpen = false;
 		pending = null;
 		issue = '';
 		viewport?.scrollTo(0, 0);
@@ -166,11 +225,9 @@
 		const snapshot = owner?.snapshotGeneration;
 		const history = owner?.currentHistoryStateId;
 		const groupUuid = group?.uuid;
-		const visibleColumns = shownColumns.map(({ preset }) => preset.uuid);
-		const rows = shownRows.flatMap((row) => {
-			const address = matrixQueryRow(row);
-			return address ? [address] : [];
-		});
+		void revision;
+		const visibleColumns = visibleColumnKeys ? visibleColumnKeys.split(',') : [];
+		const rows = JSON.parse(visibleRowKeys) as NonNullable<ReturnType<typeof matrixQueryRow>>[];
 		const scope = projectionScope;
 		readError = '';
 		if (!owner || !ready || !groupUuid || !rows.length || !visibleColumns.length) return;
@@ -254,17 +311,21 @@
 
 	$effect(() => {
 		void session?.currentHistoryStateId;
-		const presets = new Set(columns.map(({ preset }) => preset.uuid));
+		const presets = new Set(columnKeys.split(','));
 		untrack(() => {
 			slotRequests.clear();
-			if (!expanded.size) return;
-			const next = new Map<string, MatrixExpansion>();
-			for (const [member, item] of expanded) {
-				if (presets.has(item.preset)) {
-					next.set(member, { ...item, total: Math.max(item.total, 1), slots: new Map() });
-				}
+			const retained = new Map([...expanded].filter(([, item]) => presets.has(item.preset)));
+			if (retained.size !== expanded.size) expanded = retained;
+			if (!ready) return;
+			const pages = new Map<string, Set<number>>();
+			for (const row of shownRows) {
+				if (row.slotIndex === null) continue;
+				const offsets = pages.get(row.member.uuid) ?? new Set<number>();
+				offsets.add(Math.floor(row.slotIndex / matrixSlotPageSize) * matrixSlotPageSize);
+				pages.set(row.member.uuid, offsets);
 			}
-			expanded = next;
+			for (const [member, offsets] of pages)
+				for (const offset of offsets) void loadSlots(member, offset);
 		});
 	});
 
@@ -281,7 +342,7 @@
 	function toggleMember(row: MatrixRow) {
 		const member = row.member.uuid;
 		const preset = selectedColumn?.preset.uuid;
-		if (!preset) return;
+		if (!preset || !canExpand(row)) return;
 		const next = new Map(expanded);
 		if (next.delete(member)) {
 			for (const [key, request] of slotRequests) {
@@ -313,6 +374,11 @@
 		return source?.data.kind === 'parameter' && source.data.param.value.kind === 'reference'
 			? source.data.param.value.uuid
 			: row.member.uuid;
+	}
+
+	function canExpand(row: MatrixRow) {
+		const source = graph?.nodesById.getByUuid(sourceForRow(row));
+		return row.slotIndex === null && !!source && source.data.kind !== 'parameter';
 	}
 
 	function states(value: UiPresetMatrixCell) {
@@ -348,7 +414,7 @@
 			row: Math.max(0, Math.min(row, layout.total - 1)),
 			column: Math.max(0, Math.min(column, columns.length - 1))
 		};
-		editing = null;
+		menuOpen = false;
 		if (keyboard && viewport) {
 			const y = active.row * matrixRowHeight;
 			const x = active.column * matrixColumnWidth;
@@ -403,13 +469,50 @@
 		event.preventDefault();
 	}
 
-	let editor = $state<HTMLDivElement>();
 	async function beginEditing() {
-		if (!selectedKey || !editable || pending) return;
-		editing = selectedKey;
+		if (!activeId || pending) return;
 		await tick();
-		editor?.querySelector<HTMLElement>('input, select, textarea, button')?.focus();
+		const element = document.getElementById(activeId);
+		const first = element?.querySelector<HTMLElement>('input, select, textarea, button');
+		if (first) first.focus();
+		else if (element) {
+			menuAnchor = { kind: 'element', element };
+			menuOpen = true;
+		}
 	}
+	function openCellMenu(event: MouseEvent, row: number, column: number) {
+		event.preventDefault();
+		event.stopPropagation();
+		select(row, column);
+		menuAnchor = { kind: 'point', x: event.clientX, y: event.clientY };
+		menuOpen = true;
+	}
+	const cellActions = $derived.by((): ContextMenuItem[] => [
+		{ label: 'Save', disabled: !cell?.declared || !!pending, action: capture },
+		{ label: 'Set', disabled: !cell?.destinations || !!pending, action: recall },
+		{ separator: true },
+		{
+			label: 'Pin',
+			disabled:
+				!selectedSlot || !cell?.value || (cell.local && cell.state === 'pinned') || !!pending,
+			action: () => change({ kind: 'pin' })
+		},
+		{
+			label: 'Exclude',
+			disabled:
+				!selectedSlot ||
+				!cell ||
+				(!cell.declared && !cell.state) ||
+				(cell.local && cell.state === 'excluded') ||
+				!!pending,
+			action: () => change({ kind: 'exclude' })
+		},
+		{
+			label: 'Restore inheritance',
+			disabled: !selectedSlot || !cell?.local || !!pending,
+			action: () => change({ kind: 'inherit' })
+		}
+	]);
 
 	async function apply(payload: UiPresetEdit) {
 		const owner = session;
@@ -428,7 +531,7 @@
 		try {
 			const result = await editPreset(owner, payload);
 			if (!current()) return;
-			editing = null;
+			menuOpen = false;
 			if ('warnings' in result && result.warnings.length) issue = result.warnings.join('\n');
 			revision += 1;
 		} catch (error) {
@@ -479,23 +582,7 @@
 </script>
 
 <section class="preset-matrix" aria-label="Preset Matrix" data-panel-id={panelId}>
-	<div class="toolbar">
-		<label
-			>Group
-			<select value={group?.uuid ?? ''} onchange={(event) => (groupId = event.currentTarget.value)}>
-				{#each groups as item (item.uuid)}
-					<option value={item.uuid}>{item.meta.label}</option>
-				{/each}
-			</select>
-		</label>
-		{#if session}
-			<button
-				type="button"
-				aria-pressed={session.presetPreview.enabled}
-				onclick={() => session?.presetPreview.setEnabled(!session.presetPreview.enabled)}
-				>Preview on hover</button>
-		{/if}
-	</div>
+	{#if issue || readError}<p class="issue" role="status">{issue || readError}</p>{/if}
 	{#if layout.total && columns.length}
 		<div
 			class="viewport"
@@ -559,7 +646,7 @@
 								uuid: sourceForRow(row),
 								hover: true
 							}}>
-							{#if row.slotIndex === null}
+							{#if canExpand(row)}
 								<button
 									type="button"
 									class="expand"
@@ -583,118 +670,91 @@
 							{@const columnIndex = columnStart + index}
 							{@const value = getCell(row, column.preset.uuid)}
 							{@const selected = active.column === columnIndex && active.row === row.index}
+							{@const origin = value?.origin
+								? graph?.nodesById.getByUuid(value.origin.preset)
+								: null}
+							{@const editor =
+								origin && value?.target && !value.target.aspect
+									? presetValueControl(graph, origin, row.member.uuid, value.target.node)
+									: null}
 							<div
-								class="matrix-cell"
-								class:selected
+								class="matrix-cell-shell"
 								role="gridcell"
 								aria-colindex={columnIndex + 2}
 								aria-selected={selected}
 								id={id(row.index, columnIndex)}
 								style:left={`${matrixHeadingWidth + columnIndex * matrixColumnWidth}px`}>
-								<button
-									type="button"
-									tabindex="-1"
-									title={value ? details(value) : undefined}
-									class:inherited={value?.origin && !value.local}
+								<div
+									class="matrix-cell"
+									data-local-context-menu
+									class:selected
+									class:inherited={!!value?.origin && !value.local}
 									class:conflict={!!value?.conflict}
-									onclick={() => {
-										select(row.index, columnIndex);
-										viewport?.focus();
-									}}
-									ondblclick={() => void beginEditing()}>
-									{#if value}
+									role="group"
+									title={value ? details(value) : undefined}
+									oncontextmenu={(event) => openCellMenu(event, row.index, columnIndex)}
+									onpointerdown={() => select(row.index, columnIndex)}>
+									{#if editor && value?.state !== 'excluded'}
+										<PresetValueControl node={editor} readOnly={!value?.local} />
+										{#if !value?.local}
+											<button
+												type="button"
+												class="cell-icon"
+												aria-label="Override inherited value"
+												title="Override inherited value"
+												onclick={() => change({ kind: 'pin' })}
+												><img src={plusIcon} alt="" /></button>
+										{/if}
+									{:else if value}
 										{@const destination = value.resolvedValue ?? value.value}
-										<span
-											>{destination
-												? formatParamValue(fromRustParamValue(destination))
-												: value.destinations
-													? `${value.destinations} targets`
-													: '—'}</span>
-										<small>{states(value)}</small>
-									{:else}<span aria-label="Loading">…</span>{/if}
-								</button>
+										{#if destination}
+											<span>{formatParamValue(fromRustParamValue(destination))}</span>
+										{:else if value.destinations}
+											<span>{value.destinations} values</span>
+										{:else if value.state === 'excluded'}
+											<span>Excluded</span>
+										{:else if value.declared}
+											<button
+												type="button"
+												class="cell-icon"
+												aria-label="Save current value"
+												title="Save current value"
+												onclick={capture}>
+												<img src={plusIcon} alt="" />
+											</button>
+										{/if}
+									{/if}
+								</div>
 							</div>
 						{/each}
 					</div>
 				{/each}
 			</div>
 		</div>
-		{#if selectedRow && selectedColumn}
-			<div class="toolbar actions" aria-label="Selected cell">
-				<strong
-					>{selectedRow.slot?.label ?? selectedRow.member.meta.label} · {selectedColumn.preset.meta
-						.label}</strong>
-				<button type="button" disabled={!editable || !!pending} onclick={() => void beginEditing()}
-					>Edit value</button>
-				<button type="button" disabled={!cell?.declared || !!pending} onclick={capture}
-					>Save</button>
-				<button type="button" disabled={!cell?.destinations || !!pending} onclick={recall}
-					>Set</button>
-				<button
-					type="button"
-					disabled={!selectedSlot ||
-						!cell?.value ||
-						(cell.local && cell.state === 'pinned') ||
-						!!pending}
-					onclick={() => change({ kind: 'pin' })}>Pin</button>
-				<button
-					type="button"
-					disabled={!selectedSlot ||
-						!cell ||
-						(!cell.declared && !cell.state) ||
-						(cell.local && cell.state === 'excluded') ||
-						!!pending}
-					onclick={() => change({ kind: 'exclude' })}>Exclude</button>
-				<button
-					type="button"
-					disabled={!selectedSlot || !cell?.local || !!pending}
-					onclick={() => change({ kind: 'inherit' })}>Restore inheritance</button>
-			</div>
-			{#if editing && editing === selectedKey && editorValue && editorNode?.data.kind === 'parameter'}
-				<div class="editor" bind:this={editor}>
-					{#key editing}
-						<ParameterDraftEditor
-							value={editorValue}
-							node={editorNode}
-							disabled={!!pending}
-							oncommit={(value) => change({ kind: 'value', value: toRustParamValue(value) })}
-							oncancel={() => {
-								editing = null;
-								viewport?.focus();
-							}} />
-					{/key}
-				</div>
-			{/if}
-		{/if}
 	{:else}
-		<p class="empty">Add members and presets to a group to view its Matrix.</p>
+		<p class="empty">
+			{locked && !group
+				? 'Unlock the panel to follow the selected preset group.'
+				: 'Add members and presets to a group to view its Matrix.'}
+		</p>
 	{/if}
-	{#if issue || readError}<p class="issue" role="status">{issue || readError}</p>{/if}
 </section>
+
+<ContextMenu bind:open={menuOpen} anchor={menuAnchor} items={cellActions} />
 
 <style>
 	.preset-matrix {
+		--preset-matrix-bed: color-mix(in srgb, var(--gc-color-header) 55%, var(--gc-color-panel));
+		--preset-matrix-card: color-mix(in srgb, var(--gc-color-text) 7%, var(--gc-color-panel));
+		--preset-matrix-edge: color-mix(in srgb, var(--gc-color-text) 14%, transparent);
+		--preset-matrix-shadow: 0 0.12rem 0.36rem rgb(0 0 0 / 22%), 0 0.05rem 0.12rem rgb(0 0 0 / 16%);
+		background: var(--preset-matrix-bed);
+		font-size: 0.75rem;
 		display: flex;
 		flex-direction: column;
 		block-size: 100%;
 		min-block-size: 0;
 		min-inline-size: 0;
-	}
-	.toolbar {
-		display: flex;
-		flex: none;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.375rem;
-		padding: 0.4rem;
-	}
-	.toolbar label {
-		display: inline-flex;
-		gap: 0.375rem;
-		align-items: center;
-	}
-	.toolbar button[aria-pressed='true'] {
-		color: var(--gc-preset-preview-local, #65d6e1);
 	}
 	.viewport {
 		flex: 1 1 0;
@@ -717,30 +777,30 @@
 		position: sticky;
 		inset-block-start: 0;
 		z-index: 3;
-		background: var(--gc-color-background);
+		background: var(--preset-matrix-bed);
 	}
 	.matrix-row {
 		position: absolute;
 	}
 	.column-header,
-	.matrix-cell {
+	.matrix-cell-shell {
 		position: absolute;
 		top: 0;
 		inline-size: var(--column);
 	}
 	.column-header,
 	.row-header,
-	.corner,
-	.matrix-cell {
+	.corner {
 		box-sizing: border-box;
 		block-size: 100%;
-		border-inline-end: 1px solid #ffffff1a;
-		border-block-end: 1px solid #ffffff1a;
+		border-radius: 0.44rem;
+		border: 1px solid var(--preset-matrix-edge);
 	}
 	.column-header,
 	.row-header,
 	.corner {
-		background: var(--gc-color-background);
+		background: var(--preset-matrix-card);
+		box-shadow: var(--preset-matrix-shadow);
 		align-content: center;
 		overflow: hidden;
 		white-space: nowrap;
@@ -770,45 +830,60 @@
 	.expand {
 		padding-inline: 0.25rem;
 	}
-	.matrix-cell > button {
-		display: flex;
-		inline-size: 100%;
-		block-size: 100%;
-		flex-direction: column;
-		align-items: flex-start;
-		justify-content: center;
-		border: 0;
-		border-radius: 0;
-		padding: 0 0.45rem;
-		background: transparent;
+	.matrix-cell-shell {
+		box-sizing: border-box;
+		height: 100%;
+		padding: 2px 3px;
 	}
-	.matrix-cell span,
-	.matrix-cell small {
-		max-inline-size: 100%;
+	.matrix-cell {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		height: 100%;
+		gap: 0.2rem;
+		padding: 0 0.25rem;
+		border: 0;
+		border-radius: 0.44rem;
+		background: var(--preset-matrix-card);
+		box-shadow: var(--preset-matrix-shadow);
+	}
+	.matrix-cell :global(.preset-parameter select),
+	.matrix-cell :global(.preset-parameter input:not([type='checkbox']):not([type='range'])) {
+		background-color: color-mix(in srgb, var(--gc-color-text) 5%, var(--preset-matrix-card));
+		font-size: inherit;
+	}
+	.matrix-cell span {
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
 	}
-	.matrix-cell small {
-		opacity: 0.75;
-		font-size: 0.68rem;
+	.matrix-cell.inherited {
+		border-inline-start: 2px solid var(--gc-preset-preview-inherited, #bd9cf2);
 	}
-	.matrix-cell .inherited small {
-		color: var(--gc-preset-preview-inherited, #bd9cf2);
+	.matrix-cell.conflict {
+		border-inline-start: 2px solid var(--gc-color-warning, #f8c46e);
 	}
-	.matrix-cell .conflict small {
-		color: #ffce75;
-	}
-	.selected {
-		outline: 1px solid var(--gc-preset-preview-local, #65d6e1);
+	.matrix-cell.selected {
+		outline: 1px solid var(--gc-color-focus, #65d6e1);
 		outline-offset: -1px;
 	}
-	.actions,
-	.editor,
+	.cell-icon {
+		display: grid;
+		place-items: center;
+		padding: 0 0.2rem;
+		background: transparent;
+		border: 0;
+	}
+	.cell-icon img {
+		width: 0.75rem;
+		height: 0.75rem;
+	}
+	.empty {
+		padding: 0.4rem;
+	}
 	.issue {
 		border-block-start: 1px solid #ffffff1a;
 	}
-	.editor,
 	.issue,
 	.empty {
 		padding: 0.4rem;

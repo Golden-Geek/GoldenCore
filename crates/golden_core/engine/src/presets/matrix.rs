@@ -126,7 +126,8 @@ fn cell<T: Node>(
     });
     let local = nearest
         .as_ref()
-        .is_some_and(|(preset, _, _)| *preset == branch.selected());
+        .is_some_and(|(preset, _, _)| *preset == branch.selected())
+        || (nearest.is_none() && exclusion == Some(branch.selected()));
     let destinations = resolution.matrix_destinations(member_id, target);
     let conflict = destinations.conflict.as_ref().and_then(|target| resolution.get(target));
     let declared = declaration.is_some_and(|declaration| match target {
@@ -272,14 +273,20 @@ pub(super) fn set_cell<T: Node>(
     if local == entry.as_ref() {
         return Ok(());
     }
+    let mut updated = branch.levels.last().expect("validated branch").states.clone();
+    if let Some(entry) = entry {
+        updated.insert(slot, entry)?;
+    } else {
+        updated.remove(&slot);
+    }
+    let editors = super::stored_parameters::edits(engine, preset, &updated);
     engine.edits.push(edit_states(preset, move |states| {
-        if let Some(entry) = entry {
-            states.insert(slot, entry)?;
-        } else {
-            states.remove(&slot);
-        }
+        *states = updated;
         Ok(())
     }));
+    for edit in editors {
+        engine.edits.push(edit);
+    }
     engine.apply_edits().map_err(|error| error.to_string())
 }
 
@@ -308,7 +315,7 @@ fn require_declared<T: Node>(
     }
 }
 
-fn editable_parameter<'a, T: Node>(engine: &'a Engine<T>, target: &PresetTarget) -> Option<&'a Parameter> {
+pub(super) fn editable_parameter<'a, T: Node>(engine: &'a Engine<T>, target: &PresetTarget) -> Option<&'a Parameter> {
     if target.aspect.is_some() {
         return None;
     }

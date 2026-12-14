@@ -37,10 +37,10 @@ impl<T: Node> Engine<T> {
                 .and_then(|id| child_by_decl(self, id, "transition"))
                 .filter(|node| node.get_type() == "folder");
             let Some(folder) = folder else { continue };
-            if duration.is_none() && enabled_override(self, folder.id(), "override_duration") {
+            if duration.is_none() && enabled_choice(self, folder.id(), "duration", "override_duration") {
                 duration = Some((folder.id(), level.preset));
             }
-            if curve.is_none() && enabled_override(self, folder.id(), "override_curve") {
+            if curve.is_none() && enabled_choice(self, folder.id(), "curve", "override_curve") {
                 curve = Some((folder.id(), level.preset));
             }
             if duration.is_some() && curve.is_some() {
@@ -56,7 +56,7 @@ impl<T: Node> Engine<T> {
         };
         let duration = Duration::try_from_secs_f64(*seconds)
             .map_err(|_| "preset transition duration is outside the supported clock range")?;
-        let curve_node = child_by_decl(self, curve_folder, "curve")
+        let curve_node = curve_setting(self, curve_folder)
             .filter(|node| node.get_type() == PARAMETER_ANIMATION_CURVE_NODE_TYPE)
             .ok_or("preset transition Curve node is missing")?;
         let meta = &curve_node.node_data().meta;
@@ -69,8 +69,27 @@ impl<T: Node> Engine<T> {
     }
 }
 
-fn enabled_override<T: Node>(engine: &Engine<T>, parent: NodeId, declaration: &str) -> bool {
-    matches!(authored(engine, parent, declaration), Some(ParamValue::Bool(true)))
+fn enabled_choice<T: Node>(engine: &Engine<T>, parent: NodeId, declaration: &str, legacy: &str) -> bool {
+    let setting = if declaration == "curve" {
+        curve_setting(engine, parent)
+    } else {
+        child_by_decl(engine, parent, declaration)
+    };
+    let Some(node) = setting else {
+        return false;
+    };
+    let meta = &node.node_data().meta;
+    if matches!(authored(engine, parent, legacy), Some(ParamValue::Bool(true))) {
+        return true;
+    }
+    if declaration == "curve" && authored(engine, parent, legacy).is_some() {
+        return false;
+    }
+    meta.can_be_disabled && meta.enabled
+}
+
+fn curve_setting<T: Node>(engine: &Engine<T>, parent: NodeId) -> Option<&T> {
+    child_by_decl(engine, parent, "interpolation_curve").or_else(|| child_by_decl(engine, parent, "curve"))
 }
 
 fn authored<'a, T: Node>(engine: &'a Engine<T>, parent: NodeId, declaration: &str) -> Option<&'a ParamValue> {

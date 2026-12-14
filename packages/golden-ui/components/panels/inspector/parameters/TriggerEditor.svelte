@@ -15,11 +15,15 @@
 	let {
 		node,
 		layoutMode = 'default',
+		accessibleLabel = undefined,
+		iconSrc = parameterTriggerIcon,
 		insideLabel = null,
 		readOnly: externalReadOnly = false
 	} = $props<{
 		node: UiNodeDto;
 		layoutMode?: 'default' | 'widget';
+		accessibleLabel?: string;
+		iconSrc?: string;
 		insideLabel?: string | null;
 		readOnly?: boolean;
 	}>();
@@ -107,6 +111,8 @@
 
 <button
 	type="button"
+	aria-label={accessibleLabel}
+	title={accessibleLabel}
 	class="trigger"
 	class:widget-layout={layoutMode === 'widget'}
 	class:with-inline-label={showsInlineLabel}
@@ -122,7 +128,7 @@
 			fireTrigger();
 		}
 	}}>
-	<img src={parameterTriggerIcon} alt="Trigger" />
+	<img src={iconSrc} alt={accessibleLabel ? '' : 'Trigger'} />
 	{#if showsInlineLabel}
 		<span class="trigger-label">{inlineLabel}</span>
 	{/if}

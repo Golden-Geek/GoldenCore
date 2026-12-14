@@ -4,7 +4,7 @@
 	import type { PanelProps, PanelState } from '../../../dockview/panel-types';
 	import type { UiPresetCaptureMode } from '../../../generated/rust_protocol/UiPresetCaptureMode';
 	import { appState } from '../../../store/workbench.svelte';
-	import watchIcon from '../../../style/icons/watch.svg';
+	import viewIcon from '../../../style/icons/preset/preview.svg';
 	import membersIcon from '../../../style/icons/node/manager.svg';
 	import type { UiNodeDto } from '../../../types';
 	import ManagerListPanel from '../manager/ManagerListPanel.svelte';
@@ -138,7 +138,7 @@
 					title="Preview on hover"
 					aria-pressed={session.presetPreview.enabled}
 					onclick={() => session?.presetPreview.setEnabled(!session.presetPreview.enabled)}>
-					<img src={watchIcon} alt="" />
+					<img src={viewIcon} alt="" />
 				</button>
 			{/if}
 		</div>
@@ -163,7 +163,11 @@
 					transition:slide={{ axis: 'x', duration: prefersReducedMotion.current ? 0 : 160 }}>
 					{#if memberRoot && group}
 						{#key group.uuid}
-							<PresetMemberList root={memberRoot} {group} {preset} mode="preview" />
+							<PresetMemberList
+								root={memberRoot}
+								{group}
+								{preset}
+								mode={preset ? 'preset' : 'group'} />
 						{/key}
 					{/if}
 				</aside>
@@ -243,8 +247,16 @@
 		height: 1rem;
 	}
 	button[aria-pressed='true'] {
-		color: var(--gc-preset-preview-local, #65d6e1);
-		outline: 1px solid currentColor;
+		background: var(--gc-color-control-bg, #343c4a);
+	}
+	.toolbar button {
+		border: 0;
+		border-radius: 0.45rem;
+		filter: saturate(0.25);
+	}
+	.toolbar button[aria-pressed='false'] {
+		background: transparent;
+		opacity: 0.8;
 	}
 	.collections {
 		display: flex;
@@ -258,7 +270,9 @@
 		inline-size: 45%;
 		min-inline-size: 0;
 		overflow: auto;
-		border-inline-start: 1px solid var(--gc-color-divider);
+		border-inline-start: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+		background: color-mix(in srgb, currentColor 3%, transparent);
+		margin-inline-start: 0.2rem;
 	}
 	dialog {
 		background: var(--gc-color-background, #20232a);

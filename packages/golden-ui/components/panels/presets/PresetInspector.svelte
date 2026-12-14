@@ -29,7 +29,9 @@
 	{#if node.node_type === PRESET_MEMBER_TYPE}
 		{@render defaultContent?.(selectedMember)}
 	{:else}
-		{@render defaultChildren?.(undefined, (child) => child.decl_id === 'transition')}
+		{@render defaultChildren?.(undefined, (child) =>
+			['transition', 'load', 'direct_load'].includes(child.decl_id)
+		)}
 		{#if root && group}
 			{@render defaultContent?.(members)}
 		{/if}

@@ -486,6 +486,7 @@ where
     ensure_project_settings(engine);
     if T::presets_enabled() {
         crate::presets::ensure_project_preset_manager(engine);
+        crate::presets::upgrade_loaded_presets(engine)?;
     }
     T::project_opened(engine)
 }

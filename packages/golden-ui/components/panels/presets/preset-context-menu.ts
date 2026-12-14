@@ -6,8 +6,14 @@ import type { WorkbenchSession } from '../../../store/workbench.svelte';
 import type { UiNodeDto } from '../../../types';
 import type { ContextMenuItem } from '../../common/context-menu';
 import type { NodeContextMenuContributorEntry } from '../../common/node-context-menu-registry';
-import managerIcon from '../../../style/icons/node/manager.svg';
-import playIcon from '../../../style/icons/play.svg';
+import { sendSetParamIntent } from '../../../store/ui-intents';
+import saveIcon from '../../../style/icons/preset/save.svg';
+import loadIcon from '../../../style/icons/preset/load.svg';
+import directIcon from '../../../style/icons/preset/direct.svg';
+import removeIcon from '../../../style/icons/preset/remove.svg';
+import updateIcon from '../../../style/icons/preset/update.svg';
+import presentIcon from '../../../style/icons/preset/present.svg';
+import emptyIcon from '../../../style/icons/preset/empty.svg';
 import {
 	isPresetNode,
 	presetChildren,
@@ -76,37 +82,42 @@ export const presetContextMenu: NodeContextMenuContributorEntry = {
 			});
 
 		if (node.node_type === PRESET_TYPE) {
+			const fire = (declaration: string) =>
+				action(async () => {
+					const trigger = presetChildren(
+						session.graph.state,
+						session.getNodeData(node.node_id)
+					).find((child) => child.decl_id === declaration);
+					if (trigger?.data.kind === 'parameter')
+						await sendSetParamIntent(
+							trigger.node_id,
+							{ kind: 'trigger' },
+							trigger.data.param.event_behaviour
+						);
+				});
 			return [
 				{
 					id: 'preset-save',
 					label: 'Save',
-					icon: managerIcon,
+					icon: saveIcon,
 					action: action(() => openPresetSave(session, node.uuid))
 				},
 				{
 					id: 'preset-load',
 					label: 'Load',
-					icon: playIcon,
-					action: apply({
-						kind: 'recall',
-						preset: node.uuid,
-						mode: 'timed',
-						scope: { kind: 'all' }
-					})
+					icon: loadIcon,
+					action: fire('load')
 				},
 				{
 					id: 'preset-set',
 					label: 'Set',
-					action: apply({
-						kind: 'recall',
-						preset: node.uuid,
-						mode: 'immediate',
-						scope: { kind: 'all' }
-					})
+					icon: directIcon,
+					action: fire('direct_load')
 				},
 				{
 					id: 'preset-update',
 					label: 'Update',
+					icon: updateIcon,
 					action: apply({ kind: 'capture', preset: node.uuid, mode: { kind: 'update' } })
 				}
 			];
@@ -136,17 +147,10 @@ export const presetContextMenu: NodeContextMenuContributorEntry = {
 				source: node.uuid,
 				add_to_group: addToGroup
 			});
-			return addToGroup
-				? {
-						submenu: [
-							{
-								id: 'confirm-add-and-save',
-								label: 'Add to ' + group.meta.label + ' and Save',
-								action: run
-							}
-						]
-					}
-				: { action: run };
+			return {
+				icon: participatingPresets?.has(preset.uuid) ? presentIcon : emptyIcon,
+				action: run
+			};
 		};
 		const remove = (group: UiNodeDto, preset: UiNodeDto): ContextMenuItem | null => {
 			const member = memberByGroup.get(group.uuid);
@@ -206,21 +210,36 @@ export const presetContextMenu: NodeContextMenuContributorEntry = {
 						{
 							id: 'save-to-preset',
 							label: 'Save to Preset',
-							icon: managerIcon,
+							icon: saveIcon,
 							disabled,
 							submenu: saveList
 						}
 					]
 				: []),
 			...(removeList.length
-				? [{ id: 'remove-from-preset', label: 'Remove from Preset', disabled, submenu: removeList }]
+				? [
+						{
+							id: 'remove-from-preset',
+							label: 'Remove from Preset',
+							icon: removeIcon,
+							disabled,
+							submenu: removeList
+						}
+					]
 				: []),
 			...(groupList.length
 				? [
-						{ id: 'remove-from-group', label: 'Remove from Group', disabled, submenu: groupList },
+						{
+							id: 'remove-from-group',
+							label: 'Remove from Group',
+							icon: removeIcon,
+							disabled,
+							submenu: groupList
+						},
 						{
 							id: 'remove-from-all-presets',
 							label: 'Remove from All',
+							icon: removeIcon,
 							disabled,
 							action: removeGroups([...memberByGroup.values()])
 						}
@@ -246,6 +265,7 @@ function presetItems(
 				{
 					id: preset.uuid,
 					label: preset.meta.label,
+					icon: operation?.icon,
 					submenu: operation
 						? [{ ...operation, label: preset.meta.label }, { separator: true }, ...nested]
 						: nested

@@ -169,8 +169,9 @@ impl<T: Node> Engine<T> {
     }
 
     pub(crate) fn activate_preset_recall(&mut self, mut recall: ActivePresetRecall) -> Vec<super::PresetActionFailure> {
-        if recall.whole_preset {
+        if recall.whole_preset && self.preset_runtime.last_loaded != Some(recall.preset) {
             self.preset_runtime.last_loaded = Some(recall.preset);
+            self.push_ui_custom_event("golden.presets.loaded", None, serde_json::json!(recall.preset));
         }
         let mut active = std::mem::take(&mut self.preset_runtime.active);
         for previous in &mut active {

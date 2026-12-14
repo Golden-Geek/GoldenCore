@@ -1,25 +1,30 @@
 <script lang="ts">
-	import ContextMenu from '../../common/ContextMenu.svelte';
 	import NodeWarningBadge from '../../common/NodeWarningBadge.svelte';
-	import type { ContextMenuItem } from '../../common/context-menu';
-	import type { UiPresetMatrixCell } from '../../../generated/rust_protocol/UiPresetMatrixCell';
-	import type { UiPresetOptionValue } from '../../../generated/rust_protocol/UiPresetOptionValue';
-	import type { UiPresetSlotChoice } from '../../../generated/rust_protocol/UiPresetSlotChoice';
+	import plusIcon from '../../../style/icons/preset/plus.svg';
 	import { openNodeContextMenu } from '../../../store/node-context-menu.svelte';
 	import { appState } from '../../../store/workbench.svelte';
-	import settingsIcon from '../../../style/icons/settings.svg';
 	import { fromRustParamValue, toRustParamValue } from '../../../transport/codecs/values';
-	import type { ParamValue, UiNodeDto } from '../../../types';
+	import type { UiNodeDto } from '../../../types';
+	import type { UiPresetMatrixCell } from '../../../generated/rust_protocol/UiPresetMatrixCell';
+	import type { UiPresetSlotChoice } from '../../../generated/rust_protocol/UiPresetSlotChoice';
 	import { formatParamValue } from '../dashboard/dashboard-model';
-	import ParameterDraftEditor from '../inspector/parameters/ParameterDraftEditor.svelte';
-	import { presetAncestor, presetChildren, PRESET_GROUP_TYPE } from './preset-model';
+	import PresetValueControl from './PresetValueControl.svelte';
+	import {
+		presetAncestor,
+		presetChildren,
+		presetMemberSetting,
+		presetMemberState,
+		presetValueControl,
+		PRESET_GROUP_TYPE
+	} from './preset-model';
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
+	import { untrack } from 'svelte';
 
 	let {
 		member,
 		preset = null,
 		mode,
-		cell = undefined
+		cell
 	}: {
 		member: UiNodeDto;
 		preset?: UiNodeDto | null;
@@ -32,240 +37,224 @@
 		presetChildren(graph, member).find((child) => child.decl_id === 'source')
 	);
 	const warnings = $derived(source ? session?.getNodeVisibleWarnings(source.node_id) : null);
-	const typedTarget = $derived(cell?.target ? graph?.nodesById.getByUuid(cell.target.node) : null);
-	const displayedValue = $derived(
-		mode === 'preview' ? (cell?.resolvedValue ?? cell?.value) : cell?.value
-	);
-	const value = $derived(displayedValue ? fromRustParamValue(displayedValue) : null);
 	const origin = $derived(
 		cell?.origin?.preset ? graph?.nodesById.getByUuid(cell.origin.preset) : null
 	);
-	const status = $derived(
-		cell?.missing
-			? 'Missing'
-			: cell?.state === 'excluded'
-				? 'Excluded'
-				: cell?.state
-					? cell.local
-						? cell.state === 'pinned'
-							? 'Pinned'
-							: 'Local'
-						: 'Inherited'
-					: preset
-						? 'Unset'
-						: ''
+	const inherited = $derived(!!origin && !cell?.local);
+	const localState = $derived(presetMemberState(graph, preset, member.uuid));
+	const timing = $derived(presetMemberSetting(graph, preset, member, 'recall_mode'));
+	const percentage = $derived(presetMemberSetting(graph, preset, member, 'recall_percentage'));
+	const percentMode = $derived(
+		timing?.node.data.kind === 'parameter' &&
+			timing.node.data.param.value.kind === 'enum' &&
+			timing.node.data.param.value.value === 'percentage'
 	);
-	const summary = $derived(
-		value ? formatParamValue(value) : cell?.destinations ? cell.destinations + ' values' : ''
+	const groupOptions = $derived(
+		presetChildren(
+			graph,
+			presetChildren(graph, member).find((child) => child.decl_id === 'options')
+		)
 	);
-	let options = $state.raw<UiPresetOptionValue[]>([]);
-	let open = $state(false);
-	let button = $state<HTMLButtonElement>();
-	let editing = $state(false);
+	const options = $derived(
+		groupOptions.flatMap((option) => {
+			const setting = presetMemberSetting(graph, preset, member, option.decl_id, 'options');
+			return setting ? [setting] : [];
+		})
+	);
+	const valueNode = $derived(
+		cell?.target && origin ? presetValueControl(graph, origin, member.uuid, cell.target.node) : null
+	);
+	const value = $derived(mode === 'preview' ? (cell?.resolvedValue ?? cell?.value) : cell?.value);
+	const visibleValue = $derived(value ? formatParamValue(fromRustParamValue(value)) : '');
+	let issue = $state('');
 	let expanded = $state(false);
 	let showOptions = $state(false);
-	const hasOptions = $derived(options.some((option) => option.option.kind === 'provider'));
 	let slots = $state.raw<UiPresetSlotChoice[]>([]);
 	let slotCells = $state.raw<UiPresetMatrixCell[]>([]);
-	let slotOffset = $state(0);
-	let slotTotal = $state(0);
-	let issue = $state('');
-	let pending = $state(false);
-	const presetId = $derived(mode === 'preset' ? (preset?.uuid ?? null) : null);
-	const pickedMode = $derived(options.find((option) => option.option.kind === 'recallMode'));
-	const pickedPercentage = $derived(
-		options.find((option) => option.option.kind === 'recallPercentage')
-	);
-	const timing = $derived(pickedMode ? fromRustParamValue(pickedMode.value) : null);
-	const percent = $derived(pickedPercentage ? fromRustParamValue(pickedPercentage.value) : null);
-	const timingItems = [
-		['automatic', 'Inherit'],
-		['disabled', 'Disabled'],
-		['start', 'Set at Start'],
-		['interpolate', 'Interpolate'],
-		['end', 'Set at End'],
-		['percentage', 'Set at %']
-	] as const;
-	const modeLabel = $derived(
-		presetId && pickedMode?.origin !== presetId
-			? 'Inherit'
-			: (timingItems.find(([id]) => timing?.kind === 'enum' && timing.value === id)?.[1] ??
-					'Inherit')
-	);
+	let offset = $state(0);
+	let total = $state(0);
+	const groupUuid = $derived(presetAncestor(graph, member, PRESET_GROUP_TYPE)?.uuid);
 
 	$effect(() => {
 		const owner = session;
 		const generation = owner?.projectGeneration ?? null;
-		const id = member.uuid;
-		const selected = presetId;
-		void owner?.currentHistoryStateId;
-		void owner?.snapshotGeneration;
-		options = [];
-		let cancelled = false;
-		if (mode !== 'preview' && owner && currentPresetProject(owner, generation)) {
-			void inspectPreset(owner, { kind: 'memberOptions', member: id, preset: selected })
-				.then((result) => {
-					if (!cancelled && currentPresetProject(owner, generation)) options = result.options;
-				})
-				.catch((error) => {
-					if (!cancelled) issue = String(error);
-				});
-		}
-		return () => {
-			cancelled = true;
-		};
-	});
-	$effect(() => {
-		const owner = session;
-		const generation = owner?.projectGeneration ?? null;
-		const id = member.uuid;
 		const selected = preset?.uuid;
-		const group = presetAncestor(graph, member, PRESET_GROUP_TYPE);
-		const offset = slotOffset;
+		const id = member.uuid;
+		const group = groupUuid;
+		const start = offset;
 		void owner?.currentHistoryStateId;
-		if (!expanded || !owner || !group || !selected || !currentPresetProject(owner, generation))
+		if (
+			!expanded ||
+			!owner ||
+			!selected ||
+			!group ||
+			!untrack(() => currentPresetProject(owner, generation))
+		)
 			return;
-		let cancelled = false;
+		let disposed = false;
 		void (async () => {
 			const choices = await inspectPreset(owner, {
 				kind: 'matrixSlots',
 				preset: selected,
 				member: id,
-				offset,
+				offset: start,
 				limit: 32
 			});
+			if (disposed || !currentPresetProject(owner, generation)) return;
 			const values = await inspectPreset(owner, {
 				kind: 'matrixCells',
-				group: group.uuid,
+				group,
 				presets: [selected],
 				rows: choices.rows.map((choice) => ({ member: id, target: choice.target }))
 			});
-			if (cancelled || !currentPresetProject(owner, generation)) return;
+			if (disposed || !currentPresetProject(owner, generation)) return;
 			slots = choices.rows;
 			slotCells = values.columns[0];
-			slotTotal = choices.total;
+			total = choices.total;
 		})().catch((error) => {
-			if (!cancelled) issue = String(error);
+			if (!disposed) issue = String(error);
 		});
 		return () => {
-			cancelled = true;
+			disposed = true;
 		};
 	});
 
-	async function run(action: Parameters<typeof editPreset>[1]) {
+	async function edit(operation: Parameters<typeof editPreset>[1]) {
 		const owner = session;
 		const generation = owner?.projectGeneration ?? null;
-		if (!owner || pending || !currentPresetProject(owner, generation)) return;
-		pending = true;
-		issue = '';
+		if (!owner || !currentPresetProject(owner, generation)) return;
 		try {
-			await editPreset(owner, action);
+			await editPreset(owner, operation);
 		} catch (error) {
 			if (currentPresetProject(owner, generation)) issue = String(error);
-		} finally {
-			pending = false;
 		}
 	}
-	function setOption(option: UiPresetOptionValue['option'], value: ParamValue | null) {
-		open = false;
-		void run({
+	function overrideValue() {
+		if (!preset || !cell) return;
+		if (cell.target && cell.value) {
+			void edit({
+				kind: 'setCell',
+				preset: preset.uuid,
+				slot: { member: member.uuid, target: cell.target },
+				change: { kind: 'pin' }
+			});
+		} else {
+			void edit({
+				kind: 'capture',
+				preset: preset.uuid,
+				mode: { kind: 'manualSelection', members: [member.uuid], slots: [] }
+			});
+		}
+	}
+	function overrideMode() {
+		if (!preset || timing?.node.data.kind !== 'parameter') return;
+		void edit({
 			kind: 'setMemberOption',
+			preset: preset.uuid,
 			member: member.uuid,
-			preset: presetId,
-			option,
-			value: value ? toRustParamValue(value) : null
+			option: { kind: 'recallMode' },
+			value: toRustParamValue(timing.node.data.param.value)
 		});
 	}
-	function saveValue(target: NonNullable<UiPresetMatrixCell['target']>, value: ParamValue) {
-		if (presetId)
-			void run({
-				kind: 'setCell',
-				preset: presetId,
-				slot: { member: member.uuid, target },
-				change: { kind: 'value', value: toRustParamValue(value) }
-			});
+	function overridePercentage() {
+		if (!preset || percentage?.node.data.kind !== 'parameter') return;
+		void edit({
+			kind: 'setMemberOption',
+			preset: preset.uuid,
+			member: member.uuid,
+			option: { kind: 'recallPercentage' },
+			value: toRustParamValue(percentage.node.data.param.value)
+		});
 	}
-	const modeItems = $derived.by((): ContextMenuItem[] =>
-		timingItems.map(([id, label]) => ({
-			id,
-			label,
-			action: () =>
-				setOption(
-					{ kind: 'recallMode' },
-					id === 'automatic' && presetId ? null : { kind: 'enum', value: id }
-				)
-		}))
-	);
-	function stateValue(cell: UiPresetMatrixCell | undefined) {
-		return cell?.value ? fromRustParamValue(cell.value) : null;
+	function overrideOption(option: UiNodeDto) {
+		if (!preset || option.data.kind !== 'parameter') return;
+		void edit({
+			kind: 'setMemberOption',
+			preset: preset.uuid,
+			member: member.uuid,
+			option: { kind: 'provider', name: option.decl_id },
+			value: toRustParamValue(option.data.param.value)
+		});
 	}
+
 	function rowMenu(event: MouseEvent) {
-		if (mode !== 'group') return;
+		const node = localState ?? member;
 		event.preventDefault();
 		event.stopPropagation();
-		openNodeContextMenu(member.node_id, event.clientX, event.clientY);
+		openNodeContextMenu(node.node_id, event.clientX, event.clientY);
 	}
 </script>
 
 <div
-	class="member-row"
-	class:inherited={status === 'Inherited'}
-	title={origin ? status + ' · ' + origin.meta.label : status}>
+	class="row"
+	class:inherited
+	class:local={cell?.local}
+	title={inherited
+		? 'Inherited from ' + origin?.meta.label
+		: cell?.missing
+			? 'Missing target'
+			: undefined}>
 	<button
 		class="name"
 		type="button"
+		data-local-context-menu
 		oncontextmenu={rowMenu}
-		onclick={() => mode === 'group' && session?.selectNode(member.node_id, 'REPLACE')}
-		disabled={mode !== 'group'}>{member.meta.label}</button>
+		onclick={() => session?.selectNode((localState ?? member).node_id, 'REPLACE')}
+		>{member.meta.label}</button>
 	<NodeWarningBadge {warnings} />
 	{#if mode !== 'group'}
-		{#if mode === 'preset' && cell?.target && typedTarget?.data.kind === 'parameter' && value}
-			{@const target = cell.target}
-			{#if editing}
-				<ParameterDraftEditor
-					node={typedTarget}
-					{value}
-					disabled={pending}
-					oncommit={(next) => {
-						saveValue(target, next);
-						editing = false;
-					}}
-					oncancel={() => {
-						editing = false;
-					}} />
-			{:else}
+		<div class="value">
+			{#if valueNode && cell?.state !== 'excluded'}
+				<PresetValueControl node={valueNode} readOnly={mode === 'preview' || inherited} />
+			{:else if cell?.state === 'excluded'}
+				{#if preset && mode !== 'preview'}
+					<button
+						type="button"
+						onclick={() =>
+							void edit({
+								kind: 'excludeMember',
+								preset: preset!.uuid,
+								member: member.uuid,
+								excluded: false
+							})}>Restore inheritance</button>
+				{/if}
+			{:else if cell?.declared && !cell.target}
 				<button
-					class="state"
 					type="button"
-					title="Edit stored value"
+					aria-expanded={expanded}
 					onclick={() => {
-						editing = true;
-					}}>{summary}</button>
-			{/if}
-		{:else if cell?.declared && !cell.target && cell.state !== 'excluded'}
+						expanded = !expanded;
+					}}>
+					{cell.destinations ? cell.destinations + ' values' : 'Values'}
+				</button>
+			{:else if visibleValue}<span>{visibleValue}</span>{/if}
+		</div>
+		{#if inherited && mode !== 'preview' && cell?.state !== 'excluded'}
 			<button
-				class="state"
+				class="icon"
 				type="button"
-				title="Show stored provider state"
-				onclick={() => {
-					expanded = !expanded;
-				}}>{summary || 'State'}</button>
-		{:else if summary}<span class="state">{summary}</span>{/if}
-		{#if status}<small>{status}</small>{/if}
-		{#if cell?.conflict}<small title={'Winner: ' + cell.conflict.memberLabel}>Conflict</small>{/if}
+				title="Override inherited value"
+				aria-label="Override inherited value"
+				onclick={overrideValue}><img src={plusIcon} alt="" /></button>
+		{/if}
+		{#if cell?.conflict}<span class="conflict" title={'Winner: ' + cell.conflict.memberLabel}
+				>!</span
+			>{/if}
 	{/if}
-	{#if mode === 'preset' && cell?.state === 'excluded' && presetId}
-		<button
-			type="button"
-			onclick={() =>
-				void run({
-					kind: 'excludeMember',
-					preset: presetId,
-					member: member.uuid,
-					excluded: false
-				})}>Restore inheritance</button>
+	{#if timing && mode !== 'preview'}
+		<div class="timing" title="Load Mode" aria-label="Load Mode for {member.meta.label}">
+			<PresetValueControl node={timing.node} readOnly={timing.inherited} />
+			{#if timing.inherited}
+				<button
+					class="icon"
+					type="button"
+					title="Override Load Mode"
+					aria-label="Override Load Mode"
+					onclick={overrideMode}><img src={plusIcon} alt="" /></button>
+			{/if}
+		</div>
 	{/if}
-	{#if mode !== 'preview' && hasOptions}
+	{#if mode !== 'preview' && options.length}
 		<button
 			type="button"
 			aria-expanded={showOptions}
@@ -273,115 +262,108 @@
 				showOptions = !showOptions;
 			}}>Options</button>
 	{/if}
-	{#if mode !== 'preview'}
-		<button
-			class="icon"
-			type="button"
-			bind:this={button}
-			aria-label={'Load Mode for ' + member.meta.label}
-			title={'Load Mode ? ' + modeLabel}
-			disabled={pending || !pickedMode}
-			onclick={() => {
-				open = !open;
-			}}><img src={settingsIcon} alt="" /></button>
-		<ContextMenu
-			bind:open
-			items={modeItems}
-			anchor={{ kind: 'element', element: button ?? null }} />
-	{/if}
 </div>
-
-{#if mode !== 'preview' && timing?.kind === 'enum' && timing.value === 'percentage'}
-	<label class="details"
-		>Set at %
-		<input
-			type="number"
-			min="0"
-			max="100"
-			step="any"
-			value={percent?.kind === 'float' ? percent.value : 50}
-			disabled={pending}
-			onchange={(event) => {
-				const number = event.currentTarget.valueAsNumber;
-				if (Number.isFinite(number))
-					setOption({ kind: 'recallPercentage' }, { kind: 'float', value: number });
-			}} />
-	</label>
+{#if mode !== 'preview' && percentMode && percentage}
+	<div class="detail">
+		<span>Set at %</span><PresetValueControl
+			node={percentage.node}
+			readOnly={percentage.inherited} />
+		{#if percentage.inherited}
+			<button
+				class="icon"
+				type="button"
+				aria-label="Override percentage"
+				title="Override percentage"
+				onclick={overridePercentage}><img src={plusIcon} alt="" /></button>
+		{/if}
+	</div>
+{/if}
+{#if showOptions}
+	{#each options as option (option.node.decl_id)}
+		<div class="detail">
+			<span>{option.node.meta.label}</span>
+			<PresetValueControl node={option.node} readOnly={option.inherited} />
+			{#if option.inherited}
+				<button
+					class="icon"
+					type="button"
+					aria-label={'Override ' + option.node.meta.label}
+					title={'Override ' + option.node.meta.label}
+					onclick={() => overrideOption(option.node)}><img src={plusIcon} alt="" /></button>
+			{/if}
+		</div>
+	{/each}
 {/if}
 {#if expanded && mode !== 'group'}
-	<div class="details provider-state">
-		{#each slots as slot, index (JSON.stringify(slot.target))}
-			{@const stored = slotCells[index]}
-			{@const target = graph?.nodesById.getByUuid(slot.target.node)}
-			{@const value = stateValue(stored)}
-			{#if stored?.state}
+	{#each slots as slot, index (JSON.stringify(slot.target))}
+		{@const state = slotCells[index]}
+		{@const owner = state?.origin?.preset ? graph?.nodesById.getByUuid(state.origin.preset) : null}
+		{@const editor =
+			owner && !slot.target.aspect
+				? presetValueControl(graph, owner, member.uuid, slot.target.node)
+				: null}
+		{#if state?.state}
+			<div class="detail">
 				<span>{slot.label}</span>
-				{#if mode === 'preset' && target?.data.kind === 'parameter' && value && !slot.target.aspect}
-					<ParameterDraftEditor
-						node={target}
-						{value}
-						disabled={pending}
-						oncommit={(next) => saveValue(slot.target, next)}
-						oncancel={() => {
-							expanded = false;
-						}} />
-				{:else}<span>{value ? formatParamValue(value) : stored.state}</span>{/if}
-			{/if}
-		{/each}
-		{#if slotOffset > 0}<button
-				type="button"
-				onclick={() => {
-					slotOffset -= 32;
-				}}>Previous</button
-			>{/if}
-		{#if slotOffset + 32 < slotTotal}<button
-				type="button"
-				onclick={() => {
-					slotOffset += 32;
-				}}>More</button
-			>{/if}
-	</div>
-{/if}
-{#if mode !== 'preview' && showOptions && hasOptions}
-	<div class="details">
-		{#each options.filter((option) => option.option.kind === 'provider') as option}
-			{@const address = option.option}
-			{@const definitions = presetChildren(
-				graph,
-				presetChildren(graph, member).find((child) => child.decl_id === 'options')
-			)}
-			{@const definition =
-				address.kind === 'provider'
-					? definitions.find((child) => child.decl_id === address.name)
-					: null}
-			<div class="member-row">
-				<span>{option.label}</span>
-				{#if definition?.data.kind === 'parameter'}
-					<ParameterDraftEditor
-						node={definition}
-						value={fromRustParamValue(option.value)}
-						disabled={pending}
-						oncommit={(next) => setOption(option.option, next)}
-						oncancel={() => {}} />
-				{:else}<span>{formatParamValue(fromRustParamValue(option.value))}</span>{/if}
-				{#if presetId && option.origin === presetId}
-					<button type="button" onclick={() => setOption(option.option, null)}>Inherit</button>
+				{#if editor}<PresetValueControl
+						node={editor}
+						readOnly={mode === 'preview' || !state.local} />
+				{:else if state.value}<span>{formatParamValue(fromRustParamValue(state.value))}</span>{/if}
+				{#if preset && state.value && !state.local}
+					<button
+						class="icon"
+						type="button"
+						aria-label={'Override ' + slot.label}
+						title="Override inherited value"
+						onclick={() =>
+							void edit({
+								kind: 'setCell',
+								preset: preset!.uuid,
+								slot: { member: member.uuid, target: slot.target },
+								change: { kind: 'pin' }
+							})}>
+						<img src={plusIcon} alt="" />
+					</button>
 				{/if}
 			</div>
-		{/each}
-	</div>
+		{/if}
+	{/each}
+	{#if offset > 0}<button
+			type="button"
+			onclick={() => {
+				offset -= 32;
+			}}>Previous</button
+		>{/if}
+	{#if offset + 32 < total}<button
+			type="button"
+			onclick={() => {
+				offset += 32;
+			}}>More</button
+		>{/if}
 {/if}
 {#if issue}<p role="alert">{issue}</p>{/if}
 
 <style>
-	.member-row {
+	.row,
+	.detail,
+	.timing {
 		display: flex;
 		align-items: center;
 		gap: 0.3rem;
 		min-width: 0;
 		min-height: 1.65rem;
 	}
-	.member-row .name {
+	.row {
+		border-inline-start: 2px solid transparent;
+		padding-inline-start: 0.25rem;
+	}
+	.row.local {
+		border-inline-start-color: var(--gc-preset-preview-local, #65d6e1);
+	}
+	.row.inherited {
+		border-inline-start-color: var(--gc-preset-preview-inherited, #bd9cf2);
+	}
+	.name {
 		flex: 1;
 		text-align: start;
 		min-width: 0;
@@ -389,26 +371,11 @@
 		white-space: nowrap;
 		text-overflow: ellipsis;
 	}
-	button.name,
+	.name,
 	.icon {
 		background: transparent;
 		border: 0;
 		color: inherit;
-	}
-	.name:disabled {
-		opacity: 1;
-	}
-	.state {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	small {
-		color: var(--gc-preset-preview-local, #65d6e1);
-	}
-	.inherited small {
-		color: var(--gc-preset-preview-inherited, #bd9cf2);
 	}
 	.icon {
 		padding: 0.2rem;
@@ -419,15 +386,19 @@
 		width: 0.9rem;
 		height: 0.9rem;
 	}
-	.details {
+	.value,
+	.timing {
+		flex: 1;
+		min-width: 0;
+		max-width: 50%;
+	}
+	.detail {
 		margin-inline-start: 0.7rem;
 	}
-	.provider-state {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 0.2rem;
+	.detail > span {
+		flex: 1;
 	}
-	input {
-		width: 4.5rem;
+	.conflict {
+		color: var(--gc-color-warning, #e6b560);
 	}
 </style>

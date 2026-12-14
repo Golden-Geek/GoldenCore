@@ -1,38 +1,49 @@
 <script lang="ts">
+	import { TRIGGER_PARAM_EVENT_TOPIC } from '../../../store/session/custom-events.svelte';
 	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
 	import { appState } from '../../../store/workbench.svelte';
-	import playIcon from '../../../style/icons/play.svg';
+	import TriggerEditor from '../inspector/parameters/TriggerEditor.svelte';
+	import loadIcon from '../../../style/icons/preset/load.svg';
+	import directLoadIcon from '../../../style/icons/preset/direct.svg';
 	import type { UiNodeDto } from '../../../types';
 	import PresetPreviewValue from './PresetPreviewValue.svelte';
-	import { isPresetNode } from './preset-model';
-	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
+	import { isPresetNode, presetChildren } from './preset-model';
+	import { currentPresetProject, inspectPreset } from './preset-operations';
 
 	let { node }: { node: UiNodeDto } = $props();
 	const session = $derived(appState.session);
 	const preview = $derived(session?.presetPreview);
 	const row = $derived(preview?.preset(node.uuid));
 	let element = $state<HTMLSpanElement>();
-	let pending = $state(false);
+	const uuid = $derived(node.uuid);
+	const load = $derived(
+		presetChildren(session?.graph.state ?? null, node).find((child) => child.decl_id === 'load')
+	);
+	const directLoad = $derived(
+		presetChildren(session?.graph.state ?? null, node).find(
+			(child) => child.decl_id === 'direct_load'
+		)
+	);
+	const triggerSequence = $derived(
+		load ? session?.getCustomEventSequence(TRIGGER_PARAM_EVENT_TOPIC, load.node_id) : 0
+	);
 	let progress = $state<number | null>(null);
-	let loadCount = $state(0);
 
 	$effect(() => {
 		const target = element?.closest('.outliner-item-content');
 		if (!target || !isPresetNode(node)) return;
-		return observePresetPreview(target, { preview, kind: 'preset', uuid: node.uuid, hover: true })
-			.destroy;
+		return observePresetPreview(target, { preview, kind: 'preset', uuid, hover: true }).destroy;
 	});
 
 	$effect(() => {
 		const owner = session;
-		const preset = node.uuid;
+		const preset = uuid;
 		const generation = owner?.projectGeneration ?? null;
 		void owner?.currentHistoryStateId;
-		void loadCount;
+		void triggerSequence;
 		if (!owner || !isPresetNode(node)) return;
 		let disposed = false;
 		let timer: ReturnType<typeof setTimeout>;
-		progress = null;
 		async function read() {
 			if (!owner || !currentPresetProject(owner, generation)) return;
 			try {
@@ -44,38 +55,12 @@
 				if (!disposed) progress = null;
 			}
 		}
-		if (loadCount || owner.selectedNodeId === node.node_id) void read();
+		if (triggerSequence || owner.selectedNodeId === node.node_id) void read();
 		return () => {
 			disposed = true;
 			clearTimeout(timer);
 		};
 	});
-
-	async function load(event: MouseEvent) {
-		event.stopPropagation();
-		const owner = session;
-		if (!owner || pending) return;
-		const generation = owner.projectGeneration;
-		pending = true;
-		try {
-			const result = await editPreset(owner, {
-				kind: 'recall',
-				preset: node.uuid,
-				mode: 'timed',
-				scope: { kind: 'all' }
-			});
-			if (!currentPresetProject(owner, generation)) return;
-			if (result.kind === 'recalled')
-				for (const warning of result.warnings)
-					owner.appendUiLogRecord('warning', 'preset', warning);
-			loadCount += 1;
-		} catch (error) {
-			if (currentPresetProject(owner, generation))
-				owner.appendUiLogRecord('error', 'preset', String(error));
-		} finally {
-			pending = false;
-		}
-	}
 </script>
 
 {#if isPresetNode(node)}
@@ -84,13 +69,16 @@
 		{#if progress !== null}<progress max="1" value={progress} aria-label="Transition progress"
 			></progress
 			>{/if}
-		<button
-			type="button"
-			aria-label="Load {node.meta.label}"
-			title="Load preset"
-			disabled={pending || session?.status !== 'connected'}
-			onpointerdown={(event) => event.stopPropagation()}
-			onclick={load}><img src={playIcon} alt="" /></button>
+		{#if load}<TriggerEditor
+				node={load}
+				layoutMode="widget"
+				iconSrc={loadIcon}
+				accessibleLabel={'Load ' + node.meta.label} />{/if}
+		{#if directLoad}<TriggerEditor
+				node={directLoad}
+				layoutMode="widget"
+				iconSrc={directLoadIcon}
+				accessibleLabel={'Direct Load ' + node.meta.label} />{/if}
 	</span>
 {/if}
 
@@ -98,22 +86,23 @@
 	.preset-row-preview {
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 3px;
 		min-width: 0;
-		max-width: 12rem;
+		max-width: 19rem;
 	}
-	button {
-		border: 0;
-		background: transparent;
-		padding: 0.2rem;
-		cursor: pointer;
-		display: grid;
-		place-items: center;
+	.preset-row-preview :global(button.trigger.widget-layout) {
+		border-radius: 4px;
+		inline-size: 20px;
+		block-size: 18px;
+		flex: 0 0 auto;
+		background-color: var(--gc-color-control-bg, #343c4a);
 	}
-	img {
-		width: 0.8rem;
-		height: 0.8rem;
+	.preset-row-preview :global(.trigger img) {
+		inline-size: 11px;
+		block-size: 11px;
+		padding: 0;
 	}
+
 	progress {
 		width: 2rem;
 	}

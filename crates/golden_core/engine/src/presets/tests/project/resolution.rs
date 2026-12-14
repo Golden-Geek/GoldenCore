@@ -56,7 +56,7 @@ pub(super) fn local(value: i32) -> PresetEntry {
 }
 
 #[test]
-fn duration_and_curve_inherit_independently_and_a_disabled_override_uses_smoothstep() {
+fn independently_enabled_duration_and_curve_override_inherited_transitions() {
     let Document {
         mut engine,
         group,
@@ -69,7 +69,7 @@ fn duration_and_curve_inherit_independently_and_a_disabled_override_uses_smooths
     let group_transition = child(&engine, group, "Transition");
     let parent_transition = child(&engine, parent, "Transition");
     let child_transition = child(&engine, child_preset, "Transition");
-    let group_curve = child(&engine, group_transition, "Custom Curve");
+    let group_curve = child(&engine, group_transition, "Interpolation Curve");
     let initial = engine.resolve_preset_transition(grandchild).unwrap();
     assert_eq!(initial.duration, Duration::ZERO);
     assert_eq!(initial.duration_origin, uuid(&engine, group));
@@ -78,7 +78,6 @@ fn duration_and_curve_inherit_independently_and_a_disabled_override_uses_smooths
     for (folder, label, value) in [
         (group_transition, "Duration", ParamValue::Float(2.0)),
         (parent_transition, "Duration", ParamValue::Float(4.0)),
-        (parent_transition, "Override Duration", ParamValue::Bool(true)),
         (child_transition, "Duration", ParamValue::Float(8.0)),
     ] {
         let node = child(&engine, folder, label);
@@ -88,6 +87,13 @@ fn duration_and_curve_inherit_independently_and_a_disabled_override_uses_smooths
             behaviour: ParameterEventBehaviour::Coalesce,
         });
     }
+    engine.edits.push(Edit::PatchMeta {
+        node: child(&engine, parent_transition, "Duration"),
+        patch: crate::node::NodeMetaPatch {
+            enabled: Some(true),
+            ..Default::default()
+        },
+    });
     engine.edits.push(Edit::PatchMeta {
         node: group_curve,
         patch: crate::node::NodeMetaPatch {
@@ -102,17 +108,19 @@ fn duration_and_curve_inherit_independently_and_a_disabled_override_uses_smooths
     assert_eq!(inherited.curve_origin, uuid(&engine, group));
     assert_eq!(inherited.curve, Some(uuid(&engine, group_curve)));
 
-    let override_curve = child(&engine, child_transition, "Override Curve");
-    engine.edits.push(Edit::SetParam {
+    let override_curve = child(&engine, child_transition, "Interpolation Curve");
+    engine.edits.push(Edit::PatchMeta {
         node: override_curve,
-        value: ParamValue::Bool(true),
-        behaviour: ParameterEventBehaviour::Coalesce,
+        patch: crate::node::NodeMetaPatch {
+            enabled: Some(true),
+            ..Default::default()
+        },
     });
     engine.apply_edits().unwrap();
     let overridden = engine.resolve_preset_transition(grandchild).unwrap();
     assert_eq!(overridden.duration_origin, uuid(&engine, parent));
     assert_eq!(overridden.curve_origin, uuid(&engine, child_preset));
-    assert_eq!(overridden.curve, None);
+    assert_eq!(overridden.curve, Some(uuid(&engine, override_curve)));
     assert!(engine.undo().unwrap());
     assert_eq!(engine.resolve_preset_transition(grandchild).unwrap(), inherited);
 }

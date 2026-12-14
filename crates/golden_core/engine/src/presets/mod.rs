@@ -20,8 +20,10 @@ mod removal;
 mod resolution;
 mod runtime;
 mod storage;
+mod stored_parameters;
 mod transition;
 mod tree;
+mod upgrade;
 mod value;
 
 pub(crate) use cache::{PresetDependency, PresetResolutionCache};
@@ -59,3 +61,5 @@ pub use value::{PresetAnimationNode, PresetParameterControl, PresetParameterStat
 mod tests;
 
 pub(crate) use tree::member_group;
+
+pub(crate) use upgrade::upgrade_loaded_presets;

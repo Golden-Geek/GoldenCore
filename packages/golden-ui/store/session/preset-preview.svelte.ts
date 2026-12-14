@@ -29,6 +29,7 @@ export function createPresetPreviewStore(options: PresetPreviewOptions) {
 	let preview = $state.raw<Map<string, UiPresetPreviewRow[]>>(new Map());
 	let hovers: Hover[] = [];
 	let appliedScope: PresetPreviewScope | null = null;
+	let appliedHover: Hover | undefined;
 	let controller: AbortController | null = null;
 	let scheduled = false;
 	const visible = { target: new Map<string, number>(), preset: new Map<string, number>() };
@@ -40,11 +41,20 @@ export function createPresetPreviewStore(options: PresetPreviewOptions) {
 	}
 
 	function refresh() {
-		const wasShowing = preview.size > 0;
 		controller?.abort();
 		controller = null;
-		appliedScope = null;
-		if (wasShowing) preview = new Map();
+		const hover = activeHover();
+		if (
+			!hover ||
+			hover !== appliedHover ||
+			!appliedScope ||
+			!sameDocument(appliedScope) ||
+			(hover.kind === 'preset' && !enabled)
+		) {
+			appliedScope = null;
+			appliedHover = undefined;
+			if (preview.size) preview = new Map();
+		}
 		if (!options.read || scheduled || !activeHover()) return;
 		scheduled = true;
 		queueMicrotask(() => {
@@ -53,14 +63,16 @@ export function createPresetPreviewStore(options: PresetPreviewOptions) {
 		});
 	}
 
-	function sameScope(scope: PresetPreviewScope) {
+	function sameDocument(scope: PresetPreviewScope) {
 		const current = options.scope();
 		return (
 			current.available &&
 			current.projectGeneration === scope.projectGeneration &&
-			current.snapshotGeneration === scope.snapshotGeneration &&
-			current.historyRevision === scope.historyRevision
+			current.snapshotGeneration === scope.snapshotGeneration
 		);
+	}
+	function sameScope(scope: PresetPreviewScope) {
+		return sameDocument(scope) && options.scope().historyRevision === scope.historyRevision;
 	}
 
 	async function readVisible() {
@@ -107,9 +119,10 @@ export function createPresetPreviewStore(options: PresetPreviewOptions) {
 					entries.push(row);
 					next.set(key, entries);
 				}
-				appliedScope = scope;
-				preview = new Map(next);
 			}
+			appliedScope = scope;
+			appliedHover = hover;
+			preview = next;
 		} catch {
 			// Observational reads can be cancelled by project replacement or disconnect.
 			if (!request.signal.aborted && controller === request) {
@@ -177,7 +190,9 @@ export function createPresetPreviewStore(options: PresetPreviewOptions) {
 		return hover &&
 			hover.kind !== kind &&
 			appliedScope &&
-			sameScope(appliedScope) &&
+			appliedHover === hover &&
+			sameDocument(appliedScope) &&
+			(hover.kind !== 'preset' || enabled) &&
 			options.isLive(hover.uuid) &&
 			options.isLive(uuid)
 			? rows

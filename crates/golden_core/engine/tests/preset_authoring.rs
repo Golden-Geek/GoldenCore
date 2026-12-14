@@ -808,3 +808,137 @@ fn nested_members_save_and_remove_atomically_and_track_whole_preset_loads() {
     assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
     assert!(!warned(&engine));
 }
+
+#[test]
+fn standard_preset_parameters_and_triggers_share_history_and_saved_state() {
+    let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    let source = parameter(&mut engine, "Opacity", ParamValue::Float(0.75));
+    let live = engine.node_id_by_uuid(source).unwrap();
+    let added = edit(
+        &mut engine,
+        json!({
+            "kind":"addMember","source":source,"destination":{"kind":"newGroup","label":"Show"}
+        }),
+    );
+    let group: NodeUuid = serde_json::from_value(added["membership"]["group"].clone()).unwrap();
+    let group_id = engine.node_id_by_uuid(group).unwrap();
+    let presets = by_label(&engine, group_id, "Presets");
+    let ack = apply_project_intent(
+        &mut engine,
+        UiEditIntent::CreateUserItem {
+            parent: presets,
+            node_type: PRESET_TYPE.into(),
+            label: Some("Scene".into()),
+            initial_params: vec![],
+        },
+    );
+    let preset = ack.created_node.expect("created preset");
+    edit(
+        &mut engine,
+        json!({"kind":"capture","preset":preset.uuid,"mode":{"kind":"includeAll"}}),
+    );
+    let members = by_label(&engine, preset.node_id, "Members");
+    let editor = by_label(&engine, by_label(&engine, members, "Opacity"), "Opacity");
+    let direct = by_label(&engine, preset.node_id, "Direct Load");
+    let read = |engine: &mut Engine<AuthoringNode>| {
+        query(
+            engine,
+            json!({"kind":"preset","preset":preset.uuid, "after":null,"limit":1}),
+        )["rows"][0]["value"]
+            .clone()
+    };
+    let before = engine.undo_len();
+    set(&mut engine, editor, ParamValue::Float(0.25));
+    assert_eq!(engine.undo_len(), before + 1);
+    assert_eq!(value(&engine, source), ParamValue::Float(0.75));
+    assert_eq!(read(&mut engine), json!(ParamValue::Float(0.25)));
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert_eq!(read(&mut engine), json!(ParamValue::Float(0.75)));
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Redo).success);
+    set(&mut engine, live, ParamValue::Float(0.5));
+    let before = engine.undo_len();
+    set(&mut engine, direct, ParamValue::Trigger());
+    assert_eq!(engine.undo_len(), before + 1);
+    assert_eq!(value(&engine, source), ParamValue::Float(0.25));
+    assert_eq!(
+        query(&mut engine, json!({"kind":"forSource","source":source}))["lastLoaded"],
+        json!(preset.uuid)
+    );
+}
+
+#[test]
+fn legacy_preset_values_and_transition_flags_upgrade_to_normal_nodes() {
+    use golden_engine::presets::{PresetEntry, PresetStateKey, PresetTarget, edit_states};
+
+    let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    let source = parameter(&mut engine, "Opacity", ParamValue::Float(0.75));
+    let added = edit(
+        &mut engine,
+        json!({
+            "kind":"addMember","source":source,"destination":{"kind":"newGroup","label":"Legacy"}
+        }),
+    );
+    let group: NodeUuid = serde_json::from_value(added["membership"]["group"].clone()).unwrap();
+    let member: NodeUuid = serde_json::from_value(added["membership"]["member"].clone()).unwrap();
+    let presets = by_label(&engine, engine.node_id_by_uuid(group).unwrap(), "Presets");
+    let ack = apply_project_intent(
+        &mut engine,
+        UiEditIntent::CreateUserItem {
+            parent: presets,
+            node_type: PRESET_TYPE.into(),
+            label: Some("Legacy Scene".into()),
+            initial_params: vec![],
+        },
+    );
+    let preset = ack.created_node.unwrap();
+    let transition = by_label(&engine, preset.node_id, "Transition");
+    let duration = by_label(&engine, transition, "Duration");
+    set(&mut engine, duration, ParamValue::Float(2.0));
+    for (name, declaration) in [
+        ("Override Duration", "override_duration"),
+        ("Override Curve", "override_curve"),
+    ] {
+        let mut flag = Parameter::new(name, ParamValue::Bool(true), ParameterChangeCheck::ValueChange);
+        flag.node_data_mut().meta.decl_id = golden_engine::node::DeclId(declaration.into());
+        engine.add_node(flag.into(), Some(transition));
+    }
+    engine.edits.push(edit_states(preset.node_id, move |states| {
+        states.insert(
+            PresetStateKey {
+                member,
+                target: PresetTarget {
+                    node: source,
+                    aspect: None,
+                },
+            },
+            PresetEntry::local(ParamValue::Float(0.5)),
+        )?;
+        Ok(())
+    }));
+    engine.apply_edits().unwrap();
+    let json = to_sparse_project_json_pretty(&engine).unwrap();
+    let mut restored = from_sparse_project_json::<AuthoringNode>(&json).unwrap();
+    configure_loaded_engine(&mut restored).unwrap();
+    prepare_engine_for_runtime(&mut restored).unwrap();
+    let preset = restored.node_id_by_uuid(preset.uuid).unwrap();
+    let settings = restored.resolve_preset_transition(preset).unwrap();
+    assert_eq!(settings.duration, Duration::from_secs(2));
+    assert!(settings.curve.is_some());
+    let members = by_label(&restored, preset, "Members");
+    let editor = by_label(&restored, by_label(&restored, members, "Opacity"), "Opacity");
+    assert_eq!(
+        restored
+            .nodes
+            .get(editor)
+            .unwrap()
+            .engine_param_snapshot()
+            .unwrap()
+            .value,
+        ParamValue::Float(0.5)
+    );
+    let saved = to_sparse_project_json_pretty(&restored).unwrap();
+    assert!(!saved.contains("override_duration"));
+    assert!(!saved.contains("override_curve"));
+}

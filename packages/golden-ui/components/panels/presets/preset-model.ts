@@ -63,3 +63,81 @@ export function presetMemberRows(graph: GraphState | null, root: UiNodeDto | nul
 	}
 	return rows;
 }
+
+const declarations = new WeakMap<readonly number[], ReadonlyMap<string, number>>();
+
+function childDeclaration(
+	graph: GraphState | null,
+	parent: UiNodeDto | null | undefined,
+	id: string
+) {
+	if (!parent || !graph) return;
+	let index = declarations.get(parent.children);
+	if (!index) {
+		const next = new Map<string, number>();
+		for (const nodeId of parent.children) {
+			const child = graph.nodesById.get(nodeId);
+			if (child) next.set(child.decl_id, nodeId);
+		}
+		index = next;
+		declarations.set(parent.children, next);
+	}
+	const nodeId = index.get(id);
+	return nodeId === undefined ? undefined : graph.nodesById.get(nodeId);
+}
+
+export function presetMemberContainer(
+	graph: GraphState | null,
+	preset: UiNodeDto | null | undefined
+) {
+	return childDeclaration(graph, preset, 'member_overrides');
+}
+
+export function presetMemberState(
+	graph: GraphState | null,
+	preset: UiNodeDto | null | undefined,
+	member: string
+) {
+	const container = presetMemberContainer(graph, preset);
+	const direct = childDeclaration(graph, container, 'member_' + member.replaceAll('-', ''));
+	if (direct) return direct;
+	const rows = presetChildren(graph, container);
+	return rows.find((row) => {
+		const reference = presetChildren(graph, row).find((child) => child.decl_id === 'member');
+		const value = reference?.data.kind === 'parameter' ? reference.data.param.value : null;
+		return value?.kind === 'reference' && value.uuid === member;
+	});
+}
+
+export function presetValueControl(
+	graph: GraphState | null,
+	preset: UiNodeDto | null | undefined,
+	member: string,
+	target: string
+) {
+	const row = presetMemberState(graph, preset, member);
+	return childDeclaration(graph, row, 'state_' + target.replaceAll('-', ''));
+}
+
+export function presetMemberSetting(
+	graph: GraphState | null,
+	preset: UiNodeDto | null | undefined,
+	member: UiNodeDto,
+	declaration: string,
+	container?: string
+) {
+	const lookup = (parent: UiNodeDto | undefined) =>
+		childDeclaration(
+			graph,
+			container ? childDeclaration(graph, parent, container) : parent,
+			declaration
+		);
+	for (let current = preset; current?.node_type === PRESET_TYPE;) {
+		const setting = lookup(presetMemberState(graph, current, member.uuid));
+		if (setting) return { node: setting, inherited: current.uuid !== preset?.uuid };
+		const parent = graph?.parentById.get(current.node_id);
+		current = parent === undefined ? null : graph?.nodesById.get(parent);
+	}
+	const setting = lookup(member);
+	return setting ? { node: setting, inherited: !!preset } : null;
+}

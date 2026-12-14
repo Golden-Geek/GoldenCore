@@ -5,6 +5,26 @@ import type { UiPresetQueryResult } from '../../../generated/rust_protocol/UiPre
 import { appState, type WorkbenchSession } from '../../../store/workbench.svelte';
 
 const namespace = 'golden.presets';
+export const PRESET_LOADED_TOPIC = 'golden.presets.loaded';
+
+const loadedQueries = new WeakMap<
+	WorkbenchSession,
+	{ generation: number; result: Promise<string | null> }
+>();
+
+export function initialLastLoadedPreset(session: WorkbenchSession, source: string) {
+	const generation = session.snapshotGeneration;
+	const cached = loadedQueries.get(session);
+	if (cached?.generation === generation) return cached.result;
+	const result = inspectPreset(session, { kind: 'forSource', source })
+		.then((value) => value.lastLoaded)
+		.catch(() => {
+			if (loadedQueries.get(session)?.result === result) loadedQueries.delete(session);
+			return null;
+		});
+	loadedQueries.set(session, { generation, result });
+	return result;
+}
 
 export async function inspectPreset<K extends UiPresetQuery['kind']>(
 	session: WorkbenchSession,

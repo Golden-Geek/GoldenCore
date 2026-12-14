@@ -109,7 +109,7 @@ fn nonmonotone_curve_eases_values_while_percentage_uses_elapsed_time() {
     }
 
     let transition = child(&engine, group, "Transition");
-    let curve = child(&engine, transition, "Custom Curve");
+    let curve = child(&engine, transition, "Interpolation Curve");
     engine.edits.push(Edit::SetParam {
         node: child(&engine, transition, "Duration"),
         value: ParamValue::Float(1.0),

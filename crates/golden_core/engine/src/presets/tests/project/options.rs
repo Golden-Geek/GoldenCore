@@ -30,7 +30,8 @@ fn timing_options_are_sparse_and_inherit_independently() {
     assert_eq!(options.recall_mode.value, ParamValue::Enum("automatic".into()));
     assert_eq!(options.recall_mode.origin, Some(uuid(&engine, member)));
     assert!(engine.nodes.get(parent).unwrap().node_data().first_child.is_some());
-    assert!(super::super::super::tree::child_by_decl(&engine, parent, "member_overrides").is_none());
+    let collection = super::super::super::tree::child_by_decl(&engine, parent, "member_overrides").unwrap();
+    assert!(collection.node_data().first_child.is_none());
 
     engine
         .set_preset_member_option(
@@ -69,8 +70,12 @@ fn timing_options_are_sparse_and_inherit_independently() {
             .value,
         ParamValue::Float(25.0)
     );
-    let overrides = child(&engine, child_preset, "Member Overrides");
-    let row = child(&engine, overrides, "Member Override");
+    let overrides = child(&engine, child_preset, "Members");
+    let row = child(
+        &engine,
+        overrides,
+        &engine.nodes.get(member).unwrap().node_data().meta.label,
+    );
     for folder in [overrides, row] {
         let node = engine.nodes.get(folder).unwrap();
         assert_eq!(node.get_type(), "folder");
@@ -80,7 +85,7 @@ fn timing_options_are_sparse_and_inherit_independently() {
     engine
         .set_preset_member_option(member, Some(child_preset), PresetMemberOption::RecallPercentage, None)
         .unwrap();
-    assert!(!engine.nodes.contains(overrides));
+    assert!(engine.nodes.get(overrides).unwrap().node_data().first_child.is_none());
     let inherited = engine.preset_member_options(member, Some(grandchild)).unwrap();
     assert_eq!(inherited.recall_percentage.value, ParamValue::Float(25.0));
     assert_eq!(inherited.recall_percentage.origin, Some(uuid(&engine, member)));
@@ -366,7 +371,7 @@ fn removing_a_member_prunes_its_cells_and_overrides_before_the_next_intent() {
         engine.preset_local_states(parent).unwrap().get(&preserved),
         Some(&local(4))
     );
-    let overrides = child(&engine, preset, "Member Overrides");
+    let overrides = child(&engine, preset, "Members");
     assert_eq!(super::super::super::tree::children(&engine, overrides).count(), 1);
 
     assert!(engine.undo().unwrap());

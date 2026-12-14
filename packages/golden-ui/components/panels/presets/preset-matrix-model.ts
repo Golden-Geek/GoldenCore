@@ -4,7 +4,7 @@ import type { GraphState } from '../../../store/graph.svelte';
 import type { UiNodeDto } from '../../../types';
 import { isPresetNode, presetChildren } from './preset-model';
 
-export const matrixRowHeight = 34;
+export const matrixRowHeight = 29;
 export const matrixColumnWidth = 144;
 export const matrixHeadingWidth = 200;
 export const matrixSlotPageSize = 100;

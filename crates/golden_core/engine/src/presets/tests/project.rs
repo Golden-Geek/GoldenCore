@@ -107,7 +107,7 @@ fn catalog_models_groups_as_folders_and_rejects_recursive_sources() {
             .queue_catalog_create(presets, PRESET_MEMBER_TYPE, None, None)
             .is_err()
     );
-    let curve = child(&engine, transition, "Custom Curve");
+    let curve = child(&engine, transition, "Interpolation Curve");
     assert!(engine.nodes.get(curve).unwrap().node_data().meta.can_be_disabled);
     assert!(!engine.nodes.get(curve).unwrap().node_data().meta.enabled);
     let source = child(&engine, member, "Source");

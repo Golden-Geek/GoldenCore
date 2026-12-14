@@ -7,10 +7,29 @@
 	import { slide } from 'svelte/transition';
 	import NodeWarningBadge from '../../common/NodeWarningBadge.svelte';
 	import EnableButton from '../../common/EnableButton.svelte';
-	import { beginNodeDrag, beginParameterDrag } from '../../common/node-drag';
+	import {
+		beginNodeDrag,
+		beginParameterDrag,
+		readNodeDragPayload,
+		resolveDragNode
+	} from '../../common/node-drag';
 	import Arrow from '../../common/Arrow.svelte';
 	import type { OutlinerDropTarget } from './drag-drop';
 	import { resolveOutlinerRowSupplement } from './outliner-row-registry';
+	import NodeAddButton from '../../common/NodeAddButton.svelte';
+	import {
+		presetAncestor,
+		presetChildren,
+		PRESET_GROUP_TYPE,
+		PRESET_MANAGER_TYPE,
+		PRESET_TYPE
+	} from '../presets/preset-model';
+	import {
+		currentPresetProject,
+		editPreset,
+		initialLastLoadedPreset,
+		PRESET_LOADED_TOPIC
+	} from '../presets/preset-operations';
 	import { sendPatchMetaIntent } from '../../../store/ui-intents';
 	import { nodeSelectionMode, type NodeActivation } from './node-selection';
 
@@ -106,6 +125,100 @@
 	let iconURL = $derived(getIconURLForNode(node));
 	let accentColor = $derived(node ? getContainerColorForNode(node) : 'rgba(124, 138, 162, 1)');
 	let hasCustomColor = $derived(Boolean(node?.meta.presentation?.color));
+
+	const presetTarget = $derived(
+		node?.node_type === PRESET_TYPE || node?.node_type === PRESET_GROUP_TYPE
+	);
+	const presetAddTarget = $derived(
+		node?.node_type === PRESET_GROUP_TYPE
+			? presetChildren(mainGraphState, node).find((child) => child.decl_id === 'presets')
+			: node?.node_type === PRESET_TYPE
+				? node
+				: null
+	);
+	const loadedPreset = $derived(
+		node?.node_type === PRESET_TYPE
+			? session?.getCustomEventPayload<string>(PRESET_LOADED_TOPIC)
+			: null
+	);
+	let initialLoadedPreset = $state.raw<{
+		owner: NonNullable<typeof session>;
+		generation: number;
+		uuid: string | null;
+	}>();
+	const isLastLoadedPreset = $derived(
+		node?.node_type === PRESET_TYPE &&
+			node.uuid ===
+				(loadedPreset ??
+					(initialLoadedPreset?.owner === session &&
+					initialLoadedPreset?.generation === session?.snapshotGeneration
+						? initialLoadedPreset?.uuid
+						: null))
+	);
+	$effect(() => {
+		const owner = session;
+		const generation = owner?.snapshotGeneration;
+		const source = node?.node_type === PRESET_TYPE ? node.uuid : null;
+		if (
+			!owner ||
+			generation === undefined ||
+			!source ||
+			loadedPreset ||
+			owner.status !== 'connected' ||
+			owner.loading.visible
+		)
+			return;
+		let disposed = false;
+		void untrack(() => initialLastLoadedPreset(owner, source)).then((uuid) => {
+			if (!disposed) initialLoadedPreset = { owner, generation, uuid };
+		});
+		return () => {
+			disposed = true;
+		};
+	});
+	let presetCopyTarget = $state(false);
+	function presetDropSource(event: DragEvent) {
+		if (!presetTarget || !session) return null;
+		const source = resolveDragNode(mainGraphState, readNodeDragPayload(event), session);
+		return source && !presetAncestor(mainGraphState, source, PRESET_MANAGER_TYPE) ? source : null;
+	}
+	function dragOver(event: DragEvent, target: UiNodeDto) {
+		presetCopyTarget = !!presetDropSource(event);
+		if (presetCopyTarget) {
+			event.preventDefault();
+			if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+		} else onNodeDragOver?.(target, event);
+	}
+	async function drop(event: DragEvent, target: UiNodeDto) {
+		const source = presetDropSource(event);
+		const owner = session;
+		presetCopyTarget = false;
+		if (!source || !owner) {
+			await onNodeDrop?.(target, event);
+			return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		const generation = owner.projectGeneration;
+		try {
+			const result = await editPreset(
+				owner,
+				target.node_type === PRESET_GROUP_TYPE
+					? {
+							kind: 'addMember',
+							source: source.uuid,
+							destination: { kind: 'existingGroup', group: target.uuid }
+						}
+					: { kind: 'saveSource', preset: target.uuid, source: source.uuid, add_to_group: true }
+			);
+			if (currentPresetProject(owner, generation) && result.kind === 'captured')
+				for (const warning of result.warnings)
+					owner.appendUiLogRecord('warning', 'preset', warning);
+		} catch (error) {
+			if (currentPresetProject(owner, generation))
+				owner.appendUiLogRecord('error', 'preset', String(error));
+		}
+	}
 
 	const visibleSelectableSiblingIds = (): NodeId[] => {
 		if (!mainGraphState) {
@@ -407,23 +520,27 @@
 				class="outliner-item-content"
 				role="group"
 				class:selected={selectionHighlightEnabled && isSelected}
+				class:last-loaded-preset={isLastLoadedPreset}
 				class:has-arrow={hasArrow}
 				class:current-reference={isCurrentReference}
 				class:custom-color={hasCustomColor}
 				class:drag-source={isDragSource}
 				class:drop-before={activeDropZone === 'before'}
-				class:drop-inside={activeDropZone === 'inside'}
+				class:drop-inside={activeDropZone === 'inside' || presetCopyTarget}
 				class:drop-after={activeDropZone === 'after'}
 				data-node-id={node.node_id}
 				class:non-selectable={!rowSelectable}
 				onpointerenter={handlePointerEnter}
 				onpointerleave={handlePointerLeave}
-				ondragover={(event) => {
-					onNodeDragOver?.(node, event);
+				ondragover={(event) => dragOver(event, node)}
+				ondragleave={(event) => {
+					if (
+						!(event.relatedTarget instanceof Element) ||
+						!event.currentTarget.contains(event.relatedTarget)
+					)
+						presetCopyTarget = false;
 				}}
-				ondrop={(event) => {
-					void onNodeDrop?.(node, event);
-				}}>
+				ondrop={(event) => void drop(event, node)}>
 				{#if hasArrow}
 					<div aria-hidden="true" onclick={() => setExpanded(!isExpanded)}>
 						<Arrow direction={isExpanded ? 'down' : 'right'} color={accentColor} />
@@ -455,6 +572,7 @@
 				{:else}
 					<button
 						class="outliner-item-label"
+						aria-current={isLastLoadedPreset ? 'true' : undefined}
 						tabindex={projectedVisible ? -1 : 0}
 						class:draggable={rowDraggable}
 						class:non-selectable={!rowSelectable}
@@ -490,6 +608,11 @@
 
 				{#if isOutlinerMode}
 					<span class="outliner-item-type">{node.node_type}</span>
+				{/if}
+				{#if presetAddTarget}
+					<div class="preset-add" title="Add Preset">
+						<NodeAddButton node={presetAddTarget} />
+					</div>
 				{/if}
 			</div>
 		{/if}
@@ -535,6 +658,10 @@
 {/if}
 
 <style>
+	.preset-add {
+		display: flex;
+		align-items: center;
+	}
 	.outliner-item {
 		padding-left: 0rem;
 		/* padding-top: 0.25rem; */
@@ -563,6 +690,11 @@
 
 	.outliner-item-content.custom-color {
 		background-color: rgba(from var(--node-accent-color) r g b / 0.11);
+	}
+
+	.outliner-item-content.last-loaded-preset {
+		background-color: rgb(from var(--gc-color-selection) r g b / 0.14);
+		box-shadow: inset 0.15rem 0 0 var(--gc-color-selection);
 	}
 
 	.outliner-item-content.drag-source {

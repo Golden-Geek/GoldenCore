@@ -478,7 +478,17 @@
 			if (items.length) items.push({ separator: true });
 			items.push(...entries);
 		};
-		if (showChildCreation && creatableItems.length)
+		if (showChildCreation && creatableItems.length === 1) {
+			const item = creatableItems[0];
+			section([
+				{
+					id: 'create-child',
+					label: 'Add ' + item.label,
+					icon: addIcon,
+					action: () => createUserItem(item)
+				}
+			]);
+		} else if (showChildCreation && creatableItems.length) {
 			section([
 				{
 					id: 'create-child',
@@ -487,6 +497,7 @@
 					submenu: buildCreatableItemMenu(creatableItems, createUserItem)
 				}
 			]);
+		}
 		const edits: ContextMenuItem[] = [];
 		if (canCopy)
 			edits.push({

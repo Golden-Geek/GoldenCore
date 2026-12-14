@@ -1,16 +1,18 @@
-use std::{any::Any, collections::HashMap};
+use std::{any::Any, collections::HashMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     edit::{Edit, NodeMutationScope, NodeTree},
     engine::Engine,
-    events::{Event, EventFrame},
+    events::{CustomEvent, Event, EventFrame, EventKind},
     node::{
         CurveNode, DeclId, EventPropagation, Folder, Node, NodeAuthoredData, NodeData, NodeId, NodeUserPermissions,
         NodeUuid, ParameterValidationContext, UserContainerRules, UserCreatableItem,
     },
     parameter::{NodeReference, ParamValue, Parameter, ParameterChangeCheck, ParameterEnumOption, RangeConstraint},
+    process_ctx::ProcessCtx,
+    script::{ScriptAppOperationRequest, app_operations::APP_OPERATION_RESULT_TOPIC},
 };
 
 use super::{PRESET_COMMAND_TYPE, PresetCommandNode, PresetStates};
@@ -83,6 +85,10 @@ pub struct PresetNode {
     data: NodeData,
     kind: Kind,
     states: Option<PresetStates>,
+    load: Option<NodeId>,
+    direct_load: Option<NodeId>,
+    trigger_sequence: u64,
+    request_owner: Arc<()>,
 }
 
 impl PresetNode {
@@ -105,6 +111,10 @@ impl PresetNode {
             data,
             kind,
             states: (kind == Kind::Preset).then(PresetStates::default),
+            load: None,
+            direct_load: None,
+            trigger_sequence: 0,
+            request_owner: Arc::new(()),
         }
     }
 
@@ -121,7 +131,12 @@ impl PresetNode {
                 tree.push_child(collection("Members", "members", PresetCollection::Members));
                 tree.push_child(collection("Presets", "presets", PresetCollection::Presets));
             }
-            Kind::Preset => tree.push_child(transition(true)),
+            Kind::Preset => {
+                tree.children.extend(load_triggers());
+                tree.push_child(super::options::settings_folder("Members", super::options::OVERRIDES));
+
+                tree.push_child(transition(true));
+            }
             Kind::Member => {
                 tree.push_child(NodeTree::new(parameter(
                     "Source",
@@ -176,33 +191,28 @@ pub(super) fn parameter(label: &str, declaration: &str, value: ParamValue) -> Pa
     node
 }
 
+pub(super) fn load_triggers() -> [NodeTree; 2] {
+    [
+        NodeTree::new(parameter("Load", "load", ParamValue::Trigger())),
+        NodeTree::new(parameter("Direct Load", "direct_load", ParamValue::Trigger())),
+    ]
+}
+
 fn transition(overrides: bool) -> NodeTree {
     use crate::node::curve::CurveRangeConstraint;
 
     let mut folder = Folder::new_schema_owned("Transition");
     folder.node_data_mut().meta.decl_id = DeclId("transition".into());
     let mut tree = NodeTree::new(folder);
-    if overrides {
-        tree.push_child(NodeTree::new(parameter(
-            "Override Duration",
-            "override_duration",
-            ParamValue::Bool(false),
-        )));
-    }
     let mut duration = parameter("Duration", "duration", ParamValue::Float(0.0));
     duration.constraints.range = Some(RangeConstraint::Uniform {
         min: Some(0.0),
         max: None,
     });
+    duration.node_data_mut().meta.can_be_disabled = overrides;
+    duration.node_data_mut().meta.enabled = !overrides;
     tree.push_child(NodeTree::new(duration));
-    if overrides {
-        tree.push_child(NodeTree::new(parameter(
-            "Override Curve",
-            "override_curve",
-            ParamValue::Bool(false),
-        )));
-    }
-    let mut curve = CurveNode::new_with_label("Custom Curve")
+    let mut curve = CurveNode::new_with_label("Interpolation Curve")
         .with_user_editable_range(false)
         .with_range_constraint(Some(CurveRangeConstraint::DEFAULT));
     curve.node_data_mut().meta.can_be_disabled = true;
@@ -358,8 +368,68 @@ impl Node for PresetNode {
         Ok(())
     }
 
-    fn event_propagation(&self, _: &Event, _: u32) -> EventPropagation {
-        EventPropagation::PassOn
+    fn ready_requires_tree_snapshot(&self) -> bool {
+        self.kind == Kind::Preset
+    }
+    fn on_node_ready(&mut self, ctx: &mut ProcessCtx, _: crate::node::NodeCreationContext) {
+        if self.kind == Kind::Preset
+            && let Some(tree) = ctx.tree_snapshot()
+        {
+            self.load = tree.find_child_by_decl_id(self.id(), "load");
+            self.direct_load = tree.find_child_by_decl_id(self.id(), "direct_load");
+        }
+    }
+    fn destroy(&mut self, _: &mut ProcessCtx) {
+        self.request_owner = Arc::new(());
+    }
+    fn on_param_change(&mut self, ctx: &mut ProcessCtx, parameter: NodeId, value: ParamValue) {
+        if !matches!(value, ParamValue::Trigger()) {
+            return;
+        }
+        let mode = if Some(parameter) == self.load {
+            "timed"
+        } else if Some(parameter) == self.direct_load {
+            "immediate"
+        } else {
+            return;
+        };
+        self.trigger_sequence = self.trigger_sequence.wrapping_add(1);
+        let id = format!("preset-load-{}-{}", self.data.meta.uuid.0, self.trigger_sequence);
+        let payload =
+            serde_json::json!({"kind":"recall","preset":self.data.meta.uuid,"mode":mode,"scope":{"kind":"all"}});
+        match ScriptAppOperationRequest::reserve(&id, golden_protocol::PRESET_OPERATION_NAMESPACE, "edit")
+            .and_then(|reservation| reservation.finish(payload).map_err(|error| error.to_string()))
+        {
+            Ok(request) => ctx.enqueue_app_operation(self.id(), Arc::downgrade(&self.request_owner), request),
+            Err(error) => ctx.set_node_warning_with(self.id(), Some("preset_load"), error, None),
+        }
+    }
+    fn on_custom_event(&mut self, ctx: &mut ProcessCtx, event: CustomEvent) {
+        if self.kind != Kind::Preset || event.topic != APP_OPERATION_RESULT_TOPIC || event.origin != Some(self.id()) {
+            return;
+        }
+        let reply = &event.payload["args"][0];
+        if reply["status"] == "rejected" {
+            let message = reply["message"].as_str().unwrap_or("Preset load was rejected");
+            ctx.set_node_warning_with(self.id(), Some("preset_load"), message, None);
+        } else {
+            ctx.clear_node_warning(self.id(), Some("preset_load"));
+        }
+    }
+
+    fn child_event_interest_depth(&self, event: &Event) -> u32 {
+        u32::from(matches!(&event.kind, EventKind::ParamChanged { param, .. }
+            if self.load == Some(*param) || self.direct_load == Some(*param)))
+    }
+    fn event_propagation(&self, event: &Event, _: u32) -> EventPropagation {
+        if self.child_event_interest_depth(event) > 0
+            || matches!(&event.kind, EventKind::Custom(event)
+                if self.kind == Kind::Preset && event.topic == APP_OPERATION_RESULT_TOPIC && event.origin == Some(self.id()))
+        {
+            EventPropagation::Notify
+        } else {
+            EventPropagation::PassOn
+        }
     }
     fn needs_update(&self) -> bool {
         false

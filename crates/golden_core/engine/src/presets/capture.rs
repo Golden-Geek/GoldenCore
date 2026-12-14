@@ -67,11 +67,15 @@ impl<T: Node> Engine<T> {
         self.apply_edits().map_err(|error| error.to_string())?;
         let (updated, report) = self.prepare_preset_capture(preset, &mode)?;
         if report.written != 0 || report.inherited != 0 {
+            let editors = super::stored_parameters::edits(self, preset, &updated);
             self.apply_atomic_edit_operation(|engine| -> Result<(), EngineEditError> {
                 engine.edits.push(edit_states(preset, move |states| {
                     *states = updated;
                     Ok(())
                 }));
+                for edit in editors {
+                    engine.edits.push(edit);
+                }
                 engine.apply_edits()
             })
             .map_err(|error| error.to_string())?;

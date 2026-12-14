@@ -82,6 +82,24 @@ describe('read-only preset hover', () => {
 		expect(preview.target('level')).toBeUndefined();
 	});
 
+	it('retains the visible preview while target registration refreshes the request', async () => {
+		const { preview, pending, live } = fixture();
+		preview.register('target', 'level');
+		preview.setHover(Symbol(), 'preset', 'scene');
+		await Promise.resolve();
+		pending[0].resolve({ rows: [row('scene')] });
+		await Promise.resolve();
+		const shown = preview.target('level');
+		live.add('other');
+		preview.register('target', 'other');
+		expect(preview.target('level')).toBe(shown);
+		await Promise.resolve();
+		expect(preview.target('level')).toBe(shown);
+		pending[1].resolve({ rows: [row('scene')] });
+		await Promise.resolve();
+		expect(preview.target('level')).toEqual(row('scene'));
+	});
+
 	it('previews indirect sources for visible rows and rejects delayed replies across replacement', async () => {
 		const { preview, pending, scope } = fixture();
 		const unmount = preview.register('preset', 'variation');
@@ -98,7 +116,7 @@ describe('read-only preset hover', () => {
 		expect(preview.preset('variation')).toEqual(row('variation'));
 
 		scope.historyRevision++;
-		expect(preview.preset('variation')).toBeUndefined();
+		expect(preview.preset('variation')).toEqual(row('variation'));
 		preview.refresh();
 		await Promise.resolve();
 		scope.projectGeneration++;

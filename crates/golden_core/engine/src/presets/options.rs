@@ -13,9 +13,9 @@ use super::{
     tree::{PresetBranch, PresetRead, child_by_decl, children, member_group, member_provider},
 };
 
-const OVERRIDES: &str = "member_overrides";
+pub(super) const OVERRIDES: &str = "member_overrides";
 const OPTIONS: &str = "options";
-const MEMBER: &str = "member";
+pub(super) const MEMBER: &str = "member";
 const EXCLUDE_MEMBER: &str = "exclude_member";
 pub(super) const RECALL_MODE: &str = "recall_mode";
 pub(super) const RECALL_PERCENTAGE: &str = "recall_percentage";
@@ -94,8 +94,15 @@ impl BranchOverrides {
             .chain(self.for_member(uuid).iter().copied())
             .rev()
             .find_map(|(origin, node)| {
-                leaf(engine, node, name).map(|param| ResolvedPresetOption {
-                    value: param.value.clone(),
+                let parameter = leaf(engine, node, name)?;
+                if name == RECALL_MODE
+                    && origin != uuid
+                    && matches!(&parameter.value, ParamValue::Enum(mode) if mode == "automatic")
+                {
+                    return None;
+                }
+                Some(ResolvedPresetOption {
+                    value: parameter.value.clone(),
                     origin: Some(origin),
                 })
             })
@@ -162,16 +169,9 @@ pub(super) fn override_removal_roots<T: Node>(
     preset: NodeId,
     members: &HashSet<NodeUuid>,
 ) -> Vec<NodeId> {
-    let rows: Vec<_> = override_rows(engine, preset)
+    override_rows(engine, preset)
         .filter_map(|(member, row)| members.contains(&member).then_some(row))
-        .collect();
-    if !rows.is_empty()
-        && let Some(parent) = folder(engine, preset, OVERRIDES)
-        && children(engine, parent).count() == rows.len()
-    {
-        return vec![parent];
-    }
-    rows
+        .collect()
 }
 
 impl<T: Node> Engine<T> {
@@ -277,11 +277,6 @@ impl<T: Node> Engine<T> {
                     && children(self, row).all(|node| node.id() == removed || node.node_data().meta.decl_id.0 == MEMBER)
                 {
                     removed = row;
-                    if let Some(parent) = preset.and_then(|preset| folder(self, preset, OVERRIDES))
-                        && children(self, parent).count() == 1
-                    {
-                        removed = parent;
-                    }
                 }
                 Some(Edit::RemoveNode { node: removed })
             }
@@ -314,12 +309,18 @@ impl<T: Node> Engine<T> {
                 .map(|(key, _)| key.clone())
                 .collect::<Vec<_>>();
             if !keys.is_empty() {
+                let mut updated = self.preset_local_states(preset)?.clone();
+                for key in keys {
+                    updated.remove(&key);
+                }
+                let editors = super::stored_parameters::edits(self, preset, &updated);
                 self.edits.push(super::edit_states(preset, move |states| {
-                    for key in keys {
-                        states.remove(&key);
-                    }
+                    *states = updated;
                     Ok(())
                 }));
+                for edit in editors {
+                    self.edits.push(edit);
+                }
             }
         }
         let existing = row.and_then(|row| leaf(self, row, EXCLUDE_MEMBER)).map(Node::id);
@@ -427,27 +428,27 @@ fn insert_option<T: Node>(
     );
     reference.read_only = true;
     reference.persist_read_only_value = true;
-    tree = settings_folder("Member Override", &format!("member_{}", member_uuid.0.simple()))
+    let label = engine
+        .node_id_by_uuid(member_uuid)
+        .and_then(|id| engine.nodes.get(id))
+        .map_or("Member", |node| node.node_data().meta.label.as_str());
+    tree = settings_folder(label, &format!("member_{}", member_uuid.0.simple()))
         .with_child(NodeTree::new(reference))
         .with_child(tree);
     if let Some(parent) = folder(engine, preset, OVERRIDES) {
         add_tree(engine, parent, tree)
     } else {
-        add_tree(
-            engine,
-            preset,
-            settings_folder("Member Overrides", OVERRIDES).with_child(tree),
-        )
+        add_tree(engine, preset, settings_folder("Members", OVERRIDES).with_child(tree))
     }
 }
 
-fn settings_folder(label: &str, declaration: &str) -> NodeTree {
+pub(super) fn settings_folder(label: &str, declaration: &str) -> NodeTree {
     let mut folder = Folder::new_schema_owned(label);
     folder.node_data_mut().meta.decl_id = DeclId(declaration.to_string());
     NodeTree::new(folder)
 }
 
-fn add_tree<T: Node>(engine: &Engine<T>, parent: NodeId, tree: NodeTree) -> Edit {
+pub(super) fn add_tree<T: Node>(engine: &Engine<T>, parent: NodeId, tree: NodeTree) -> Edit {
     let prev_sibling = engine.nodes.get(parent).and_then(|node| node.node_data().last_child);
     Edit::AddNodeTree {
         tree,
@@ -456,7 +457,7 @@ fn add_tree<T: Node>(engine: &Engine<T>, parent: NodeId, tree: NodeTree) -> Edit
     }
 }
 
-fn set_param(node: NodeId, value: ParamValue) -> Edit {
+pub(super) fn set_param(node: NodeId, value: ParamValue) -> Edit {
     Edit::SetParam {
         node,
         value,
@@ -464,11 +465,11 @@ fn set_param(node: NodeId, value: ParamValue) -> Edit {
     }
 }
 
-fn folder<T: Node>(engine: &Engine<T>, parent: NodeId, declaration: &str) -> Option<NodeId> {
+pub(super) fn folder<T: Node>(engine: &Engine<T>, parent: NodeId, declaration: &str) -> Option<NodeId> {
     PresetRead::untracked(engine).folder_by_decl(parent, declaration)
 }
 
-fn leaf<'a, T: Node>(engine: &'a Engine<T>, parent: NodeId, declaration: &str) -> Option<&'a Parameter> {
+pub(super) fn leaf<'a, T: Node>(engine: &'a Engine<T>, parent: NodeId, declaration: &str) -> Option<&'a Parameter> {
     child_by_decl(engine, parent, declaration)?
         .as_any()
         .downcast_ref::<Parameter>()
