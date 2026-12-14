@@ -7,7 +7,6 @@
 	import type { UiNodeDto } from '../../../types';
 	import PresetPreviewValue from './PresetPreviewValue.svelte';
 	import { isPresetNode, presetChildren } from './preset-model';
-	import PresetLoadProgress from './PresetLoadProgress.svelte';
 
 	let { node }: { node: UiNodeDto } = $props();
 	const session = $derived(appState.session);
@@ -35,7 +34,6 @@
 {#if isPresetNode(node)}
 	<span class="preset-row-preview" bind:this={element}>
 		{#if row}<PresetPreviewValue {row} />{/if}
-		<PresetLoadProgress preset={uuid} />
 		{#if load}<TriggerEditor
 				node={load}
 				layoutMode="widget"

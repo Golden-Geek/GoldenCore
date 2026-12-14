@@ -2,9 +2,11 @@
 	import { appState } from '../../../store/workbench.svelte';
 	import { presetLoadProgress } from './preset-load-progress.svelte';
 
-	let { preset }: { preset: string } = $props();
+	let { preset, outliner = false }: { preset: string; outliner?: boolean } = $props();
 	const session = $derived(appState.session);
-	const sample = $derived(session && presetLoadProgress(session).get(preset));
+	const progress = $derived(session && presetLoadProgress(session));
+	const sample = $derived(progress?.get(preset));
+	$effect(() => (outliner ? progress?.observe() : undefined));
 	const latest = $derived(session?.lastLoadedPreset === preset);
 </script>
 
@@ -13,6 +15,7 @@
 		<span
 			class="load-progress"
 			class:latest
+			class:outliner
 			role="progressbar"
 			aria-label="Transition progress"
 			aria-valuemin="0"
@@ -48,6 +51,18 @@
 		transform: scaleX(var(--fraction));
 		transform-origin: left center;
 		transition: transform 110ms linear;
+	}
+	.outliner {
+		z-index: -1;
+		inset: 0.1rem 0.22rem;
+		block-size: auto;
+		border-radius: 0.26rem;
+		background: transparent;
+		box-shadow: inset 0 -0.24rem color-mix(in srgb, var(--load-color) 25%, transparent);
+	}
+	.outliner .fill {
+		background: color-mix(in srgb, var(--load-color) 20%, transparent);
+		box-shadow: inset 0 -0.24rem var(--load-color);
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.fill {

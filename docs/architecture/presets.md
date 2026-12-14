@@ -186,8 +186,9 @@ pages. Clients refresh progress on demand while a recall is active.
 
 The Preset Manager dock panel shows groups and nested presets in one Outliner.
 The optional member pane displays the selected group's real Folder hierarchy
-and previews the selected preset's resolved state. The group and preset
-Inspectors share the member rows. Group members own defaults. A preset can store
+and previews the selected preset's resolved state. Drag the divider or use
+the arrow keys while it has focus to resize the pane. The dock layout saves
+the width. The group and preset Inspectors share the member rows. Group members own defaults. A preset can store
 individual overrides and clear them to inherit. Interpolatable parameters
 default to **Interpolate**. Discrete parameters default to **Set at Start**
 and support **Set at End**, **Set at %**, and **Disabled** as alternatives.
@@ -219,10 +220,11 @@ group's authored order drives the compact member list.
 shared preset operation after the trigger is admitted. A whole-preset load
 retires active transitions belonging to descendant presets. A descendant's
 remaining tracks hand off to their committed destinations. Unrelated presets
-can keep transitioning. The Outliner and Matrix column headers mark the newest
-load in Golden pink and other active loads in blue. They share one engine-clock
-progress query while presets are transitioning. The bars animate along the
-bottom edge of each row and column header. A preset's enabled
+can keep transitioning. Both Outliners and the Matrix column headers mark the
+newest load in Golden pink and other active loads in blue. They share one
+engine-clock progress query while presets are transitioning. The Outliner
+fills the preset row as it loads, with a bright line along its bottom edge.
+The Matrix animates the line inside the column header. A preset's enabled
 Duration and Interpolation Curve take precedence over their inherited settings.
 Group Duration and Curve supply the fallback. Loading an older project upgrades
 the former transition toggles and gives its editable stored values ordinary
@@ -256,8 +258,11 @@ when selection moves elsewhere. Its panel tab can lock the displayed group.
 Double-click a preset's column label or focus it and press F2 to rename the
 preset through the ordinary Golden node edit. The Matrix reads the ordered
 preset tree from the ordinary Golden graph and renders a window of member and
-slot rows and preset columns with fixed-size
-cells and pinned headers. The pinned **Member** column shows each ordinary
+slot rows and preset columns with fixed-size cells and pinned headers.
+A parent header leads a horizontal wrap around its descendant columns. Nested
+parents add inner wraps. Each wrap uses its parent's preset color and stays
+visible when its parent header scrolls out of view. Right-click a header for
+the preset's context menu, including **Set Color**. The pinned **Member** column shows each ordinary
 parameter's live Golden editor. Editing it changes the source value directly.
 Direct parameter members occupy one row. Expanding an aggregate member reads
 slot labels and addresses in pages using the selected column's provider

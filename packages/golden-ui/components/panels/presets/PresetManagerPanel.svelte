@@ -2,6 +2,10 @@
 	import { prefersReducedMotion } from 'svelte/motion';
 	import { slide } from 'svelte/transition';
 	import type { PanelProps, PanelState } from '../../../dockview/panel-types';
+	import {
+		readPanelPersistedState,
+		writePanelPersistedState
+	} from '../../../dockview/panel-persistence';
 	import type { UiPresetCaptureMode } from '../../../generated/rust_protocol/UiPresetCaptureMode';
 	import { appState } from '../../../store/workbench.svelte';
 	import viewIcon from '../../../style/icons/preset/preview.svg';
@@ -22,14 +26,83 @@
 		PRESET_TYPE
 	} from './preset-model';
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
-	import { presetLoadProgress } from './preset-load-progress.svelte';
 	import { presetSave } from './preset-save.svelte';
 
 	let { panelId, panelApi, params }: PanelProps = $props();
+	const memberPaneId = $props.id();
+	const minMemberWidth = 20;
+	const maxMemberWidth = 80;
+	const clampMemberWidth = (width: number) =>
+		Math.min(maxMemberWidth, Math.max(minMemberWidth, Math.round(width)));
+	function readMemberWidth(params: PanelState['params']) {
+		const { memberWidth } = readPanelPersistedState<{ memberWidth?: number }>(params);
+		return typeof memberWidth === 'number' && Number.isFinite(memberWidth)
+			? clampMemberWidth(memberWidth)
+			: 45;
+	}
+
 	let showMembers = $derived(params.showMembers === true);
+	let memberWidth = $derived(readMemberWidth(params));
 	let visible = $state(false);
+	let collections = $state<HTMLDivElement>();
+	let resize = $state.raw<{ pointer: number; x: number; width: number; start: number; rtl: boolean }>();
 	export function setPanelState(next: PanelState): void {
 		showMembers = next.params.showMembers === true;
+		if (!resize) memberWidth = readMemberWidth(next.params);
+	}
+
+	function startResize(event: PointerEvent & { currentTarget: HTMLDivElement }) {
+		if (event.button !== 0 || resize || !collections) return;
+		const width = collections.getBoundingClientRect().width;
+		if (!width) return;
+		event.preventDefault();
+		resize = {
+			pointer: event.pointerId,
+			x: event.clientX,
+			width,
+			start: memberWidth,
+			rtl: getComputedStyle(collections).direction === 'rtl'
+		};
+		event.currentTarget.focus();
+		event.currentTarget.setPointerCapture(event.pointerId);
+	}
+
+	function moveResize(event: PointerEvent) {
+		if (resize?.pointer !== event.pointerId) return;
+		const delta = ((resize.x - event.clientX) / resize.width) * 100;
+		memberWidth = clampMemberWidth(resize.start + (resize.rtl ? -delta : delta));
+	}
+
+	function finishResize(event: PointerEvent, save: boolean) {
+		if (resize?.pointer !== event.pointerId) return;
+		const start = resize.start;
+		resize = undefined;
+		if (save) writePanelPersistedState(panelApi, { memberWidth });
+		else memberWidth = start;
+	}
+
+	function resizeKey(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
+		const direction = getComputedStyle(event.currentTarget).direction === 'rtl' ? -1 : 1;
+		let next: number;
+		switch (event.key) {
+			case 'ArrowLeft':
+				next = memberWidth + direction * 5;
+				break;
+			case 'ArrowRight':
+				next = memberWidth - direction * 5;
+				break;
+			case 'Home':
+				next = minMemberWidth;
+				break;
+			case 'End':
+				next = maxMemberWidth;
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+		memberWidth = clampMemberWidth(next);
+		writePanelPersistedState(panelApi, { memberWidth });
 	}
 	$effect(() =>
 		panelApi.observeVisibility((value) => {
@@ -37,7 +110,6 @@
 		})
 	);
 	const session = $derived(appState.session);
-	$effect(() => (visible && session ? presetLoadProgress(session).observe() : undefined));
 	const graph = $derived(session?.graph.state ?? null);
 	const manager = $derived(presetManagerNode(graph));
 	const selected = $derived(session?.getFirstSelectedNode());
@@ -144,7 +216,7 @@
 				</button>
 			{/if}
 		</div>
-		<div class="collections">
+		<div class="collections" bind:this={collections}>
 			<section class="tree" aria-label="Presets">
 				<ManagerListPanel
 					managerNode={manager}
@@ -159,20 +231,45 @@
 					emptyMessage="Add a preset group to get started." />
 			</section>
 			{#if showMembers && visible}
-				<aside
-					class="members"
-					aria-label="Members"
+				<div
+					class="member-pane"
+					style:inline-size={`${memberWidth}%`}
 					transition:slide={{ axis: 'x', duration: prefersReducedMotion.current ? 0 : 160 }}>
-					{#if memberRoot && group}
-						{#key group.uuid}
-							<PresetMemberList
-								root={memberRoot}
-								{group}
-								{preset}
-								mode={preset ? 'preset' : 'group'} />
-						{/key}
-					{/if}
-				</aside>
+					<!-- The splitter is a focusable range separator with arrow-key support. -->
+					<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+					<div
+						class="member-sash"
+						class:resizing={!!resize}
+						role="separator"
+						tabindex="0"
+						aria-label="Resize Members pane"
+						aria-controls={memberPaneId}
+						aria-orientation="vertical"
+						aria-valuemin={minMemberWidth}
+						aria-valuemax={maxMemberWidth}
+						aria-valuenow={memberWidth}
+						aria-valuetext={`${memberWidth}% for members`}
+						onpointerdown={startResize}
+						onpointermove={moveResize}
+						onpointerup={(event) => {
+							moveResize(event);
+							finishResize(event, true);
+						}}
+						onpointercancel={(event) => finishResize(event, false)}
+						onlostpointercapture={(event) => finishResize(event, true)}
+						onkeydown={resizeKey}></div>
+					<aside class="members" aria-label="Members" id={memberPaneId}>
+						{#if memberRoot && group}
+							{#key group.uuid}
+								<PresetMemberList
+									root={memberRoot}
+									{group}
+									{preset}
+									mode={preset ? 'preset' : 'group'} />
+							{/key}
+						{/if}
+					</aside>
+				</div>
 			{/if}
 		</div>
 	{:else}
@@ -266,15 +363,37 @@
 		min-height: 0;
 	}
 	.tree {
-		flex: 1 1 55%;
+		flex: 1 1 0;
+	}
+	.member-pane {
+		display: flex;
+		flex: 0 0 auto;
+		min-inline-size: 0;
+	}
+	.member-sash {
+		display: grid;
+		place-items: center;
+		flex: 0 0 0.45rem;
+		touch-action: none;
+		cursor: col-resize;
+	}
+	.member-sash::before {
+		content: '';
+		block-size: 100%;
+		inline-size: 1px;
+		background: color-mix(in srgb, currentColor 18%, transparent);
+	}
+	.member-sash:hover::before,
+	.member-sash:focus-visible::before,
+	.member-sash.resizing::before {
+		inline-size: 2px;
+		background: var(--gc-color-focus);
 	}
 	.members {
-		inline-size: 45%;
+		flex: 1 1 0;
 		min-inline-size: 0;
 		overflow: auto;
-		border-inline-start: 1px solid color-mix(in srgb, currentColor 14%, transparent);
 		background: color-mix(in srgb, currentColor 3%, transparent);
-		margin-inline-start: 0.2rem;
 	}
 	dialog {
 		background: var(--gc-color-background, #20232a);

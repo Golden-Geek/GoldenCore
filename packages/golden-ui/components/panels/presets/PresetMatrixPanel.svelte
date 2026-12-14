@@ -9,6 +9,7 @@
 	import type { UiPresetEdit } from '../../../generated/rust_protocol/UiPresetEdit';
 	import type { UiPresetMatrixCell } from '../../../generated/rust_protocol/UiPresetMatrixCell';
 	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
+	import { getContainerColorForNode } from '../../../store/node-types';
 	import { canEditParameterValue } from '../../../store/parameter-value-access';
 	import { appState } from '../../../store/workbench.svelte';
 	import { fromRustParamValue } from '../../../transport/codecs/values';
@@ -32,6 +33,7 @@
 		matrixColumnLimit,
 		matrixColumns,
 		matrixColumnWidth,
+		matrixColumnWraps,
 		matrixHeadingWidth,
 		matrixQueryRow,
 		matrixRowAt,
@@ -130,12 +132,18 @@
 			.map(({ node }) => node)
 			.filter(isPresetMember)
 	);
-	const columns = $derived(
+	const hierarchy = $derived(
 		matrixColumns(
 			graph,
 			folders.find((child) => child.decl_id === 'presets')
 		)
 	);
+	const columns = $derived(hierarchy.columns);
+	const railStep = 5;
+	const customPresetColor = (preset: UiNodeDto) =>
+		preset.meta.presentation?.color ? getContainerColorForNode(preset) : undefined;
+	const railInset = $derived(hierarchy.branchLevels ? 2 + hierarchy.branchLevels * railStep : 0);
+	const headerHeight = $derived(matrixRowHeight + 2 * railInset);
 	let expanded = $state.raw(new Map<string, MatrixExpansion>());
 	const layout = $derived(matrixRows(members, expanded));
 	let visible = $state(false);
@@ -147,7 +155,7 @@
 	let left = $state(0);
 	const rowStart = $derived(axisStart(top, matrixRowHeight, layout.total));
 	const rowEnd = $derived(
-		axisEnd(top, Math.max(0, height - matrixRowHeight), matrixRowHeight, layout.total)
+		axisEnd(top, Math.max(0, height - headerHeight), matrixRowHeight, layout.total)
 	);
 	const columnStart = $derived(axisStart(left, matrixColumnWidth, columns.length));
 	const columnEnd = $derived(
@@ -162,6 +170,7 @@
 		return rows;
 	});
 	const shownColumns = $derived(columns.slice(columnStart, columnEnd));
+	const wraps = $derived(matrixColumnWraps(columns, columnStart, columnEnd));
 	type Projection = {
 		scope: object;
 		cells: ReadonlyMap<string, UiPresetMatrixCell>;
@@ -426,8 +435,8 @@
 			const y = active.row * matrixRowHeight;
 			const x = active.column * matrixColumnWidth;
 			if (y < top) viewport.scrollTop = y;
-			else if (y + 2 * matrixRowHeight > top + height)
-				viewport.scrollTop = y + 2 * matrixRowHeight - height;
+			else if (y + headerHeight + matrixRowHeight > top + height)
+				viewport.scrollTop = y + headerHeight + matrixRowHeight - height;
 			if (x < left) viewport.scrollLeft = x;
 			else if (x + matrixColumnWidth + matrixHeadingWidth > left + width) {
 				viewport.scrollLeft = x + matrixColumnWidth + matrixHeadingWidth - width;
@@ -458,10 +467,10 @@
 				select(event.ctrlKey ? layout.total - 1 : row, columns.length - 1, true);
 				break;
 			case 'PageDown':
-				select(row + Math.max(1, Math.floor(height / matrixRowHeight) - 1), column, true);
+				select(row + Math.max(1, Math.floor((height - headerHeight) / matrixRowHeight)), column, true);
 				break;
 			case 'PageUp':
-				select(row - Math.max(1, Math.floor(height / matrixRowHeight) - 1), column, true);
+				select(row - Math.max(1, Math.floor((height - headerHeight) / matrixRowHeight)), column, true);
 				break;
 			case 'Enter':
 			case 'F2':
@@ -612,33 +621,63 @@
 				style:--heading={`${matrixHeadingWidth}px`}
 				style:--column={`${matrixColumnWidth}px`}
 				style:--row={`${matrixRowHeight}px`}
+				style:--header={`${headerHeight}px`}
+				style:--rail-inset={`${railInset}px`}
 				style:width={`${matrixHeadingWidth + columns.length * matrixColumnWidth}px`}
-				style:height={`${(layout.total + 1) * matrixRowHeight}px`}>
+				style:height={`${headerHeight + layout.total * matrixRowHeight}px`}>
 				<div class="column-headers" role="row" aria-rowindex={1}>
 					<div class="corner" role="columnheader" aria-colindex={1}>
 						<span>Member</span>
 						<span class="live-heading">Live value</span>
 					</div>
-					{#each shownColumns as column, index (column.preset.uuid)}
+					{#each wraps as branch (branch.preset.uuid)}
+						<div
+							class="column-wrap"
+							aria-hidden="true"
+							data-preset-branch={branch.preset.uuid}
+							data-depth={branch.depth}
+							style:--branch-inset={`${2 + branch.depth * railStep}px`}
+							style:--preset-color={customPresetColor(branch.preset)}
+							style:left={`${matrixHeadingWidth + branch.index * matrixColumnWidth + 1}px`}
+							style:width={`${(branch.end - branch.index) * matrixColumnWidth - 2}px`}>
+						</div>
+					{/each}
+					{#each shownColumns as column (column.preset.uuid)}
 						{@const preview = session?.presetPreview.preset(column.preset.uuid)}
+						{@const parentLabel = column.parentIndex === undefined
+							? undefined
+							: columns[column.parentIndex].preset.meta.label}
+						{@const relationship = parentLabel ? `Child of ${parentLabel}` : undefined}
+						{@const branchParent = column.end > column.index + 1}
+						{@const color = customPresetColor(column.preset)}
 						<div
 							class="column-header"
+							class:branch-parent={branchParent}
+							class:custom-colored={!!color}
+							data-node-id={column.preset.node_id}
+							style:--preset-color={color}
 							class:last-loaded={lastLoaded === column.preset.uuid}
 							aria-current={lastLoaded === column.preset.uuid ? 'true' : undefined}
 							aria-label={column.preset.meta.label}
+							aria-describedby={relationship ? `${domId}-branch-${column.index}` : undefined}
 							role="columnheader"
-							aria-colindex={columnStart + index + 2}
-							title={lastLoaded === column.preset.uuid
-								? column.preset.meta.label + ' · Last loaded preset'
-								: column.preset.meta.label}
-							style:left={`${matrixHeadingWidth + (columnStart + index) * matrixColumnWidth}px`}
-							style:padding-inline-start={`${0.5 + Math.min(column.depth, 6) * 0.6}rem`}
+							aria-colindex={column.index + 2}
+							title={[
+								column.preset.meta.label,
+								relationship,
+								lastLoaded === column.preset.uuid ? 'Last loaded preset' : undefined
+							].filter(Boolean).join(' · ')}
+							style:left={`${matrixHeadingWidth + column.index * matrixColumnWidth + (branchParent ? 2 : 4)}px`}
+							style:--lead-top={branchParent ? `${4 + column.depth * railStep}px` : undefined}
 							use:observePresetPreview={{
 								preview: session?.presetPreview,
 								kind: 'preset',
 								uuid: column.preset.uuid,
 								hover: true
 							}}>
+							{#if relationship}
+								<span id={`${domId}-branch-${column.index}`} hidden>{relationship}</span>
+							{/if}
 							<PresetMatrixLabel preset={column.preset} />
 							<PresetLoadProgress preset={column.preset.uuid} />
 							{#if preview}<PresetPreviewValue row={preview} overlay />{/if}
@@ -658,7 +697,7 @@
 						class="matrix-row"
 						role="row"
 						aria-rowindex={row.index + 2}
-						style:top={`${(row.index + 1) * matrixRowHeight}px`}>
+						style:top={`${headerHeight + row.index * matrixRowHeight}px`}>
 						<div
 							class="row-header"
 							class:slot={row.slotIndex !== null}
@@ -782,6 +821,8 @@
 		--preset-matrix-card: color-mix(in srgb, var(--gc-color-text) 7%, var(--gc-color-panel));
 		--preset-matrix-edge: color-mix(in srgb, var(--gc-color-text) 14%, transparent);
 		--preset-matrix-shadow: 0 0.12rem 0.36rem rgb(0 0 0 / 22%), 0 0.05rem 0.12rem rgb(0 0 0 / 16%);
+		--preset-matrix-rail: var(--gc-preset-preview-local, #65d6e1);
+		--preset-matrix-branch: var(--gc-preset-preview-inherited, #bd9cf2);
 		background: var(--preset-matrix-bed);
 		font-size: 0.75rem;
 		display: flex;
@@ -808,6 +849,7 @@
 		block-size: var(--row);
 	}
 	.column-headers {
+		block-size: var(--header);
 		position: sticky;
 		inset-block-start: 0;
 		z-index: 3;
@@ -822,10 +864,29 @@
 		top: 0;
 		inline-size: var(--column);
 	}
+	.column-wrap,
+	.column-header {
+		--wrap-color: var(--preset-color, var(--preset-matrix-branch));
+		--top-line: inset 0 2px var(--line-color, var(--preset-matrix-rail));
+	}
+	.column-wrap {
+		--line-color: var(--wrap-color);
+		position: absolute;
+		inset-block: var(--branch-inset);
+		box-sizing: border-box;
+		border: 1px solid color-mix(in srgb, var(--wrap-color) 45%, transparent);
+		border-block-start-color: transparent;
+		border-radius: 0.44rem;
+		box-shadow: var(--top-line);
+		background: color-mix(in srgb, var(--wrap-color) 7%, transparent);
+		pointer-events: none;
+	}
 	.column-header {
 		box-sizing: border-box;
-		padding-inline-end: 0.45rem;
-		block-size: 100%;
+		top: var(--rail-inset);
+		inline-size: calc(var(--column) - 8px);
+		block-size: var(--row);
+		padding-inline: 0.45rem;
 		border-radius: 0.44rem;
 		border: 1px solid var(--preset-matrix-edge);
 		background: var(--preset-matrix-card);
@@ -834,6 +895,17 @@
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
+	}
+	.column-header.branch-parent {
+		top: var(--lead-top);
+		inline-size: calc(var(--column) - 5px);
+		block-size: calc(var(--row) + var(--rail-inset) - var(--lead-top));
+		border-block-start-color: transparent;
+		border-inline-start-color: transparent;
+		border-start-end-radius: 0.22rem;
+		background: color-mix(in srgb, var(--wrap-color) 19%, var(--preset-matrix-card));
+		box-shadow: none;
+		font-weight: 600;
 	}
 	.row-header,
 	.corner {
@@ -930,10 +1002,17 @@
 			var(--preset-matrix-card)
 		);
 	}
+	.column-header.custom-colored:not(.branch-parent, .last-loaded) {
+		--line-color: var(--preset-color);
+		background: color-mix(in srgb, var(--preset-color) 17%, var(--preset-matrix-card));
+		box-shadow: var(--top-line), var(--preset-matrix-shadow);
+	}
 	.column-header.last-loaded {
-		box-shadow:
-			inset 0 2px var(--gc-preset-preview-local, #65d6e1),
-			var(--preset-matrix-shadow);
+		box-shadow: var(--top-line), var(--preset-matrix-shadow);
+	}
+	.column-header.branch-parent.last-loaded,
+	.column-header.custom-colored.last-loaded {
+		background: color-mix(in srgb, var(--wrap-color) 30%, var(--preset-matrix-card));
 	}
 	.matrix-cell.inherited {
 		border-inline-start: 2px solid var(--gc-preset-preview-inherited, #bd9cf2);

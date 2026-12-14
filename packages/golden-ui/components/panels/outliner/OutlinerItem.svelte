@@ -17,6 +17,7 @@
 	import type { OutlinerDropTarget } from './drag-drop';
 	import { resolveOutlinerRowSupplement } from './outliner-row-registry';
 	import NodeAddButton from '../../common/NodeAddButton.svelte';
+	import PresetLoadProgress from '../presets/PresetLoadProgress.svelte';
 	import {
 		presetAncestor,
 		presetChildren,
@@ -479,6 +480,7 @@
 				role="group"
 				class:selected={selectionHighlightEnabled && isSelected}
 				class:last-loaded-preset={isLastLoadedPreset}
+				class:preset-row={node.node_type === PRESET_TYPE}
 				class:has-arrow={hasArrow}
 				class:current-reference={isCurrentReference}
 				class:custom-color={hasCustomColor}
@@ -499,6 +501,7 @@
 						presetCopyTarget = false;
 				}}
 				ondrop={(event) => void drop(event, node)}>
+				{#if node.node_type === PRESET_TYPE}<PresetLoadProgress preset={node.uuid} outliner />{/if}
 				{#if hasArrow}
 					<div aria-hidden="true" onclick={() => setExpanded(!isExpanded)}>
 						<Arrow direction={isExpanded ? 'down' : 'right'} color={accentColor} />
@@ -654,6 +657,10 @@
 
 	.outliner-item-content.custom-color {
 		background-color: rgba(from var(--node-accent-color) r g b / 0.11);
+	}
+
+	.preset-row {
+		isolation: isolate;
 	}
 
 	.outliner-item-content.last-loaded-preset {

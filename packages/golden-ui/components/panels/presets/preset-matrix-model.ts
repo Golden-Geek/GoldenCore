@@ -24,21 +24,54 @@ export type MatrixRow = {
 	slot?: UiPresetSlotChoice;
 };
 
+export type MatrixColumn = {
+	preset: UiNodeDto;
+	index: number;
+	end: number;
+	depth: number;
+	parentIndex?: number;
+};
+
 export function matrixColumns(graph: GraphState | null, folder: UiNodeDto | undefined) {
 	const pending = presetChildren(graph, folder)
 		.filter(isPresetNode)
 		.reverse()
 		.map((preset) => ({ preset, depth: 0 }));
-	const columns: { preset: UiNodeDto; depth: number }[] = [];
+	const columns: MatrixColumn[] = [];
+	const ancestors: number[] = [];
+	let branchLevels = 0;
 	while (pending.length) {
-		const item = pending.pop()!;
-		columns.push(item);
-		const children = presetChildren(graph, item.preset).filter(isPresetNode);
-		for (let index = children.length - 1; index >= 0; index--) {
-			pending.push({ preset: children[index], depth: item.depth + 1 });
-		}
+		const { preset, depth } = pending.pop()!;
+		const index = columns.length;
+		while (ancestors.length > depth) columns[ancestors.pop()!].end = index;
+		columns.push({ preset, index, end: index + 1, depth, parentIndex: ancestors.at(-1) });
+		ancestors.push(index);
+
+		const children = presetChildren(graph, preset).filter(isPresetNode);
+		if (children.length) branchLevels = Math.max(branchLevels, depth + 1);
+		for (let child = children.length - 1; child >= 0; child--)
+			pending.push({ preset: children[child], depth: depth + 1 });
 	}
-	return columns;
+	for (const index of ancestors) columns[index].end = columns.length;
+	return { columns, branchLevels };
+}
+
+/** Include ancestor wraps that start outside the mounted column window. */
+export function matrixColumnWraps(columns: MatrixColumn[], start: number, end: number) {
+	if (end <= start) return [];
+	const wraps: MatrixColumn[] = [];
+	let parent = columns[start]?.parentIndex;
+	while (parent !== undefined) {
+		const ancestor = columns[parent];
+		wraps.push(ancestor);
+		parent = ancestor.parentIndex;
+	}
+	wraps.reverse();
+	for (let index = start; index < end; index++) {
+		const column = columns[index];
+		if (column.end > index + 1) wraps.push(column);
+	}
+	return wraps;
 }
 
 export function matrixRows(members: UiNodeDto[], expanded: ReadonlyMap<string, MatrixExpansion>) {
