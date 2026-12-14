@@ -9,6 +9,8 @@
 	import viewIcon from '../../../style/icons/preset/preview.svg';
 	import type { UiNodeDto } from '../../../types';
 	import PresetMember from './PresetMember.svelte';
+	import NodeInspector from '../inspector/NodeInspector.svelte';
+	import { getIconURLForNode } from '../../../store/node-types';
 	import {
 		isPresetMember,
 		presetAncestor,
@@ -237,22 +239,28 @@
 	}
 </script>
 
-<section class="member-list" aria-label="Preset Member List">
-	<header
-		role="group"
-		aria-label="Member list actions"
-		ondragover={(event) => dragOver(event, root)}
-		ondrop={(event) => void drop(event, root)}
-		class:drop-on={dropOn === root.uuid}>
-		{#if container}
-			<button
-				class="heading"
-				type="button"
-				onclick={() => session?.selectNode(container.node_id, 'REPLACE')}
-				data-local-context-menu
-				data-node-id={container.node_id}
-				oncontextmenu={(event) => folderMenu(event, container)}>Members</button>
-		{:else}<strong>Members</strong>{/if}
+<section
+	class="member-list"
+	aria-label="Preset Member List"
+	class:drop-on={dropOn === root.uuid}
+	ondragover={(event) => {
+		if (!event.defaultPrevented) dragOver(event, root);
+	}}
+	ondrop={(event) => {
+		if (!event.defaultPrevented) void drop(event, root);
+	}}>
+	{#if container}
+		<NodeInspector
+			nodes={[container]}
+			level={1}
+			includeChildren={false}
+			{headerActions}
+			content={memberRows} />
+	{/if}
+</section>
+
+{#snippet headerActions()}
+	<div class="member-actions" role="group" aria-label="Member list actions">
 		{#if preset}
 			<button
 				class="icon"
@@ -274,7 +282,10 @@
 			title="Add member"
 			disabled={busy}
 			onclick={() => void addMember()}><img src={plusIcon} alt="" /></button>
-	</header>
+	</div>
+{/snippet}
+
+{#snippet memberRows()}
 	{#each visibleRows as { node, depth } (node.uuid)}
 		<div
 			role="group"
@@ -295,8 +306,10 @@
 							data-node-id={node.node_id}
 							oncontextmenu={(event) => folderMenu(event, node)}
 							onclick={() => session?.selectNode(node.node_id, 'REPLACE')}
-							>{node.meta.label}</button>
-					{:else}<div class="folder">{node.meta.label}</div>{/if}
+							><img src={getIconURLForNode(node)} alt="" />{node.meta.label}</button>
+					{:else}<div class="folder">
+							<img src={getIconURLForNode(node)} alt="" />{node.meta.label}
+						</div>{/if}
 				{/if}
 			{:else if !preset || showsState(node.uuid)}
 				<PresetMember member={node} {mode} {preset} cell={cells?.get(node.uuid)} />
@@ -311,42 +324,32 @@
 		</footer>
 	{/if}
 	{#if error}<p role="alert">{error}</p>{/if}
-</section>
+{/snippet}
 
 <style>
 	.member-list {
 		padding: 0.3rem;
 		min-width: 0;
 	}
-	header,
+	.member-actions,
 	footer {
 		display: flex;
 		align-items: center;
 		gap: 0.35rem;
 		padding-block: 0.2rem;
 	}
-	header .heading,
-	header strong {
-		margin-inline-end: auto;
-	}
-	header button {
+	.member-actions button {
 		display: grid;
 		place-items: center;
 		padding: 0.2rem;
 	}
-	.heading {
-		background: transparent;
-		color: inherit;
-		border: 0;
-		font-weight: 600;
-	}
-	header .icon {
+	.member-actions .icon {
 		border: 0;
 		border-radius: 0.4rem;
 		background: transparent;
 		filter: saturate(0.25);
 	}
-	header .icon[aria-pressed='true'] {
+	.member-actions .icon[aria-pressed='true'] {
 		background: var(--gc-color-control-bg, #343c4a);
 	}
 	img {
@@ -357,6 +360,9 @@
 		outline: 1px solid var(--gc-preset-preview-local, #65d6e1);
 	}
 	.folder {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
 		padding: 0.2rem 0.35rem;
 		font-weight: 600;
 	}

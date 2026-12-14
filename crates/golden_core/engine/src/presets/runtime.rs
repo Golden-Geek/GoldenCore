@@ -3,13 +3,14 @@ use std::time::Duration;
 
 use crate::{
     engine::{Engine, EngineEditError},
+    events::{CustomEvent, EventKind},
     node::{Curve, CurveCursor, Node, NodeId, NodeUuid},
     parameter::{CssValue, ParamValue, Parameter},
 };
 
 use super::{
-    PreparedPresetRecall, PresetAction, PresetActionKey, PresetActionSample, PresetActionTime, PresetRecallTiming,
-    PresetTarget,
+    PRESET_TYPE, PreparedPresetRecall, PresetAction, PresetActionKey, PresetActionSample, PresetActionTime,
+    PresetRecallTiming, PresetTarget,
 };
 
 pub(crate) struct PresetOutput {
@@ -169,15 +170,24 @@ impl<T: Node> Engine<T> {
     }
 
     pub(crate) fn activate_preset_recall(&mut self, mut recall: ActivePresetRecall) -> Vec<super::PresetActionFailure> {
-        if recall.whole_preset && self.preset_runtime.last_loaded != Some(recall.preset) {
+        if recall.whole_preset {
             self.preset_runtime.last_loaded = Some(recall.preset);
-            self.push_ui_custom_event("golden.presets.loaded", None, serde_json::json!(recall.preset));
+            self.push_ui_event_kind(EventKind::Custom(CustomEvent::latest(
+                "golden.presets.loaded",
+                None,
+                serde_json::json!(recall.preset),
+            )));
         }
         let mut active = std::mem::take(&mut self.preset_runtime.active);
-        for previous in &mut active {
-            // Owners change on commit. Preserve unrelated tracks and actions in the same recall.
+        active.retain_mut(|previous| {
+            if recall.whole_preset && self.is_descendant_preset(previous.preset, recall.preset) {
+                previous.interrupt(self);
+                return false;
+            }
+            // Independent preset branches can still own disjoint tracks and actions.
             previous.interrupt_actions(self, |target| recall.targets.contains(target));
-        }
+            true
+        });
         self.preset_runtime.active = active;
         let generation = recall.generation;
         recall.discard_actions(|target| self.preset_target_interrupted(target, generation));
@@ -232,19 +242,26 @@ impl<T: Node> Engine<T> {
             if !generations.contains(&recall.generation) {
                 return true;
             }
-            recall.interrupt_actions(self, |_| true);
-            for track in &recall.tracks {
-                if self
-                    .preset_output(track.node)
-                    .is_some_and(|output| output.generation == recall.generation)
-                {
-                    release_track(self, track.node);
-                }
-            }
+            recall.interrupt(self);
             false
         });
         self.preset_runtime.has_actions = active.iter().any(ActivePresetRecall::has_actions);
         self.preset_runtime.active = active;
+    }
+
+    fn is_descendant_preset(&self, preset: NodeUuid, ancestor: NodeUuid) -> bool {
+        let mut current = self.node_id_by_uuid(preset).and_then(|id| self.nodes.get(id));
+        while let Some(parent) = current
+            .and_then(|node| node.node_data().parent)
+            .and_then(|id| self.nodes.get(id))
+            .filter(|node| node.get_type() == PRESET_TYPE)
+        {
+            if parent.node_data().meta.uuid == ancestor {
+                return true;
+            }
+            current = Some(parent);
+        }
+        false
     }
 
     fn preset_target_interrupted(&self, target: &PresetTarget, generation: u64) -> bool {
@@ -316,6 +333,18 @@ impl ActivePresetRecall {
             }
             true
         });
+    }
+
+    fn interrupt<T: Node>(&mut self, engine: &mut Engine<T>) {
+        self.interrupt_actions(engine, |_| true);
+        for track in &self.tracks {
+            if engine
+                .preset_output(track.node)
+                .is_some_and(|output| output.generation == self.generation)
+            {
+                release_track(engine, track.node);
+            }
+        }
     }
 
     fn interrupt_actions<T: Node>(&mut self, engine: &mut Engine<T>, includes: impl Fn(&PresetTarget) -> bool) {

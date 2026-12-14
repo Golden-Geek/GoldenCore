@@ -23,6 +23,18 @@ pub(crate) fn upgrade_loaded_presets<T: Node>(engine: &mut Engine<T>) -> Result<
         if !preset && node.get_type() != PRESET_GROUP_TYPE {
             continue;
         }
+        let permissions = &node.node_data().meta.user_permissions;
+        if !permissions.can_edit_color {
+            let mut permissions = permissions.clone();
+            permissions.can_edit_color = true;
+            edits.push(Edit::PatchMeta {
+                node: id,
+                patch: NodeMetaPatch {
+                    user_permissions: Some(permissions),
+                    ..Default::default()
+                },
+            });
+        }
         if preset {
             for trigger in load_triggers() {
                 if child_by_decl(engine, id, &trigger.node.node_data().meta.decl_id.0).is_none() {

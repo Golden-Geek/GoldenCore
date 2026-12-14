@@ -29,7 +29,9 @@
 		maxChildLevel = null,
 		labelOverride = null,
 		density = 'default',
-		referencePickerViews = []
+		referencePickerViews = [],
+		headerActions,
+		content
 	} = $props<{
 		nodes: UiNodeDto[];
 		level: number;
@@ -41,6 +43,8 @@
 		labelOverride?: string | null;
 		density?: 'default' | 'compact';
 		referencePickerViews?: NodePickerModalView[];
+		headerActions?: Snippet;
+		content?: Snippet;
 	}>();
 
 	let session = $derived(appState.session);
@@ -111,7 +115,7 @@
 	});
 	let isParameter = $derived(node?.data.kind === 'parameter');
 	let showAsContainer = $derived(!isParameter);
-	let hasChildren = $derived(childNodes.length > 0);
+	let hasChildren = $derived(childNodes.length > 0 || !!content);
 	let canBeDisabled = $derived(node?.meta?.can_be_disabled ?? false);
 	let isNameChangeable = $derived(node?.meta?.user_permissions.can_edit_name ?? false);
 	let iconURL = $derived(getIconURLForNode(node));
@@ -137,7 +141,9 @@
 	});
 
 	let creatableItems = $derived(node.creatable_user_items ?? []);
-	let showAddButton = $derived(!isRoot && showAsContainer && creatableItems.length > 0);
+	let showAddButton = $derived(
+		!isRoot && showAsContainer && creatableItems.length > 0 && !headerActions
+	);
 	const footerHoverToken = Symbol('node-inspector-footer-hover');
 	let hoverActive = $state(false);
 
@@ -444,6 +450,9 @@
 					{@render builtInChildren(extraClass)}
 				{/snippet}
 			</ParameterInspector>
+		{:else if content}
+			{@render builtInHeader(headerActions)}
+			{@render builtInContent(content)}
 		{:else if customInspectorEntry?.inlineChildren}
 			{@render builtInChildItems()}
 		{:else if CustomInspectorComponent}

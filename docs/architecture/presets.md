@@ -195,8 +195,9 @@ Choose **Save** for all, changed or manually selected state. **Update** refreshe
 local state. **Load** uses the preset transition and **Set** applies immediately.
 A source's context menu can save it into a preset, remove its contribution, or
 remove its group memberships. Saving a new source adds it to the group in the
-same history entry. Both Outliners highlight the last loaded whole preset in
-the current project, which also supplies the **Last Loaded** menu action.
+same history entry. Both Outliners and the corresponding Matrix column
+highlight the last loaded whole preset in the current project. Its identity
+also supplies the **Last Loaded** menu action.
 Removing a member from a preset clears its local state and prevents inheritance
 from earlier ancestors until explicitly restored or replaced by new local state.
 
@@ -208,7 +209,11 @@ entry. The pages also retain captured controllers and provider actions. The
 group's authored order drives the compact member list.
 
 **Load** and **Direct Load** are ordinary Trigger parameters. They queue the
-shared preset operation after the trigger is admitted. A preset's enabled
+shared preset operation after the trigger is admitted. A whole-preset load
+retires active transitions belonging to descendant presets. A descendant's
+remaining tracks hand off to their committed destinations. Unrelated presets
+can keep transitioning. The Outliner marks the newest load's progress in pink
+and other in-progress loads in blue. A preset's enabled
 Duration and Interpolation Curve take precedence over their inherited settings.
 Group Duration and Curve supply the fallback. Loading an older project upgrades
 the former transition toggles and gives its editable stored values ordinary
@@ -221,8 +226,10 @@ Hovering a source looks up the visible preset rows, including destinations
 expanded by an aggregate provider. The session's Preview on hover control defaults to on and projects the hovered preset into visible
 Inspector and Dashboard controls. Specialized editors can register an
 address with `observePresetPreview` and render the typed destination from
-`session.presetPreview`. The preview fills the parameter's value area while the pointer is over the preset. The solid and dashed accents identify local and inherited
-destinations, with the originating preset and provider available on each preview.
+`session.presetPreview`. Numeric controls draw the preview on the slider
+and in its value field. Other previews fill the parameter's value area
+while the pointer is over the preset. Local and inherited destinations use
+distinct colors, with the originating preset and provider available on each preview.
 
 The runtime serves these batches with the observation capability. It checks
 the project generation on the engine actor and asks the winning provider for

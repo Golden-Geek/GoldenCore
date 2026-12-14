@@ -23,7 +23,7 @@
 		accessibleLabel = 'Adjust value',
 		showValue = false,
 		forceInfinite = false,
-		preview = null as { value: number; inherited: boolean; label: string } | null
+		preview = null as { value: number; text: string; inherited: boolean; label: string } | null
 	} = $props();
 
 	let infiniteMode = $derived(min === undefined || max === undefined || forceInfinite);
@@ -31,7 +31,10 @@
 
 	let isHorizontal = $derived(orientation === 'horizontal');
 	let isDragging = $state(false);
-	let displayPreview = $derived(!infiniteMode && !isDragging && max > min ? preview : null);
+	let displayPreview = $derived(isDragging ? null : preview);
+	let paintValue = $derived(
+		displayPreview && !infiniteMode ? Math.min(max, Math.max(min, displayPreview.value)) : value
+	);
 	const previewDescriptionId = $props.id();
 	let initialValue = 0;
 	let rawValue = 0;
@@ -42,24 +45,26 @@
 
 	let midZero = $derived(min < 0 && max > 0);
 	let relativeValue = $derived(
-		midZero ? (value >= 0 ? value / max : value / min) : (value - min) / (max - min)
+		midZero
+			? paintValue >= 0
+				? paintValue / max
+				: paintValue / min
+			: (paintValue - min) / (max - min)
 	);
 	let relativeZero = $derived(midZero ? Math.abs(min) / (max - min) : 0);
 
 	let targetLeft = $derived(
-		!midZero ? 0 : value >= 0 ? relativeZero : relativeZero * (1 - relativeValue)
+		!midZero ? 0 : paintValue >= 0 ? relativeZero : relativeZero * (1 - relativeValue)
 	);
 
 	let targetRight = $derived(
 		1 -
 			(!midZero
 				? relativeValue
-				: value >= 0
+				: paintValue >= 0
 					? relativeZero + relativeValue * (1 - relativeZero)
 					: relativeZero)
 	);
-	const markerPosition = (sample: number) =>
-		100 * Math.max(0, Math.min(1, (sample - min) / (max - min)));
 
 	function publish(candidate: number) {
 		const next = constrainSliderValue(candidate, { min, max, step, stepBase });
@@ -238,9 +243,13 @@
 {#if infiniteMode}
 	<button
 		class="button infinite-slider {isDragging ? 'dragging' : ''}"
+		class:previewing={!!displayPreview}
+		class:inherited-preview={displayPreview?.inherited}
+		title={displayPreview?.label}
 		role="slider"
 		aria-label={accessibleLabel}
-		aria-valuenow={value}
+		aria-valuenow={displayPreview?.value ?? value}
+		aria-valuetext={displayPreview?.text}
 		aria-valuemin={min}
 		aria-valuemax={max}
 		aria-orientation={isHorizontal ? 'horizontal' : 'vertical'}
@@ -256,12 +265,14 @@
 		}}
 		onblur={() => finish()}
 		onclick={(event) => event.stopPropagation()}>
-		↔
+		{displayPreview?.text ?? '↔'}
 	</button>
 {:else}
 	<div
 		class="slider"
 		class:disabled
+		class:previewing={!!displayPreview}
+		class:inherited-preview={displayPreview?.inherited}
 		class:vertical={!isHorizontal}
 		class:readonly={readOnly}
 		bind:this={sliderDiv}
@@ -278,7 +289,8 @@
 		onclick={(event) => event.stopPropagation()}
 		role="slider"
 		aria-label={accessibleLabel}
-		aria-valuenow={value}
+		aria-valuenow={displayPreview?.value ?? value}
+		aria-valuetext={displayPreview?.text}
 		aria-valuemin={min}
 		aria-valuemax={max}
 		aria-disabled={disabled || readOnly}
@@ -289,27 +301,16 @@
 		style="--bg-color: {bgColor}; --fg-color: {fgColor};">
 		<div
 			class="slider-foreground {midZero ? 'mid-zero' : ''}"
-			style="--value: {(value - min) / (max - min)};  --left:{targetLeft *
-				100}%; --right:{targetRight * 100}%">
+			style="--left:{targetLeft * 100}%; --right:{targetRight * 100}%">
 		</div>
 		{#if displayPreview}
 			<span id={previewDescriptionId} hidden>{displayPreview.label}</span>
-			<span
-				class="preset-slider-marker live"
-				aria-hidden="true"
-				style="--position: {markerPosition(value)}%"></span>
-			<span
-				class="preset-slider-marker destination"
-				class:inherited={displayPreview.inherited}
-				aria-hidden="true"
-				style="--position: {markerPosition(displayPreview.value)}%"></span>
 		{/if}
-
-		{#if label || showValue}
+		{#if label || showValue || displayPreview}
 			<div class="slider-label">
 				{label}
-				{label && showValue ? ' : ' : ''}
-				{showValue ? value.toFixed(3) : ''}
+				{label && (showValue || displayPreview) ? ' : ' : ''}
+				{displayPreview?.text ?? (showValue ? value.toFixed(3) : '')}
 			</div>
 		{/if}
 	</div>
@@ -376,35 +377,24 @@
 		/* width: calc(var(--value) * 100%); */
 		pointer-events: none;
 	}
-	.preset-slider-marker {
-		position: absolute;
-		inset-block: 0;
-		inset-inline-start: clamp(1px, var(--position), calc(100% - 1px));
-		border-inline-start: 2px solid currentColor;
-		pointer-events: none;
+	.previewing {
+		--slider-preview-color: var(--gc-preset-preview-local, #65d6e1);
+		color: var(--slider-preview-color);
 	}
-	.preset-slider-marker.live {
-		color: color-mix(in srgb, var(--gc-color-text) 55%, transparent);
+	.previewing.inherited-preview {
+		--slider-preview-color: var(--gc-preset-preview-inherited, #bd9cf2);
 	}
-	.preset-slider-marker.destination {
-		color: var(--gc-preset-preview-local, #65d6e1);
+	.slider.previewing {
+		box-shadow: inset 0 0 0 1px var(--slider-preview-color);
 	}
-	.preset-slider-marker.destination.inherited {
-		color: var(--gc-preset-preview-inherited, #bd9cf2);
-		border-inline-start-style: dashed;
+	.slider.previewing .slider-foreground {
+		background: color-mix(in srgb, var(--slider-preview-color) 28%, transparent);
 	}
-	.slider.vertical .preset-slider-marker {
-		inset-inline: 0;
-		inset-block-start: auto;
-		inset-block-end: clamp(1px, var(--position), calc(100% - 1px));
-		border-inline: 0;
-		border-block-start: 2px solid currentColor;
-	}
-	.slider.vertical .preset-slider-marker.inherited {
-		border-block-start-style: dashed;
+	.slider.previewing .slider-label {
+		color: var(--slider-preview-color);
 	}
 
-	.readonly .slider-foreground {
+	.readonly:not(.previewing) .slider-foreground {
 		background: var(--gc-color-readonly);
 	}
 
@@ -434,6 +424,9 @@
 
 	.infinite-slider:hover {
 		color: var(--gc-color-text);
+	}
+	.infinite-slider.previewing {
+		color: var(--slider-preview-color);
 	}
 
 	.infinite-slider:hover,

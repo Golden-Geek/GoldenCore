@@ -17,6 +17,8 @@
 		layoutMode = 'default',
 		accessibleLabel = undefined,
 		iconSrc = parameterTriggerIcon,
+		iconOnly = false,
+		iconAccent,
 		insideLabel = null,
 		readOnly: externalReadOnly = false
 	} = $props<{
@@ -24,6 +26,8 @@
 		layoutMode?: 'default' | 'widget';
 		accessibleLabel?: string;
 		iconSrc?: string;
+		iconOnly?: boolean;
+		iconAccent?: string;
 		insideLabel?: string | null;
 		readOnly?: boolean;
 	}>();
@@ -113,22 +117,31 @@
 	type="button"
 	aria-label={accessibleLabel}
 	title={accessibleLabel}
+	style:--trigger-icon-accent={iconAccent}
 	class="trigger"
 	class:widget-layout={layoutMode === 'widget'}
+	class:icon-only={iconOnly}
 	class:with-inline-label={showsInlineLabel}
 	class:active={isHit}
 	class:active-manual={isHit && activeHitSource === 'manual'}
 	class:active-engine={isHit && activeHitSource === 'engine'}
 	disabled={!enabled}
 	class:readonly={readOnly}
-	onmousedown={fireTrigger}
+	onmousedown={(event) => {
+		if (event.button === 0) fireTrigger();
+	}}
 	onkeydown={(event) => {
 		if (event.key === 'Enter' || event.key === ' ') {
 			event.preventDefault();
 			fireTrigger();
 		}
 	}}>
-	<img src={iconSrc} alt={accessibleLabel ? '' : 'Trigger'} />
+	{#if iconOnly}
+		<span class="trigger-glyph" style:--trigger-glyph={`url("${iconSrc}")`} aria-hidden="true"
+		></span>
+	{:else}
+		<img src={iconSrc} alt={accessibleLabel ? '' : 'Trigger'} />
+	{/if}
 	{#if showsInlineLabel}
 		<span class="trigger-label">{inlineLabel}</span>
 	{/if}
@@ -201,6 +214,22 @@
 		border-color: hsl(from var(--gc-color-trigger-engine) h s calc(l * 1.2)) !important;
 	}
 
+	.trigger.icon-only {
+		background: transparent;
+		border: 0 !important;
+		color: var(--gc-color-text);
+	}
+	.trigger.icon-only:hover,
+	.trigger.icon-only:focus-visible,
+	.trigger.icon-only.active {
+		color: var(--trigger-icon-accent, var(--gc-color-focus));
+	}
+	.trigger-glyph {
+		inline-size: 0.7rem;
+		block-size: 0.7rem;
+		background: currentColor;
+		mask: var(--trigger-glyph) center / contain no-repeat;
+	}
 	.trigger img {
 		padding: 0.25rem;
 		width: 0.8rem;

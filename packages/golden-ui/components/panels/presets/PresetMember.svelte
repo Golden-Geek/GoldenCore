@@ -9,6 +9,8 @@
 	import type { UiPresetSlotChoice } from '../../../generated/rust_protocol/UiPresetSlotChoice';
 	import { formatParamValue } from '../dashboard/dashboard-model';
 	import PresetValueControl from './PresetValueControl.svelte';
+	import PresetLoadMode from './PresetLoadMode.svelte';
+	import ParameterInspector from '../inspector/ParameterInspector.svelte';
 	import {
 		presetAncestor,
 		presetChildren,
@@ -37,6 +39,12 @@
 		presetChildren(graph, member).find((child) => child.decl_id === 'source')
 	);
 	const warnings = $derived(source ? session?.getNodeVisibleWarnings(source.node_id) : null);
+	const sourceParam = $derived.by(() => {
+		const reference = source?.data.kind === 'parameter' ? source.data.param.value : null;
+		const target =
+			reference?.kind === 'reference' ? graph?.nodesById.getByUuid(reference.uuid) : null;
+		return target?.data.kind === 'parameter' ? target : null;
+	});
 	const origin = $derived(
 		cell?.origin?.preset ? graph?.nodesById.getByUuid(cell.origin.preset) : null
 	);
@@ -146,14 +154,13 @@
 			});
 		}
 	}
-	function overrideMode() {
-		if (!preset || timing?.node.data.kind !== 'parameter') return;
-		void edit({
+	function selectLoadMode(value: string) {
+		return edit({
 			kind: 'setMemberOption',
-			preset: preset.uuid,
+			preset: preset?.uuid ?? null,
 			member: member.uuid,
 			option: { kind: 'recallMode' },
-			value: toRustParamValue(timing.node.data.param.value)
+			value: value === 'automatic' ? null : { Enum: value }
 		});
 	}
 	function overridePercentage() {
@@ -194,65 +201,81 @@
 		: cell?.missing
 			? 'Missing target'
 			: undefined}>
-	<button
-		class="name"
-		type="button"
-		data-local-context-menu
-		oncontextmenu={rowMenu}
-		onclick={() => session?.selectNode((localState ?? member).node_id, 'REPLACE')}
-		>{member.meta.label}</button>
-	<NodeWarningBadge {warnings} />
-	{#if mode !== 'group'}
-		<div class="value">
-			{#if valueNode && cell?.state !== 'excluded'}
-				<PresetValueControl node={valueNode} readOnly={mode === 'preview' || inherited} />
-			{:else if cell?.state === 'excluded'}
-				{#if preset && mode !== 'preview'}
+	{#if valueNode && mode !== 'group' && cell?.state !== 'excluded'}
+		<ParameterInspector
+			node={valueNode}
+			level={1}
+			order="solo"
+			density="compact"
+			labelOverride={member.meta.label}
+			valueReadOnly={mode === 'preview' || inherited}
+			{actions} />
+	{:else if mode === 'group' && sourceParam}
+		<ParameterInspector
+			node={sourceParam}
+			level={1}
+			order="solo"
+			density="compact"
+			labelOverride={member.meta.label}
+			valueReadOnly
+			showValue={false}
+			{actions} />
+	{:else}
+		<button
+			class="name"
+			type="button"
+			data-local-context-menu
+			oncontextmenu={rowMenu}
+			onclick={() => session?.selectNode((localState ?? member).node_id, 'REPLACE')}
+			>{member.meta.label}</button>
+		{#if mode !== 'group'}
+			<div class="value">
+				{#if cell?.state === 'excluded'}
+					{#if preset && mode !== 'preview'}
+						<button
+							type="button"
+							onclick={() =>
+								void edit({
+									kind: 'excludeMember',
+									preset: preset!.uuid,
+									member: member.uuid,
+									excluded: false
+								})}>Restore inheritance</button>
+					{/if}
+				{:else if cell?.declared && !cell.target}
 					<button
 						type="button"
-						onclick={() =>
-							void edit({
-								kind: 'excludeMember',
-								preset: preset!.uuid,
-								member: member.uuid,
-								excluded: false
-							})}>Restore inheritance</button>
-				{/if}
-			{:else if cell?.declared && !cell.target}
-				<button
-					type="button"
-					aria-expanded={expanded}
-					onclick={() => {
-						expanded = !expanded;
-					}}>
-					{cell.destinations ? cell.destinations + ' values' : 'Values'}
-				</button>
-			{:else if visibleValue}<span>{visibleValue}</span>{/if}
-		</div>
-		{#if inherited && mode !== 'preview' && cell?.state !== 'excluded'}
-			<button
-				class="icon"
-				type="button"
-				title="Override inherited value"
-				aria-label="Override inherited value"
-				onclick={overrideValue}><img src={plusIcon} alt="" /></button>
+						aria-expanded={expanded}
+						onclick={() => {
+							expanded = !expanded;
+						}}>
+						{cell.destinations ? cell.destinations + ' values' : 'Values'}
+					</button>
+				{:else if visibleValue}<span>{visibleValue}</span>{/if}
+			</div>
 		{/if}
-		{#if cell?.conflict}<span class="conflict" title={'Winner: ' + cell.conflict.memberLabel}
-				>!</span
-			>{/if}
+		{@render actions()}
 	{/if}
+</div>
+
+{#snippet actions()}
+	<NodeWarningBadge {warnings} />
+	{#if inherited && mode !== 'preview' && cell?.state !== 'excluded'}
+		<button
+			class="icon"
+			type="button"
+			title="Override inherited value"
+			aria-label="Override inherited value"
+			onclick={overrideValue}><img src={plusIcon} alt="" /></button>
+	{/if}
+	{#if cell?.conflict}<span class="conflict" title={'Winner: ' + cell.conflict.memberLabel}>!</span
+		>{/if}
 	{#if timing && mode !== 'preview'}
-		<div class="timing" title="Load Mode" aria-label="Load Mode for {member.meta.label}">
-			<PresetValueControl node={timing.node} readOnly={timing.inherited} />
-			{#if timing.inherited}
-				<button
-					class="icon"
-					type="button"
-					title="Override Load Mode"
-					aria-label="Override Load Mode"
-					onclick={overrideMode}><img src={plusIcon} alt="" /></button>
-			{/if}
-		</div>
+		<PresetLoadMode
+			member={member.meta.label}
+			node={timing.node}
+			inherited={timing.inherited}
+			select={selectLoadMode} />
 	{/if}
 	{#if mode !== 'preview' && options.length}
 		<button
@@ -262,7 +285,7 @@
 				showOptions = !showOptions;
 			}}>Options</button>
 	{/if}
-</div>
+{/snippet}
 {#if mode !== 'preview' && percentMode && percentage}
 	<div class="detail">
 		<span>Set at %</span><PresetValueControl
@@ -345,8 +368,7 @@
 
 <style>
 	.row,
-	.detail,
-	.timing {
+	.detail {
 		display: flex;
 		align-items: center;
 		gap: 0.3rem;
@@ -356,6 +378,16 @@
 	.row {
 		border-inline-start: 2px solid transparent;
 		padding-inline-start: 0.25rem;
+	}
+	.row > :global(.parameter-inspector) {
+		flex: 1;
+		min-inline-size: 0;
+	}
+	.row :global(.parameter-inspector.density-compact .firstline) {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+	}
+	.row :global(.parameter-inspector.density-compact .parameter-controls) {
+		grid-column: 2;
 	}
 	.row.local {
 		border-inline-start-color: var(--gc-preset-preview-local, #65d6e1);
@@ -386,8 +418,7 @@
 		width: 0.9rem;
 		height: 0.9rem;
 	}
-	.value,
-	.timing {
+	.value {
 		flex: 1;
 		min-width: 0;
 		max-width: 50%;

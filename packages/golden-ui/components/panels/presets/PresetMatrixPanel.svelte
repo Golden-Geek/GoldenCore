@@ -18,6 +18,7 @@
 	import plusIcon from '../../../style/icons/preset/plus.svg';
 	import { presetValueControl } from './preset-model';
 	import PresetPreviewValue from './PresetPreviewValue.svelte';
+	import { observeLastLoadedPreset } from './preset-loaded.svelte';
 	import {
 		axisEnd,
 		axisStart,
@@ -101,6 +102,10 @@
 				group: selectedGroup.uuid
 			};
 	});
+	const lastLoaded = observeLastLoadedPreset(
+		() => session,
+		() => group?.uuid
+	);
 	function toggleLock() {
 		if (!locked && (!documentUuid || !group)) return;
 		const next = {
@@ -613,9 +618,13 @@
 						{@const preview = session?.presetPreview.preset(column.preset.uuid)}
 						<div
 							class="column-header"
+							class:last-loaded={lastLoaded.uuid === column.preset.uuid}
+							aria-current={lastLoaded.uuid === column.preset.uuid ? 'true' : undefined}
 							role="columnheader"
 							aria-colindex={columnStart + index + 2}
-							title={column.preset.meta.label}
+							title={lastLoaded.uuid === column.preset.uuid
+								? column.preset.meta.label + ' · Last loaded preset'
+								: column.preset.meta.label}
 							style:left={`${matrixHeadingWidth + (columnStart + index) * matrixColumnWidth}px`}
 							style:padding-inline-start={`${0.5 + Math.min(column.depth, 6) * 0.6}rem`}
 							use:observePresetPreview={{
@@ -686,6 +695,7 @@
 								style:left={`${matrixHeadingWidth + columnIndex * matrixColumnWidth}px`}>
 								<div
 									class="matrix-cell"
+									class:last-loaded={lastLoaded.uuid === column.preset.uuid}
 									data-local-context-menu
 									class:selected
 									class:inherited={!!value?.origin && !value.local}
@@ -856,6 +866,19 @@
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
+	}
+	.column-header.last-loaded,
+	.matrix-cell.last-loaded {
+		background: color-mix(
+			in srgb,
+			var(--gc-preset-preview-local, #65d6e1) 13%,
+			var(--preset-matrix-card)
+		);
+	}
+	.column-header.last-loaded {
+		box-shadow:
+			inset 0 2px var(--gc-preset-preview-local, #65d6e1),
+			var(--preset-matrix-shadow);
 	}
 	.matrix-cell.inherited {
 		border-inline-start: 2px solid var(--gc-preset-preview-inherited, #bd9cf2);

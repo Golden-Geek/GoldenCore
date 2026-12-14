@@ -3,7 +3,6 @@
 	import Slider from '../../../common/Slider.svelte';
 	import { appState } from '../../../../store/workbench.svelte';
 	import { observePresetPreview } from '../../../../store/session/preset-preview.svelte';
-	import PresetPreviewValue from '../../presets/PresetPreviewValue.svelte';
 	import { createUiEditSession, sendSetParamIntent } from '../../../../store/ui-intents';
 	import type { UiNodeDto, UiRangeConstraint } from '../../../../types';
 	import { formatTimeValue, parseTimeValue, timeFractionDigits } from './time-value';
@@ -38,12 +37,14 @@
 	const previewRow = $derived(session?.presetPreview.target(liveNode.uuid));
 	const sliderPreview = $derived.by(() => {
 		const captured = previewRow?.value;
-		if (!previewRow || !captured) return null;
+		if (!previewRow || !captured || isEditing || fieldFocused || session?.hasActiveEditSession)
+			return null;
 		const value = 'Float' in captured ? captured.Float : 'Int' in captured ? captured.Int : null;
 		return value === null
 			? null
 			: {
 					value,
+					text: formatNumber(value),
 					inherited: previewRow.origin.preset !== previewRow.preset,
 					label: `${value} · ${previewRow.originLabel} · ${previewRow.providerLabel}`
 				};
@@ -81,6 +82,7 @@
 	let numberInput = $state(null as HTMLInputElement | null);
 	let draftValue = $state(0);
 	let isEditing = $state(false);
+	let fieldFocused = $state(false);
 	let editSession = createUiEditSession('Edit number', 'param-number');
 	const NUMERIC_EPSILON = 1e-9;
 	let forceSlider = $derived(presentation.show_slider === true || timeSliderWidget);
@@ -105,16 +107,13 @@
 			: ''
 	);
 	let showsInlineFieldLabel = $derived(!hasRange && showValueField && sliderLabel.length > 0);
-	let formattedDraftValue = $derived(
+	const formatNumber = (sample: number) =>
 		timeWidget
-			? formatTimeValue(draftValue, timeUnit, timeFractionDigits(step, timeUnit, draftValue))
-			: draftValue.toFixed(fractionDigits)
-	);
-	let formattedValue = $derived(
-		timeWidget
-			? formatTimeValue(value, timeUnit, timeFractionDigits(step, timeUnit, value))
-			: value.toFixed(fractionDigits)
-	);
+			? formatTimeValue(sample, timeUnit, timeFractionDigits(step, timeUnit, sample))
+			: sample.toFixed(fractionDigits);
+	let formattedDraftValue = $derived(formatNumber(draftValue));
+	let formattedValue = $derived(formatNumber(value));
+	let shownFieldValue = $derived(sliderPreview?.text ?? formattedDraftValue);
 	let displayedSliderValue = $derived.by(() => {
 		if (min !== undefined && draftValue < min) {
 			return min;
@@ -231,6 +230,16 @@
 		numberInput.value = formattedDraftValue;
 	}
 
+	function focusField() {
+		if (numberInput && sliderPreview) numberInput.value = formattedDraftValue;
+		fieldFocused = true;
+	}
+
+	function blurField() {
+		setValueFromField();
+		fieldFocused = false;
+	}
+
 	const startEdit = (): void => {
 		if (readOnly || !enabled) {
 			return;
@@ -252,6 +261,8 @@
 	class="number-property-container"
 	class:infinite={!hasRange}
 	class:field-only={!showSlider}
+	class:previewing={!!sliderPreview}
+	class:inherited-preview={sliderPreview?.inherited}
 	class:compact={presentation.compact === true}
 	class:widget-layout={layoutMode === 'widget'}
 	role="group"
@@ -287,9 +298,6 @@
 				onEndEdit={endEdit} />
 		</div>
 	{/if}
-	{#if layoutMode === 'widget' && previewRow && !isEditing}
-		<PresetPreviewValue row={previewRow} fill />
-	{/if}
 
 	{#if showValueField}
 		{#if showsInlineFieldLabel}
@@ -304,8 +312,9 @@
 					disabled={!enabled}
 					readonly={readOnly}
 					class:readonly={readOnly}
-					value={formattedDraftValue}
-					onblur={setValueFromField}
+					value={shownFieldValue}
+					onfocus={focusField}
+					onblur={blurField}
 					onkeydown={(event) => {
 						if (event.key === 'Enter') {
 							numberInput?.blur();
@@ -327,8 +336,9 @@
 				disabled={!enabled}
 				readonly={readOnly}
 				class:readonly={readOnly}
-				value={formattedDraftValue}
-				onblur={setValueFromField}
+				value={shownFieldValue}
+				onfocus={focusField}
+				onblur={blurField}
 				onkeydown={(event) => {
 					if (event.key === 'Enter') {
 						numberInput?.blur();
@@ -344,6 +354,16 @@
 </div>
 
 <style>
+	.previewing {
+		--number-preview-color: var(--gc-preset-preview-local, #65d6e1);
+	}
+	.previewing.inherited-preview {
+		--number-preview-color: var(--gc-preset-preview-inherited, #bd9cf2);
+	}
+	.previewing .number-field {
+		color: var(--number-preview-color);
+		box-shadow: inset 0 0 0 1px var(--number-preview-color);
+	}
 	.number-property-container.widget-layout {
 		position: relative;
 	}

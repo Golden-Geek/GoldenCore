@@ -18,6 +18,7 @@ import parameterReferenceIcon from '../style/icons/parameter/reference.svg';
 import parameterFileIcon from '../style/icons/parameter/file.svg';
 import curveKeyIcon from '../style/icons/node/curve/key.svg';
 import dashboardIcon from '../style/icons/node/dashboard.svg';
+import presetIcon from '../style/icons/node/preset.svg';
 
 const detectedNodeIconModules = import.meta.glob('../../assets/icons/nodes/*.{svg,png}', {
 	eager: true,
@@ -75,7 +76,8 @@ const defaultNodeIcons: ResolvedNodeIconSet = {
 		animation_curve_key: curveKeyIcon,
 		animation_curve_easing: animationControlIcon,
 		parameter_animation_control: animationControlIcon,
-		dashboard: dashboardIcon
+		dashboard: dashboardIcon,
+		preset: presetIcon
 	},
 	parameterKinds: {
 		bool: parameterBoolIcon,

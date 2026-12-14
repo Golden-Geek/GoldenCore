@@ -2,13 +2,15 @@
 	import { TRIGGER_PARAM_EVENT_TOPIC } from '../../../store/session/custom-events.svelte';
 	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
 	import { appState } from '../../../store/workbench.svelte';
+	import { untrack } from 'svelte';
 	import TriggerEditor from '../inspector/parameters/TriggerEditor.svelte';
-	import loadIcon from '../../../style/icons/preset/load.svg';
+	import loadIcon from '../../../style/icons/play.svg';
 	import directLoadIcon from '../../../style/icons/preset/direct.svg';
 	import type { UiNodeDto } from '../../../types';
 	import PresetPreviewValue from './PresetPreviewValue.svelte';
 	import { isPresetNode, presetChildren } from './preset-model';
-	import { currentPresetProject, inspectPreset } from './preset-operations';
+	import { currentPresetProject, inspectPreset, PRESET_LOADED_TOPIC } from './preset-operations';
+	import { observeLastLoadedPreset } from './preset-loaded.svelte';
 
 	let { node }: { node: UiNodeDto } = $props();
 	const session = $derived(appState.session);
@@ -27,6 +29,12 @@
 	const triggerSequence = $derived(
 		load ? session?.getCustomEventSequence(TRIGGER_PARAM_EVENT_TOPIC, load.node_id) : 0
 	);
+	const lastLoaded = observeLastLoadedPreset(
+		() => session,
+		() => (isPresetNode(node) ? uuid : undefined)
+	);
+	const latest = $derived(lastLoaded.uuid === uuid);
+	const loadSequence = $derived(latest ? session?.getCustomEventSequence(PRESET_LOADED_TOPIC) : 0);
 	let progress = $state<number | null>(null);
 
 	$effect(() => {
@@ -39,9 +47,10 @@
 		const owner = session;
 		const preset = uuid;
 		const generation = owner?.projectGeneration ?? null;
-		void owner?.currentHistoryStateId;
-		void triggerSequence;
-		if (!owner || !isPresetNode(node)) return;
+		void loadSequence;
+		const wasTriggered = triggerSequence;
+		if (!owner || !isPresetNode(node) || owner.status !== 'connected' || owner.loading.visible)
+			return;
 		let disposed = false;
 		let timer: ReturnType<typeof setTimeout>;
 		async function read() {
@@ -55,7 +64,13 @@
 				if (!disposed) progress = null;
 			}
 		}
-		if (triggerSequence || owner.selectedNodeId === node.node_id) void read();
+		if (
+			latest ||
+			wasTriggered ||
+			owner.selectedNodeId === node.node_id ||
+			untrack(() => progress !== null)
+		)
+			void read();
 		return () => {
 			disposed = true;
 			clearTimeout(timer);
@@ -66,18 +81,22 @@
 {#if isPresetNode(node)}
 	<span class="preset-row-preview" bind:this={element}>
 		{#if row}<PresetPreviewValue {row} />{/if}
-		{#if progress !== null}<progress max="1" value={progress} aria-label="Transition progress"
-			></progress
-			>{/if}
+		{#if progress !== null}
+			<progress class:latest max="1" value={progress} aria-label="Transition progress"></progress>
+		{/if}
 		{#if load}<TriggerEditor
 				node={load}
 				layoutMode="widget"
+				iconOnly
 				iconSrc={loadIcon}
+				iconAccent="#78b8ed"
 				accessibleLabel={'Load ' + node.meta.label} />{/if}
 		{#if directLoad}<TriggerEditor
 				node={directLoad}
 				layoutMode="widget"
+				iconOnly
 				iconSrc={directLoadIcon}
+				iconAccent="#95aaf1"
 				accessibleLabel={'Direct Load ' + node.meta.label} />{/if}
 	</span>
 {/if}
@@ -95,15 +114,28 @@
 		inline-size: 20px;
 		block-size: 18px;
 		flex: 0 0 auto;
-		background-color: var(--gc-color-control-bg, #343c4a);
-	}
-	.preset-row-preview :global(.trigger img) {
-		inline-size: 11px;
-		block-size: 11px;
-		padding: 0;
 	}
 
 	progress {
-		width: 2rem;
+		inline-size: 2rem;
+		block-size: 0.25rem;
+		appearance: none;
+		border: 0;
+		border-radius: 0.25rem;
+		overflow: hidden;
+		--progress-color: #75bafe;
+		background: var(--gc-color-slider-bg);
+	}
+	progress.latest {
+		--progress-color: #f186b7;
+	}
+	progress::-webkit-progress-bar {
+		background: var(--gc-color-slider-bg);
+	}
+	progress::-webkit-progress-value {
+		background: var(--progress-color);
+	}
+	progress::-moz-progress-bar {
+		background: var(--progress-color);
 	}
 </style>

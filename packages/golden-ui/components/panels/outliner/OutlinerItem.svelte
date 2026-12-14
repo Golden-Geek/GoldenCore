@@ -24,12 +24,8 @@
 		PRESET_MANAGER_TYPE,
 		PRESET_TYPE
 	} from '../presets/preset-model';
-	import {
-		currentPresetProject,
-		editPreset,
-		initialLastLoadedPreset,
-		PRESET_LOADED_TOPIC
-	} from '../presets/preset-operations';
+	import { currentPresetProject, editPreset } from '../presets/preset-operations';
+	import { observeLastLoadedPreset } from '../presets/preset-loaded.svelte';
 	import { sendPatchMetaIntent } from '../../../store/ui-intents';
 	import { nodeSelectionMode, type NodeActivation } from './node-selection';
 
@@ -136,46 +132,13 @@
 				? node
 				: null
 	);
-	const loadedPreset = $derived(
-		node?.node_type === PRESET_TYPE
-			? session?.getCustomEventPayload<string>(PRESET_LOADED_TOPIC)
-			: null
+	const lastLoaded = observeLastLoadedPreset(
+		() => session,
+		() => (node?.node_type === PRESET_TYPE ? node.uuid : undefined)
 	);
-	let initialLoadedPreset = $state.raw<{
-		owner: NonNullable<typeof session>;
-		generation: number;
-		uuid: string | null;
-	}>();
 	const isLastLoadedPreset = $derived(
-		node?.node_type === PRESET_TYPE &&
-			node.uuid ===
-				(loadedPreset ??
-					(initialLoadedPreset?.owner === session &&
-					initialLoadedPreset?.generation === session?.snapshotGeneration
-						? initialLoadedPreset?.uuid
-						: null))
+		node?.node_type === PRESET_TYPE && lastLoaded.uuid === node.uuid
 	);
-	$effect(() => {
-		const owner = session;
-		const generation = owner?.snapshotGeneration;
-		const source = node?.node_type === PRESET_TYPE ? node.uuid : null;
-		if (
-			!owner ||
-			generation === undefined ||
-			!source ||
-			loadedPreset ||
-			owner.status !== 'connected' ||
-			owner.loading.visible
-		)
-			return;
-		let disposed = false;
-		void untrack(() => initialLastLoadedPreset(owner, source)).then((uuid) => {
-			if (!disposed) initialLoadedPreset = { owner, generation, uuid };
-		});
-		return () => {
-			disposed = true;
-		};
-	});
 	let presetCopyTarget = $state(false);
 	function presetDropSource(event: DragEvent) {
 		if (!presetTarget || !session) return null;
@@ -598,6 +561,12 @@
 						ondblclick={() => startRename()}>{labelOverride ?? meta?.label ?? ''}</button>
 				{/if}
 				<span class="outliner-item-trailing">
+					{#if isLastLoadedPreset}<span
+							class="last-loaded-indicator"
+							title="Last loaded preset"
+							aria-label="Last loaded preset"
+							role="img"></span
+						>{/if}
 					<NodeWarningBadge {warnings} />
 					{#if ResolvedRowSupplementComponent}
 						<span class="outliner-item-supplement">
@@ -693,8 +662,14 @@
 	}
 
 	.outliner-item-content.last-loaded-preset {
-		background-color: rgb(from var(--gc-color-selection) r g b / 0.14);
-		box-shadow: inset 0.15rem 0 0 var(--gc-color-selection);
+		background-color: color-mix(in srgb, var(--gc-preset-preview-local, #65d6e1) 13%, transparent);
+		box-shadow: inset 0.15rem 0 0 var(--gc-preset-preview-local, #65d6e1);
+	}
+	.last-loaded-indicator {
+		inline-size: 0.42rem;
+		block-size: 0.42rem;
+		border-radius: 50%;
+		background: var(--gc-preset-preview-local, #65d6e1);
 	}
 
 	.outliner-item-content.drag-source {

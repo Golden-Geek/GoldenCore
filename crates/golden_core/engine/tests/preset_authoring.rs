@@ -807,6 +807,53 @@ fn nested_members_save_and_remove_atomically_and_track_whole_preset_loads() {
     assert!(warned(&engine));
     assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
     assert!(!warned(&engine));
+
+    // The child's extra track must retire even though the parent has no destination for it.
+    assert!(
+        engine
+            .nodes
+            .get(group_id)
+            .unwrap()
+            .node_data()
+            .meta
+            .user_permissions
+            .can_edit_color
+    );
+    assert!(
+        engine
+            .nodes
+            .get(child)
+            .unwrap()
+            .node_data()
+            .meta
+            .user_permissions
+            .can_edit_color
+    );
+    let transition = by_label(&engine, group_id, "Transition");
+    let duration = by_label(&engine, transition, "Duration");
+    set(&mut engine, duration, ParamValue::Float(4.0));
+    edit(
+        &mut engine,
+        json!({"kind":"saveSource","preset":child_uuid,"source":unused,"add_to_group":false}),
+    );
+    let unused_id = engine.node_id_by_uuid(unused).unwrap();
+    set(&mut engine, unused_id, ParamValue::Float(0.0));
+    edit(
+        &mut engine,
+        json!({"kind":"recall","preset":child_uuid,"mode":"timed","scope":{"kind":"all"}}),
+    );
+    engine.run_tick(Duration::from_secs(1)).unwrap();
+    assert!(engine.preset_recall_progress(child_uuid).is_some());
+    assert_ne!(value(&engine, unused), ParamValue::Float(1.0));
+    edit(
+        &mut engine,
+        json!({"kind":"recall","preset":parent_uuid,"mode":"immediate","scope":{"kind":"all"}}),
+    );
+    assert_eq!(engine.preset_recall_progress(child_uuid), None);
+    assert_eq!(
+        query(&mut engine, json!({"kind":"forSource","source":unused}))["lastLoaded"],
+        json!(parent_uuid)
+    );
 }
 
 #[test]

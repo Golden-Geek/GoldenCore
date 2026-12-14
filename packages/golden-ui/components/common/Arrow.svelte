@@ -17,7 +17,7 @@
 	xmlns="http://www.w3.org/2000/svg"
 	style="--arrow-size: {size}">
 	<path
-		d="M 8 0 M 15 12 L 9 17 M 15 12 L 9 7"
+		d="M 9 7 L 15 12 L 9 17"
 		stroke={color}
 		stroke-width="3.5"
 		stroke-linecap="round"

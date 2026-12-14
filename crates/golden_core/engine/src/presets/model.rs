@@ -103,6 +103,7 @@ impl PresetNode {
         if kind != Kind::Manager {
             data.meta.user_permissions = NodeUserPermissions {
                 can_edit_name: true,
+                can_edit_color: matches!(kind, Kind::Group | Kind::Preset),
                 can_remove_and_duplicate: true,
                 ..NodeUserPermissions::none()
             };

@@ -54,7 +54,10 @@
 		layoutMode = 'default',
 		labelOverride = null,
 		density = 'default',
-		referencePickerViews = []
+		referencePickerViews = [],
+		valueReadOnly = false,
+		showValue = true,
+		actions
 	} = $props<{
 		node: UiNodeDto;
 		level: number;
@@ -65,6 +68,9 @@
 		labelOverride?: string | null;
 		density?: 'default' | 'compact';
 		referencePickerViews?: NodePickerModalView[];
+		valueReadOnly?: boolean;
+		showValue?: boolean;
+		actions?: Snippet;
 	}>();
 
 	let session = $derived(appState.session);
@@ -90,7 +96,7 @@
 	let showsEnableButton = $derived(canDisable && !(layoutMode === 'dashboard' && level === 0));
 	let enabled = $derived(meta.enabled ?? true);
 	let visible = $derived(!meta.tags.includes('hidden'));
-	let readOnly = $derived(Boolean(param?.read_only));
+	let readOnly = $derived(Boolean(param?.read_only) || valueReadOnly);
 	let isNameChangeable = $derived(Boolean(meta.user_permissions.can_edit_name));
 	let warnings = $derived(node ? session?.getNodeVisibleWarnings(liveNode.node_id) : null);
 	let graphNodesById = $derived(session?.graph.state.nodesById ?? null);
@@ -109,7 +115,7 @@
 	let currentControlMode: UiParameterControlMode = $derived(param?.control?.mode ?? 'manual');
 	let contextPreview = $derived(resolveParameterContextPreview(liveNode));
 	let canEditControl = $derived(Boolean(param && enabled && !readOnly));
-	let valueEditorReadOnly = $derived(parameterValueReadOnly(param));
+	let valueEditorReadOnly = $derived(valueReadOnly || parameterValueReadOnly(param));
 	let controlMenuOpen = $state(false);
 	let controlMenuTrigger: HTMLButtonElement | null = $state(null);
 	let controlInfo = $state<UiParamControlInfo | null>(null);
@@ -762,7 +768,7 @@
 					{controlNodeType} type
 				{/if}
 
-				{#if EditorComponent}
+				{#if EditorComponent && showValue}
 					<div class="parameter-controls">
 						<div
 							class="parameter-wrapper {valueEditorReadOnly ? 'readonly' : ''} {enabled
@@ -785,7 +791,7 @@
 									<strong>{contextPreview.text}</strong>
 								</div>
 							{/if}
-							{#if presetPreviewRow && !session?.hasActiveEditSession}<PresetPreviewValue
+							{#if presetPreviewRow && type !== 'int' && type !== 'float' && !session?.hasActiveEditSession}<PresetPreviewValue
 									row={presetPreviewRow}
 									showLabel
 									fill />{/if}
@@ -818,9 +824,14 @@
 									zIndex={50}
 									menuClassName="control-mode-context-menu" />
 							</div>
-						{:else}
+						{:else if !actions}
 							<div class="control-mode-placeholder"></div>
 						{/if}
+						{@render actions?.()}
+					</div>
+				{:else if actions}
+					<div class="parameter-controls">
+						{@render actions()}
 					</div>
 				{/if}
 			</div>

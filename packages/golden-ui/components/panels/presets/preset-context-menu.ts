@@ -8,7 +8,7 @@ import type { ContextMenuItem } from '../../common/context-menu';
 import type { NodeContextMenuContributorEntry } from '../../common/node-context-menu-registry';
 import { sendSetParamIntent } from '../../../store/ui-intents';
 import saveIcon from '../../../style/icons/preset/save.svg';
-import loadIcon from '../../../style/icons/preset/load.svg';
+import loadIcon from '../../../style/icons/play.svg';
 import directIcon from '../../../style/icons/preset/direct.svg';
 import removeIcon from '../../../style/icons/preset/remove.svg';
 import updateIcon from '../../../style/icons/preset/update.svg';
