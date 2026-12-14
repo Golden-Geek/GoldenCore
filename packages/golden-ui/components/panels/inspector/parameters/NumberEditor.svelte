@@ -12,6 +12,7 @@
 		show_slider?: boolean;
 		slider_orientation?: 'horizontal' | 'vertical';
 		compact?: boolean;
+		show_preset_preview?: boolean;
 		max_decimals?: number;
 		inside_label?: string;
 	}
@@ -34,7 +35,11 @@
 
 	let session = $derived(appState.session);
 	let liveNode = $derived(session?.graph.state.nodesById.get(node.node_id) ?? node);
-	const previewRow = $derived(session?.presetPreview.target(liveNode.uuid));
+	const previewRow = $derived(
+		presentation.show_preset_preview === false
+			? undefined
+			: session?.presetPreview.target(liveNode.uuid)
+	);
 	const sliderPreview = $derived.by(() => {
 		const captured = previewRow?.value;
 		if (!previewRow || !captured || isEditing || fieldFocused || session?.hasActiveEditSession)
@@ -267,7 +272,10 @@
 	class:widget-layout={layoutMode === 'widget'}
 	role="group"
 	use:observePresetPreview={{
-		preview: layoutMode === 'widget' ? session?.presetPreview : undefined,
+		preview:
+			layoutMode === 'widget' && presentation.show_preset_preview !== false
+				? session?.presetPreview
+				: undefined,
 		kind: 'target',
 		uuid: liveNode.uuid
 	}}

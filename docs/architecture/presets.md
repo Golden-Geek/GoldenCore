@@ -262,9 +262,11 @@ slot rows and preset columns with fixed-size cells and pinned headers.
 A parent header leads a horizontal wrap around its descendant columns. Nested
 parents add inner wraps. Each wrap uses its parent's preset color and stays
 visible when its parent header scrolls out of view. Right-click a header for
-the preset's context menu, including **Set Color**. The pinned **Member** column shows each ordinary
-parameter's live Golden editor. Editing it changes the source value directly.
-Direct parameter members occupy one row. Expanding an aggregate member reads
+the preset's context menu, including **Set Color**. The pinned **Live value**
+column shows each ordinary parameter's current Golden editor even while
+hover previews appear elsewhere. Editing it changes the source value directly.
+Collapse the column at its header to make room for more presets. The workspace
+remembers that choice. Direct parameter members occupy one row. Expanding an aggregate member reads
 slot labels and addresses in pages using the selected column's provider
 options, and exposes live editors for its ordinary parameter slots. The `matrixCells` inspection returns
 up to 48 requested rows by 12 requested columns. The graph snapshot carries

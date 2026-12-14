@@ -30,11 +30,13 @@
 		axisStart,
 		matrixBatches,
 		matrixCellKey,
+		matrixColumnGap,
 		matrixColumnLimit,
 		matrixColumns,
 		matrixColumnWidth,
 		matrixColumnWraps,
-		matrixHeadingWidth,
+		matrixLiveValueWidth,
+		matrixMemberWidth,
 		matrixQueryRow,
 		matrixRowAt,
 		matrixRowHeight,
@@ -55,8 +57,14 @@
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
 
 	let { panelId, panelApi, params }: PanelProps = $props();
-	type MatrixBinding = { matrixGroup?: string | null; matrixDocument?: string | null };
+	type MatrixBinding = {
+		matrixGroup?: string | null;
+		matrixDocument?: string | null;
+		showLiveValues?: boolean;
+	};
 	let binding = $state.raw<Partial<MatrixBinding>>({});
+	const showLiveValues = $derived(binding.showLiveValues !== false);
+	const headingWidth = $derived(matrixMemberWidth + (showLiveValues ? matrixLiveValueWidth : 0));
 	const readBinding = (value: PanelState['params']) => {
 		binding = readPanelPersistedState<MatrixBinding>(value);
 	};
@@ -64,6 +72,12 @@
 		readBinding(next.params);
 	}
 	$effect(() => readBinding(params));
+
+	function toggleLiveValues() {
+		const next = { showLiveValues: !showLiveValues };
+		binding = { ...binding, ...next };
+		writePanelPersistedState(panelApi, next);
+	}
 
 	const domId = $props.id();
 	const session = $derived(appState.session);
@@ -116,7 +130,7 @@
 			matrixGroup: locked ? null : (group?.uuid ?? null),
 			matrixDocument: locked ? null : documentUuid
 		};
-		binding = next;
+		binding = { ...binding, ...next };
 		writePanelPersistedState(panelApi, next);
 	}
 	$effect(() => {
@@ -159,7 +173,7 @@
 	);
 	const columnStart = $derived(axisStart(left, matrixColumnWidth, columns.length));
 	const columnEnd = $derived(
-		axisEnd(left, Math.max(0, width - matrixHeadingWidth), matrixColumnWidth, columns.length)
+		axisEnd(left, Math.max(0, width - headingWidth), matrixColumnWidth, columns.length)
 	);
 	const shownRows = $derived.by(() => {
 		const rows: MatrixRow[] = [];
@@ -438,8 +452,8 @@
 			else if (y + headerHeight + matrixRowHeight > top + height)
 				viewport.scrollTop = y + headerHeight + matrixRowHeight - height;
 			if (x < left) viewport.scrollLeft = x;
-			else if (x + matrixColumnWidth + matrixHeadingWidth > left + width) {
-				viewport.scrollLeft = x + matrixColumnWidth + matrixHeadingWidth - width;
+			else if (x + matrixColumnWidth + headingWidth > left + width) {
+				viewport.scrollLeft = x + matrixColumnWidth + headingWidth - width;
 			}
 		}
 	}
@@ -618,17 +632,30 @@
 			onkeydown={gridKey}>
 			<div
 				class="canvas"
-				style:--heading={`${matrixHeadingWidth}px`}
+				style:--heading={`${headingWidth}px`}
 				style:--column={`${matrixColumnWidth}px`}
+				style:--column-gap={`${matrixColumnGap}px`}
+				style:--live-width={`${matrixLiveValueWidth}px`}
 				style:--row={`${matrixRowHeight}px`}
 				style:--header={`${headerHeight}px`}
 				style:--rail-inset={`${railInset}px`}
-				style:width={`${matrixHeadingWidth + columns.length * matrixColumnWidth}px`}
+				style:width={`${headingWidth + columns.length * matrixColumnWidth}px`}
 				style:height={`${headerHeight + layout.total * matrixRowHeight}px`}>
 				<div class="column-headers" role="row" aria-rowindex={1}>
-					<div class="corner" role="columnheader" aria-colindex={1}>
-						<span>Member</span>
-						<span class="live-heading">Live value</span>
+					<div class="corner" class:show-live={showLiveValues} role="columnheader" aria-colindex={1}>
+						<div class="member-heading pinned-card">
+							<span>Member</span>
+							<button
+								type="button"
+								class="live-toggle"
+								aria-label={showLiveValues ? 'Hide live values' : 'Show live values'}
+								title={showLiveValues ? 'Hide live values' : 'Show live values'}
+								aria-expanded={showLiveValues}
+								onclick={toggleLiveValues}>
+								<Arrow direction={showLiveValues ? 'left' : 'right'} color="currentColor" />
+							</button>
+						</div>
+						{#if showLiveValues}<div class="live-heading pinned-card">Live value</div>{/if}
 					</div>
 					{#each wraps as branch (branch.preset.uuid)}
 						<div
@@ -638,8 +665,8 @@
 							data-depth={branch.depth}
 							style:--branch-inset={`${2 + branch.depth * railStep}px`}
 							style:--preset-color={customPresetColor(branch.preset)}
-							style:left={`${matrixHeadingWidth + branch.index * matrixColumnWidth + 1}px`}
-							style:width={`${(branch.end - branch.index) * matrixColumnWidth - 2}px`}>
+							style:left={`${headingWidth + branch.index * matrixColumnWidth + 3}px`}
+							style:width={`${(branch.end - branch.index) * matrixColumnWidth - 6}px`}>
 						</div>
 					{/each}
 					{#each shownColumns as column (column.preset.uuid)}
@@ -667,7 +694,7 @@
 								relationship,
 								lastLoaded === column.preset.uuid ? 'Last loaded preset' : undefined
 							].filter(Boolean).join(' · ')}
-							style:left={`${matrixHeadingWidth + column.index * matrixColumnWidth + (branchParent ? 2 : 4)}px`}
+							style:left={`${headingWidth + column.index * matrixColumnWidth + matrixColumnGap / 2 - (branchParent ? 1 : 0)}px`}
 							style:--lead-top={branchParent ? `${4 + column.depth * railStep}px` : undefined}
 							use:observePresetPreview={{
 								preview: session?.presetPreview,
@@ -687,8 +714,8 @@
 				{#each shownRows as row (row.index)}
 					{@const sourceUuid = sourceForRow(row)}
 					{@const source = graph?.nodesById.getByUuid(sourceUuid)}
-					{@const parameter = source?.data.kind === 'parameter' && !row.slot?.target.aspect
-						? source.data.param
+					{@const liveParameter = source?.data.kind === 'parameter' && !row.slot?.target.aspect
+						? source
 						: null}
 					{@const memberLabel = row.slotIndex === null
 						? row.member.meta.label
@@ -700,6 +727,7 @@
 						style:top={`${headerHeight + row.index * matrixRowHeight}px`}>
 						<div
 							class="row-header"
+							class:show-live={showLiveValues}
 							class:slot={row.slotIndex !== null}
 							role="rowheader"
 							aria-label={memberLabel}
@@ -710,7 +738,7 @@
 								uuid: sourceUuid,
 								hover: true
 							}}>
-							<div class="member-name">
+							<div class="member-name pinned-card">
 								{#if canExpand(row, source)}
 									<button
 										type="button"
@@ -728,14 +756,17 @@
 								{/if}
 								<span title={memberLabel}>{memberLabel}</span>
 							</div>
-							{#if source && parameter}
-								{@const preview = session?.presetPreview.target(source.uuid)}
-								<div class="live-value" role="group" aria-label={`Live value for ${memberLabel}`}>
-									<PresetValueControl node={source} readOnly={!canEditParameterValue(source)} />
-									{#if preview && parameter.value.kind !== 'int' && parameter.value.kind !== 'float' && !session?.hasActiveEditSession}
-										<PresetPreviewValue row={preview} fill />
-									{/if}
-								</div>
+							{#if showLiveValues}
+								{#if liveParameter}
+									<div class="live-value pinned-card" role="group" aria-label={`Live value for ${memberLabel}`}>
+										<PresetValueControl
+											node={liveParameter}
+											readOnly={!canEditParameterValue(liveParameter)}
+											showPresetPreview={false} />
+									</div>
+								{:else}
+									<div class="pinned-card" aria-hidden="true"></div>
+								{/if}
 							{/if}
 						</div>
 						{#each shownColumns as column, index (column.preset.uuid)}
@@ -755,7 +786,7 @@
 								aria-colindex={columnIndex + 2}
 								aria-selected={selected}
 								id={id(row.index, columnIndex)}
-								style:left={`${matrixHeadingWidth + columnIndex * matrixColumnWidth}px`}>
+								style:left={`${headingWidth + columnIndex * matrixColumnWidth}px`}>
 								<div
 									class="matrix-cell"
 									class:last-loaded={lastLoaded === column.preset.uuid}
@@ -884,7 +915,7 @@
 	.column-header {
 		box-sizing: border-box;
 		top: var(--rail-inset);
-		inline-size: calc(var(--column) - 8px);
+		inline-size: calc(var(--column) - var(--column-gap));
 		block-size: var(--row);
 		padding-inline: 0.45rem;
 		border-radius: 0.44rem;
@@ -898,7 +929,7 @@
 	}
 	.column-header.branch-parent {
 		top: var(--lead-top);
-		inline-size: calc(var(--column) - 5px);
+		inline-size: calc(var(--column) - var(--column-gap) + 1px);
 		block-size: calc(var(--row) + var(--rail-inset) - var(--lead-top));
 		border-block-start-color: transparent;
 		border-inline-start-color: transparent;
@@ -916,42 +947,56 @@
 		inline-size: var(--heading);
 		block-size: 100%;
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		grid-template-columns: minmax(0, 1fr);
 		align-items: center;
-		gap: 0.65rem;
-		padding-inline: 0.65rem;
-		border-inline-end: 1px solid var(--preset-matrix-edge);
+		gap: var(--column-gap);
+		padding-inline: calc(var(--column-gap) / 2);
 		background: var(--preset-matrix-bed);
 	}
-	.corner {
-		color: color-mix(in srgb, var(--gc-color-text) 75%, transparent);
+	.show-live {
+		grid-template-columns: minmax(0, 1fr) calc(var(--live-width) - var(--column-gap));
 	}
-	.live-heading {
-		padding-inline-start: 0.25rem;
-	}
-	.member-name {
-		grid-column: 1 / -1;
-		min-inline-size: 0;
+	.pinned-card {
+		box-sizing: border-box;
 		display: flex;
 		align-items: center;
+		min-inline-size: 0;
+		block-size: calc(var(--row) - 4px);
+		padding-inline: 0.45rem;
+		border: 1px solid var(--preset-matrix-edge);
+		border-radius: 0.36rem;
+		background: color-mix(in srgb, var(--gc-color-text) 5%, var(--gc-color-panel));
+	}
+	.corner .pinned-card {
+		color: color-mix(in srgb, var(--gc-color-text) 85%, transparent);
+	}
+	.member-heading {
+		justify-content: space-between;
+	}
+	.live-toggle {
+		display: grid;
+		flex: none;
+		place-items: center;
+		padding: 0.12rem;
+		border: 0;
+		border-radius: 0.25rem;
+		background: transparent;
+	}
+	.live-toggle:hover,
+	.live-toggle:focus-visible {
+		background: color-mix(in srgb, var(--gc-color-text) 12%, transparent);
+		color: var(--gc-color-focus);
+	}
+	.member-name {
 		gap: 0.2rem;
 	}
-	.member-name:has(+ .live-value) {
-		grid-column: 1;
-	}
 	.row-header.slot .member-name {
-		padding-inline-start: 0.9rem;
+		padding-inline-start: 0.95rem;
 	}
 	.member-name > span {
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
-	}
-	.live-value {
-		position: relative;
-		min-inline-size: 0;
-		display: flex;
-		align-items: center;
 	}
 	.live-value :global(select),
 	.live-value :global(input:not([type='checkbox']):not([type='range'])) {
@@ -970,7 +1015,7 @@
 	.matrix-cell-shell {
 		box-sizing: border-box;
 		height: 100%;
-		padding: 2px 3px;
+		padding: 2px calc(var(--column-gap) / 2);
 	}
 	.matrix-cell {
 		display: flex;
@@ -983,6 +1028,9 @@
 		border-radius: 0.44rem;
 		background: var(--preset-matrix-card);
 		box-shadow: var(--preset-matrix-shadow);
+	}
+	.matrix-cell :global(.number-property-container) {
+		--gc-number-field-inline-size: 4rem;
 	}
 	.matrix-cell :global(.preset-parameter select),
 	.matrix-cell :global(.preset-parameter input:not([type='checkbox']):not([type='range'])) {

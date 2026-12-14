@@ -2,13 +2,17 @@
 	import { resolveParameterEditor } from '../inspector/inspector.svelte';
 	import type { UiNodeDto } from '../../../types';
 
-	let { node, readOnly = false }: { node: UiNodeDto; readOnly?: boolean } = $props();
+	let {
+		node,
+		readOnly = false,
+		showPresetPreview = true
+	}: { node: UiNodeDto; readOnly?: boolean; showPresetPreview?: boolean } = $props();
 	const Editor = $derived(resolveParameterEditor(node, null)?.component ?? null);
 </script>
 
 {#if Editor}
 	<div class="preset-parameter">
-		<Editor {node} {readOnly} presentation={{ compact: true }} />
+		<Editor {node} {readOnly} presentation={{ compact: true, show_preset_preview: showPresetPreview }} />
 	</div>
 {/if}
 
