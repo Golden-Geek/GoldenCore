@@ -817,7 +817,6 @@ fn nested_members_save_and_remove_atomically_and_track_whole_preset_loads() {
     assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
     assert!(!warned(&engine));
 
-    // The child's extra track must retire even though the parent has no destination for it.
     assert!(
         engine
             .nodes
@@ -847,6 +846,7 @@ fn nested_members_save_and_remove_atomically_and_track_whole_preset_loads() {
     );
     let unused_id = engine.node_id_by_uuid(unused).unwrap();
     set(&mut engine, unused_id, ParamValue::Float(0.0));
+    set(&mut engine, source_node, ParamValue::Float(0.0));
     edit(
         &mut engine,
         json!({"kind":"recall","preset":child_uuid,"mode":"timed","scope":{"kind":"all"}}),
@@ -857,16 +857,28 @@ fn nested_members_save_and_remove_atomically_and_track_whole_preset_loads() {
     assert_eq!(loads.len(), 1);
     assert_eq!(loads[0]["preset"], json!(child_uuid));
     assert_eq!(loads[0]["elapsedFraction"], 0.25);
-    assert_ne!(value(&engine, unused), ParamValue::Float(1.0));
+    assert_eq!(value(&engine, unused), ParamValue::Float(0.15625));
+    assert_eq!(value(&engine, source), ParamValue::Float(0.1171875));
     edit(
         &mut engine,
         json!({"kind":"recall","preset":parent_uuid,"mode":"immediate","scope":{"kind":"all"}}),
     );
-    assert_eq!(query(&mut engine, json!({"kind":"activeLoads"}))["loads"], json!([]));
+    assert_eq!(query(&mut engine, json!({"kind":"activeLoads"})), active);
+    assert_eq!(value(&engine, unused), ParamValue::Float(0.15625));
+    assert_eq!(value(&engine, source), ParamValue::Float(0.75));
     assert_eq!(
         query(&mut engine, json!({"kind":"forSource","source":unused}))["lastLoaded"],
         json!(parent_uuid)
     );
+    engine.run_tick(Duration::from_secs(1)).unwrap();
+    let remaining = query(&mut engine, json!({"kind":"activeLoads"}));
+    assert_eq!(remaining["loads"][0]["generation"], loads[0]["generation"]);
+    assert_eq!(remaining["loads"][0]["elapsedFraction"], 0.5);
+    assert_eq!(value(&engine, unused), ParamValue::Float(0.5));
+    engine.run_tick(Duration::from_secs(2)).unwrap();
+    assert_eq!(value(&engine, unused), ParamValue::Float(1.0));
+    assert_eq!(value(&engine, source), ParamValue::Float(0.75));
+    assert_eq!(query(&mut engine, json!({"kind":"activeLoads"}))["loads"], json!([]));
 }
 
 #[test]

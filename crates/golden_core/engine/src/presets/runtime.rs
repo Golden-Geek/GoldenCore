@@ -11,8 +11,8 @@ use crate::{
 };
 
 use super::{
-    PRESET_TYPE, PreparedPresetRecall, PresetAction, PresetActionKey, PresetActionSample, PresetActionTime,
-    PresetRecallTiming, PresetTarget,
+    PreparedPresetRecall, PresetAction, PresetActionKey, PresetActionSample, PresetActionTime, PresetRecallTiming,
+    PresetTarget,
 };
 
 pub(crate) struct PresetOutput {
@@ -204,15 +204,10 @@ impl<T: Node> Engine<T> {
             )));
         }
         let mut active = std::mem::take(&mut self.preset_runtime.active);
-        active.retain_mut(|previous| {
-            if recall.whole_preset && self.is_descendant_preset(previous.preset, recall.preset) {
-                previous.interrupt(self);
-                return false;
-            }
-            // Independent preset branches can still own disjoint tracks and actions.
+        for previous in &mut active {
+            // The new load claims overlapping outputs. Other tracks and actions keep their clock.
             previous.interrupt_actions(self, |target| recall.targets.contains(target));
-            true
-        });
+        }
         self.preset_runtime.active = active;
         let generation = recall.generation;
         recall.discard_actions(|target| self.preset_target_interrupted(target, generation));
@@ -272,21 +267,6 @@ impl<T: Node> Engine<T> {
         });
         self.preset_runtime.has_actions = active.iter().any(ActivePresetRecall::has_actions);
         self.preset_runtime.active = active;
-    }
-
-    fn is_descendant_preset(&self, preset: NodeUuid, ancestor: NodeUuid) -> bool {
-        let mut current = self.node_id_by_uuid(preset).and_then(|id| self.nodes.get(id));
-        while let Some(parent) = current
-            .and_then(|node| node.node_data().parent)
-            .and_then(|id| self.nodes.get(id))
-            .filter(|node| node.get_type() == PRESET_TYPE)
-        {
-            if parent.node_data().meta.uuid == ancestor {
-                return true;
-            }
-            current = Some(parent);
-        }
-        false
     }
 
     fn preset_target_interrupted(&self, target: &PresetTarget, generation: u64) -> bool {
