@@ -22,6 +22,7 @@
 	import plusIcon from '../../../style/icons/preset/plus.svg';
 	import { presetValueControl } from './preset-model';
 	import PresetPreviewValue from './PresetPreviewValue.svelte';
+	import PresetLoadButtons from './PresetLoadButtons.svelte';
 	import PresetLoadProgress from './PresetLoadProgress.svelte';
 	import PresetMatrixLabel from './PresetMatrixLabel.svelte';
 	import { presetLoadProgress } from './preset-load-progress.svelte';
@@ -705,9 +706,12 @@
 							{#if relationship}
 								<span id={`${domId}-branch-${column.index}`} hidden>{relationship}</span>
 							{/if}
-							<PresetMatrixLabel preset={column.preset} />
+							<div class="column-header-label">
+								<PresetMatrixLabel preset={column.preset} />
+								{#if preview}<PresetPreviewValue row={preview} overlay />{/if}
+							</div>
+							<PresetLoadButtons preset={column.preset} />
 							<PresetLoadProgress preset={column.preset.uuid} />
-							{#if preview}<PresetPreviewValue row={preview} overlay />{/if}
 						</div>
 					{/each}
 				</div>
@@ -922,10 +926,19 @@
 		border: 1px solid var(--preset-matrix-edge);
 		background: var(--preset-matrix-card);
 		box-shadow: var(--preset-matrix-shadow);
-		align-content: center;
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
 		overflow: hidden;
-		white-space: nowrap;
-		text-overflow: ellipsis;
+	}
+	.column-header-label {
+		position: relative;
+		flex: 1;
+		min-inline-size: 0;
+		align-self: stretch;
+		display: grid;
+		align-items: center;
+		grid-template-columns: minmax(0, 1fr);
 	}
 	.column-header.branch-parent {
 		top: var(--lead-top);
