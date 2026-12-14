@@ -414,7 +414,7 @@ fn preset_authoring_is_available_through_the_project_intent_path() {
     assert_eq!(rejected.history, history);
     assert_eq!(
         query(&mut engine, json!({"kind":"forSource","source":level})),
-        json!({"kind":"forSource","eligible":true,"memberships":[{"group":group,"member":member}]})
+        json!({"kind":"forSource","eligible":true,"lastLoaded":null,"memberships":[{"group":group,"member":member}]})
     );
     assert_eq!(
         edit(

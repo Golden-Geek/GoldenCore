@@ -25,6 +25,10 @@
 		parentDepth: number | null;
 		parentIndex: number | null;
 	}
+	interface SubmenuBranch {
+		index: number;
+		item: ContextMenuItem;
+	}
 
 	interface ContextMenuProps {
 		windowed?: boolean;
@@ -86,7 +90,7 @@
 	}: ContextMenuProps = $props();
 
 	let menuLayerNode: HTMLDivElement | null = $state(null);
-	let submenuPath = $state<number[]>([]);
+	let submenuPath = $state.raw<SubmenuBranch[]>([]);
 	let menuPositions = $state<Record<number, MenuPosition>>({});
 	let renderedOpen = $state(false);
 	let closing = $state(false);
@@ -119,7 +123,7 @@
 
 	let rootItems = $derived.by(() => normalizeContextMenuItems(items));
 	$effect(() => {
-		rootItems;
+		anchor;
 		submenuPath = [];
 	});
 	export async function revealItem(depth: number, index: number, focus = false): Promise<boolean> {
@@ -155,9 +159,16 @@
 			if (!parentLayer) {
 				break;
 			}
-			const parentIndex = submenuPath[depth];
+			const { index: parentIndex, item: openedItem } = submenuPath[depth];
 			const parentItem = parentLayer.items[parentIndex];
 			if (!parentItem || parentItem.disabled) {
+				break;
+			}
+			// Live menus can rebuild their item objects while a branch is open.
+			if (
+				parentItem !== openedItem &&
+				(openedItem.id === undefined || parentItem.id !== openedItem.id)
+			) {
 				break;
 			}
 			const nextItems = submenuItemsFor(parentItem);
@@ -217,6 +228,10 @@
 		}
 		submenuPath = submenuPath.slice(0, depth);
 	};
+
+	$effect(() => {
+		clearSubmenusFromDepth(Math.max(0, menuLayers.length - 1));
+	});
 
 	const defaultMenuPosition = (left: number, top: number): MenuPosition => ({
 		left,
@@ -597,7 +612,7 @@
 		}
 
 		const nextPath = submenuPath.slice(0, depth);
-		nextPath[depth] = index;
+		nextPath[depth] = { index, item };
 		submenuPath = nextPath;
 		scheduleLayout();
 	};
@@ -757,7 +772,7 @@
 				transition:scale={{ duration: 130, start: 0.95, easing: cubicOut }}>
 				<ContextMenuRows bind:this={rowLists[layer.depth]} items={layer.items} {windowed}>
 					{#snippet item(item, index)}
-						{@const submenuOpen = submenuPath[layer.depth] === index}
+						{@const submenuOpen = menuLayers[layer.depth + 1]?.parentIndex === index}
 						{@const hasChildren = hasSubmenu(item)}
 						{@const shortcutHint = itemShortcutHint(item)}
 						{#if item.separator}
