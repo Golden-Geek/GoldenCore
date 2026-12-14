@@ -2,7 +2,7 @@
 	import ContextMenu from '../../common/ContextMenu.svelte';
 	import type { ContextMenuItem } from '../../common/context-menu';
 	import type { UiNodeDto } from '../../../types';
-	import inheritIcon from '../../../style/icons/parameter/control/binding.svg';
+	import inheritIcon from '../../../style/icons/preset/inherit.svg';
 	import interpolateIcon from '../../../style/icons/parameter/control/animation.svg';
 	import startIcon from '../../../style/icons/play.svg';
 	import endIcon from '../../../style/icons/preset/end.svg';
