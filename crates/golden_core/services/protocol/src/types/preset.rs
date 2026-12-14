@@ -120,6 +120,24 @@ pub enum UiPresetEdit {
         /// Existing or new group.
         destination: UiPresetMembershipDestination,
     },
+    /// Save a source, adding it to the preset's group atomically when needed.
+    SaveSource {
+        /// Preset to write.
+        preset: NodeUuid,
+        /// Provider source.
+        source: NodeUuid,
+        /// Explicitly allow membership creation.
+        add_to_group: bool,
+    },
+    /// Remove a member's local values and block inheritance, or restore inheritance.
+    ExcludeMember {
+        /// Preset receiving the edit.
+        preset: NodeUuid,
+        /// Membership to edit.
+        member: NodeUuid,
+        /// Whether the branch excludes inherited state.
+        excluded: bool,
+    },
     /// Store the current authored state in a preset.
     Capture {
         /// Preset to write.
@@ -210,6 +228,13 @@ pub enum UiPresetQuery {
     ForSource {
         /// Persistent identity of the selected node.
         source: NodeUuid,
+    },
+    /// Check a bounded set of presets for effective participation of a member.
+    Participation {
+        /// Membership to look up.
+        member: NodeUuid,
+        /// Presets in this member's group.
+        presets: Vec<NodeUuid>,
     },
     /// Read progress from the engine clock.
     Progress {
@@ -461,6 +486,13 @@ pub enum UiPresetQueryResult {
         eligible: bool,
         /// All direct memberships of this source in authored order.
         memberships: Vec<UiPresetMembership>,
+        /// The last successfully loaded whole preset in the current project.
+        last_loaded: Option<NodeUuid>,
+    },
+    /// Presets containing local or inherited state for the requested member.
+    Participation {
+        /// Participating presets in request order.
+        presets: Vec<NodeUuid>,
     },
     /// Elapsed progress of the least advanced active recall of the preset.
     Progress {

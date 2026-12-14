@@ -59,7 +59,9 @@
 	{:else}
 		<div class="dashboard-node-widget-mode-empty">2D Pad mode only applies to vec2 parameters.</div>
 	{/if}
-	{#if destination}<PresetPreviewValue row={destination} overlay />{/if}
+	{#if destination && !session?.hasActiveEditSession}<PresetPreviewValue
+			row={destination}
+			fill />{/if}
 </div>
 
 <style>

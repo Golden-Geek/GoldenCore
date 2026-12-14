@@ -20,7 +20,31 @@ source: NodeUuid,
 /**
  * Existing or new group.
  */
-destination: UiPresetMembershipDestination, } | { "kind": "capture",
+destination: UiPresetMembershipDestination, } | { "kind": "saveSource",
+/**
+ * Preset to write.
+ */
+preset: NodeUuid,
+/**
+ * Provider source.
+ */
+source: NodeUuid,
+/**
+ * Explicitly allow membership creation.
+ */
+add_to_group: boolean, } | { "kind": "excludeMember",
+/**
+ * Preset receiving the edit.
+ */
+preset: NodeUuid,
+/**
+ * Membership to edit.
+ */
+member: NodeUuid,
+/**
+ * Whether the branch excludes inherited state.
+ */
+excluded: boolean, } | { "kind": "capture",
 /**
  * Preset to write.
  */

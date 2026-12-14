@@ -683,3 +683,128 @@ fn preset_command_trigger_uses_the_shared_capture_update_inspect_and_recall_oper
     assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
     assert_eq!(value(&engine, source), ParamValue::Float(0.0));
 }
+
+#[test]
+fn nested_members_save_and_remove_atomically_and_track_whole_preset_loads() {
+    let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    let source = parameter(&mut engine, "Opacity", ParamValue::Float(0.75));
+    let unused = parameter(&mut engine, "Scale", ParamValue::Float(1.0));
+    let added = edit(
+        &mut engine,
+        json!({
+            "kind":"addMember","source":unused,"destination":{"kind":"newGroup","label":"Show"}
+        }),
+    );
+    let group: NodeUuid = serde_json::from_value(added["membership"]["group"].clone()).unwrap();
+    let group_id = engine.node_id_by_uuid(group).unwrap();
+    let members_id = by_label(&engine, group_id, "Members");
+    let presets_id = by_label(&engine, group_id, "Presets");
+    let mut create = |parent, node_type: &str, label: &str| {
+        let ack = apply_project_intent(
+            &mut engine,
+            UiEditIntent::CreateUserItem {
+                parent,
+                node_type: node_type.into(),
+                label: Some(label.into()),
+                initial_params: vec![],
+            },
+        );
+        assert!(ack.success, "{ack:?}");
+        let id = by_label(&engine, parent, label);
+        (id, engine.nodes.get(id).unwrap().node_data().meta.uuid)
+    };
+    let (folder, _) = create(members_id, "folder", "Lighting");
+    let (parent, parent_uuid) = create(presets_id, PRESET_TYPE, "Scene");
+    let (child, child_uuid) = create(parent, PRESET_TYPE, "Variant");
+
+    let save = |add| json!({"kind":"saveSource","preset":parent_uuid,"source":source,"add_to_group":add});
+    assert!(!operation(&mut engine, "edit", save(false)).success);
+    assert_eq!(
+        query(&mut engine, json!({"kind":"forSource","source":source}))["memberships"],
+        json!([])
+    );
+    assert_eq!(edit(&mut engine, save(true))["written"], 1);
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert_eq!(
+        query(&mut engine, json!({"kind":"forSource","source":source}))["memberships"],
+        json!([])
+    );
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Redo).success);
+
+    let membership = query(&mut engine, json!({"kind":"forSource","source":source}));
+    let member: NodeUuid = serde_json::from_value(membership["memberships"][0]["member"].clone()).unwrap();
+    let member_id = engine.node_id_by_uuid(member).unwrap();
+    engine.edits.push(Edit::MoveNode {
+        node: member_id,
+        new_parent: folder,
+        new_prev_sibling: None,
+    });
+    engine.apply_edits().unwrap();
+    let folder_first = engine.nodes.get(folder).unwrap().node_data().prev_sibling.is_none();
+    assert_eq!(
+        engine.preset_members_page(group_id, None, 2).unwrap()[usize::from(!folder_first)].member,
+        member
+    );
+    let participation = |engine: &mut Engine<AuthoringNode>| {
+        query(
+            engine,
+            json!({
+                "kind":"participation","member":member,"presets":[parent_uuid,child_uuid]
+            }),
+        )["presets"]
+            .clone()
+    };
+    assert_eq!(participation(&mut engine), json!([parent_uuid, child_uuid]));
+    assert_eq!(engine.resolve_preset(child).unwrap().page(None, usize::MAX).count(), 1);
+    edit(
+        &mut engine,
+        json!({"kind":"excludeMember","preset":child_uuid,"member":member,"excluded":true}),
+    );
+    assert_eq!(participation(&mut engine), json!([parent_uuid]));
+    assert_eq!(engine.resolve_preset(child).unwrap().page(None, usize::MAX).count(), 0);
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert_eq!(participation(&mut engine), json!([parent_uuid, child_uuid]));
+
+    edit(
+        &mut engine,
+        json!({"kind":"recall","preset":parent_uuid,"mode":"immediate","scope":{"kind":"all"}}),
+    );
+    edit(
+        &mut engine,
+        json!({"kind":"recall","preset":child_uuid,"mode":"immediate","scope":{"kind":"member","member":member}}),
+    );
+    assert_eq!(
+        query(&mut engine, json!({"kind":"forSource","source":source}))["lastLoaded"],
+        json!(parent_uuid)
+    );
+    assert!(apply_project_intent(&mut engine, UiEditIntent::RemoveNodes { nodes: vec![folder] }).success);
+    assert!(engine.resolve_preset(parent).unwrap().page(None, 1).next().is_none());
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert_eq!(engine.resolve_preset(parent).unwrap().page(None, usize::MAX).count(), 1);
+    let reference = by_label(&engine, member_id, "Source");
+    let source_node = engine.node_id_by_uuid(source).unwrap();
+    let warned = |engine: &Engine<AuthoringNode>| {
+        engine
+            .nodes
+            .get(reference)
+            .unwrap()
+            .node_data()
+            .meta
+            .presentation
+            .warning(Some("missing-reference"))
+            .is_some()
+    };
+    assert!(
+        apply_project_intent(
+            &mut engine,
+            UiEditIntent::RemoveNodes {
+                nodes: vec![source_node]
+            }
+        )
+        .success
+    );
+    assert!(warned(&engine));
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert!(!warned(&engine));
+}

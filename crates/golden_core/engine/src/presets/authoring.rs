@@ -22,7 +22,7 @@ use super::{
     PresetRecallMode, PresetRecallScope, PresetRecallWarningKind, PresetStateKey, PresetTarget, PresetUnresolvedReason,
     model::project_manager,
     options::{BranchOverrides, provider_values},
-    tree::{children, collection_folder, member_provider, source_uuid},
+    tree::{PresetBranch, PresetRead, children, collection_folder, member_provider, members, source_uuid},
 };
 
 pub(crate) fn apply<T: Node>(engine: &mut Engine<T>, operation: &str, payload: Value) -> Result<Value, String> {
@@ -38,32 +38,52 @@ pub(crate) fn apply<T: Node>(engine: &mut Engine<T>, operation: &str, payload: V
                 membership,
             }
         }
+        UiPresetEdit::SaveSource {
+            preset,
+            source,
+            add_to_group,
+        } => {
+            let preset_id = node(engine, preset)?;
+            let group = PresetBranch::read(engine, preset_id)?.group;
+            let group_uuid = engine
+                .nodes
+                .get(group)
+                .expect("validated preset group")
+                .node_data()
+                .meta
+                .uuid;
+            let folder = collection_folder(engine, group, "members").ok_or("invalid preset group")?;
+            if !add_to_group && !members(engine, folder).any(|member| source_uuid(engine, member) == Some(source)) {
+                return Err("add the source to this preset group before saving".into());
+            }
+            let membership = add_member(
+                engine,
+                source,
+                UiPresetMembershipDestination::ExistingGroup { group: group_uuid },
+            )?;
+            let report = engine.capture_preset(
+                preset_id,
+                PresetCaptureMode::ManualSelection {
+                    members: vec![membership.member],
+                    slots: vec![],
+                },
+            )?;
+            if !report.skipped_members.is_empty() {
+                return Err("the source could not be saved to the preset".into());
+            }
+            capture_result(engine, report)
+        }
+        UiPresetEdit::ExcludeMember {
+            preset,
+            member,
+            excluded,
+        } => {
+            engine.exclude_preset_member(node(engine, preset)?, node(engine, member)?, excluded)?;
+            UiPresetEditResult::SetMemberOption
+        }
         UiPresetEdit::Capture { preset, mode } => {
             let report = engine.capture_preset(node(engine, preset)?, capture_mode(mode))?;
-            let warnings = report
-                .skipped_members
-                .into_iter()
-                .map(|skipped| {
-                    format!(
-                        "{}: {}",
-                        label(engine, skipped.member),
-                        unresolved_reason(engine, skipped.reason)
-                    )
-                })
-                .chain(report.missing_slots.into_iter().map(|slot| {
-                    format!(
-                        "{}: '{}' is no longer available",
-                        label(engine, slot.member),
-                        target_label(engine, &slot.target)
-                    )
-                }))
-                .collect();
-            UiPresetEditResult::Captured {
-                written: count(report.written),
-                inherited: count(report.inherited),
-                local_count: count(report.local_count),
-                warnings,
-            }
+            capture_result(engine, report)
         }
         UiPresetEdit::Recall { preset, mode, scope } => {
             let mode = match mode {
@@ -173,7 +193,7 @@ pub(crate) fn query<T: Node>(engine: &Engine<T>, payload: &Value) -> Result<Valu
             let mut options = vec![
                 UiPresetOptionValue {
                     option: UiPresetMemberOption::RecallMode,
-                    label: "Recall Mode".into(),
+                    label: "Load Mode".into(),
                     value: effective.recall_mode.value,
                     origin: effective.recall_mode.origin,
                 },
@@ -221,7 +241,7 @@ pub(crate) fn query<T: Node>(engine: &Engine<T>, payload: &Value) -> Result<Valu
                     collection_folder(engine, group.id(), "members").map(|folder| (group.node_data().meta.uuid, folder))
                 })
                 .flat_map(|(group, folder)| {
-                    children(engine, folder).filter_map(move |member| {
+                    members(engine, folder).filter_map(move |member| {
                         (source_uuid(engine, member) == Some(source)).then(|| UiPresetMembership {
                             group,
                             member: member.node_data().meta.uuid,
@@ -229,7 +249,42 @@ pub(crate) fn query<T: Node>(engine: &Engine<T>, payload: &Value) -> Result<Valu
                     })
                 })
                 .collect();
-            UiPresetQueryResult::ForSource { eligible, memberships }
+            UiPresetQueryResult::ForSource {
+                eligible,
+                memberships,
+                last_loaded: engine
+                    .preset_runtime
+                    .last_loaded
+                    .filter(|uuid| engine.node_id_by_uuid(*uuid).is_some()),
+            }
+        }
+        UiPresetQuery::Participation { member, presets } => {
+            if presets.len() > 128 {
+                return Err("a participation request accepts at most 128 presets".into());
+            }
+            let member_id = node(engine, member)?;
+            let mut matching = Vec::new();
+            for preset in presets {
+                let (_, branch) = engine.option_branch(member_id, Some(node(engine, preset)?))?;
+                let branch = branch.expect("requested a preset branch");
+                let overrides = BranchOverrides::read(engine, &branch);
+                let exclusion = overrides.exclusion(PresetRead::untracked(engine), member);
+                let start = branch
+                    .levels
+                    .iter()
+                    .position(|level| Some(level.preset) == exclusion)
+                    .unwrap_or(0);
+                let mut slots = std::collections::HashSet::new();
+                if branch.levels[start..].iter().rev().any(|level| {
+                    level
+                        .states
+                        .member_entries(member)
+                        .any(|(slot, entry)| slots.insert(&slot.target) && entry.value().is_some())
+                }) {
+                    matching.push(preset);
+                }
+            }
+            UiPresetQueryResult::Participation { presets: matching }
         }
         UiPresetQuery::Progress { preset } => UiPresetQueryResult::Progress {
             elapsed_fraction: engine.preset_recall_progress(preset),
@@ -318,7 +373,7 @@ fn add_member<T: Node>(
         .meta
         .uuid;
     let folder = collection_folder(engine, group, "members").ok_or("invalid preset group")?;
-    if let Some(member) = children(engine, folder).find(|member| source_uuid(engine, member) == Some(source)) {
+    if let Some(member) = members(engine, folder).find(|member| source_uuid(engine, member) == Some(source)) {
         return Ok(UiPresetMembership {
             group: group_uuid,
             member: member.node_data().meta.uuid,
@@ -445,4 +500,31 @@ fn page_limit(limit: u16) -> usize {
 
 pub(super) fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+fn capture_result<T: Node>(engine: &Engine<T>, report: super::PresetCaptureReport) -> UiPresetEditResult {
+    let warnings = report
+        .skipped_members
+        .into_iter()
+        .map(|skipped| {
+            format!(
+                "{}: {}",
+                label(engine, skipped.member),
+                unresolved_reason(engine, skipped.reason)
+            )
+        })
+        .chain(report.missing_slots.into_iter().map(|slot| {
+            format!(
+                "{}: '{}' is no longer available",
+                label(engine, slot.member),
+                target_label(engine, &slot.target)
+            )
+        }))
+        .collect();
+    UiPresetEditResult::Captured {
+        written: count(report.written),
+        inherited: count(report.inherited),
+        local_count: count(report.local_count),
+        warnings,
+    }
 }

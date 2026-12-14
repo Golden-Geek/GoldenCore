@@ -6,8 +6,9 @@
 	let {
 		row,
 		showLabel = false,
-		overlay = false
-	}: { row: UiPresetPreviewRow; showLabel?: boolean; overlay?: boolean } = $props();
+		overlay = false,
+		fill = false
+	}: { row: UiPresetPreviewRow; showLabel?: boolean; overlay?: boolean; fill?: boolean } = $props();
 	const inherited = $derived(row.origin.preset !== row.preset);
 	const value = $derived(row.value ? formatParamValue(fromRustParamValue(row.value)) : '');
 	const text = $derived([value, row.summary].filter(Boolean).join(' · '));
@@ -21,6 +22,7 @@
 		class="preset-preview-value"
 		class:inherited
 		class:overlay
+		class:fill
 		title={tooltip}
 		aria-label={`Preset preview. ${tooltip}. ${text}`}>
 		{#if showLabel}<small>Preset</small>{/if}
@@ -46,6 +48,21 @@
 	.inherited {
 		--preset-preview-accent: var(--gc-preset-preview-inherited, #bd9cf2);
 		border-inline-start-style: dashed;
+	}
+	.fill {
+		position: absolute;
+		inset: 0;
+		box-sizing: border-box;
+		inline-size: 100%;
+		block-size: 100%;
+		align-items: center;
+		pointer-events: none;
+		background: color-mix(
+			in srgb,
+			var(--preset-preview-accent) 15%,
+			var(--gc-color-background, #20232a)
+		);
+		z-index: 1;
 	}
 	.overlay {
 		position: absolute;

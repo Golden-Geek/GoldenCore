@@ -128,9 +128,9 @@ impl PresetNode {
                     SOURCE,
                     ParamValue::Reference(NodeReference::empty()),
                 )));
-                let mut mode = parameter("Recall Mode", "recall_mode", ParamValue::Enum("automatic".into()));
+                let mut mode = parameter("Load Mode", "recall_mode", ParamValue::Enum("automatic".into()));
                 mode.constraints.enum_options = [
-                    ("automatic", "Automatic"),
+                    ("automatic", "Inherit"),
                     ("disabled", "Disabled"),
                     ("start", "Set at Start"),
                     ("interpolate", "Interpolate"),
@@ -228,16 +228,23 @@ impl PresetCollection {
 
     pub(crate) fn rules(self) -> UserContainerRules {
         UserContainerRules::new(match self {
-            Self::Members => &[PRESET_MEMBER_TYPE],
+            Self::Members => &[PRESET_MEMBER_TYPE, "folder"],
             Self::Presets => &[PRESET_TYPE],
         })
     }
 
-    pub(crate) fn item(self) -> UserCreatableItem {
-        self.kind().catalog_item()
+    pub(crate) fn items(self) -> Vec<UserCreatableItem> {
+        let mut items = vec![self.kind().catalog_item()];
+        if matches!(self, Self::Members) {
+            items.push(UserCreatableItem::new("folder", "folder", "Folder"));
+        }
+        items
     }
 
     pub(crate) fn create(self, node_type: &str) -> Option<NodeTree> {
+        if matches!(self, Self::Members) && node_type == "folder" {
+            return Some(NodeTree::new(Folder::new_preset_collection("Folder", Self::Members)));
+        }
         let kind = self.kind();
         (node_type == kind.node_type()).then(|| PresetNode::state_tree(kind))
     }

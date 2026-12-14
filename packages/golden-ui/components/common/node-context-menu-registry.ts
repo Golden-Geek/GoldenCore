@@ -11,6 +11,7 @@ export interface NodeContextMenuContributorContext {
 	graphState: GraphState | null;
 	session: WorkbenchSession | null;
 	presetSource?: Extract<UiPresetQueryResult, { kind: 'forSource' }> | null;
+	participatingPresets?: ReadonlySet<string>;
 	closeMenu: () => void;
 	patchMeta: (node: number, patch: Partial<UiNodeMetaDto>) => Promise<boolean>;
 }

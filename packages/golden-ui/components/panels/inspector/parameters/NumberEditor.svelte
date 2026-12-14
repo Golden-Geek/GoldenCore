@@ -287,8 +287,8 @@
 				onEndEdit={endEdit} />
 		</div>
 	{/if}
-	{#if layoutMode === 'widget' && previewRow && (!showSlider || !hasRange || isInteger || (timeWidget && !timeSliderWidget))}
-		<PresetPreviewValue row={previewRow} />
+	{#if layoutMode === 'widget' && previewRow && !isEditing}
+		<PresetPreviewValue row={previewRow} fill />
 	{/if}
 
 	{#if showValueField}
@@ -344,6 +344,9 @@
 </div>
 
 <style>
+	.number-property-container.widget-layout {
+		position: relative;
+	}
 	.slider-wrapper {
 		display: flex;
 		justify-content: right;

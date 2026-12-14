@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::{
-    PRESET_MEMBER_TYPE, PresetCapture, PresetEntry, PresetStateKey, PresetTarget,
+    PresetCapture, PresetEntry, PresetStateKey, PresetTarget,
     cache::PresetDependencies,
     options::{BranchOverrides, read_provider_values},
     tree::{PresetBranch, PresetRead, read_member_provider},
@@ -264,11 +264,7 @@ fn resolve_branch<T: Node>(read: PresetRead<'_, T>, preset: NodeId) -> Result<Pr
     let mut unresolved = BTreeMap::new();
     let mut members = HashSet::new();
     let overrides = BranchOverrides::read_from(read, &branch);
-    for (order, member) in read
-        .children(branch.members)
-        .filter(|node| node.get_type() == PRESET_MEMBER_TYPE)
-        .enumerate()
-    {
+    for (order, member) in read.members(branch.members).enumerate() {
         let member_uuid = member.node_data().meta.uuid;
         members.insert(member_uuid);
         supply_member(
@@ -357,10 +353,17 @@ fn supply_member<T: Node>(
     unresolved: &mut BTreeMap<PresetStateKey, UnresolvedPresetSlot>,
 ) -> Result<(), String> {
     let uuid = member.node_data().meta.uuid;
+    let exclusion = overrides.exclusion(read, uuid);
+    let first = branch
+        .levels
+        .iter()
+        .position(|level| Some(level.preset) == exclusion)
+        .unwrap_or(0);
     let mut levels = branch
         .levels
         .iter()
         .enumerate()
+        .skip(first)
         .filter(|(_, level)| level.states.member_entries(uuid).next().is_some())
         .peekable();
     if levels.peek().is_none() {

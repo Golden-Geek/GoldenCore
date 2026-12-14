@@ -27,6 +27,7 @@ pub(crate) struct PresetBlend {
 #[derive(Default)]
 pub(crate) struct PresetRuntime {
     pub(crate) sequence: u64,
+    pub(super) last_loaded: Option<NodeUuid>,
     active: Vec<ActivePresetRecall>,
     pub(crate) committing: bool,
     pub(crate) applying_actions: bool,
@@ -47,6 +48,7 @@ struct ScheduledAction {
 
 pub(crate) struct ActivePresetRecall {
     generation: u64,
+    pub(super) whole_preset: bool,
     preset: NodeUuid,
     duration: Duration,
     started: Duration,
@@ -122,6 +124,7 @@ impl<T: Node> Engine<T> {
         }
         ActivePresetRecall {
             generation: self.preset_runtime.sequence,
+            whole_preset: false,
             preset: plan.preset,
             started: self.runtime_elapsed,
             duration,
@@ -166,6 +169,9 @@ impl<T: Node> Engine<T> {
     }
 
     pub(crate) fn activate_preset_recall(&mut self, mut recall: ActivePresetRecall) -> Vec<super::PresetActionFailure> {
+        if recall.whole_preset {
+            self.preset_runtime.last_loaded = Some(recall.preset);
+        }
         let mut active = std::mem::take(&mut self.preset_runtime.active);
         for previous in &mut active {
             // Owners change on commit. Preserve unrelated tracks and actions in the same recall.

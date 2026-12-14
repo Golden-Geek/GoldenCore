@@ -10,7 +10,7 @@ use super::{
     PRESET_MEMBER_TYPE, PRESET_TYPE, edit_states,
     options::override_removal_roots,
     states,
-    tree::{children, collection_folder},
+    tree::{children, collection_folder, member_group, members},
 };
 
 pub(crate) struct PresetMembershipRemoval {
@@ -25,11 +25,8 @@ impl<T: Node> Engine<T> {
         };
         let parent = node.node_data().parent;
         if node.get_type() == PRESET_MEMBER_TYPE {
-            let group = parent
-                .and_then(|folder| self.nodes.get(folder))
-                .and_then(|folder| folder.node_data().parent);
-            return group
-                .filter(|&group| collection_folder(self, group, "members") == parent)
+            return parent
+                .and_then(|parent| member_group(self, parent))
                 .map(|group| PresetMembershipRemoval {
                     group,
                     member: node.node_data().meta.uuid,
@@ -37,15 +34,10 @@ impl<T: Node> Engine<T> {
                 .into_iter()
                 .collect();
         }
-        // Deleting an entire group or manager already removes its stored states. A
-        // direct deletion of just a Members collection leaves the presets attached.
         if node.get_type() == "folder"
-            && node.node_data().meta.decl_id.0 == "members"
-            && let Some(group) = parent
-            && collection_folder(self, group, "members") == Some(root)
+            && let Some(group) = member_group(self, root)
         {
-            return children(self, root)
-                .filter(|child| child.get_type() == PRESET_MEMBER_TYPE)
+            return members(self, root)
                 .map(|child| PresetMembershipRemoval {
                     group,
                     member: child.node_data().meta.uuid,

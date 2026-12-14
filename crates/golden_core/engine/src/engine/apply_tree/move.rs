@@ -55,6 +55,28 @@ impl<T: Node> Engine<T> {
             });
         }
 
+        let item = self.nodes.get(node).expect("validated move source");
+        let old_group = item
+            .node_data()
+            .parent
+            .and_then(|parent| crate::presets::member_group(self, parent));
+        if old_group.is_some_and(|group| crate::presets::member_group(self, new_parent) != Some(group))
+            && matches!(item.get_type(), "folder" | crate::presets::PRESET_MEMBER_TYPE)
+        {
+            return Err(EngineEditError::UserItemKindRejected {
+                edit_index,
+                operation: OP,
+                container: new_parent,
+                container_type: self
+                    .nodes
+                    .get(new_parent)
+                    .expect("validated move parent")
+                    .get_type()
+                    .to_string(),
+                item_type: item.get_type().to_string(),
+                item_kind: item.user_item_kind().to_string(),
+            });
+        }
         self.validate_item_roots_for_move(edit_index, OP, node, new_parent)?;
         self.validate_previous_sibling(edit_index, OP, Some(node), new_parent, new_prev_sibling)?;
 

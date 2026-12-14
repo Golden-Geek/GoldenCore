@@ -10,12 +10,13 @@ use crate::{
 use super::{
     PRESET_MEMBER_TYPE,
     model::parameter,
-    tree::{PresetBranch, PresetRead, child_by_decl, children, collection_folder, member_provider},
+    tree::{PresetBranch, PresetRead, child_by_decl, children, member_group, member_provider},
 };
 
 const OVERRIDES: &str = "member_overrides";
 const OPTIONS: &str = "options";
 const MEMBER: &str = "member";
+const EXCLUDE_MEMBER: &str = "exclude_member";
 pub(super) const RECALL_MODE: &str = "recall_mode";
 pub(super) const RECALL_PERCENTAGE: &str = "recall_percentage";
 
@@ -72,6 +73,14 @@ impl BranchOverrides {
 
     fn for_member(&self, member: NodeUuid) -> &[(NodeUuid, NodeId)] {
         self.by_member.get(&member).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    pub(super) fn exclusion<T: Node>(&self, read: PresetRead<'_, T>, member: NodeUuid) -> Option<NodeUuid> {
+        self.for_member(member).iter().rev().find_map(|&(preset, row)| {
+            let option = read.child_by_decl(row, EXCLUDE_MEMBER)?;
+            let parameter = read.node(option.id())?.as_any().downcast_ref::<Parameter>()?;
+            (parameter.value == ParamValue::Bool(true)).then_some(preset)
+        })
     }
 
     pub(super) fn standard_option<T: Node>(
@@ -289,6 +298,56 @@ impl<T: Node> Engine<T> {
         Ok(())
     }
 
+    pub(super) fn exclude_preset_member(
+        &mut self,
+        preset: NodeId,
+        member: NodeId,
+        excluded: bool,
+    ) -> Result<(), String> {
+        let (member, _) = self.option_branch(member, Some(preset))?;
+        let uuid = member.node_data().meta.uuid;
+        let row = override_rows(self, preset).find_map(|(id, row)| (id == uuid).then_some(row));
+        if excluded {
+            let keys = self
+                .preset_local_states(preset)?
+                .member_entries(uuid)
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            if !keys.is_empty() {
+                self.edits.push(super::edit_states(preset, move |states| {
+                    for key in keys {
+                        states.remove(&key);
+                    }
+                    Ok(())
+                }));
+            }
+        }
+        let existing = row.and_then(|row| leaf(self, row, EXCLUDE_MEMBER)).map(Node::id);
+        if excluded {
+            if let Some(node) = existing {
+                self.edits.push(set_param(node, ParamValue::Bool(true)));
+            } else {
+                let marker = parameter("Exclude Member", EXCLUDE_MEMBER, ParamValue::Bool(true));
+                let edit = insert_option(self, Some((preset, uuid)), row, false, marker);
+                self.edits.push(edit);
+            }
+        }
+        if !excluded && let Some(node) = existing {
+            let removed = override_removal_roots(self, preset, &HashSet::from([uuid]));
+            let owner = row.expect("the exclusion marker belongs to an override row");
+            let has_other_options =
+                children(self, owner).any(|child| child.id() != node && child.node_data().meta.decl_id.0 != MEMBER);
+            if has_other_options {
+                self.edits.push(Edit::RemoveNode { node });
+            } else {
+                for node in removed {
+                    self.edits.push(Edit::RemoveNode { node });
+                }
+            }
+        }
+        self.apply_edits().map_err(|error| error.to_string())
+    }
+
     pub(super) fn option_branch(
         &self,
         id: NodeId,
@@ -300,14 +359,7 @@ impl<T: Node> Engine<T> {
             .filter(|node| node.get_type() == PRESET_MEMBER_TYPE)
             .ok_or("invalid preset member")?;
         let members = member.node_data().parent.ok_or("preset member has no group")?;
-        let group = self
-            .nodes
-            .get(members)
-            .and_then(|node| node.node_data().parent)
-            .ok_or("preset member has no group")?;
-        if collection_folder(self, group, "members") != Some(members) {
-            return Err("preset member is outside its group's Members folder".into());
-        }
+        let group = member_group(self, members).ok_or("preset member is outside its group's Members folder")?;
         let branch = preset.map(|preset| PresetBranch::read(self, preset)).transpose()?;
         if branch.as_ref().is_some_and(|branch| branch.group != group) {
             return Err("preset and member belong to different groups".into());

@@ -91,6 +91,25 @@ impl<'a, T: Node> PresetRead<'a, T> {
         false
     }
 
+    pub(super) fn members(self, root: NodeId) -> impl Iterator<Item = &'a T> {
+        let mut pending = vec![self.structure(root).and_then(|node| node.node_data().first_child)];
+        std::iter::from_fn(move || {
+            while let Some(next) = pending.last_mut() {
+                let Some(node) = next.and_then(|id| self.structure(id)) else {
+                    pending.pop();
+                    continue;
+                };
+                *next = node.node_data().next_sibling;
+                match node.get_type() {
+                    PRESET_MEMBER_TYPE => return Some(node),
+                    "folder" => pending.push(node.node_data().first_child),
+                    _ => {}
+                }
+            }
+            None
+        })
+    }
+
     fn collection_folder(self, group: NodeId, declaration: &str) -> Option<NodeId> {
         let group = self.placement(group)?;
         let manager = group.node_data().parent.and_then(|id| self.placement(id))?;
@@ -154,6 +173,24 @@ impl<'a> PresetBranch<'a> {
 
 pub(super) fn collection_folder<T: Node>(engine: &Engine<T>, group: NodeId, declaration: &str) -> Option<NodeId> {
     PresetRead::untracked(engine).collection_folder(group, declaration)
+}
+
+pub(super) fn members<T: Node>(engine: &Engine<T>, root: NodeId) -> impl Iterator<Item = &T> {
+    PresetRead::untracked(engine).members(root)
+}
+
+pub(crate) fn member_group<T: Node>(engine: &Engine<T>, mut folder: NodeId) -> Option<NodeId> {
+    loop {
+        let node = engine.nodes.get(folder)?;
+        if node.get_type() != "folder" {
+            return None;
+        }
+        let parent = node.node_data().parent?;
+        if collection_folder(engine, parent, "members") == Some(folder) {
+            return Some(parent);
+        }
+        folder = parent;
+    }
 }
 
 pub(super) fn children<T: Node>(engine: &Engine<T>, parent: NodeId) -> impl Iterator<Item = &T> {

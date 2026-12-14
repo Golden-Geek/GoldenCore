@@ -785,7 +785,10 @@
 									<strong>{contextPreview.text}</strong>
 								</div>
 							{/if}
-							{#if presetPreviewRow}<PresetPreviewValue row={presetPreviewRow} showLabel />{/if}
+							{#if presetPreviewRow && !session?.hasActiveEditSession}<PresetPreviewValue
+									row={presetPreviewRow}
+									showLabel
+									fill />{/if}
 						</div>
 
 						{#if AdornmentComponent}<AdornmentComponent
@@ -922,6 +925,9 @@
 		max-width: none;
 	}
 
+	.parameter-wrapper {
+		position: relative;
+	}
 	.parameter-wrapper.with-context-preview {
 		align-items: stretch;
 		flex-direction: column;

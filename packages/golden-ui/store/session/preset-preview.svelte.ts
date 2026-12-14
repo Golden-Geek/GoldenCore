@@ -25,7 +25,7 @@ const targetBatchSize = 64;
 const presetBatchSize = 16;
 
 export function createPresetPreviewStore(options: PresetPreviewOptions) {
-	let enabled = $state(false);
+	let enabled = $state(true);
 	let preview = $state.raw<Map<string, UiPresetPreviewRow[]>>(new Map());
 	let hovers: Hover[] = [];
 	let appliedScope: PresetPreviewScope | null = null;

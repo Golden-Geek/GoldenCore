@@ -85,7 +85,7 @@
 </script>
 
 <fieldset {disabled}>
-	<legend>Manual capture</legend>
+	<legend>Manual Selection</legend>
 	<div class="choices">
 		{#each members as member (member.uuid)}
 			{@const page = pages[member.uuid]}
@@ -136,7 +136,7 @@
 		<button
 			type="button"
 			onclick={() => onCapture(selection)}
-			disabled={selection.members.length + selection.slots.length === 0}>Capture selected</button>
+			disabled={selection.members.length + selection.slots.length === 0}>Save selected</button>
 		<button type="button" onclick={onClose}>Cancel</button>
 	</div>
 </fieldset>

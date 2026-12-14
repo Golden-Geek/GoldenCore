@@ -184,29 +184,30 @@ pages. Clients refresh progress on demand while a recall is active.
 
 ## Workbench
 
-Projects with a Preset Manager expose the shared dock panel. The group selector,
-nested preset list and member list use the live Golden tree. Item creation, reordering,
-selection and deletion use ordinary workbench operations. Selection opens the same
-members or presets in the Inspector. The Inspector can materialize an inherited
-member option as a typed override and remove it to restore inheritance.
+The Preset Manager dock panel shows groups and nested presets in one Outliner.
+The optional member pane displays the selected group's real Folder hierarchy
+and previews the selected preset's resolved state. The group and preset
+Inspectors share the member rows. Group members own defaults. A preset can store
+individual overrides and clear them to inherit. The runtime keeps authored
+member order across all the views, including the Preset Matrix.
 
-The node context menu checks provider eligibility and direct memberships for the
-selected source. Its Presets submenu can add or remove a membership, show the
-membership or a preset, capture or update the selected member and recall that
-member's winning targets. On membership creation the backend returns both its
-persistent and runtime identities, so the workbench can select the exact new node
-after the corresponding graph events project.
+Choose **Save** for all, changed or manually selected state. **Update** refreshes
+local state. **Load** uses the preset transition and **Set** applies immediately.
+A source's context menu can save it into a preset, remove its contribution, or
+remove its group memberships. Accepting the inline add-and-save confirmation
+commits both operations in the same history entry. **Last Loaded** follows the
+last committed whole-preset Load or Set in the current project. Removing a
+member from a preset clears its local state and prevents inheritance from
+earlier ancestors until explicitly restored or replaced by new local state.
 
 ### Hover preview
 
 The workbench session tracks hovered nodes and controls inside the viewport.
 Hovering a source looks up the visible preset rows, including destinations
-expanded by an aggregate provider. The session's Preview on hover control
-enables the other direction and projects the hovered preset into visible
+expanded by an aggregate provider. The session's Preview on hover control defaults to on and projects the hovered preset into visible
 Inspector and Dashboard controls. Specialized editors can register an
 address with `observePresetPreview` and render the typed destination from
-`session.presetPreview`. Bounded sliders add a destination marker alongside
-the current value. The solid and dashed accents identify local and inherited
+`session.presetPreview`. The preview fills the parameter's value area while the pointer is over the preset. The solid and dashed accents identify local and inherited
 destinations, with the originating preset and provider available on each preview.
 
 The runtime serves these batches with the observation capability. It checks
@@ -234,7 +235,7 @@ The branch cache tracks winning destinations by membership and indexes
 expanded slots and conflicting claims. A Matrix read can look up an ordinary
 parameter slot directly and does not walk the full resolved state per cell.
 
-Capture uses the ordinary manual selection operation. Cell recall selects
+Save uses the ordinary manual selection operation. Set selects
 the winners supplied by that membership and captured slot, including any
 expanded destinations. `setCell` updates the sparse preset page in one
 history edit. It can write a typed parameter value, pin an effective
@@ -246,8 +247,8 @@ the user recalls a destination.
 ## Preset Command
 
 Add a Preset Command under the Manager and assign its Preset reference. Execute
-reads the typed Operation and the optional Member reference. Capture Member
-requires a membership. Update and recall use all eligible entries or only the
+reads the typed Operation and the optional Member reference. Save Member
+requires a membership. Update, Load and Set use all eligible entries or only the
 assigned member. Inspect reads the first 16 targets and returns the next page
 cursor alongside the timing and conflict summary.
 

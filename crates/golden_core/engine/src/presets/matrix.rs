@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use golden_protocol::{
-    UiPresetCellChange, UiPresetMatrixCell, UiPresetMatrixRow, UiPresetQueryResult, UiPresetSlotChoice,
+    UiPresetCellChange, UiPresetEntryState, UiPresetMatrixCell, UiPresetMatrixRow, UiPresetQueryResult,
+    UiPresetSlotChoice,
 };
 
 use crate::{
@@ -19,7 +20,7 @@ use super::{
     edit_states,
     options::{BranchOverrides, provider_values},
     parameter::prepare_parameter_destination,
-    tree::{PresetBranch, member_provider, source_uuid},
+    tree::{PresetBranch, PresetRead, member_provider, source_uuid},
 };
 
 const MAX_ROWS: usize = 48;
@@ -57,7 +58,12 @@ pub(super) fn cells<T: Node>(
                 .nodes
                 .get(*member_id)
                 .filter(|member| {
-                    member.get_type() == PRESET_MEMBER_TYPE && member.node_data().parent == Some(branch.members)
+                    member.get_type() == PRESET_MEMBER_TYPE
+                        && member
+                            .node_data()
+                            .parent
+                            .and_then(|parent| super::member_group(engine, parent))
+                            == Some(branch.group)
                 })
                 .ok_or("Preset Matrix rows must belong to the requested group")?;
             let declaration = match declarations.entry(*member_id) {
@@ -71,6 +77,7 @@ pub(super) fn cells<T: Node>(
                 member,
                 target.as_ref(),
                 declaration.as_ref(),
+                &overrides,
             ));
         }
         columns.push(column);
@@ -85,6 +92,7 @@ fn cell<T: Node>(
     member: &T,
     target: Option<&PresetTarget>,
     declaration: Option<&PresetDeclaration>,
+    overrides: &BranchOverrides,
 ) -> UiPresetMatrixCell {
     let member_id = member.node_data().meta.uuid;
     let source = source_uuid(engine, member);
@@ -99,16 +107,23 @@ fn cell<T: Node>(
         member: member_id,
         target: target.clone(),
     });
-    let nearest = match &key {
-        Some(key) => stored(branch, key),
-        None => branch.levels.iter().rev().find_map(|level| {
-            level
-                .states
-                .member_entries(member_id)
-                .next()
-                .map(|(key, entry)| (level.preset, key.target.clone(), entry))
-        }),
-    };
+    let exclusion = overrides.exclusion(PresetRead::untracked(engine), member_id);
+    let start = branch
+        .levels
+        .iter()
+        .position(|level| Some(level.preset) == exclusion)
+        .unwrap_or(0);
+    let nearest = branch.levels[start..].iter().rev().find_map(|level| match &key {
+        Some(key) => level
+            .states
+            .get(key)
+            .map(|entry| (level.preset, key.target.clone(), entry)),
+        None => level
+            .states
+            .member_entries(member_id)
+            .next()
+            .map(|(key, entry)| (level.preset, key.target.clone(), entry)),
+    });
     let local = nearest
         .as_ref()
         .is_some_and(|(preset, _, _)| *preset == branch.selected());
@@ -139,7 +154,9 @@ fn cell<T: Node>(
         .map(|parameter| parameter.value.clone());
     UiPresetMatrixCell {
         target: target.map(ui_target),
-        state: entry.map(ui_entry_state),
+        state: entry
+            .map(ui_entry_state)
+            .or(exclusion.map(|_| UiPresetEntryState::Excluded)),
         value,
         resolved_value,
         origin: nearest.map(|(preset, slot, _)| {
@@ -210,8 +227,17 @@ pub(super) fn set_cell<T: Node>(
     let (member, _) = engine.option_branch(node(engine, slot.member)?, Some(preset))?;
     let branch = PresetBranch::read(engine, preset)?;
     let local = branch.levels.last().expect("validated branch").states.get(&slot);
-    let current = stored(&branch, &slot).map(|(_, _, entry)| entry);
     let overrides = BranchOverrides::read(engine, &branch);
+    let exclusion = overrides.exclusion(PresetRead::untracked(engine), slot.member);
+    let start = branch
+        .levels
+        .iter()
+        .position(|level| Some(level.preset) == exclusion)
+        .unwrap_or(0);
+    let current = branch.levels[start..]
+        .iter()
+        .rev()
+        .find_map(|level| level.states.get(&slot));
     let entry = match change {
         UiPresetCellChange::Inherit => None,
         UiPresetCellChange::Pin => Some(PresetEntry::Pinned(
@@ -255,15 +281,6 @@ pub(super) fn set_cell<T: Node>(
         Ok(())
     }));
     engine.apply_edits().map_err(|error| error.to_string())
-}
-
-fn stored<'a>(branch: &PresetBranch<'a>, key: &PresetStateKey) -> Option<(NodeUuid, PresetTarget, &'a PresetEntry)> {
-    branch.levels.iter().rev().find_map(|level| {
-        level
-            .states
-            .get(key)
-            .map(|entry| (level.preset, key.target.clone(), entry))
-    })
 }
 
 fn declare<T: Node>(

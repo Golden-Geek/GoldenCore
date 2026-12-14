@@ -22,10 +22,6 @@
 	import { PERSISTED_PANEL_STATE_KEY } from '../../dockview/panel-persistence';
 	import { copyTextToClipboard } from '../../utils/clipboard';
 	import { requestOscAddress } from '../../store/session/osc-address';
-	import {
-		buildNodeTreeClipboardPayload,
-		nodeTreeClipboardJson
-	} from '../../store/session/node-tree-clipboard';
 	import addIcon from '../../style/icons/node/add.svg';
 	import copyPathIcon from '../../style/icons/copy.svg';
 	import settingsIcon from '../../style/icons/settings.svg';
@@ -36,9 +32,12 @@
 	import type { UiPresetQueryResult } from '../../generated/rust_protocol/UiPresetQueryResult';
 	import {
 		presetAncestor,
+		presetChildren,
+		PRESET_GROUP_TYPE,
 		presetManagerNode,
 		PRESET_MANAGER_TYPE
 	} from '../panels/presets/preset-model';
+	import { presetParticipation } from '../panels/presets/preset-context-menu';
 	import { currentPresetProject, inspectPreset } from '../panels/presets/preset-operations';
 
 	interface ResolvedNodeTarget {
@@ -50,27 +49,6 @@
 		inspectorLocked: boolean;
 		inspectorLockedNodeId: NodeId;
 	}
-
-	interface SaveFilePickerOptions {
-		suggestedName?: string;
-		types?: Array<{
-			description: string;
-			accept: Record<string, string[]>;
-		}>;
-	}
-
-	interface FileSystemWritableFileStream {
-		write: (data: BlobPart) => Promise<void>;
-		close: () => Promise<void>;
-	}
-
-	interface FileSystemFileHandle {
-		createWritable: () => Promise<FileSystemWritableFileStream>;
-	}
-
-	type SaveFilePickerWindow = Window & {
-		showSaveFilePicker?: (options?: SaveFilePickerOptions) => Promise<FileSystemFileHandle>;
-	};
 
 	let session = $derived(appState.session);
 	let graphState = $derived(session?.graph.state ?? null);
@@ -284,6 +262,7 @@
 	let activePresetSource = $state.raw<{
 		source: string;
 		value: Extract<UiPresetQueryResult, { kind: 'forSource' }>;
+		participating?: Set<string>;
 	} | null>(null);
 	$effect(() => {
 		const owner = session;
@@ -294,9 +273,21 @@
 		activePresetSource = null;
 		if (owner && source && owner.status === 'connected' && !owner.loading.visible) {
 			void inspectPreset<'forSource'>(owner, { kind: 'forSource', source }).then(
-				(result) => {
-					if (!cancelled && currentPresetProject(owner, generation))
-						activePresetSource = { source, value: result };
+				async (result) => {
+					const current = () => !cancelled && currentPresetProject(owner, generation);
+					if (!current()) return;
+					activePresetSource = { source, value: result };
+					try {
+						const participating = await presetParticipation(
+							owner,
+							owner.graph.state,
+							result,
+							current
+						);
+						if (current()) activePresetSource = { source, value: result, participating };
+					} catch {
+						/* Save remains available if participation lookup fails. */
+					}
 				},
 				() => {}
 			);
@@ -316,11 +307,17 @@
 			session,
 			presetSource:
 				activePresetSource?.source === activeNode.uuid ? activePresetSource.value : null,
+			participatingPresets: activePresetSource?.participating,
 			closeMenu,
 			patchMeta: sendPatchMetaIntent
 		});
 	});
-	let creatableItems = $derived(activeNode?.creatable_user_items ?? []);
+	const creationNode = $derived(
+		activeNode?.node_type === PRESET_GROUP_TYPE
+			? presetChildren(graphState, activeNode).find((child) => child.decl_id === 'presets')
+			: activeNode
+	);
+	let creatableItems = $derived(creationNode?.creatable_user_items ?? []);
 
 	const relativeDeclPath = (targetNodeId: NodeId): string => {
 		if (!graphState || graphState.rootId === null) {
@@ -354,56 +351,6 @@
 	const copyScriptControlPath = (): void => {
 		const value = scriptControlPath.length > 0 ? scriptControlPath : '.';
 		void copyTextToClipboard(value);
-	};
-
-	const activeNodeClipboardJson = (): string | null => {
-		if (!activeNode || !graphState) {
-			return null;
-		}
-		return nodeTreeClipboardJson(buildNodeTreeClipboardPayload([activeNode], graphState.nodesById));
-	};
-
-	const nodeJsonFileName = (node: UiNodeDto): string => {
-		const label = node.meta.label.trim().length > 0 ? node.meta.label : node.node_type;
-		const stem = label
-			.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '-')
-			.replace(/\s+/g, '-')
-			.replace(/^-+|-+$/g, '')
-			.slice(0, 80);
-		return `${stem || 'node'}.json`;
-	};
-
-	const downloadTextFile = (fileName: string, text: string): void => {
-		const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-		const url = URL.createObjectURL(blob);
-		const link = document.createElement('a');
-		link.href = url;
-		link.download = fileName;
-		link.rel = 'noopener';
-		document.body.appendChild(link);
-		link.click();
-		link.remove();
-		URL.revokeObjectURL(url);
-	};
-
-	const saveTextFile = async (fileName: string, text: string): Promise<void> => {
-		const picker = (window as SaveFilePickerWindow).showSaveFilePicker;
-		if (!picker) {
-			downloadTextFile(fileName, text);
-			return;
-		}
-		const handle = await picker({
-			suggestedName: fileName,
-			types: [
-				{
-					description: 'JSON',
-					accept: { 'application/json': ['.json'] }
-				}
-			]
-		});
-		const writable = await handle.createWritable();
-		await writable.write(text);
-		await writable.close();
 	};
 
 	const duplicateNode = (): void => {
@@ -452,22 +399,18 @@
 		closeMenu();
 	};
 
-	const selectExportNodeAsJson = (_event: MouseEvent): void => {
-		const json = activeNodeClipboardJson();
-		if (json && activeNode) {
-			void saveTextFile(nodeJsonFileName(activeNode), json).catch((error) => {
-				if (error instanceof DOMException && error.name === 'AbortError') return;
-				console.error('failed to export node JSON', error);
-			});
-		}
+	const selectCutNode = (): void => {
+		if (!activeNode || !canCopy || !canDelete) return;
+		session?.selectNode(activeNode.node_id, 'REPLACE');
+		void executeCommand('edit.cut', { source: 'menu' });
 		closeMenu();
 	};
 
 	const selectPasteNode = (_event: MouseEvent): void => {
-		if (!activeNode) {
+		if (!creationNode) {
 			return;
 		}
-		session?.selectNode(activeNode.node_id, 'REPLACE');
+		session?.selectNode(creationNode.node_id, 'REPLACE');
 		void executeCommand('edit.paste', { source: 'menu' });
 		closeMenu();
 	};
@@ -476,7 +419,12 @@
 		if (!activeNode) {
 			return;
 		}
-		void createUserItemAndSelect(activeNode.node_id, item, nodeContextMenuState.creationSelection);
+		if (creationNode)
+			void createUserItemAndSelect(
+				creationNode.node_id,
+				item,
+				nodeContextMenuState.creationSelection
+			);
 		closeMenu();
 	};
 
@@ -524,106 +472,109 @@
 			showChildCreation &&
 			(activeNode.accepted_user_item_kinds.length > 0 || creatableItems.length > 0);
 
-		const items: ContextMenuItem[] = [
-			...(showChildCreation && creatableItems.length > 0
-				? [
-						{
-							id: 'create-child',
-							label: 'Add',
-							icon: addIcon,
-							submenu: buildCreatableItemMenu(creatableItems, createUserItem)
-						} satisfies ContextMenuItem,
-						{ separator: true } satisfies ContextMenuItem
-					]
-				: []),
-			{
-				id: 'copy-script-control-path',
-				label: 'Copy Script Control Path',
-				icon: copyPathIcon,
-				action: selectCopyScriptControlPath
-			}
-		];
-		if (session?.client.oscAddress) {
-			items.push({
-				id: 'copy-osc-address',
-				label: 'Copy OSC Address',
-				icon: copyPathIcon,
-				action: selectCopyOscAddress
-			});
-		}
-
-		if (canSetColor || canSetConstraints) {
-			items.push({ separator: true });
-		}
-		if (canSetColor && session) {
-			items.push(
-				...nodeColorMenuItems(
-					nodeColorTarget(session, activeNode),
-					(target, point) => colors?.open(target, point),
-					closeMenu
-				)
-			);
-		}
-		if (canSetConstraints) {
-			items.push({
-				id: 'set-constraints',
-				label: 'Set Constraints',
-				icon: settingsIcon,
-				submenu: constraints?.menuItems(activeNode) ?? []
-			});
-		}
-		if (customNodeContextMenuItems.length > 0) {
-			items.push({ separator: true });
-			items.push(...customNodeContextMenuItems);
-		}
-
-		if (canPaste || canCopy || canDuplicate || canDelete) {
-			items.push({ separator: true });
-		}
-		if (canPaste) {
-			items.push({
-				id: 'paste',
-				label: 'Paste',
-				commandId: 'edit.paste',
-				icon: copyPathIcon,
-				action: selectPasteNode
-			});
-		}
-		if (canCopy) {
-			items.push({
+		const items: ContextMenuItem[] = [];
+		const section = (entries: ContextMenuItem[]) => {
+			if (!entries.length) return;
+			if (items.length) items.push({ separator: true });
+			items.push(...entries);
+		};
+		if (showChildCreation && creatableItems.length)
+			section([
+				{
+					id: 'create-child',
+					label: 'Add',
+					icon: addIcon,
+					submenu: buildCreatableItemMenu(creatableItems, createUserItem)
+				}
+			]);
+		const edits: ContextMenuItem[] = [];
+		if (canCopy)
+			edits.push({
 				id: 'copy',
 				label: 'Copy',
 				commandId: 'edit.copy',
 				icon: copyPathIcon,
 				action: selectCopyNode
 			});
-			items.push({
-				id: 'export-json',
-				label: 'Export as JSON',
+		if (canCopy && canDelete)
+			edits.push({ id: 'cut', label: 'Cut', commandId: 'edit.cut', action: selectCutNode });
+		if (canPaste)
+			edits.push({
+				id: 'paste',
+				label: 'Paste',
+				commandId: 'edit.paste',
 				icon: copyPathIcon,
-				action: selectExportNodeAsJson
+				action: selectPasteNode
 			});
-		}
-		if (canDuplicate) {
-			items.push({
+		if (canDuplicate)
+			edits.push({
 				id: 'duplicate',
 				label: 'Duplicate',
 				commandId: 'edit.duplicate',
 				icon: duplicateIcon,
 				action: selectDuplicateNode
 			});
-		}
-		if (canDelete) {
-			items.push({
+		if (canDelete)
+			edits.push({
 				id: 'delete',
 				label: 'Delete',
 				commandId: 'edit.deleteSelection',
 				color: 'color-mix(in srgb, #ff8b8b 82%, white 18%)',
-				hoverColor: 'color-mix(in srgb, #ff5c5c 23%, transparent)',
+				hoverColor: 'color-mix(in srgb, #ff5c5b 23%, transparent)',
 				icon: resolveActionIcon('remove', deleteIcon),
 				action: selectDeleteNode
 			});
-		}
+		section(edits);
+		if (canSetColor && session)
+			section(
+				nodeColorMenuItems(
+					nodeColorTarget(session, activeNode),
+					(target, point) => colors?.open(target, point),
+					closeMenu
+				)
+			);
+		const presetIds = new Set([
+			'save-to-preset',
+			'remove-from-preset',
+			'remove-from-group',
+			'remove-from-all-presets',
+			'preset-save',
+			'preset-load',
+			'preset-set',
+			'preset-update'
+		]);
+		section(customNodeContextMenuItems.filter((item) => item.id && presetIds.has(item.id)));
+		section([
+			...(session?.client.oscAddress
+				? [
+						{
+							id: 'copy-osc-address',
+							label: 'Copy OSC Address',
+							icon: copyPathIcon,
+							action: selectCopyOscAddress
+						}
+					]
+				: []),
+			{
+				id: 'copy-script-control-path',
+				label: 'Copy Script Address',
+				icon: copyPathIcon,
+				action: selectCopyScriptControlPath
+			}
+		]);
+		section([
+			...(canSetConstraints
+				? [
+						{
+							id: 'set-constraints',
+							label: 'Set Constraints',
+							icon: settingsIcon,
+							submenu: constraints?.menuItems(activeNode) ?? []
+						}
+					]
+				: []),
+			...customNodeContextMenuItems.filter((item) => !item.id || !presetIds.has(item.id))
+		]);
 		items.push({ separator: true });
 		items.push({
 			id: 'watch',
@@ -639,7 +590,7 @@
 		});
 		items.push({
 			id: 'watch-locked-inspector',
-			label: 'Watch in New Locked Inspector',
+			label: 'Watch in Locked Inspector',
 			icon: watchIcon,
 			action: () => {
 				if (!activeNode) {

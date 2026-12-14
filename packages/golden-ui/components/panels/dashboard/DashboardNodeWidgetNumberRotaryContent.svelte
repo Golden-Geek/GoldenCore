@@ -397,7 +397,9 @@
 			</div>
 		</div>
 	{/if}
-	{#if destination}<PresetPreviewValue row={destination} overlay />{/if}
+	{#if destination && !session?.hasActiveEditSession}<PresetPreviewValue
+			row={destination}
+			fill />{/if}
 </div>
 
 <style>

@@ -25,11 +25,11 @@ pub const PRESET_COMMAND_RESULT_TOPIC: &str = "golden.presets.commandResult";
 
 fn operations() -> Vec<ParameterEnumOption> {
     [
-        ("recallNow", "Recall Now"),
-        ("timedRecall", "Timed Recall"),
+        ("recallNow", "Set"),
+        ("timedRecall", "Load"),
         ("includeAll", "Include All"),
         ("changedOnly", "Changed Only"),
-        ("captureMember", "Capture Member"),
+        ("captureMember", "Save Member"),
         ("update", "Update"),
         ("inspect", "Inspect"),
     ]
@@ -57,7 +57,7 @@ fn operations() -> Vec<ParameterEnumOption> {
     member: NodeReference = NodeReference::empty() (
         label = "Member", reference_target_kind = ReferenceTargetKind::AnyNode,
         reference_allowed_node_types = vec![PRESET_MEMBER_TYPE.into()],
-        description = "Optional for recall and Update. Required for Capture Member."
+        description = "Optional for Load, Set and Update. Required for Save Member."
     );
     trigger: ParamValue = ParamValue::Trigger() (label = "Execute");
 )]

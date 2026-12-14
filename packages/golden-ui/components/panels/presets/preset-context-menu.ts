@@ -1,194 +1,255 @@
 import type { UiPresetEdit } from '../../../generated/rust_protocol/UiPresetEdit';
-import type { UiPresetMembershipDestination } from '../../../generated/rust_protocol/UiPresetMembershipDestination';
+import type { UiPresetQueryResult } from '../../../generated/rust_protocol/UiPresetQueryResult';
 import type { GraphState } from '../../../store/graph.svelte';
 import { requestRemoveNodesById } from '../../../store/node-removal';
-import { getPanelByType, showPanel } from '../../../store/ui-panels';
+import type { WorkbenchSession } from '../../../store/workbench.svelte';
 import type { UiNodeDto } from '../../../types';
 import type { ContextMenuItem } from '../../common/context-menu';
 import type { NodeContextMenuContributorEntry } from '../../common/node-context-menu-registry';
 import managerIcon from '../../../style/icons/node/manager.svg';
+import playIcon from '../../../style/icons/play.svg';
 import {
 	isPresetNode,
 	presetChildren,
 	presetManagerNode,
 	PRESET_GROUP_TYPE,
-	PRESET_MANAGER_PANEL
+	PRESET_TYPE
 } from './preset-model';
-import { currentPresetProject, editPreset } from './preset-operations';
+import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
+import { openPresetSave } from './preset-save.svelte';
+
+export async function presetParticipation(
+	session: WorkbenchSession,
+	graph: GraphState,
+	source: Extract<UiPresetQueryResult, { kind: 'forSource' }>,
+	isCurrent: () => boolean
+): Promise<Set<string>> {
+	const participating = new Set<string>();
+	for (const { group, member } of source.memberships) {
+		const folder = presetChildren(graph, graph.nodesById.getByUuid(group)).find(
+			(node) => node.decl_id === 'presets'
+		);
+		const pending = presetChildren(graph, folder).filter(isPresetNode).reverse();
+		while (pending.length && isCurrent()) {
+			const batch: string[] = [];
+			while (pending.length && batch.length < 128) {
+				const preset = pending.pop()!;
+				batch.push(preset.uuid);
+				pending.push(...presetChildren(graph, preset).filter(isPresetNode).reverse());
+			}
+			const result = await inspectPreset(session, {
+				kind: 'participation',
+				member,
+				presets: batch
+			});
+			for (const preset of result.presets) participating.add(preset);
+		}
+	}
+	return participating;
+}
 
 export const presetContextMenu: NodeContextMenuContributorEntry = {
-	items({ node, graphState, session, closeMenu, presetSource }) {
-		if (
-			!graphState ||
-			!session ||
-			!presetSource ||
-			(!presetSource.eligible && !presetSource.memberships.length)
-		)
-			return [];
-		const manager = presetManagerNode(graphState);
-		if (!manager) return [];
+	items({ node, graphState: graph, session, closeMenu, presetSource, participatingPresets }) {
+		if (!graph || !session) return [];
 		const generation = session.projectGeneration;
-		const sameSource = () =>
+		const current = () =>
 			currentPresetProject(session, generation) &&
-			session.getNodeData(node.node_id)?.uuid === node.uuid;
-		const current = () => sameSource() && !session.hasActiveEditSession;
-		const groupNodes = presetChildren(graphState, manager).filter(
-			(candidate) => candidate.node_type === PRESET_GROUP_TYPE
-		);
+			session.getNodeData(node.node_id)?.uuid === node.uuid &&
+			!session.hasActiveEditSession;
 		const action = (run: () => void | Promise<void>) => async () => {
 			closeMenu();
 			if (!current()) return;
 			try {
 				await run();
 			} catch (error) {
-				if (current())
-					session.appendUiLogRecord(
-						'error',
-						'preset',
-						error instanceof Error ? error.message : String(error)
-					);
+				if (currentPresetProject(session, generation))
+					session.appendUiLogRecord('error', 'preset', String(error));
 			}
-		};
-		const focusManager = () => {
-			const panel =
-				getPanelByType(PRESET_MANAGER_PANEL) ?? showPanel({ panelType: PRESET_MANAGER_PANEL });
-			panel?.setActive();
-		};
-		const navigate = (uuid: string) => {
-			const target = session.graph.state.nodesById.getByUuid(uuid);
-			if (!target) return;
-			focusManager();
-			session.selectNode(target.node_id, 'REPLACE');
 		};
 		const apply = (edit: UiPresetEdit) =>
 			action(async () => {
 				const result = await editPreset(session, edit);
-				if (!sameSource()) return;
-				if (result.kind === 'addedMember') {
-					focusManager();
-					session.requestNodeSelection([
-						{ node_id: result.memberNode, uuid: result.membership.member }
-					]);
-				}
-				if (result.kind === 'captured' || result.kind === 'recalled') {
+				if (!currentPresetProject(session, generation)) return;
+				if (result.kind === 'captured' || result.kind === 'recalled')
 					for (const warning of result.warnings)
 						session.appendUiLogRecord('warning', 'preset', warning);
-				}
 			});
-		const add = (destination: UiPresetMembershipDestination) =>
-			apply({ kind: 'addMember', source: node.uuid, destination });
-		const items: ContextMenuItem[] = [];
-		if (presetSource.eligible) {
-			const existing = groupNodes.filter(
-				(group) => !presetSource.memberships.some((membership) => membership.group === group.uuid)
-			);
-			if (existing.length) {
-				items.push({
-					id: 'presets-add-existing',
-					label: 'Add to Group',
-					submenu: existing.map((group) => ({
-						id: group.uuid,
-						label: group.meta.label,
-						action: add({ kind: 'existingGroup', group: group.uuid })
-					}))
-				});
-			}
-			items.push({
-				id: 'presets-add-new',
-				label: 'Add to New Group',
-				action: add({ kind: 'newGroup', label: 'Preset Group' })
-			});
-		}
-		for (const { group, member } of presetSource.memberships) {
-			const groupNode = graphState.nodesById.getByUuid(group);
-			const membership = graphState.nodesById.getByUuid(member);
-			if (!groupNode || !membership) continue;
-			const presets = presetChildren(graphState, groupNode).find(
-				(candidate) => candidate.decl_id === 'presets'
-			);
-			const related = presetItems(graphState, presets, (preset) => [
+
+		if (node.node_type === PRESET_TYPE) {
+			return [
 				{
-					label: 'Capture This Element',
-					action: apply({
-						kind: 'capture',
-						preset,
-						mode: { kind: 'manualSelection', members: [member], slots: [] }
-					})
+					id: 'preset-save',
+					label: 'Save',
+					icon: managerIcon,
+					action: action(() => openPresetSave(session, node.uuid))
 				},
 				{
-					label: 'Update This Element',
-					action: apply({ kind: 'capture', preset, mode: { kind: 'updateMember', member } })
-				},
-				{
-					label: 'Recall This Element Now',
+					id: 'preset-load',
+					label: 'Load',
+					icon: playIcon,
 					action: apply({
 						kind: 'recall',
-						preset,
-						mode: 'immediate',
-						scope: { kind: 'member', member }
-					})
-				},
-				{
-					label: 'Timed Recall of This Element',
-					action: apply({
-						kind: 'recall',
-						preset,
+						preset: node.uuid,
 						mode: 'timed',
-						scope: { kind: 'member', member }
+						scope: { kind: 'all' }
 					})
 				},
-				{ label: 'Go to Preset', action: action(() => navigate(preset)) }
-			]);
-			items.push({
-				id: member,
-				label: groupNode.meta.label,
-				submenu: [
-					{ label: 'Go to Membership', action: action(() => navigate(member)) },
-					{
-						label: 'Remove from Group',
-						action: action(async () => {
-							const target = session.graph.state.nodesById.getByUuid(member);
-							if (!target) return;
-							await requestRemoveNodesById([target.node_id], {
-								graph: session.graph.state,
-								sendIntent: (intent) => (current() ? session.sendIntent(intent) : Promise.resolve())
-							});
-						})
-					},
-					...(related.length ? [{ separator: true }, ...related] : [])
-				]
-			});
+				{
+					id: 'preset-set',
+					label: 'Set',
+					action: apply({
+						kind: 'recall',
+						preset: node.uuid,
+						mode: 'immediate',
+						scope: { kind: 'all' }
+					})
+				},
+				{
+					id: 'preset-update',
+					label: 'Update',
+					action: apply({ kind: 'capture', preset: node.uuid, mode: { kind: 'update' } })
+				}
+			];
 		}
-		return items.length
-			? [
-					{
-						id: 'node-presets',
-						label: 'Presets',
-						icon: managerIcon,
-						disabled: !current(),
-						submenu: items
+		if (!presetSource) return [];
+		const manager = presetManagerNode(graph);
+		if (!manager) return [];
+
+		const groups = presetChildren(graph, manager).filter(
+			(node) => node.node_type === PRESET_GROUP_TYPE
+		);
+		const memberByGroup = new Map(
+			presetSource.memberships.map(({ group, member }) => [group, member])
+		);
+		const groupItems = (choose: (group: UiNodeDto, preset: UiNodeDto) => ContextMenuItem | null) =>
+			groups.flatMap((group) => {
+				const root = presetChildren(graph, group).find((child) => child.decl_id === 'presets');
+				const items = presetItems(graph, root, (preset) => choose(group, preset));
+				return items.length ? [{ id: group.uuid, label: group.meta.label, submenu: items }] : [];
+			});
+		const save = (group: UiNodeDto, preset: UiNodeDto): ContextMenuItem | null => {
+			const addToGroup = !memberByGroup.has(group.uuid);
+			if (addToGroup && !presetSource.eligible) return null;
+			const run = apply({
+				kind: 'saveSource',
+				preset: preset.uuid,
+				source: node.uuid,
+				add_to_group: addToGroup
+			});
+			return addToGroup
+				? {
+						submenu: [
+							{
+								id: 'confirm-add-and-save',
+								label: 'Add to ' + group.meta.label + ' and Save',
+								action: run
+							}
+						]
 					}
-				]
-			: [];
+				: { action: run };
+		};
+		const remove = (group: UiNodeDto, preset: UiNodeDto): ContextMenuItem | null => {
+			const member = memberByGroup.get(group.uuid);
+			if (!member || !participatingPresets?.has(preset.uuid)) return null;
+			return {
+				action: apply({ kind: 'excludeMember', preset: preset.uuid, member, excluded: true })
+			};
+		};
+		const withLast = (
+			list: ContextMenuItem[],
+			choose: (group: UiNodeDto, preset: UiNodeDto) => ContextMenuItem | null
+		): ContextMenuItem[] => {
+			const last = presetSource.lastLoaded
+				? graph.nodesById.getByUuid(presetSource.lastLoaded)
+				: null;
+			if (!last) return list;
+			let owner = last;
+			while (owner.node_type !== PRESET_GROUP_TYPE) {
+				const parent = graph.parentById.get(owner.node_id);
+				const next = parent === undefined ? null : graph.nodesById.get(parent);
+				if (!next) return list;
+				owner = next;
+			}
+			const choice = choose(owner, last);
+			return choice
+				? [
+						{ ...choice, id: 'last-loaded', label: 'Last Loaded', title: last.meta.label },
+						{ separator: true },
+						...list
+					]
+				: list;
+		};
+		const removeGroups = (ids: string[]) =>
+			action(async () => {
+				const targets = ids.flatMap((id) => {
+					const member = session.graph.state.nodesById.getByUuid(id);
+					return member ? [member.node_id] : [];
+				});
+				if (targets.length)
+					await requestRemoveNodesById(targets, {
+						graph: session.graph.state,
+						sendIntent: (intent) => (current() ? session.sendIntent(intent) : Promise.resolve())
+					});
+			});
+		const saveList = withLast(groupItems(save), save);
+		const removeList = withLast(groupItems(remove), remove);
+		const groupList = groups.flatMap((group) => {
+			const member = memberByGroup.get(group.uuid);
+			return member
+				? [{ id: group.uuid, label: group.meta.label, action: removeGroups([member]) }]
+				: [];
+		});
+		const disabled = !current();
+		return [
+			...(saveList.length
+				? [
+						{
+							id: 'save-to-preset',
+							label: 'Save to Preset',
+							icon: managerIcon,
+							disabled,
+							submenu: saveList
+						}
+					]
+				: []),
+			...(removeList.length
+				? [{ id: 'remove-from-preset', label: 'Remove from Preset', disabled, submenu: removeList }]
+				: []),
+			...(groupList.length
+				? [
+						{ id: 'remove-from-group', label: 'Remove from Group', disabled, submenu: groupList },
+						{
+							id: 'remove-from-all-presets',
+							label: 'Remove from All',
+							disabled,
+							action: removeGroups([...memberByGroup.values()])
+						}
+					]
+				: [])
+		];
 	}
 };
 
 function presetItems(
 	graph: GraphState,
 	parent: UiNodeDto | undefined,
-	actions: (preset: string) => ContextMenuItem[]
+	choose: (preset: UiNodeDto) => ContextMenuItem | null
 ): ContextMenuItem[] {
 	return presetChildren(graph, parent)
 		.filter(isPresetNode)
-		.map((preset) => {
-			const nested = presetItems(graph, preset, actions);
-			return {
-				id: preset.uuid,
-				label: preset.meta.label,
-				submenu: [
-					...actions(preset.uuid),
-					...(nested.length ? [{ separator: true }, ...nested] : [])
-				]
-			};
+		.flatMap((preset) => {
+			const nested = presetItems(graph, preset, choose);
+			const operation = choose(preset);
+			if (!nested.length && !operation) return [];
+			if (!nested.length) return [{ ...operation, id: preset.uuid, label: preset.meta.label }];
+			return [
+				{
+					id: preset.uuid,
+					label: preset.meta.label,
+					submenu: operation
+						? [{ ...operation, label: preset.meta.label }, { separator: true }, ...nested]
+						: nested
+				}
+			];
 		});
 }

@@ -45,6 +45,8 @@ describe('read-only preset hover', () => {
 		const { preview, pending, live, scope } = fixture();
 		preview.register('target', 'level');
 		const hover = Symbol();
+		expect(preview.enabled).toBe(true);
+		preview.setEnabled(false);
 		preview.setHover(hover, 'preset', 'scene');
 		await Promise.resolve();
 		expect(pending).toHaveLength(0);

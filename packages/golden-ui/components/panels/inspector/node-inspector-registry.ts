@@ -5,7 +5,7 @@ import ScriptNodeInspector from './nodes/ScriptNodeInspector.svelte';
 import AnimationCurveNodeInspector from './nodes/AnimationCurveNodeInspector.svelte';
 import GradientNodeInspector from './nodes/GradientNodeInspector.svelte';
 import PresetInspector from '../presets/PresetInspector.svelte';
-import { PRESET_MEMBER_TYPE, PRESET_TYPE } from '../presets/preset-model';
+import { PRESET_GROUP_TYPE, PRESET_MEMBER_TYPE, PRESET_TYPE } from '../presets/preset-model';
 
 export type NodeInspectorOrder = 'first' | 'last' | 'solo' | '';
 export type NodeInspectorChildFilter = (node: UiNodeDto) => boolean;
@@ -59,6 +59,7 @@ interface NodeInspectorMatcherEntry {
 
 const builtinNodeInspectorRegistry: NodeInspectorRegistry = {
 	script: { component: ScriptNodeInspector },
+	[PRESET_GROUP_TYPE]: { component: PresetInspector },
 	[PRESET_TYPE]: { component: PresetInspector },
 	[PRESET_MEMBER_TYPE]: { component: PresetInspector },
 	animation_curve: {

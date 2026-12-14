@@ -50,7 +50,7 @@ impl Node for Folder {
             .or_else(|| self.schema_owned.then_some(UserContainerRules::new(&[])))
     }
     fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
-        self.preset_collection.map(PresetCollection::item).into_iter().collect()
+        self.preset_collection.map(PresetCollection::items).unwrap_or_default()
     }
     fn create_user_item_tree(&self, node_type: &str) -> Option<NodeTree> {
         self.preset_collection?.create(node_type)

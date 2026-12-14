@@ -46,3 +46,20 @@ export function isPresetNode(node: UiNodeDto | null): node is UiNodeDto {
 export function isPresetMember(node: UiNodeDto | null): node is UiNodeDto {
 	return node?.node_type === PRESET_MEMBER_TYPE;
 }
+
+export function presetMemberRows(graph: GraphState | null, root: UiNodeDto | null | undefined) {
+	const pending = presetChildren(graph, root)
+		.reverse()
+		.map((node) => ({ node, depth: 0 }));
+	const rows: { node: UiNodeDto; depth: number }[] = [];
+	while (pending.length) {
+		const row = pending.pop()!;
+		if (row.node.node_type === PRESET_MEMBER_TYPE) rows.push(row);
+		else if (row.node.node_type === 'folder') {
+			rows.push(row);
+			for (const node of presetChildren(graph, row.node).reverse())
+				pending.push({ node, depth: row.depth + 1 });
+		}
+	}
+	return rows;
+}

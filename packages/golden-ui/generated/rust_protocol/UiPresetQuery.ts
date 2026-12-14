@@ -46,7 +46,15 @@ member: NodeUuid, } | { "kind": "forSource",
 /**
  * Persistent identity of the selected node.
  */
-source: NodeUuid, } | { "kind": "progress",
+source: NodeUuid, } | { "kind": "participation",
+/**
+ * Membership to look up.
+ */
+member: NodeUuid,
+/**
+ * Presets in this member's group.
+ */
+presets: Array<NodeUuid>, } | { "kind": "progress",
 /**
  * Preset whose active recalls should be inspected.
  */

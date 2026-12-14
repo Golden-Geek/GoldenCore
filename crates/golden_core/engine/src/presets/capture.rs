@@ -6,12 +6,12 @@ use crate::{
 };
 
 use super::{
-    PRESET_MEMBER_TYPE, PresetCapture, PresetContext, PresetEntry, PresetProvider, PresetResolution, PresetStateKey,
-    PresetStates, PresetTarget, PresetUnresolvedReason, edit_states,
+    PresetCapture, PresetContext, PresetEntry, PresetProvider, PresetResolution, PresetStateKey, PresetStates,
+    PresetTarget, PresetUnresolvedReason, edit_states,
     options::{BranchOverrides, provider_values},
     resolution::emit_slot,
     storage::validate_record,
-    tree::{PresetBranch, children, in_preset_tree, member_provider},
+    tree::{PresetBranch, in_preset_tree, member_provider},
 };
 
 /// Scope and comparison policy for an authored preset capture.
@@ -94,9 +94,7 @@ impl<T: Node> Engine<T> {
             ..Default::default()
         };
         let mut updated = current.clone();
-        let members: Vec<_> = children(self, branch.members)
-            .filter(|node| node.get_type() == PRESET_MEMBER_TYPE)
-            .collect();
+        let members: Vec<_> = super::tree::members(self, branch.members).collect();
         let selection = CaptureSelection::read(mode, &members)?;
         let overrides = BranchOverrides::read(self, &branch);
         let parent = if *mode == PresetCaptureMode::ChangedOnly {

@@ -4,8 +4,8 @@ use crate::{
 };
 
 use super::{
-    PRESET_GROUP_TYPE, PRESET_MEMBER_TYPE, PRESET_TYPE, PresetStates,
-    tree::{PresetBranch, children, collection_folder, siblings, source_uuid},
+    PRESET_GROUP_TYPE, PRESET_TYPE, PresetStates,
+    tree::{PresetBranch, children, collection_folder, members, siblings, source_uuid},
 };
 
 /// One membership row in a group's authored order.
@@ -42,9 +42,12 @@ impl<T: Node> Engine<T> {
         limit: usize,
     ) -> Result<Vec<PresetMemberSummary>, String> {
         let parent = collection_folder(self, group, "members").ok_or("invalid preset group")?;
-        let first = first_after(self, parent, PRESET_MEMBER_TYPE, after)?;
-        Ok(siblings(self, first)
-            .filter(|node| node.get_type() == PRESET_MEMBER_TYPE)
+        let mut rows = members(self, parent);
+        if let Some(after) = after {
+            rows.find(|node| node.node_data().meta.uuid == after)
+                .ok_or("preset page cursor is no longer in this collection")?;
+        }
+        Ok(rows
             .take(limit)
             .map(|node| {
                 let source = source_uuid(self, node);

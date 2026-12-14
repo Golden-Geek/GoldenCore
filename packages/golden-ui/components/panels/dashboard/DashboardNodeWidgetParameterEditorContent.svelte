@@ -220,7 +220,9 @@
 			No editor is registered for this parameter type.
 		</div>
 	{/if}
-	{#if destination}<PresetPreviewValue row={destination} overlay />{/if}
+	{#if destination && !session?.hasActiveEditSession}<PresetPreviewValue
+			row={destination}
+			fill />{/if}
 </div>
 
 <style>

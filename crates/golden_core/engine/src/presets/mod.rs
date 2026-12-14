@@ -57,3 +57,5 @@ pub use value::{PresetAnimationNode, PresetParameterControl, PresetParameterStat
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) use tree::member_group;

@@ -51,7 +51,8 @@ impl<T: Node> Engine<T> {
     ) -> Result<PresetRecallReport, String> {
         self.apply_edits().map_err(|error| error.to_string())?;
         let mut plan = self.prepare_preset_recall(preset, mode, scope)?;
-        let recall = self.prepare_preset_runtime(&mut plan);
+        let mut recall = self.prepare_preset_runtime(&mut plan);
+        recall.whole_preset = matches!(scope, PresetRecallScope::All);
         self.commit_recalled_destinations(&mut plan, &recall)
             .map_err(|error| error.to_string())?;
         let action_failures = self

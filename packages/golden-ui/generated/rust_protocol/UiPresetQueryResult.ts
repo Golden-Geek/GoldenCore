@@ -74,7 +74,15 @@ eligible: boolean,
 /**
  * All direct memberships of this source in authored order.
  */
-memberships: Array<UiPresetMembership>, } | { "kind": "progress",
+memberships: Array<UiPresetMembership>,
+/**
+ * The last successfully loaded whole preset in the current project.
+ */
+lastLoaded: NodeUuid | null, } | { "kind": "participation",
+/**
+ * Participating presets in request order.
+ */
+presets: Array<NodeUuid>, } | { "kind": "progress",
 /**
  * A fraction between zero and one, or None when idle.
  */

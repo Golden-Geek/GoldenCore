@@ -30,6 +30,7 @@
 	} from './preset-matrix-model';
 	import {
 		isPresetMember,
+		presetMemberRows,
 		presetChildren,
 		presetManagerNode,
 		PRESET_GROUP_TYPE
@@ -51,10 +52,12 @@
 	const group = $derived(groups.find((node) => node.uuid === groupId) ?? groups[0]);
 	const folders = $derived(presetChildren(graph, group));
 	const members = $derived(
-		presetChildren(
+		presetMemberRows(
 			graph,
 			folders.find((child) => child.decl_id === 'members')
-		).filter(isPresetMember)
+		)
+			.map(({ node }) => node)
+			.filter(isPresetMember)
 	);
 	const columns = $derived(
 		matrixColumns(
@@ -624,9 +627,9 @@
 				<button type="button" disabled={!editable || !!pending} onclick={() => void beginEditing()}
 					>Edit value</button>
 				<button type="button" disabled={!cell?.declared || !!pending} onclick={capture}
-					>Capture</button>
+					>Save</button>
 				<button type="button" disabled={!cell?.destinations || !!pending} onclick={recall}
-					>Recall</button>
+					>Set</button>
 				<button
 					type="button"
 					disabled={!selectedSlot ||

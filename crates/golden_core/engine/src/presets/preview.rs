@@ -13,7 +13,7 @@ use super::{
     PRESET_TYPE, PresetCapture, PresetEntry, ResolvedPresetTarget,
     authoring::{label, ui_entry_state, ui_origin, ui_target},
     options::{BranchOverrides, provider_values},
-    tree::{PresetBranch, children, member_provider, source_uuid},
+    tree::{PresetBranch, member_provider, source_uuid},
 };
 
 const MAX_TARGET_NODES: usize = 64;
@@ -90,7 +90,7 @@ fn preview_presets<T: Node>(
         // also represent a membership whose stored slot expands to other addresses.
         let direct = resolution.targets_for_node(source).next();
         let representative = direct.or_else(|| {
-            children(engine, branch.members)
+            super::tree::members(engine, branch.members)
                 .filter(|member| source_uuid(engine, member) == Some(source))
                 .find_map(|member| resolution.first_target_for_member(member.node_data().meta.uuid))
         });
