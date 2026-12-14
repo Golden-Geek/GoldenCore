@@ -149,7 +149,7 @@
 							mode: { kind: 'manualSelection', members: [member.uuid], slots: [] }
 						});
 						if (result.kind === 'captured' && currentPresetProject(owner, generation))
-							error = result.warnings.join(' ? ');
+							error = result.warnings.join(' · ');
 					} catch (issue) {
 						if (currentPresetProject(owner, generation)) error = String(issue);
 					}

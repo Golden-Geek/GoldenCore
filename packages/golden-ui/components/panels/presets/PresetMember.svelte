@@ -210,7 +210,7 @@
 <div
 	class="member-row"
 	class:inherited={status === 'Inherited'}
-	title={origin ? status + ' ? ' + origin.meta.label : status}>
+	title={origin ? status + ' · ' + origin.meta.label : status}>
 	<button
 		class="name"
 		type="button"
