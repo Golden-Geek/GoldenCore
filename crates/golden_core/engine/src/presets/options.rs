@@ -4,13 +4,15 @@ use crate::{
     edit::{Edit, NodeTree},
     engine::{Engine, EngineEditError},
     node::{DeclId, Folder, Node, NodeId, NodeUuid},
-    parameter::{NodeReference, ParamValue, Parameter, ParameterEventBehaviour},
+    parameter::{
+        NodeReference, ParamValue, Parameter, ParameterEnumOption, ParameterEnumOptions, ParameterEventBehaviour,
+    },
 };
 
 use super::{
     PRESET_MEMBER_TYPE,
     model::parameter,
-    tree::{PresetBranch, PresetRead, child_by_decl, children, member_group, member_provider},
+    tree::{PresetBranch, PresetRead, child_by_decl, children, member_group, member_provider, source_uuid},
 };
 
 pub(super) const OVERRIDES: &str = "member_overrides";
@@ -19,6 +21,52 @@ pub(super) const MEMBER: &str = "member";
 const EXCLUDE_MEMBER: &str = "exclude_member";
 pub(super) const RECALL_MODE: &str = "recall_mode";
 pub(super) const RECALL_PERCENTAGE: &str = "recall_percentage";
+
+pub(super) fn load_mode_options(inherit: bool) -> ParameterEnumOptions {
+    [
+        ("automatic", "Inherit"),
+        ("interpolate", "Interpolate"),
+        ("start", "Set at Start"),
+        ("end", "Set at End"),
+        ("percentage", "Set at %"),
+        ("disabled", "Disabled"),
+    ]
+    .into_iter()
+    .filter(|(id, _)| inherit || *id != "automatic")
+    .map(|(id, label)| ParameterEnumOption {
+        variant_id: id.into(),
+        value: ParamValue::Str(id.into()),
+        label: label.into(),
+        tags: Vec::new(),
+        ordering: None,
+    })
+    .collect::<Vec<_>>()
+    .into()
+}
+
+pub(super) fn default_load_mode(value: Option<&ParamValue>) -> &'static str {
+    if value.is_some_and(|value| !super::recall::can_interpolate(value, value)) {
+        "start"
+    } else {
+        "interpolate"
+    }
+}
+
+pub(super) fn member_load_default<T: Node>(engine: &Engine<T>, member: &T) -> &'static str {
+    let source = source_uuid(engine, member).and_then(|uuid| engine.node_id_by_uuid(uuid));
+    let parameter = source
+        .and_then(|id| engine.nodes.get(id))
+        .and_then(|node| node.as_any().downcast_ref::<Parameter>());
+    default_load_mode(parameter.map(|parameter| &parameter.value))
+}
+
+pub(super) fn validate_load_mode(mode: &str, inherit: bool, default: &str) -> Result<(), String> {
+    match mode {
+        "automatic" if !inherit => Err("a preset group member cannot inherit its Load Mode".into()),
+        "interpolate" if default == "start" => Err("this parameter cannot interpolate in a preset".into()),
+        _ => Ok(()),
+    }
+}
 
 /// One editable member setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,14 +143,15 @@ impl BranchOverrides {
             .rev()
             .find_map(|(origin, node)| {
                 let parameter = leaf(engine, node, name)?;
-                if name == RECALL_MODE
-                    && origin != uuid
-                    && matches!(&parameter.value, ParamValue::Enum(mode) if mode == "automatic")
-                {
-                    return None;
-                }
+                let value = match (name, &parameter.value) {
+                    (RECALL_MODE, ParamValue::Enum(mode)) if mode == "automatic" && origin != uuid => return None,
+                    (RECALL_MODE, ParamValue::Enum(mode)) if mode == "automatic" || mode == "interpolate" => {
+                        ParamValue::Enum(member_load_default(engine, member).into())
+                    }
+                    (_, value) => value.clone(),
+                };
                 Some(ResolvedPresetOption {
-                    value: parameter.value.clone(),
+                    value,
                     origin: Some(origin),
                 })
             })
@@ -249,6 +298,15 @@ impl<T: Node> Engine<T> {
         let existing = target_folder.and_then(|node| leaf(self, node, name));
         let edit = if let Some(value) = value {
             let mut parameter = self.option_parameter(member_node, branch.as_ref(), option)?;
+            let value = if option == PresetMemberOption::RecallMode {
+                let value = parameter.engine_prepare_param_value(value)?;
+                if let ParamValue::Enum(mode) = &value {
+                    validate_load_mode(mode, preset.is_some(), member_load_default(self, member_node))?;
+                }
+                value
+            } else {
+                value
+            };
             // Existing Golden Parameter constraints remain authoritative on a known leaf.
             if let Some(existing) = existing {
                 Some(set_param(existing.id(), value))
@@ -264,7 +322,12 @@ impl<T: Node> Engine<T> {
             }
         } else if let Some(existing) = existing {
             if preset.is_none() && !is_provider {
-                Some(set_param(existing.id(), existing.default_value.clone()))
+                let default = if option == PresetMemberOption::RecallMode {
+                    ParamValue::Enum(member_load_default(self, member_node).into())
+                } else {
+                    existing.default_value.clone()
+                };
+                Some(set_param(existing.id(), default))
             } else {
                 let mut removed = existing.id();
                 if is_provider
@@ -375,7 +438,23 @@ impl<T: Node> Engine<T> {
         option: PresetMemberOption<'_>,
     ) -> Result<Parameter, String> {
         let definition = match option {
-            PresetMemberOption::RecallMode => leaf(self, member.id(), RECALL_MODE),
+            PresetMemberOption::RecallMode => {
+                let inherit = branch.is_some();
+                let mut mode = parameter(
+                    "Load Mode",
+                    RECALL_MODE,
+                    ParamValue::Enum(
+                        if inherit {
+                            "automatic"
+                        } else {
+                            member_load_default(self, member)
+                        }
+                        .into(),
+                    ),
+                );
+                mode.constraints.enum_options = load_mode_options(inherit);
+                return Ok(mode);
+            }
             PresetMemberOption::RecallPercentage => leaf(self, member.id(), RECALL_PERCENTAGE),
             PresetMemberOption::Provider(name) => {
                 let overrides = branch

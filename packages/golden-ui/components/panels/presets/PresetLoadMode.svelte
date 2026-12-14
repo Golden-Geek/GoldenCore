@@ -13,11 +13,15 @@
 		member,
 		node,
 		inherited,
+		inherit,
+		interpolates,
 		select
 	}: {
 		member: string;
 		node: UiNodeDto;
 		inherited: boolean;
+		inherit: boolean;
+		interpolates: boolean;
 		select: (mode: string) => void | Promise<void>;
 	} = $props();
 
@@ -30,25 +34,42 @@
 		percentage: percentageIcon
 	};
 	const parameter = $derived(node.data.kind === 'parameter' ? node.data.param : null);
-	const effective = $derived(
-		parameter?.value.kind === 'enum' ? parameter.value.value : 'automatic'
+	const fallback = $derived(interpolates ? 'interpolate' : 'start');
+	const effective = $derived(parameter?.value.kind === 'enum' ? parameter.value.value : fallback);
+	const current = $derived(
+		inherit && inherited
+			? 'automatic'
+			: (!inherit && effective === 'automatic') || (!interpolates && effective === 'interpolate')
+				? fallback
+				: effective
 	);
-	const modes = $derived(parameter?.constraints.enum_options ?? []);
-	const current = $derived(inherited ? 'automatic' : effective);
-	const title = $derived(
-		'Load Mode · ' + (modes.find((mode) => mode.variant_id === current)?.label ?? 'Inherit')
-	);
+	const labels: Record<string, string> = {
+		automatic: 'Inherit',
+		interpolate: 'Interpolate',
+		start: 'Set at Start',
+		end: 'Set at End',
+		percentage: 'Set at %',
+		disabled: 'Disabled'
+	};
+	const title = $derived('Load Mode · ' + labels[current]);
 	let open = $state(false);
 	let trigger = $state<HTMLButtonElement | null>(null);
-	const items = $derived(
-		modes.map((mode): ContextMenuItem => ({
-			id: mode.variant_id,
-			label: mode.label,
-			icon: icons[mode.variant_id],
-			disabled: mode.variant_id === current,
-			action: () => select(mode.variant_id)
-		}))
-	);
+	const item = (id: string): ContextMenuItem => ({
+		id,
+		label: labels[id],
+		icon: icons[id],
+		disabled: id === current,
+		action: () => select(id)
+	});
+	const items = $derived([
+		...(inherit ? [item('automatic'), { separator: true }] : []),
+		...(interpolates ? [item('interpolate')] : []),
+		item('start'),
+		item('end'),
+		item('percentage'),
+		{ separator: true },
+		item('disabled')
+	]);
 </script>
 
 <button

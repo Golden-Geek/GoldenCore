@@ -857,6 +857,115 @@ fn nested_members_save_and_remove_atomically_and_track_whole_preset_loads() {
 }
 
 #[test]
+fn preset_load_mode_defaults_and_discrete_validation_follow_the_source_type() {
+    let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    let manager = engine
+        .nodes
+        .iter()
+        .find(|(_, node)| node.get_type() == PRESET_MANAGER_TYPE)
+        .unwrap()
+        .0;
+    let group = apply_project_intent(
+        &mut engine,
+        UiEditIntent::CreateUserItem {
+            parent: manager,
+            node_type: golden_engine::presets::PRESET_GROUP_TYPE.into(),
+            label: Some("Load Modes".into()),
+            initial_params: vec![],
+        },
+    )
+    .created_node
+    .unwrap();
+    let presets = by_label(&engine, group.node_id, "Presets");
+    let preset = apply_project_intent(
+        &mut engine,
+        UiEditIntent::CreateUserItem {
+            parent: presets,
+            node_type: PRESET_TYPE.into(),
+            label: Some("Scene".into()),
+            initial_params: vec![],
+        },
+    )
+    .created_node
+    .unwrap();
+    for (label, authored, expected) in [
+        ("Gain", ParamValue::Float(0.5), "interpolate"),
+        ("Armed", ParamValue::Bool(true), "start"),
+        ("Quality", ParamValue::Enum("High".into()), "start"),
+        ("Title", ParamValue::Str("Ready".into()), "start"),
+    ] {
+        let source = parameter(&mut engine, label, authored);
+        let added = edit(
+            &mut engine,
+            json!({
+                "kind":"addMember","source":source,
+                "destination":{"kind":"existingGroup","group":group.uuid}
+            }),
+        );
+        let member: NodeUuid = serde_json::from_value(added["membership"]["member"].clone()).unwrap();
+        let member_id = engine.node_id_by_uuid(member).unwrap();
+        let mode = by_label(&engine, member_id, "Load Mode");
+        let node = engine.nodes.get(mode).unwrap().engine_param_snapshot().unwrap();
+        assert_eq!(node.value, ParamValue::Enum(expected.into()), "{label}");
+        assert!(!node.constraints.enum_options.contains_variant("automatic"));
+        let setting = |preset, mode| {
+            json!({
+                "kind":"setMemberOption","preset":preset,"member":member,
+                "option":{"kind":"recallMode"},"value":{"Enum":mode}
+            })
+        };
+        assert!(!operation(&mut engine, "edit", setting(None, "automatic")).success);
+        assert_eq!(
+            operation(&mut engine, "edit", setting(Some(preset.uuid), "interpolate")).success,
+            expected == "interpolate"
+        );
+        let duration = by_label(&engine, by_label(&engine, group.node_id, "Transition"), "Duration");
+        set(&mut engine, duration, ParamValue::Float(2.0));
+        edit(
+            &mut engine,
+            json!({"kind":"saveSource","preset":preset.uuid,"source":source,"add_to_group":false}),
+        );
+        let plan = engine
+            .prepare_preset_recall(
+                preset.node_id,
+                golden_engine::presets::PresetRecallMode::Timed,
+                golden_engine::presets::PresetRecallScope::All,
+            )
+            .unwrap();
+        let target = engine.node_id_by_uuid(source).unwrap();
+        let timing = if expected == "start" {
+            golden_engine::presets::PresetRecallTiming::Start
+        } else {
+            golden_engine::presets::PresetRecallTiming::Interpolate
+        };
+        assert_eq!(
+            plan.parameters
+                .iter()
+                .find(|parameter| parameter.node == target)
+                .unwrap()
+                .timing,
+            timing,
+            "{label}"
+        );
+        if expected == "start" {
+            edit(&mut engine, setting(Some(preset.uuid), "end"));
+            let overrides = by_label(&engine, preset.node_id, "Members");
+            let stored_mode = by_label(&engine, by_label(&engine, overrides, label), "Load Mode");
+            let rejected = apply_project_intent(
+                &mut engine,
+                UiEditIntent::SetParam {
+                    node: stored_mode,
+                    value: ParamValue::Enum("interpolate".into()),
+                    behaviour: ParameterEventBehaviour::Append,
+                },
+            );
+            assert!(!rejected.success, "{label}");
+        }
+    }
+}
+
+#[test]
 fn standard_preset_parameters_and_triggers_share_history_and_saved_state() {
     let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
     prepare_engine_for_runtime(&mut engine).unwrap();
@@ -929,6 +1038,27 @@ fn legacy_preset_values_and_transition_flags_upgrade_to_normal_nodes() {
     );
     let group: NodeUuid = serde_json::from_value(added["membership"]["group"].clone()).unwrap();
     let member: NodeUuid = serde_json::from_value(added["membership"]["member"].clone()).unwrap();
+    let member_id = engine.node_id_by_uuid(member).unwrap();
+    let mode = by_label(&engine, member_id, "Load Mode");
+    let legacy_mode = engine
+        .nodes
+        .get_mut(mode)
+        .unwrap()
+        .as_any_mut()
+        .downcast_mut::<Parameter>()
+        .unwrap();
+    legacy_mode.value = ParamValue::Enum("automatic".into());
+    legacy_mode.constraints.enum_options = [("automatic", "Inherit"), ("interpolate", "Interpolate")]
+        .into_iter()
+        .map(|(id, label)| golden_engine::parameter::ParameterEnumOption {
+            variant_id: id.into(),
+            value: ParamValue::Str(id.into()),
+            label: label.into(),
+            tags: vec![],
+            ordering: None,
+        })
+        .collect::<Vec<_>>()
+        .into();
     let presets = by_label(&engine, engine.node_id_by_uuid(group).unwrap(), "Presets");
     let ack = apply_project_intent(
         &mut engine,
@@ -970,6 +1100,10 @@ fn legacy_preset_values_and_transition_flags_upgrade_to_normal_nodes() {
     configure_loaded_engine(&mut restored).unwrap();
     prepare_engine_for_runtime(&mut restored).unwrap();
     let preset = restored.node_id_by_uuid(preset.uuid).unwrap();
+    let mode = by_label(&restored, restored.node_id_by_uuid(member).unwrap(), "Load Mode");
+    let mode = restored.nodes.get(mode).unwrap().engine_param_snapshot().unwrap();
+    assert_eq!(mode.value, ParamValue::Enum("interpolate".into()));
+    assert!(!mode.constraints.enum_options.contains_variant("automatic"));
     let settings = restored.resolve_preset_transition(preset).unwrap();
     assert_eq!(settings.duration, Duration::from_secs(2));
     assert!(settings.curve.is_some());

@@ -27,7 +27,7 @@ fn timing_options_are_sparse_and_inherit_independently() {
     let grandchild = add(&mut engine, child_preset, PRESET_TYPE, "Grandchild");
     let sibling = add(&mut engine, parent, PRESET_TYPE, "Sibling");
     let options = engine.preset_member_options(member, Some(grandchild)).unwrap();
-    assert_eq!(options.recall_mode.value, ParamValue::Enum("automatic".into()));
+    assert_eq!(options.recall_mode.value, ParamValue::Enum("interpolate".into()));
     assert_eq!(options.recall_mode.origin, Some(uuid(&engine, member)));
     assert!(engine.nodes.get(parent).unwrap().node_data().first_child.is_some());
     let collection = super::super::super::tree::child_by_decl(&engine, parent, "member_overrides").unwrap();

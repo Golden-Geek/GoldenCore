@@ -13,6 +13,7 @@
 	import { appState } from '../../../store/workbench.svelte';
 	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
 	import PresetPreviewValue from '../presets/PresetPreviewValue.svelte';
+	import { presetMemberInterpolates, presetModeOwner } from '../presets/preset-model';
 	import { parameterValueReadOnly } from '../../../store/parameter-value-access';
 	import {
 		createUiEditSession,
@@ -103,6 +104,18 @@
 	let editorInfos: any = $derived(resolveParameterEditor(liveNode, graphNodesById));
 	let EditorComponent = $derived(editorInfos ? editorInfos.component : null);
 	let AdornmentComponent = $derived(resolveParameterAdornment(liveNode, graphNodesById));
+	const authoredDefaultValue = $derived.by(() => {
+		const owner = presetModeOwner(session?.graph.state ?? null, liveNode);
+		if (!owner) return param?.default_value;
+		return {
+			kind: 'enum' as const,
+			value: owner.inherit
+				? 'automatic'
+				: presetMemberInterpolates(session?.graph.state ?? null, owner.member)
+					? 'interpolate'
+					: 'start'
+		};
+	});
 	let isValueOverridden = $derived.by((): boolean => {
 		if (!param) {
 			return false;
@@ -110,7 +123,7 @@
 		if (currentControlMode !== 'manual') {
 			return true;
 		}
-		return !paramValuesEqual(param.value, param.default_value);
+		return !!authoredDefaultValue && !paramValuesEqual(param.value, authoredDefaultValue);
 	});
 	let currentControlMode: UiParameterControlMode = $derived(param?.control?.mode ?? 'manual');
 	let contextPreview = $derived(resolveParameterContextPreview(liveNode));
@@ -368,7 +381,7 @@
 		if (!param || readOnly || !enabled || !isValueOverridden) {
 			return;
 		}
-		const defaultValue = param.default_value;
+		const defaultValue = authoredDefaultValue ?? param.default_value;
 		const eventBehaviour = param.event_behaviour;
 		const resetSession = createUiEditSession('Reset parameter', 'param-reset');
 

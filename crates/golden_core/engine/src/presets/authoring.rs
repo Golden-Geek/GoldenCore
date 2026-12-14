@@ -21,7 +21,7 @@ use super::{
     PRESET_GROUP_TYPE, PRESET_MEMBER_TYPE, PresetCaptureMode, PresetEntry, PresetMemberOption, PresetOrigin,
     PresetRecallMode, PresetRecallScope, PresetRecallWarningKind, PresetStateKey, PresetTarget, PresetUnresolvedReason,
     model::project_manager,
-    options::{BranchOverrides, provider_values},
+    options::{BranchOverrides, RECALL_MODE, default_load_mode, provider_values},
     tree::{PresetBranch, PresetRead, children, collection_folder, member_provider, members, source_uuid},
 };
 
@@ -358,6 +358,8 @@ fn add_member<T: Node>(
         .ok_or("this node does not support presets")?;
     let declaration = provider.declare(context)?;
     let label = context.source().node_data().meta.label.clone();
+    let source_parameter = context.source().as_any().downcast_ref::<crate::parameter::Parameter>();
+    let load_mode = default_load_mode(source_parameter.map(|parameter| &parameter.value));
     let manager = project_manager(engine).ok_or("the project has no preset manager")?;
     let group = match destination {
         UiPresetMembershipDestination::ExistingGroup { group } => node(engine, group)?,
@@ -384,10 +386,16 @@ fn add_member<T: Node>(
             folder,
             PRESET_MEMBER_TYPE.into(),
             Some(label),
-            vec![UiCreateUserItemInitialParam {
-                decl_id: DeclId("source".into()),
-                value: ParamValue::Reference(NodeReference::new(source)),
-            }],
+            vec![
+                UiCreateUserItemInitialParam {
+                    decl_id: DeclId("source".into()),
+                    value: ParamValue::Reference(NodeReference::new(source)),
+                },
+                UiCreateUserItemInitialParam {
+                    decl_id: DeclId(RECALL_MODE.into()),
+                    value: ParamValue::Enum(load_mode.into()),
+                },
+            ],
         )
         .map_err(|error| error.to_string())?;
     for option in declaration.options {

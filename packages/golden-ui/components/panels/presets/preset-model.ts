@@ -134,10 +134,50 @@ export function presetMemberSetting(
 		);
 	for (let current = preset; current?.node_type === PRESET_TYPE;) {
 		const setting = lookup(presetMemberState(graph, current, member.uuid));
-		if (setting) return { node: setting, inherited: current.uuid !== preset?.uuid };
+		if (
+			setting &&
+			!(
+				declaration === 'recall_mode' &&
+				setting.data.kind === 'parameter' &&
+				setting.data.param.value.kind === 'enum' &&
+				setting.data.param.value.value === 'automatic'
+			)
+		)
+			return { node: setting, inherited: current.uuid !== preset?.uuid };
 		const parent = graph?.parentById.get(current.node_id);
 		current = parent === undefined ? null : graph?.nodesById.get(parent);
 	}
 	const setting = lookup(member);
 	return setting ? { node: setting, inherited: !!preset } : null;
+}
+
+/** Aggregate providers choose timing for their destinations. Ordinary parameters have a fixed value kind. */
+export function presetMemberInterpolates(graph: GraphState | null, member: UiNodeDto) {
+	const reference = childDeclaration(graph, member, 'source');
+	const source = reference?.data.kind === 'parameter' ? reference.data.param.value : null;
+	const target = source?.kind === 'reference' ? graph?.nodesById.getByUuid(source.uuid) : undefined;
+	return (
+		target?.data.kind !== 'parameter' ||
+		['int', 'float', 'vec2', 'vec3', 'color', 'css_value'].includes(target.data.param.value.kind)
+	);
+}
+
+/** Finds the membership for an ordinary Load Mode parameter in either part of the preset tree. */
+export function presetModeOwner(graph: GraphState | null, node: UiNodeDto) {
+	if (!graph || node.decl_id !== 'recall_mode') return null;
+	const parentId = graph.parentById.get(node.node_id);
+	if (parentId === undefined) return null;
+	const parent = graph.nodesById.get(parentId);
+	if (!parent) return null;
+	if (isPresetMember(parent)) return { member: parent, inherit: false };
+	const collectionId = graph.parentById.get(parentId);
+	if (
+		collectionId === undefined ||
+		graph.nodesById.get(collectionId)?.decl_id !== 'member_overrides'
+	)
+		return null;
+	const membership = childDeclaration(graph, parent, 'member');
+	const value = membership?.data.kind === 'parameter' ? membership.data.param.value : null;
+	const member = value?.kind === 'reference' ? graph.nodesById.getByUuid(value.uuid) : undefined;
+	return member && isPresetMember(member) ? { member, inherit: true } : null;
 }

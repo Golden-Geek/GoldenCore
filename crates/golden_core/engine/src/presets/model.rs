@@ -10,12 +10,15 @@ use crate::{
         CurveNode, DeclId, EventPropagation, Folder, Node, NodeAuthoredData, NodeData, NodeId, NodeUserPermissions,
         NodeUuid, ParameterValidationContext, UserContainerRules, UserCreatableItem,
     },
-    parameter::{NodeReference, ParamValue, Parameter, ParameterChangeCheck, ParameterEnumOption, RangeConstraint},
+    parameter::{NodeReference, ParamValue, Parameter, ParameterChangeCheck, RangeConstraint},
     process_ctx::ProcessCtx,
     script::{ScriptAppOperationRequest, app_operations::APP_OPERATION_RESULT_TOPIC},
 };
 
-use super::{PRESET_COMMAND_TYPE, PresetCommandNode, PresetStates};
+use super::{
+    PRESET_COMMAND_TYPE, PresetCommandNode, PresetStates,
+    options::{MEMBER, OVERRIDES, RECALL_MODE, default_load_mode, load_mode_options, validate_load_mode},
+};
 
 /// Runtime node type for the project's preset manager.
 pub const PRESET_MANAGER_TYPE: &str = "preset_manager";
@@ -144,25 +147,8 @@ impl PresetNode {
                     SOURCE,
                     ParamValue::Reference(NodeReference::empty()),
                 )));
-                let mut mode = parameter("Load Mode", "recall_mode", ParamValue::Enum("automatic".into()));
-                mode.constraints.enum_options = [
-                    ("automatic", "Inherit"),
-                    ("disabled", "Disabled"),
-                    ("start", "Set at Start"),
-                    ("interpolate", "Interpolate"),
-                    ("end", "Set at End"),
-                    ("percentage", "Set at %"),
-                ]
-                .into_iter()
-                .map(|(id, label)| ParameterEnumOption {
-                    variant_id: id.into(),
-                    value: ParamValue::Str(id.into()),
-                    label: label.into(),
-                    tags: Vec::new(),
-                    ordering: None,
-                })
-                .collect::<Vec<_>>()
-                .into();
+                let mut mode = parameter("Load Mode", RECALL_MODE, ParamValue::Enum("interpolate".into()));
+                mode.constraints.enum_options = load_mode_options(false);
                 tree.push_child(NodeTree::new(mode));
                 let mut percentage = parameter("Set at %", "recall_percentage", ParamValue::Float(50.0));
                 percentage.constraints.range = Some(RangeConstraint::Uniform {
@@ -331,13 +317,34 @@ impl Node for PresetNode {
     }
 
     fn validate_parameter_change(&self, change: &ParameterValidationContext<'_>) -> Result<(), String> {
+        let Some(source) = change.node(change.parameter) else {
+            return Ok(());
+        };
+        if source.node_data().meta.decl_id.0 == RECALL_MODE
+            && let ParamValue::Enum(mode) = change.value
+        {
+            let membership = match self.kind {
+                Kind::Member if source.node_data().parent == Some(self.id()) => Some(self.id()),
+                Kind::Preset => source.node_data().parent.and_then(|row| {
+                    let collection = change.node(change.node(row)?.node_data().parent?)?;
+                    if collection.node_data().parent != Some(self.id())
+                        || collection.node_data().meta.decl_id.0 != OVERRIDES
+                    {
+                        return None;
+                    }
+                    validation_reference(change, row, MEMBER)
+                }),
+                _ => None,
+            };
+            if let Some(member) = membership {
+                let source = validation_reference(change, member, SOURCE).and_then(|id| change.parameter_value(id));
+                return validate_load_mode(mode, self.kind == Kind::Preset, default_load_mode(source.as_ref()));
+            }
+        }
         if self.kind != Kind::Member {
             return Ok(());
         }
         let ParamValue::Reference(reference) = change.value else {
-            return Ok(());
-        };
-        let Some(source) = change.node(change.parameter) else {
             return Ok(());
         };
         if source.node_data().meta.decl_id.0 != SOURCE || source.node_data().parent != Some(self.id()) {
@@ -441,6 +448,20 @@ impl Node for PresetNode {
     fn lifecycle_requires_tree_snapshot(&self) -> bool {
         false
     }
+}
+
+fn validation_reference(change: &ParameterValidationContext<'_>, parent: NodeId, declaration: &str) -> Option<NodeId> {
+    let mut current = change.node(parent)?.node_data().first_child;
+    while let Some(node) = current.and_then(|id| change.node(id)) {
+        if node.node_data().meta.decl_id.0 == declaration {
+            return match change.parameter_value(node.id())? {
+                ParamValue::Reference(reference) => change.resolve(reference.uuid()),
+                _ => None,
+            };
+        }
+        current = node.node_data().next_sibling;
+    }
+    None
 }
 
 /// Builds an undoable edit to an individual preset's typed local states.

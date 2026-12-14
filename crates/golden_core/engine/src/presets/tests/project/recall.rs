@@ -405,7 +405,7 @@ fn preflight_samples_live_values_and_applies_selected_branch_timing() {
             .find(|item| item.node == discrete)
             .unwrap()
             .timing,
-        PresetRecallTiming::End
+        PresetRecallTiming::Start
     );
 
     engine

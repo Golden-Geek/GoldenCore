@@ -5,13 +5,16 @@ use crate::{
     node::{
         CurveEasing, CurveHandle, CurveKeyNode, CurveNode, DeclId, Node, NodeMetaPatch, curve::CurveRangeConstraint,
     },
-    parameter::ParamValue,
+    parameter::{ParamValue, Parameter},
 };
 
 use super::{
-    PRESET_GROUP_TYPE, PRESET_TYPE,
+    PRESET_GROUP_TYPE, PRESET_MEMBER_TYPE, PRESET_TYPE,
     model::load_triggers,
-    options::{OVERRIDES, add_tree, leaf, override_rows, settings_folder},
+    options::{
+        OVERRIDES, RECALL_MODE, add_tree, leaf, load_mode_options, member_load_default, override_rows, set_param,
+        settings_folder,
+    },
     stored_parameters,
     tree::child_by_decl,
 };
@@ -19,6 +22,12 @@ use super::{
 pub(crate) fn upgrade_loaded_presets<T: Node>(engine: &mut Engine<T>) -> Result<(), String> {
     let mut edits = Vec::new();
     for (id, node) in engine.nodes.iter() {
+        if node.get_type() == PRESET_MEMBER_TYPE {
+            if let Some(mode) = leaf(engine, id, RECALL_MODE) {
+                upgrade_load_mode(&mut edits, mode, false, member_load_default(engine, node));
+            }
+            continue;
+        }
         let preset = node.get_type() == PRESET_TYPE;
         if !preset && node.get_type() != PRESET_GROUP_TYPE {
             continue;
@@ -54,6 +63,13 @@ pub(crate) fn upgrade_loaded_presets<T: Node>(engine: &mut Engine<T>) -> Result<
                     });
                 }
                 for (member, row) in override_rows(engine, id) {
+                    if let Some(mode) = leaf(engine, row, RECALL_MODE) {
+                        let default = engine
+                            .node_id_by_uuid(member)
+                            .and_then(|id| engine.nodes.get(id))
+                            .map_or("interpolate", |member| member_load_default(engine, member));
+                        upgrade_load_mode(&mut edits, mode, true, default);
+                    }
                     if let Some(row) = engine.nodes.get(row)
                         && row.node_data().meta.label == "Member Override"
                         && let Some(source) = engine.node_id_by_uuid(member).and_then(|id| engine.nodes.get(id))
@@ -126,6 +142,23 @@ pub(crate) fn upgrade_loaded_presets<T: Node>(engine: &mut Engine<T>) -> Result<
         engine.edits.push(edit);
     }
     engine.apply_project_load_edits().map_err(|error| error.to_string())
+}
+
+fn upgrade_load_mode(edits: &mut Vec<Edit>, parameter: &Parameter, inherit: bool, default: &str) {
+    if matches!(&parameter.value, ParamValue::Enum(mode)
+        if (!inherit && mode == "automatic") || (mode == "interpolate" && default == "start"))
+    {
+        edits.push(set_param(parameter.id(), ParamValue::Enum(default.into())));
+    }
+    let options = load_mode_options(inherit);
+    if parameter.constraints.enum_options != options {
+        let mut constraints = parameter.constraints.clone();
+        constraints.enum_options = options;
+        edits.push(Edit::SetParamConstraints {
+            node: parameter.id(),
+            constraints,
+        });
+    }
 }
 
 fn smoothstep() -> NodeTree {

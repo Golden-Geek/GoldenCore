@@ -268,7 +268,11 @@ impl<T: Node> Engine<T> {
             if parameter.timing == PresetRecallTiming::Interpolate
                 && !can_interpolate(&parameter.start, &parameter.destination.value)
             {
-                parameter.timing = PresetRecallTiming::End;
+                parameter.timing = if can_interpolate(&parameter.start, &parameter.start) {
+                    PresetRecallTiming::End
+                } else {
+                    PresetRecallTiming::Start
+                };
             }
         }
         for &node in normalized.keys() {
@@ -428,7 +432,7 @@ fn member_timing<T: Node>(
     })
 }
 
-fn can_interpolate(start: &ParamValue, end: &ParamValue) -> bool {
+pub(super) fn can_interpolate(start: &ParamValue, end: &ParamValue) -> bool {
     match (start, end) {
         (ParamValue::Int(_), ParamValue::Int(_))
         | (ParamValue::Float(_), ParamValue::Float(_))

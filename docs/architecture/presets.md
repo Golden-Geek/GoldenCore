@@ -188,8 +188,12 @@ The Preset Manager dock panel shows groups and nested presets in one Outliner.
 The optional member pane displays the selected group's real Folder hierarchy
 and previews the selected preset's resolved state. The group and preset
 Inspectors share the member rows. Group members own defaults. A preset can store
-individual overrides and clear them to inherit. The runtime keeps authored
-member order across all the views, including the Preset Matrix.
+individual overrides and clear them to inherit. Interpolatable parameters
+default to **Interpolate**. Discrete parameters default to **Set at Start**
+and support **Set at End**, **Set at %**, and **Disabled** as alternatives.
+Aggregate providers continue to control their own scheduled actions.
+The runtime keeps authored member order across all the views, including the
+Preset Matrix.
 
 Choose **Save** for all, changed or manually selected state. **Update** refreshes
 local state. **Load** uses the preset transition and **Set** applies immediately.

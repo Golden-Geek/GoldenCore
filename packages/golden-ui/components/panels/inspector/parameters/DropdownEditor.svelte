@@ -2,6 +2,7 @@
 	import { appState } from '../../../../store/workbench.svelte';
 	import { createUiEditSession, sendSetParamIntent } from '../../../../store/ui-intents';
 	import type { UiNodeDto } from '../../../../types';
+	import { presetMemberInterpolates, presetModeOwner } from '../../presets/preset-model';
 
 	let {
 		node,
@@ -22,8 +23,24 @@
 	let param = $derived(liveNode.data.kind === 'parameter' ? liveNode.data.param : null);
 	let readOnly = $derived(Boolean(param?.read_only) || externalReadOnly);
 	let enabled = $derived(liveNode.meta.enabled);
-	let value = $derived(param?.value.kind === 'enum' ? param.value.value : '');
-	let options = $derived(param?.constraints.enum_options ?? []);
+	const graph = $derived(session?.graph.state ?? null);
+	const modeOwner = $derived(presetModeOwner(graph, liveNode));
+	const interpolates = $derived(!modeOwner || presetMemberInterpolates(graph, modeOwner.member));
+	let value = $derived.by(() => {
+		const authored = param?.value.kind === 'enum' ? param.value.value : '';
+		if (modeOwner && !modeOwner.inherit && authored === 'automatic')
+			return interpolates ? 'interpolate' : 'start';
+		return !interpolates && authored === 'interpolate' ? 'start' : authored;
+	});
+	let options = $derived.by(() => {
+		const choices = param?.constraints.enum_options ?? [];
+		if (!modeOwner) return choices;
+		return choices.filter(
+			({ variant_id }: { variant_id: string }) =>
+				(modeOwner.inherit || variant_id !== 'automatic') &&
+				(interpolates || variant_id !== 'interpolate')
+		);
+	});
 	let unavailable = $derived(
 		!options.some((option: { variant_id: string }) => option.variant_id === draftValue)
 	);

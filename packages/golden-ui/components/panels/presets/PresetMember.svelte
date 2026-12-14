@@ -15,6 +15,7 @@
 		presetAncestor,
 		presetChildren,
 		presetMemberSetting,
+		presetMemberInterpolates,
 		presetMemberState,
 		presetValueControl,
 		PRESET_GROUP_TYPE
@@ -275,6 +276,8 @@
 			member={member.meta.label}
 			node={timing.node}
 			inherited={timing.inherited}
+			inherit={!!preset}
+			interpolates={presetMemberInterpolates(graph, member)}
 			select={selectLoadMode} />
 	{/if}
 	{#if mode !== 'preview' && options.length}
