@@ -380,6 +380,10 @@ pub struct UiSnapshot {
     pub nodes: Vec<UiNodeDto>,
     /// Schema fragments required by editors.
     pub schema: UiSchemaView,
+    /// Most recently loaded whole preset in the current project runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_loaded_preset: Option<NodeUuid>,
     /// Current undo/redo state.
     pub history: UiHistoryState,
     /// Current logger state.

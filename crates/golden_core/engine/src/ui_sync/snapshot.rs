@@ -230,6 +230,7 @@ impl<T: Node> Engine<T> {
             },
             project_file: UiProjectFileSpec::default(),
             user_contexts: self.ui_user_contexts(),
+            last_loaded_preset: self.last_loaded_preset(),
         }
     }
 

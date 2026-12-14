@@ -28,7 +28,7 @@ pub(crate) struct PresetBlend {
 #[derive(Default)]
 pub(crate) struct PresetRuntime {
     pub(crate) sequence: u64,
-    pub(super) last_loaded: Option<NodeUuid>,
+    last_loaded: Option<NodeUuid>,
     active: Vec<ActivePresetRecall>,
     pub(crate) committing: bool,
     pub(crate) applying_actions: bool,
@@ -167,6 +167,12 @@ impl<T: Node> Engine<T> {
             };
             self.replace_preset_output(track.node, Some(Box::new(output)));
         }
+    }
+
+    pub(crate) fn last_loaded_preset(&self) -> Option<NodeUuid> {
+        self.preset_runtime
+            .last_loaded
+            .filter(|uuid| self.node_id_by_uuid(*uuid).is_some())
     }
 
     pub(crate) fn activate_preset_recall(&mut self, mut recall: ActivePresetRecall) -> Vec<super::PresetActionFailure> {

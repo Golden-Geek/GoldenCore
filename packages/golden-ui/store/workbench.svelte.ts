@@ -36,7 +36,7 @@ import {
 	setPerformanceProfilerEnabled
 } from './performance-profiler.svelte';
 import { createWorkbenchDescriptionStore } from './session/descriptions.svelte';
-import { createWorkbenchCustomEventStore } from './session/custom-events.svelte';
+import { createWorkbenchCustomEventStore, PRESET_LOADED_TOPIC } from './session/custom-events.svelte';
 import { createWorkbenchFooterHoverStore } from './session/footer-hover.svelte';
 import { createPresetPreviewStore } from './session/preset-preview.svelte';
 import { createWorkbenchHistoryStore } from './session/history.svelte';
@@ -355,6 +355,7 @@ export const createWorkbenchSession = (options: WorkbenchSessionOptions = {}): W
 		presetPreview.resetHover();
 		userActions.resetEventBoundary(snapshot.at);
 		graph.loadSnapshot(snapshot);
+		customEvents.recordCustomEvent(PRESET_LOADED_TOPIC, snapshot.last_loaded_preset ?? null);
 		snapshotGeneration += 1;
 		setProjectFileFormat(snapshot.project_file);
 		syncProjectFilePathFromSnapshot(snapshot.project_file.current_path);
@@ -875,6 +876,9 @@ export const createWorkbenchSession = (options: WorkbenchSessionOptions = {}): W
 		},
 		get runtimeStats(): UiRuntimeStats | null {
 			return runtimeStats;
+		},
+		get lastLoadedPreset(): string | null {
+			return getCustomEventPayload<string>(PRESET_LOADED_TOPIC);
 		},
 		get snapshotGeneration(): number {
 			return snapshotGeneration;

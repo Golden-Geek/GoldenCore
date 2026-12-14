@@ -9,16 +9,18 @@
 	import type { UiPresetEdit } from '../../../generated/rust_protocol/UiPresetEdit';
 	import type { UiPresetMatrixCell } from '../../../generated/rust_protocol/UiPresetMatrixCell';
 	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
+	import { canEditParameterValue } from '../../../store/parameter-value-access';
 	import { appState } from '../../../store/workbench.svelte';
 	import { fromRustParamValue } from '../../../transport/codecs/values';
+	import type { UiNodeDto } from '../../../types';
 	import { formatParamValue } from '../dashboard/dashboard-model';
 	import PresetValueControl from './PresetValueControl.svelte';
+	import Arrow from '../../common/Arrow.svelte';
 	import ContextMenu from '../../common/ContextMenu.svelte';
 	import type { ContextMenuAnchor, ContextMenuItem } from '../../common/context-menu';
 	import plusIcon from '../../../style/icons/preset/plus.svg';
 	import { presetValueControl } from './preset-model';
 	import PresetPreviewValue from './PresetPreviewValue.svelte';
-	import { observeLastLoadedPreset } from './preset-loaded.svelte';
 	import {
 		axisEnd,
 		axisStart,
@@ -102,10 +104,7 @@
 				group: selectedGroup.uuid
 			};
 	});
-	const lastLoaded = observeLastLoadedPreset(
-		() => session,
-		() => group?.uuid
-	);
+	const lastLoaded = $derived(session?.lastLoadedPreset);
 	function toggleLock() {
 		if (!locked && (!documentUuid || !group)) return;
 		const next = {
@@ -347,7 +346,7 @@
 	function toggleMember(row: MatrixRow) {
 		const member = row.member.uuid;
 		const preset = selectedColumn?.preset.uuid;
-		if (!preset || !canExpand(row)) return;
+		if (!preset || !canExpand(row, graph?.nodesById.getByUuid(sourceForRow(row)))) return;
 		const next = new Map(expanded);
 		if (next.delete(member)) {
 			for (const [key, request] of slotRequests) {
@@ -381,8 +380,7 @@
 			: row.member.uuid;
 	}
 
-	function canExpand(row: MatrixRow) {
-		const source = graph?.nodesById.getByUuid(sourceForRow(row));
+	function canExpand(row: MatrixRow, source: UiNodeDto | undefined) {
 		return row.slotIndex === null && !!source && source.data.kind !== 'parameter';
 	}
 
@@ -613,16 +611,19 @@
 				style:width={`${matrixHeadingWidth + columns.length * matrixColumnWidth}px`}
 				style:height={`${(layout.total + 1) * matrixRowHeight}px`}>
 				<div class="column-headers" role="row" aria-rowindex={1}>
-					<div class="corner" role="columnheader" aria-colindex={1}>Member</div>
+					<div class="corner" role="columnheader" aria-colindex={1}>
+						<span>Member</span>
+						<span class="live-heading">Live value</span>
+					</div>
 					{#each shownColumns as column, index (column.preset.uuid)}
 						{@const preview = session?.presetPreview.preset(column.preset.uuid)}
 						<div
 							class="column-header"
-							class:last-loaded={lastLoaded.uuid === column.preset.uuid}
-							aria-current={lastLoaded.uuid === column.preset.uuid ? 'true' : undefined}
+							class:last-loaded={lastLoaded === column.preset.uuid}
+							aria-current={lastLoaded === column.preset.uuid ? 'true' : undefined}
 							role="columnheader"
 							aria-colindex={columnStart + index + 2}
-							title={lastLoaded.uuid === column.preset.uuid
+							title={lastLoaded === column.preset.uuid
 								? column.preset.meta.label + ' · Last loaded preset'
 								: column.preset.meta.label}
 							style:left={`${matrixHeadingWidth + (columnStart + index) * matrixColumnWidth}px`}
@@ -639,6 +640,14 @@
 					{/each}
 				</div>
 				{#each shownRows as row (row.index)}
+					{@const sourceUuid = sourceForRow(row)}
+					{@const source = graph?.nodesById.getByUuid(sourceUuid)}
+					{@const parameter = source?.data.kind === 'parameter' && !row.slot?.target.aspect
+						? source.data.param
+						: null}
+					{@const memberLabel = row.slotIndex === null
+						? row.member.meta.label
+						: (row.slot?.label ?? 'Loading…')}
 					<div
 						class="matrix-row"
 						role="row"
@@ -648,32 +657,41 @@
 							class="row-header"
 							class:slot={row.slotIndex !== null}
 							role="rowheader"
+							aria-label={memberLabel}
 							aria-colindex={1}
 							use:observePresetPreview={{
 								preview: session?.presetPreview,
 								kind: 'target',
-								uuid: sourceForRow(row),
+								uuid: sourceUuid,
 								hover: true
 							}}>
-							{#if canExpand(row)}
-								<button
-									type="button"
-									class="expand"
-									tabindex="-1"
-									aria-expanded={expanded.has(row.member.uuid)}
-									aria-label={`${expanded.has(row.member.uuid) ? 'Collapse' : 'Expand'} ${row.member.meta.label}`}
-									onclick={() => {
-										select(row.index, active.column);
-										toggleMember(row);
-										viewport?.focus();
-									}}>
-									<span aria-hidden="true">{expanded.has(row.member.uuid) ? '▾' : '▸'}</span>
-								</button>
+							<div class="member-name">
+								{#if canExpand(row, source)}
+									<button
+										type="button"
+										class="expand"
+										tabindex="-1"
+										aria-expanded={expanded.has(row.member.uuid)}
+										aria-label={`${expanded.has(row.member.uuid) ? 'Collapse' : 'Expand'} ${memberLabel}`}
+										onclick={() => {
+											select(row.index, active.column);
+											toggleMember(row);
+											viewport?.focus();
+										}}>
+										<Arrow direction={expanded.has(row.member.uuid) ? 'down' : 'right'} color="currentColor" />
+									</button>
+								{/if}
+								<span title={memberLabel}>{memberLabel}</span>
+							</div>
+							{#if source && parameter}
+								{@const preview = session?.presetPreview.target(source.uuid)}
+								<div class="live-value" role="group" aria-label={`Live value for ${memberLabel}`}>
+									<PresetValueControl node={source} readOnly={!canEditParameterValue(source)} />
+									{#if preview && parameter.value.kind !== 'int' && parameter.value.kind !== 'float' && !session?.hasActiveEditSession}
+										<PresetPreviewValue row={preview} fill />
+									{/if}
+								</div>
 							{/if}
-							<span
-								>{row.slotIndex === null
-									? row.member.meta.label
-									: (row.slot?.label ?? 'Loading…')}</span>
 						</div>
 						{#each shownColumns as column, index (column.preset.uuid)}
 							{@const columnIndex = columnStart + index}
@@ -695,7 +713,7 @@
 								style:left={`${matrixHeadingWidth + columnIndex * matrixColumnWidth}px`}>
 								<div
 									class="matrix-cell"
-									class:last-loaded={lastLoaded.uuid === column.preset.uuid}
+									class:last-loaded={lastLoaded === column.preset.uuid}
 									data-local-context-menu
 									class:selected
 									class:inherited={!!value?.origin && !value.local}
@@ -798,17 +816,11 @@
 		top: 0;
 		inline-size: var(--column);
 	}
-	.column-header,
-	.row-header,
-	.corner {
+	.column-header {
 		box-sizing: border-box;
 		block-size: 100%;
 		border-radius: 0.44rem;
 		border: 1px solid var(--preset-matrix-edge);
-	}
-	.column-header,
-	.row-header,
-	.corner {
 		background: var(--preset-matrix-card);
 		box-shadow: var(--preset-matrix-shadow);
 		align-content: center;
@@ -818,27 +830,63 @@
 	}
 	.row-header,
 	.corner {
+		box-sizing: border-box;
 		position: sticky;
 		inset-inline-start: 0;
-		inline-size: var(--heading);
 		z-index: 1;
-		padding-inline: 0.45rem;
+		inline-size: var(--heading);
+		block-size: 100%;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		align-items: center;
+		gap: 0.65rem;
+		padding-inline: 0.65rem;
+		border-inline-end: 1px solid var(--preset-matrix-edge);
+		background: var(--preset-matrix-bed);
 	}
-	.row-header {
+	.corner {
+		color: color-mix(in srgb, var(--gc-color-text) 75%, transparent);
+	}
+	.live-heading {
+		padding-inline-start: 0.25rem;
+	}
+	.member-name {
+		grid-column: 1 / -1;
+		min-inline-size: 0;
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.2rem;
 	}
-	.row-header.slot {
-		padding-inline-start: 1.8rem;
+	.member-name:has(+ .live-value) {
+		grid-column: 1;
 	}
-	.row-header span {
+	.row-header.slot .member-name {
+		padding-inline-start: 0.9rem;
+	}
+	.member-name > span {
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
 	}
+	.live-value {
+		position: relative;
+		min-inline-size: 0;
+		display: flex;
+		align-items: center;
+	}
+	.live-value :global(select),
+	.live-value :global(input:not([type='checkbox']):not([type='range'])) {
+		font-size: inherit;
+	}
 	.expand {
-		padding-inline: 0.25rem;
+		display: inline-flex;
+		flex: none;
+		padding: 0;
+		border: 0;
+		background: transparent;
+	}
+	.expand:hover {
+		color: var(--gc-color-focus);
 	}
 	.matrix-cell-shell {
 		box-sizing: border-box;

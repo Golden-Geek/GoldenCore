@@ -25,7 +25,6 @@
 		PRESET_TYPE
 	} from '../presets/preset-model';
 	import { currentPresetProject, editPreset } from '../presets/preset-operations';
-	import { observeLastLoadedPreset } from '../presets/preset-loaded.svelte';
 	import { sendPatchMetaIntent } from '../../../store/ui-intents';
 	import { nodeSelectionMode, type NodeActivation } from './node-selection';
 
@@ -132,12 +131,8 @@
 				? node
 				: null
 	);
-	const lastLoaded = observeLastLoadedPreset(
-		() => session,
-		() => (node?.node_type === PRESET_TYPE ? node.uuid : undefined)
-	);
 	const isLastLoadedPreset = $derived(
-		node?.node_type === PRESET_TYPE && lastLoaded.uuid === node.uuid
+		node?.node_type === PRESET_TYPE && session?.lastLoadedPreset === node.uuid
 	);
 	let presetCopyTarget = $state(false);
 	function presetDropSource(event: DragEvent) {

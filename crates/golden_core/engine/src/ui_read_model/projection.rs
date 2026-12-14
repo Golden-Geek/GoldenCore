@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::app::ProjectGeneration;
 use crate::contexts::UiUserContextsDto;
 use crate::engine::EngineTime;
+use crate::node::NodeUuid;
 use crate::ui_sync::{
     UI_PROTOCOL_VERSION, UiChildrenOrderPatch, UiEventDto, UiEventKind, UiGraphOp, UiHistoryState, UiLoggerState,
     UiNodeDataDto, UiNodeDto, UiNodeMetaPatch, UiProjectFileSpec, UiSchemaView, UiSnapshot, UiSubscriptionScope,
@@ -17,6 +18,7 @@ pub(super) struct SnapshotHeader {
     pub(super) at: EngineTime,
     pub(super) project_generation: ProjectGeneration,
     pub(super) history: UiHistoryState,
+    pub(super) last_loaded_preset: Option<NodeUuid>,
     pub(super) user_contexts: UiUserContextsDto,
     pub(super) project_file: UiProjectFileSpec,
 }
@@ -69,6 +71,7 @@ fn snapshot_header_from_projection(projection: &ProjectionCapture, scope: UiSubs
         nodes: Vec::new(),
         schema: projection.schema.as_ref().clone(),
         history: projection.header.history.clone(),
+        last_loaded_preset: projection.header.last_loaded_preset,
         logger: UiLoggerState {
             max_entries: crate::logger::max_entries(),
             records: crate::logger::records(),

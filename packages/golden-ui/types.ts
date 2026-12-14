@@ -425,7 +425,7 @@ export interface UiProjectFileSpec {
 	current_path: string | null;
 }
 
-export interface UiSnapshot extends Pick<RustUiSnapshot, 'project_generation'> {
+export interface UiSnapshot extends Pick<RustUiSnapshot, 'project_generation' | 'last_loaded_preset'> {
 	protocol_version: string;
 	scope: UiSubscriptionScope;
 	at: EventTime;

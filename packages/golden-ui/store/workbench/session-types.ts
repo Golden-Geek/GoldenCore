@@ -48,6 +48,7 @@ export interface WorkbenchSessionOptions {
 export interface WorkbenchSession {
 	readonly editOperations: UiEditOperations;
 	readonly presetPreview: WorkbenchPresetPreview;
+	readonly lastLoadedPreset: string | null;
 	readonly graph: GraphStore;
 	readonly client: UiClient;
 	readonly loading: WorkbenchLoadingState;

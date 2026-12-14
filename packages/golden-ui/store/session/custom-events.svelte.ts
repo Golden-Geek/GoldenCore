@@ -1,10 +1,12 @@
 import type { NodeId, UiEventDto } from '../../types';
 
 export const TRIGGER_PARAM_EVENT_TOPIC = '__param.trigger';
+export const PRESET_LOADED_TOPIC = 'golden.presets.loaded';
 
 export interface WorkbenchCustomEventStore {
 	getCustomEventSequence(topic: string, origin?: NodeId | null): number;
 	getCustomEventPayload<T = unknown>(topic: string, origin?: NodeId | null): T | null;
+	recordCustomEvent(topic: string, payload: unknown, origin?: NodeId | null): void;
 	applyBatchEvents(events: UiEventDto[]): void;
 	reset(): void;
 }
@@ -74,11 +76,14 @@ export const createWorkbenchCustomEventStore = (): WorkbenchCustomEventStore => 
 		return (existingEntryForKey(customEventKey(topic, origin))?.payload as T | undefined) ?? null;
 	};
 
+	const recordCustomEvent = (topic: string, payload: unknown, origin?: NodeId | null): void => {
+		entryForWrite(customEventKey(topic, origin)).recordCustom(payload);
+	};
+
 	const applyBatchEvents = (events: UiEventDto[]): void => {
 		for (const event of events) {
 			if (event.kind.kind === 'custom') {
-				const key = customEventKey(event.kind.topic, event.kind.origin ?? null);
-				entryForWrite(key).recordCustom(event.kind.payload);
+				recordCustomEvent(event.kind.topic, event.kind.payload, event.kind.origin);
 				continue;
 			}
 
@@ -97,6 +102,7 @@ export const createWorkbenchCustomEventStore = (): WorkbenchCustomEventStore => 
 	return {
 		getCustomEventSequence,
 		getCustomEventPayload,
+		recordCustomEvent,
 		applyBatchEvents,
 		reset
 	};

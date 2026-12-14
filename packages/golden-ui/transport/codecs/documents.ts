@@ -447,6 +447,7 @@ export const fromRustSnapshot = (snapshot: RustUiSnapshot): UiSnapshot => {
 	return {
 		protocol_version: snapshot.protocol_version,
 		project_generation: projectGeneration(snapshot.project_generation),
+		last_loaded_preset: snapshot.last_loaded_preset,
 		scope: fromRustScope(snapshot.scope),
 		at: snapshot.at,
 		nodes: snapshot.nodes.map((node) => fromRustNode(node, parsedSchemaEnums.enumOptionsById)),

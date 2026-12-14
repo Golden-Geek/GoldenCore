@@ -25,7 +25,7 @@ pub use parameter_feedback::{PublishedParameterChange, PublishedParameterFeedbac
 use crate::app::ProjectGeneration;
 use crate::contexts::{UiUserContextsDto, UserContextValueType};
 use crate::engine::{Engine, EngineTime};
-use crate::node::{Node, NodeId};
+use crate::node::{Node, NodeId, NodeUuid};
 use crate::ui_sync::{
     UI_PROTOCOL_VERSION, UI_USER_CONTEXT_ENTRY_TOPIC, UI_USER_CONTEXT_SCOPE_TOPIC, UiEventBatch, UiEventDto,
     UiEventKind, UiGraphOp, UiHistoryState, UiNodeDto, UiProjectFileSpec, UiRuntimeStatsDto, UiSchemaView, UiSnapshot,
@@ -63,6 +63,7 @@ pub enum UiReadModelReplaceReason {
 pub struct UiEventCapture {
     batch: UiEventBatch,
     history: UiHistoryState,
+    last_loaded_preset: Option<NodeUuid>,
     user_contexts: Option<UiUserContextsDto>,
     custom_payload_weights: HashMap<EngineTime, usize>,
     custom_byte_capacity: usize,
@@ -212,6 +213,7 @@ impl UiReadModel {
             at,
             project_generation: ProjectGeneration::INITIAL,
             history: snapshot.history.clone(),
+            last_loaded_preset: snapshot.last_loaded_preset,
             user_contexts: snapshot.user_contexts.clone(),
             project_file: snapshot.project_file.clone(),
         });
@@ -416,6 +418,7 @@ impl UiReadModel {
                     at,
                     project_generation,
                     history: snapshot.history.clone(),
+                    last_loaded_preset: snapshot.last_loaded_preset,
                     user_contexts: snapshot.user_contexts.clone(),
                     project_file: snapshot.project_file.clone(),
                 }),
@@ -515,6 +518,7 @@ impl UiReadModel {
         let capture = UiEventCapture {
             batch,
             history,
+            last_loaded_preset: engine.last_loaded_preset(),
             user_contexts,
             custom_payload_weights: engine.ui_event_log()[engine.ui_event_log_start_index(previous_event_time)..]
                 .iter()
@@ -560,6 +564,7 @@ impl UiReadModel {
         let UiEventCapture {
             mut batch,
             history,
+            last_loaded_preset,
             user_contexts,
             custom_payload_weights,
             custom_byte_capacity,
@@ -572,6 +577,10 @@ impl UiReadModel {
             let mut changed = false;
             if projection.header.history != history {
                 Arc::make_mut(&mut projection.header).history = history;
+                changed = true;
+            }
+            if projection.header.last_loaded_preset != last_loaded_preset {
+                Arc::make_mut(&mut projection.header).last_loaded_preset = last_loaded_preset;
                 changed = true;
             }
             if let Some(user_contexts) = user_contexts

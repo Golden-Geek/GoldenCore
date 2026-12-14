@@ -252,10 +252,7 @@ pub(crate) fn query<T: Node>(engine: &Engine<T>, payload: &Value) -> Result<Valu
             UiPresetQueryResult::ForSource {
                 eligible,
                 memberships,
-                last_loaded: engine
-                    .preset_runtime
-                    .last_loaded
-                    .filter(|uuid| engine.node_id_by_uuid(*uuid).is_some()),
+                last_loaded: engine.last_loaded_preset(),
             }
         }
         UiPresetQuery::Participation { member, presets } => {

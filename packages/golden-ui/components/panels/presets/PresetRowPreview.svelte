@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { TRIGGER_PARAM_EVENT_TOPIC } from '../../../store/session/custom-events.svelte';
+	import { PRESET_LOADED_TOPIC, TRIGGER_PARAM_EVENT_TOPIC } from '../../../store/session/custom-events.svelte';
 	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
 	import { appState } from '../../../store/workbench.svelte';
 	import { untrack } from 'svelte';
@@ -9,8 +9,7 @@
 	import type { UiNodeDto } from '../../../types';
 	import PresetPreviewValue from './PresetPreviewValue.svelte';
 	import { isPresetNode, presetChildren } from './preset-model';
-	import { currentPresetProject, inspectPreset, PRESET_LOADED_TOPIC } from './preset-operations';
-	import { observeLastLoadedPreset } from './preset-loaded.svelte';
+	import { currentPresetProject, inspectPreset } from './preset-operations';
 
 	let { node }: { node: UiNodeDto } = $props();
 	const session = $derived(appState.session);
@@ -29,11 +28,7 @@
 	const triggerSequence = $derived(
 		load ? session?.getCustomEventSequence(TRIGGER_PARAM_EVENT_TOPIC, load.node_id) : 0
 	);
-	const lastLoaded = observeLastLoadedPreset(
-		() => session,
-		() => (isPresetNode(node) ? uuid : undefined)
-	);
-	const latest = $derived(lastLoaded.uuid === uuid);
+	const latest = $derived(session?.lastLoadedPreset === uuid);
 	const loadSequence = $derived(latest ? session?.getCustomEventSequence(PRESET_LOADED_TOPIC) : 0);
 	let progress = $state<number | null>(null);
 

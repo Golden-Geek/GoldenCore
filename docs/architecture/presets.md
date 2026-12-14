@@ -200,8 +200,11 @@ local state. **Load** uses the preset transition and **Set** applies immediately
 A source's context menu can save it into a preset, remove its contribution, or
 remove its group memberships. Saving a new source adds it to the group in the
 same history entry. Both Outliners and the corresponding Matrix column
-highlight the last loaded whole preset in the current project. Its identity
-also supplies the **Last Loaded** menu action.
+highlight the last loaded whole preset in the current project. Golden includes
+its identity in runtime snapshots and updates it when a whole-preset load
+commits. A reconnect restores the marker, and opening another project starts
+with that project's runtime state. The same identity supplies the **Last Loaded**
+menu action.
 Removing a member from a preset clears its local state and prevents inheritance
 from earlier ancestors until explicitly restored or replaced by new local state.
 
@@ -250,9 +253,11 @@ The Preset Matrix follows selection within a preset group and keeps that group
 when selection moves elsewhere. Its panel tab can lock the displayed group.
 The Matrix reads the ordered preset tree from the ordinary Golden graph and
 renders a window of member and slot rows and preset columns with fixed-size
-cells and pinned headers. Direct parameter members occupy one row. Expanding
-an aggregate member reads slot labels and addresses in pages using the selected
-column's provider options. The `matrixCells` inspection returns
+cells and pinned headers. The pinned **Member** column shows each ordinary
+parameter's live Golden editor. Editing it changes the source value directly.
+Direct parameter members occupy one row. Expanding an aggregate member reads
+slot labels and addresses in pages using the selected column's provider
+options, and exposes live editors for its ordinary parameter slots. The `matrixCells` inspection returns
 up to 48 requested rows by 12 requested columns. The graph snapshot carries
 the axes, while the matrix query carries the captured values and origin data.
 Viewport requests retain the current projection while the new window loads.
