@@ -10,6 +10,7 @@ mod execution;
 mod index;
 mod matrix;
 mod model;
+mod navigation;
 mod options;
 mod parameter;
 pub(crate) mod preview;

@@ -135,7 +135,7 @@
 		},
 		[PRESET_MANAGER_PANEL]: {
 			panelType: PRESET_MANAGER_PANEL,
-			title: 'Preset Manager',
+			title: 'Presets',
 			icon: managerIcon,
 			component: PresetManagerPanel,
 			origin: 'golden'

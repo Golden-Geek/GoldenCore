@@ -335,7 +335,7 @@ fn expand<T: Node>(
             &PresetEntry::Local(capture.value.clone()),
         )?;
         if in_preset_tree(engine, engine.node_id_by_uuid(capture.target.node)) {
-            return Err("provider captured a slot within the Preset Manager".into());
+            return Err("provider captured a slot within the Presets node".into());
         }
     }
     let mut expanded = BTreeMap::new();
@@ -344,7 +344,7 @@ fn expand<T: Node>(
             return Err("provider emitted a value from a slot absent from its local input".into());
         }
         if in_preset_tree(engine, engine.node_id_by_uuid(resolved.target.node)) {
-            return Err("preset provider targeted a node within the Preset Manager".into());
+            return Err("preset provider targeted a node within the Presets node".into());
         }
         emit_slot(
             &mut expanded,

@@ -483,7 +483,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     ) -> Result<golden_protocol::UiPresetPreviewResponse, ApplicationError> {
         if !T::presets_enabled() {
             return Err(ApplicationError::Operation(
-                "This application has no Preset Manager".into(),
+                "This application has no Presets node".into(),
             ));
         }
         self.inner

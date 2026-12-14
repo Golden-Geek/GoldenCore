@@ -14,6 +14,7 @@
 	import ManagerListPanel from '../manager/ManagerListPanel.svelte';
 	import PresetCaptureSelection from './PresetCaptureSelection.svelte';
 	import PresetMemberList from './PresetMemberList.svelte';
+	import PresetNavigation from './PresetNavigation.svelte';
 	import PresetRowPreview from './PresetRowPreview.svelte';
 	import {
 		isPresetMember,
@@ -193,7 +194,7 @@
 	}
 </script>
 
-<section class="preset-manager" aria-label="Preset Manager" data-panel-id={panelId}>
+<section class="preset-manager" aria-label="Presets" data-panel-id={panelId}>
 	{#if manager}
 		<div class="toolbar">
 			<button
@@ -215,9 +216,10 @@
 					<img src={viewIcon} alt="" />
 				</button>
 			{/if}
+			<PresetNavigation {manager} />
 		</div>
 		<div class="collections" bind:this={collections}>
-			<section class="tree" aria-label="Presets">
+			<div class="tree">
 				<ManagerListPanel
 					managerNode={manager}
 					isTreeNode={treeNode}
@@ -229,7 +231,7 @@
 					addButtonTitle="Add preset group"
 					searchPlaceholder="Search presets"
 					emptyMessage="Add a preset group to get started." />
-			</section>
+			</div>
 			{#if showMembers && visible}
 				<div
 					class="member-pane"
@@ -273,7 +275,7 @@
 			{/if}
 		</div>
 	{:else}
-		<p>This project does not have a Preset Manager.</p>
+		<p>This project does not have a Presets node.</p>
 	{/if}
 </section>
 
@@ -340,6 +342,10 @@
 		display: grid;
 		place-items: center;
 		padding: 0.25rem;
+	}
+	.toolbar {
+		align-items: center;
+		flex-wrap: wrap;
 	}
 	img {
 		width: 1rem;

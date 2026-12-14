@@ -85,7 +85,7 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         None
     }
 
-    /// Installs the shared project-owned Preset Manager and its authoring operations.
+    /// Installs the shared project-owned Presets and its authoring operations.
     fn presets_enabled() -> bool {
         false
     }

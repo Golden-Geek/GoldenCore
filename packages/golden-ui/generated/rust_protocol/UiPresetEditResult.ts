@@ -37,4 +37,4 @@ parameters: number,
 /**
  * Unavailable destinations and inputs.
  */
-warnings: Array<string>, } | { "kind": "setMemberOption" } | { "kind": "setCell" };
+warnings: Array<string>, } | { "kind": "noAdjacentPreset" } | { "kind": "setMemberOption" } | { "kind": "setCell" };

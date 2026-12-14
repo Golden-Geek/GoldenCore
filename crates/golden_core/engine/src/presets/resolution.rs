@@ -300,7 +300,7 @@ fn resolve_branch<T: Node>(read: PresetRead<'_, T>, preset: NodeId) -> Result<Pr
         let live = read.resolve(target.node);
         if read.in_preset_tree(live) {
             return Err(format!(
-                "preset provider targeted a node within the Preset Manager: {}",
+                "preset provider targeted a node within the Presets node: {}",
                 target.node.0
             ));
         }

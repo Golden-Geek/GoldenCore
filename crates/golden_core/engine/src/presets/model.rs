@@ -1,5 +1,8 @@
 use std::{any::Any, collections::HashMap, sync::Arc};
 
+use golden_protocol::{
+    PRESET_OPERATION_NAMESPACE, UiPresetEdit, UiPresetNavigation, UiPresetRecallMode, UiPresetRecallScope,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,7 +13,7 @@ use crate::{
         CurveNode, DeclId, EventPropagation, Folder, Node, NodeAuthoredData, NodeData, NodeId, NodeUserPermissions,
         NodeUuid, ParameterValidationContext, UserContainerRules, UserCreatableItem,
     },
-    parameter::{NodeReference, ParamValue, Parameter, ParameterChangeCheck, RangeConstraint},
+    parameter::{NodeReference, ParamValue, Parameter, ParameterChangeCheck, ParameterEventBehaviour, RangeConstraint},
     process_ctx::ProcessCtx,
     script::{ScriptAppOperationRequest, app_operations::APP_OPERATION_RESULT_TOPIC},
 };
@@ -44,7 +47,7 @@ pub(crate) fn ensure_project_preset_manager<T: Node>(engine: &mut Engine<T>) {
     });
     if project_manager(engine).is_none() && !queued {
         engine.edits.push(Edit::AddNodeTree {
-            tree: NodeTree::new(PresetNode::manager()),
+            tree: PresetNode::state_tree(Kind::Manager),
             parent: engine.root,
             prev_sibling: None,
         });
@@ -71,7 +74,7 @@ impl Kind {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Manager => "Preset Manager",
+            Self::Manager => "Presets",
             Self::Group => "Preset Group",
             Self::Member => "Member",
             Self::Preset => "Preset",
@@ -81,6 +84,62 @@ impl Kind {
     fn catalog_item(self) -> UserCreatableItem {
         UserCreatableItem::new(self.node_type(), self.node_type(), self.label())
     }
+
+    fn triggers(self) -> &'static [TriggerSpec] {
+        match self {
+            Self::Manager => &NAVIGATION_TRIGGERS,
+            Self::Preset => &LOAD_TRIGGERS,
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TriggerAction {
+    Load(UiPresetRecallMode),
+    Navigate(UiPresetNavigation),
+}
+
+type TriggerSpec = (&'static str, &'static str, TriggerAction);
+
+const LOAD_TRIGGERS: [TriggerSpec; 2] = [
+    ("Load", "load", TriggerAction::Load(UiPresetRecallMode::Timed)),
+    (
+        "Direct Load",
+        "direct_load",
+        TriggerAction::Load(UiPresetRecallMode::Immediate),
+    ),
+];
+
+const NAVIGATION_TRIGGERS: [TriggerSpec; 4] = [
+    (
+        "Previous Preset",
+        "previous_preset",
+        TriggerAction::Navigate(UiPresetNavigation::Previous),
+    ),
+    (
+        "Next Preset",
+        "next_preset",
+        TriggerAction::Navigate(UiPresetNavigation::Next),
+    ),
+    (
+        "Previous Preset on Same Level",
+        "previous_sibling_preset",
+        TriggerAction::Navigate(UiPresetNavigation::PreviousSibling),
+    ),
+    (
+        "Next Preset on Same Level",
+        "next_sibling_preset",
+        TriggerAction::Navigate(UiPresetNavigation::NextSibling),
+    ),
+];
+
+fn trigger_tree((label, declaration, action): TriggerSpec) -> NodeTree {
+    let mut trigger = parameter(label, declaration, ParamValue::Trigger());
+    if matches!(action, TriggerAction::Navigate(_)) {
+        trigger.event_behaviour = ParameterEventBehaviour::Append;
+    }
+    NodeTree::new(trigger)
 }
 
 /// An authored node in the shared preset hierarchy.
@@ -88,8 +147,7 @@ pub struct PresetNode {
     data: NodeData,
     kind: Kind,
     states: Option<PresetStates>,
-    load: Option<NodeId>,
-    direct_load: Option<NodeId>,
+    trigger_nodes: [Option<NodeId>; NAVIGATION_TRIGGERS.len()],
     trigger_sequence: u64,
     request_owner: Arc<()>,
 }
@@ -115,8 +173,7 @@ impl PresetNode {
             data,
             kind,
             states: (kind == Kind::Preset).then(PresetStates::default),
-            load: None,
-            direct_load: None,
+            trigger_nodes: [None; NAVIGATION_TRIGGERS.len()],
             trigger_sequence: 0,
             request_owner: Arc::new(()),
         }
@@ -157,7 +214,7 @@ impl PresetNode {
                 });
                 tree.push_child(NodeTree::new(percentage));
             }
-            Kind::Manager => {}
+            Kind::Manager => tree.children.extend(NAVIGATION_TRIGGERS.map(trigger_tree)),
         }
         tree
     }
@@ -179,10 +236,7 @@ pub(super) fn parameter(label: &str, declaration: &str, value: ParamValue) -> Pa
 }
 
 pub(super) fn load_triggers() -> [NodeTree; 2] {
-    [
-        NodeTree::new(parameter("Load", "load", ParamValue::Trigger())),
-        NodeTree::new(parameter("Direct Load", "direct_load", ParamValue::Trigger())),
-    ]
+    LOAD_TRIGGERS.map(trigger_tree)
 }
 
 fn transition(overrides: bool) -> NodeTree {
@@ -353,7 +407,7 @@ impl Node for PresetNode {
         let mut cursor = change.resolve(reference.uuid());
         while let Some(node) = cursor.and_then(|id| change.node(id)) {
             if node.get_type() == PRESET_MANAGER_TYPE {
-                return Err("a preset member cannot target the Preset Manager or its contents".into());
+                return Err("a preset member cannot target the Presets node or its contents".into());
             }
             cursor = node.node_data().parent;
         }
@@ -377,14 +431,13 @@ impl Node for PresetNode {
     }
 
     fn ready_requires_tree_snapshot(&self) -> bool {
-        self.kind == Kind::Preset
+        !self.kind.triggers().is_empty()
     }
     fn on_node_ready(&mut self, ctx: &mut ProcessCtx, _: crate::node::NodeCreationContext) {
-        if self.kind == Kind::Preset
-            && let Some(tree) = ctx.tree_snapshot()
-        {
-            self.load = tree.find_child_by_decl_id(self.id(), "load");
-            self.direct_load = tree.find_child_by_decl_id(self.id(), "direct_load");
+        if let Some(tree) = ctx.tree_snapshot() {
+            for (index, (_, declaration, _)) in self.kind.triggers().iter().enumerate() {
+                self.trigger_nodes[index] = tree.find_child_by_decl_id(self.id(), declaration);
+            }
         }
     }
     fn destroy(&mut self, _: &mut ProcessCtx) {
@@ -394,26 +447,32 @@ impl Node for PresetNode {
         if !matches!(value, ParamValue::Trigger()) {
             return;
         }
-        let mode = if Some(parameter) == self.load {
-            "timed"
-        } else if Some(parameter) == self.direct_load {
-            "immediate"
-        } else {
+        let Some(index) = self.trigger_nodes.iter().position(|node| *node == Some(parameter)) else {
             return;
+        };
+        let payload = match self.kind.triggers()[index].2 {
+            TriggerAction::Load(mode) => UiPresetEdit::Recall {
+                preset: self.data.meta.uuid,
+                mode,
+                scope: UiPresetRecallScope::All,
+            },
+            TriggerAction::Navigate(direction) => UiPresetEdit::RecallAdjacent { direction },
         };
         self.trigger_sequence = self.trigger_sequence.wrapping_add(1);
         let id = format!("preset-load-{}-{}", self.data.meta.uuid.0, self.trigger_sequence);
-        let payload =
-            serde_json::json!({"kind":"recall","preset":self.data.meta.uuid,"mode":mode,"scope":{"kind":"all"}});
-        match ScriptAppOperationRequest::reserve(&id, golden_protocol::PRESET_OPERATION_NAMESPACE, "edit")
-            .and_then(|reservation| reservation.finish(payload).map_err(|error| error.to_string()))
-        {
+        match ScriptAppOperationRequest::reserve(&id, PRESET_OPERATION_NAMESPACE, "edit").and_then(|reservation| {
+            let payload = serde_json::to_value(payload).map_err(|error| error.to_string())?;
+            reservation.finish(payload).map_err(|error| error.to_string())
+        }) {
             Ok(request) => ctx.enqueue_app_operation(self.id(), Arc::downgrade(&self.request_owner), request),
             Err(error) => ctx.set_node_warning_with(self.id(), Some("preset_load"), error, None),
         }
     }
     fn on_custom_event(&mut self, ctx: &mut ProcessCtx, event: CustomEvent) {
-        if self.kind != Kind::Preset || event.topic != APP_OPERATION_RESULT_TOPIC || event.origin != Some(self.id()) {
+        if self.kind.triggers().is_empty()
+            || event.topic != APP_OPERATION_RESULT_TOPIC
+            || event.origin != Some(self.id())
+        {
             return;
         }
         let reply = &event.payload["args"][0];
@@ -427,12 +486,12 @@ impl Node for PresetNode {
 
     fn child_event_interest_depth(&self, event: &Event) -> u32 {
         u32::from(matches!(&event.kind, EventKind::ParamChanged { param, .. }
-            if self.load == Some(*param) || self.direct_load == Some(*param)))
+            if self.trigger_nodes.contains(&Some(*param))))
     }
     fn event_propagation(&self, event: &Event, _: u32) -> EventPropagation {
         if self.child_event_interest_depth(event) > 0
             || matches!(&event.kind, EventKind::Custom(event)
-                if self.kind == Kind::Preset && event.topic == APP_OPERATION_RESULT_TOPIC && event.origin == Some(self.id()))
+                if !self.kind.triggers().is_empty() && event.topic == APP_OPERATION_RESULT_TOPIC && event.origin == Some(self.id()))
         {
             EventPropagation::Notify
         } else {

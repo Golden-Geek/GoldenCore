@@ -390,7 +390,7 @@ fn matrix_cells_edit_sparse_state_and_recall_only_the_selected_slot() {
 fn preset_authoring_is_available_through_the_project_intent_path() {
     let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
     prepare_engine_for_runtime(&mut engine).unwrap();
-    let manager = by_label(&engine, engine.root, "Preset Manager");
+    let manager = by_label(&engine, engine.root, "Presets");
     assert_eq!(engine.nodes.get(manager).unwrap().get_type(), PRESET_MANAGER_TYPE);
     assert_eq!(engine.undo_len(), 0);
 
@@ -538,14 +538,22 @@ fn legacy_projects_get_one_manager_and_scripts_use_the_same_query() {
     configure_loaded_engine(&mut engine).unwrap();
     configure_loaded_engine(&mut engine).unwrap();
     prepare_engine_for_runtime(&mut engine).unwrap();
-    assert_eq!(engine.nodes.len(), 2);
-    let manager = by_label(&engine, engine.root, "Preset Manager");
+    assert_eq!(
+        engine
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.get_type() == PRESET_MANAGER_TYPE)
+            .count(),
+        1
+    );
+    let node_count = engine.nodes.len();
+    let manager = by_label(&engine, engine.root, "Presets");
     let manager_uuid = engine.nodes.get(manager).unwrap().node_data().meta.uuid;
     let json = to_sparse_project_json_pretty(&engine).unwrap();
     let mut engine = from_sparse_project_json::<AuthoringNode>(&json).unwrap();
     configure_loaded_engine(&mut engine).unwrap();
     prepare_engine_for_runtime(&mut engine).unwrap();
-    assert_eq!(engine.nodes.len(), 2);
+    assert_eq!(engine.nodes.len(), node_count);
     assert!(engine.node_id_by_uuid(manager_uuid).is_some());
     let level = parameter(&mut engine, "Level", ParamValue::Float(1.0));
     let source = format!(
@@ -581,7 +589,7 @@ fn legacy_projects_get_one_manager_and_scripts_use_the_same_query() {
 fn preset_command_trigger_uses_the_shared_capture_update_inspect_and_recall_operations() {
     let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
     prepare_engine_for_runtime(&mut engine).unwrap();
-    let manager = by_label(&engine, engine.root, "Preset Manager");
+    let manager = by_label(&engine, engine.root, "Presets");
     let source = parameter(&mut engine, "Level", ParamValue::Float(0.75));
     let added = edit(
         &mut engine,
@@ -1026,6 +1034,97 @@ fn standard_preset_parameters_and_triggers_share_history_and_saved_state() {
         query(&mut engine, json!({"kind":"forSource","source":source}))["lastLoaded"],
         json!(preset.uuid)
     );
+}
+
+#[test]
+fn preset_navigation_triggers_follow_tree_order_and_siblings() {
+    let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    let manager = by_label(&engine, engine.root, "Presets");
+    let source = parameter(&mut engine, "Opacity", ParamValue::Float(1.0));
+    let create = |engine: &mut Engine<AuthoringNode>, parent, node_type: &str, label: &str| {
+        let ack = apply_project_intent(
+            engine,
+            UiEditIntent::CreateUserItem {
+                parent,
+                node_type: node_type.into(),
+                label: Some(label.into()),
+                initial_params: vec![],
+            },
+        );
+        assert!(ack.success, "{ack:?}");
+        ack.created_node.unwrap()
+    };
+    let group = create(&mut engine, manager, "preset_group", "First group").node_id;
+    create(&mut engine, manager, "preset_group", "Empty group");
+    let other_group = create(&mut engine, manager, "preset_group", "Second group").node_id;
+    let folder = by_label(&engine, group, "Presets");
+    let other_folder = by_label(&engine, other_group, "Presets");
+    let a = create(&mut engine, folder, PRESET_TYPE, "A");
+    let a1 = create(&mut engine, a.node_id, PRESET_TYPE, "A.1");
+    let a11 = create(&mut engine, a1.node_id, PRESET_TYPE, "A.1.1");
+    let a2 = create(&mut engine, a.node_id, PRESET_TYPE, "A.2");
+    let b = create(&mut engine, folder, PRESET_TYPE, "B");
+    let c = create(&mut engine, other_folder, PRESET_TYPE, "C");
+    let group_uuid = engine.nodes.get(group).unwrap().node_data().meta.uuid;
+    edit(
+        &mut engine,
+        json!({"kind":"addMember","source":source,"destination":{"kind":"existingGroup","group":group_uuid}}),
+    );
+    edit(
+        &mut engine,
+        json!({"kind":"capture","preset":b.uuid,"mode":{"kind":"includeAll"}}),
+    );
+    let live = engine.node_id_by_uuid(source).unwrap();
+    set(&mut engine, live, ParamValue::Float(0.0));
+    let duration = by_label(&engine, by_label(&engine, group, "Transition"), "Duration");
+    set(&mut engine, duration, ParamValue::Float(4.0));
+
+    let previous = by_label(&engine, manager, "Previous Preset");
+    let next = by_label(&engine, manager, "Next Preset");
+    let previous_sibling = by_label(&engine, manager, "Previous Preset on Same Level");
+    let next_sibling = by_label(&engine, manager, "Next Preset on Same Level");
+    let last = |engine: &mut Engine<AuthoringNode>| {
+        query(engine, json!({"kind":"forSource","source":source}))["lastLoaded"].clone()
+    };
+    set(&mut engine, next, ParamValue::Trigger());
+    assert_eq!(last(&mut engine), Value::Null);
+    let load_a = by_label(&engine, a.node_id, "Direct Load");
+    set(&mut engine, load_a, ParamValue::Trigger());
+
+    for (trigger, expected) in [
+        (previous, a.uuid),
+        (next, a1.uuid),
+        (next, a11.uuid),
+        (next_sibling, a11.uuid),
+        (next, a2.uuid),
+        (previous_sibling, a1.uuid),
+        (next_sibling, a2.uuid),
+        (next, b.uuid),
+    ] {
+        set(&mut engine, trigger, ParamValue::Trigger());
+        assert_eq!(last(&mut engine), json!(expected));
+    }
+    assert!(engine.preset_recall_progress(b.uuid).is_some());
+    let history = engine.ui_history_state();
+    set(&mut engine, next_sibling, ParamValue::Trigger());
+    assert_eq!(last(&mut engine), json!(b.uuid));
+    assert_eq!(engine.ui_history_state(), history);
+
+    for (trigger, expected) in [
+        (next, c.uuid),
+        (next, c.uuid),
+        (previous, b.uuid),
+        (previous, a2.uuid),
+        (previous, a11.uuid),
+        (previous, a1.uuid),
+        (previous, a.uuid),
+        (next_sibling, b.uuid),
+        (previous_sibling, a.uuid),
+    ] {
+        set(&mut engine, trigger, ParamValue::Trigger());
+        assert_eq!(last(&mut engine), json!(expected));
+    }
 }
 
 #[test]

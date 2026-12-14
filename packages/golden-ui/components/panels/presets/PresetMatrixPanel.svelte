@@ -871,9 +871,8 @@
 		min-block-size: 0;
 		overflow: auto;
 	}
-	.viewport:focus-visible {
-		outline: 1px solid var(--gc-preset-preview-local, #65d6e1);
-		outline-offset: -1px;
+	.viewport:focus {
+		outline: none;
 	}
 	.canvas {
 		position: relative;

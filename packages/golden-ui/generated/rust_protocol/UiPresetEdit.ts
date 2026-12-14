@@ -5,6 +5,7 @@ import type { UiPresetCaptureMode } from "./UiPresetCaptureMode";
 import type { UiPresetCellChange } from "./UiPresetCellChange";
 import type { UiPresetMemberOption } from "./UiPresetMemberOption";
 import type { UiPresetMembershipDestination } from "./UiPresetMembershipDestination";
+import type { UiPresetNavigation } from "./UiPresetNavigation";
 import type { UiPresetRecallMode } from "./UiPresetRecallMode";
 import type { UiPresetRecallScope } from "./UiPresetRecallScope";
 import type { UiPresetSlot } from "./UiPresetSlot";
@@ -64,7 +65,11 @@ mode: UiPresetRecallMode,
 /**
  * Resolved destinations to apply.
  */
-scope: UiPresetRecallScope, } | { "kind": "setMemberOption",
+scope: UiPresetRecallScope, } | { "kind": "recallAdjacent",
+/**
+ * Step to take from the last loaded preset.
+ */
+direction: UiPresetNavigation, } | { "kind": "setMemberOption",
 /**
  * Preset receiving the sparse override. None edits the group member.
  */

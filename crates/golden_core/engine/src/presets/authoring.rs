@@ -19,8 +19,10 @@ use crate::{
 
 use super::{
     PRESET_GROUP_TYPE, PRESET_MEMBER_TYPE, PresetCaptureMode, PresetEntry, PresetMemberOption, PresetOrigin,
-    PresetRecallMode, PresetRecallScope, PresetRecallWarningKind, PresetStateKey, PresetTarget, PresetUnresolvedReason,
+    PresetRecallMode, PresetRecallReport, PresetRecallScope, PresetRecallWarningKind, PresetStateKey, PresetTarget,
+    PresetUnresolvedReason,
     model::project_manager,
+    navigation::adjacent_preset,
     options::{BranchOverrides, RECALL_MODE, default_load_mode, provider_values},
     tree::{PresetBranch, PresetRead, children, collection_folder, member_provider, members, source_uuid},
 };
@@ -109,26 +111,15 @@ pub(crate) fn apply<T: Node>(engine: &mut Engine<T>, operation: &str, payload: V
                 }
             };
             let report = engine.recall_preset(node(engine, preset)?, mode, scope)?;
-            let warnings = report
-                .warnings
-                .into_iter()
-                .map(|warning| {
-                    let reason = match warning.kind {
-                        PresetRecallWarningKind::MissingTarget => "the target is missing".into(),
-                        PresetRecallWarningKind::Unresolved(reason) => unresolved_reason(engine, reason),
-                        PresetRecallWarningKind::MissingControllerSource(source) => {
-                            format!("controller source {} is missing", label(engine, source))
-                        }
-                    };
-                    format!("{}: {reason}", target_label(engine, &warning.target))
-                })
-                .chain(report.action_failures.into_iter().map(|failure| failure.message))
-                .collect();
-            UiPresetEditResult::Recalled {
-                parameters: count(report.parameters),
-                warnings,
-            }
+            recall_result(engine, report)
         }
+        UiPresetEdit::RecallAdjacent { direction } => match adjacent_preset(engine, direction) {
+            Some(target) => {
+                let report = engine.recall_preset(target, PresetRecallMode::Timed, PresetRecallScope::All)?;
+                recall_result(engine, report)
+            }
+            None => UiPresetEditResult::NoAdjacentPreset,
+        },
         UiPresetEdit::SetMemberOption {
             preset,
             member,
@@ -508,6 +499,28 @@ fn page_limit(limit: u16) -> usize {
 
 pub(super) fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+fn recall_result<T: Node>(engine: &Engine<T>, report: PresetRecallReport) -> UiPresetEditResult {
+    let warnings = report
+        .warnings
+        .into_iter()
+        .map(|warning| {
+            let reason = match warning.kind {
+                PresetRecallWarningKind::MissingTarget => "the target is missing".into(),
+                PresetRecallWarningKind::Unresolved(reason) => unresolved_reason(engine, reason),
+                PresetRecallWarningKind::MissingControllerSource(source) => {
+                    format!("controller source {} is missing", label(engine, source))
+                }
+            };
+            format!("{}: {reason}", target_label(engine, &warning.target))
+        })
+        .chain(report.action_failures.into_iter().map(|failure| failure.message))
+        .collect();
+    UiPresetEditResult::Recalled {
+        parameters: count(report.parameters),
+        warnings,
+    }
 }
 
 fn capture_result<T: Node>(engine: &Engine<T>, report: super::PresetCaptureReport) -> UiPresetEditResult {

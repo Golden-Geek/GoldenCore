@@ -55,6 +55,20 @@ pub enum UiPresetRecallMode {
     Timed,
 }
 
+/// A step from the last loaded preset in the authored tree.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum UiPresetNavigation {
+    /// The preceding preset in Outliner order.
+    Previous,
+    /// The following preset in Outliner order.
+    Next,
+    /// The preceding sibling in the same branch.
+    PreviousSibling,
+    /// The following sibling in the same branch.
+    NextSibling,
+}
+
 /// Selection applied to a preset's resolved destinations.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -153,6 +167,11 @@ pub enum UiPresetEdit {
         mode: UiPresetRecallMode,
         /// Resolved destinations to apply.
         scope: UiPresetRecallScope,
+    },
+    /// Load the adjacent preset using its transition settings.
+    RecallAdjacent {
+        /// Step to take from the last loaded preset.
+        direction: UiPresetNavigation,
     },
     /// Edit a typed option on a membership or its preset override.
     SetMemberOption {
@@ -562,6 +581,8 @@ pub enum UiPresetEditResult {
         /// Unavailable destinations and inputs.
         warnings: Vec<String>,
     },
+    /// There is no last loaded preset or it has no neighbor in this direction.
+    NoAdjacentPreset,
     /// The typed member option edit was accepted.
     SetMemberOption,
     /// A stored Matrix cell edit was accepted.
