@@ -327,7 +327,13 @@ export const getDashboardGridSettings = (
 	return { direction, lineCount };
 };
 
-export const formatParamValue = (value: ParamValue | null | undefined): string => {
+const formatDecimal = (value: number, decimals: number | undefined) =>
+	String(decimals === undefined ? value : Number(value.toFixed(decimals)));
+
+export const formatParamValue = (
+	value: ParamValue | null | undefined,
+	maximumFractionDigits?: number
+): string => {
 	if (!value) {
 		return 'Unbound';
 	}
@@ -336,8 +342,9 @@ export const formatParamValue = (value: ParamValue | null | undefined): string =
 		case 'trigger':
 			return 'Trigger';
 		case 'int':
-		case 'float':
 			return String(value.value);
+		case 'float':
+			return formatDecimal(value.value, maximumFractionDigits);
 		case 'str':
 		case 'file':
 		case 'enum':
@@ -349,9 +356,8 @@ export const formatParamValue = (value: ParamValue | null | undefined): string =
 		case 'css_value':
 			return formatCssValue(value);
 		case 'vec2':
-			return `${value.value[0]}, ${value.value[1]}`;
 		case 'vec3':
-			return `${value.value[0]}, ${value.value[1]}, ${value.value[2]}`;
+			return value.value.map((component) => formatDecimal(component, maximumFractionDigits)).join(', ');
 		case 'color':
 			return `${value.value.map((channel) => channel.toFixed(2)).join(', ')}`;
 		case 'reference':

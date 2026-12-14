@@ -7,10 +7,19 @@
 		row,
 		showLabel = false,
 		overlay = false,
-		fill = false
-	}: { row: UiPresetPreviewRow; showLabel?: boolean; overlay?: boolean; fill?: boolean } = $props();
+		fill = false,
+		maximumFractionDigits
+	}: {
+		row: UiPresetPreviewRow;
+		showLabel?: boolean;
+		overlay?: boolean;
+		fill?: boolean;
+		maximumFractionDigits?: number;
+	} = $props();
 	const inherited = $derived(row.origin.preset !== row.preset);
-	const value = $derived(row.value ? formatParamValue(fromRustParamValue(row.value)) : '');
+	const value = $derived(
+		row.value ? formatParamValue(fromRustParamValue(row.value), maximumFractionDigits) : ''
+	);
 	const text = $derived([value, row.summary].filter(Boolean).join(' · '));
 	const tooltip = $derived(
 		`${inherited ? 'Inherited from' : 'From'} ${row.originLabel} · ${row.providerLabel}`

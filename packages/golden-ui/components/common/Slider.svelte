@@ -23,7 +23,13 @@
 		accessibleLabel = 'Adjust value',
 		showValue = false,
 		forceInfinite = false,
-		preview = null as { value: number; text: string; inherited: boolean; label: string } | null
+		preview = null as {
+			value: number;
+			text: string;
+			barLabel?: string;
+			inherited: boolean;
+			label: string;
+		} | null
 	} = $props();
 
 	let infiniteMode = $derived(min === undefined || max === undefined || forceInfinite);
@@ -253,6 +259,7 @@
 		aria-valuemin={min}
 		aria-valuemax={max}
 		aria-orientation={isHorizontal ? 'horizontal' : 'vertical'}
+		aria-describedby={displayPreview ? previewDescriptionId : undefined}
 		disabled={disabled || readOnly}
 		onpointerdown={startDrag}
 		onpointermove={dragUpdate}
@@ -265,7 +272,10 @@
 		}}
 		onblur={() => finish()}
 		onclick={(event) => event.stopPropagation()}>
-		{displayPreview?.text ?? '↔'}
+		{#if displayPreview}
+			<span id={previewDescriptionId} hidden>{displayPreview.label}</span>
+		{/if}
+		{displayPreview?.barLabel ?? displayPreview?.text ?? '↔'}
 	</button>
 {:else}
 	<div
@@ -308,9 +318,13 @@
 		{/if}
 		{#if label || showValue || displayPreview}
 			<div class="slider-label">
-				{label}
-				{label && (showValue || displayPreview) ? ' : ' : ''}
-				{displayPreview?.text ?? (showValue ? value.toFixed(3) : '')}
+				{#if displayPreview?.barLabel}
+					{displayPreview.barLabel}
+				{:else}
+					{label}
+					{label && (showValue || displayPreview) ? ' : ' : ''}
+					{displayPreview?.text ?? (showValue ? value.toFixed(3) : '')}
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -391,6 +405,11 @@
 		background: color-mix(in srgb, var(--slider-preview-color) 28%, transparent);
 	}
 	.slider.previewing .slider-label {
+		box-sizing: border-box;
+		padding-inline: 0.2rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		color: var(--slider-preview-color);
 	}
 
@@ -426,6 +445,10 @@
 		color: var(--gc-color-text);
 	}
 	.infinite-slider.previewing {
+		max-inline-size: 7rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		color: var(--slider-preview-color);
 	}
 

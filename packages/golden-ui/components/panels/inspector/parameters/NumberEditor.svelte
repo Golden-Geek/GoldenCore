@@ -45,14 +45,19 @@
 		if (!previewRow || !captured || isEditing || fieldFocused || session?.hasActiveEditSession)
 			return null;
 		const value = 'Float' in captured ? captured.Float : 'Int' in captured ? captured.Int : null;
-		return value === null
-			? null
-			: {
-					value,
-					text: formatNumber(value),
-					inherited: previewRow.origin.preset !== previewRow.preset,
-					label: `${value} · ${previewRow.originLabel} · ${previewRow.providerLabel}`
-				};
+		if (value === null) return null;
+		const presetName = session?.graph.state.nodesById.getByUuid(previewRow.preset)?.meta.label
+			?? previewRow.originLabel;
+		const inherited = previewRow.origin.preset !== previewRow.preset;
+		const origin = inherited ? ` · Inherited from ${previewRow.originLabel}` : '';
+		const text = formatNumber(value);
+		return {
+			value,
+			text,
+			barLabel: presetName,
+			inherited,
+			label: `${text} · ${presetName}${origin} · ${previewRow.providerLabel}`
+		};
 	});
 	const hoverToken = Symbol('number preview');
 	$effect(() => {

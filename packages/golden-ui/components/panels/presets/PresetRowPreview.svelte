@@ -33,7 +33,7 @@
 
 {#if isPresetNode(node)}
 	<span class="preset-row-preview" bind:this={element}>
-		{#if row}<PresetPreviewValue {row} />{/if}
+		{#if row}<PresetPreviewValue {row} maximumFractionDigits={3} />{/if}
 		{#if load}<TriggerEditor
 				node={load}
 				layoutMode="widget"

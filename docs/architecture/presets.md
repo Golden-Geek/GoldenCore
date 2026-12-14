@@ -237,8 +237,9 @@ Hovering a source looks up the visible preset rows, including destinations
 expanded by an aggregate provider. The session's Preview on hover control defaults to on and projects the hovered preset into visible
 Inspector and Dashboard controls. Specialized editors can register an
 address with `observePresetPreview` and render the typed destination from
-`session.presetPreview`. Numeric controls draw the preview on the slider
-and in its value field. Other previews fill the parameter's value area
+`session.presetPreview`. The Outliner rounds decimal preview values to at most
+three decimal places. Numeric controls draw the preset's name on the slider
+and show the captured number in its value field. Other previews fill the parameter's value area
 while the pointer is over the preset. Local and inherited destinations use
 distinct colors, with the originating preset and provider available on each preview.
 
