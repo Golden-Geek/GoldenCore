@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::{
     ApplicationError, Engine, EngineTime, ProductionRuntime, ProductionState, ProjectGeneration, ProjectLifecycle,
 };
-use crate::engine::NodeAttachment;
+use crate::engine::{CausalBranch, NodeAttachment, ReactionRoute};
 use crate::events::EventKind;
 use crate::extensions::{
     ContractKey, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease, LocalId, PermissionKind, QualifiedId,
-    WireCounter,
+    ResolvedPackage, WireCounter,
 };
 use crate::node::{DeclId, Node, NodeUuid};
 use crate::parameter::ParamValue;
@@ -75,6 +76,85 @@ pub struct ExtensionParameterChange {
     pub old_value: ParamValue,
     /// New parameter value.
     pub new_value: ParamValue,
+    /// Opaque host authority for reacting to this particular change.
+    pub cause: ExtensionObservationCause,
+}
+
+/// A cause received through a scoped subscription. Its owner and route are fixed by the host.
+#[derive(Clone)]
+pub struct ExtensionObservationCause {
+    binding: Arc<ObservationBinding>,
+    branch: CausalBranch,
+}
+
+impl ExtensionObservationCause {
+    /// Logical time of the original committed event within this project.
+    pub fn root_event(&self) -> EngineTime {
+        self.branch.root_event()
+    }
+
+    /// Number of observation reactions between this event and its root.
+    pub fn hops(&self) -> usize {
+        self.branch.hops()
+    }
+
+    pub(super) fn admit_reaction<T: ProjectLifecycle>(
+        &self,
+        state: &ProductionState<T>,
+        key: &ContractKey,
+        target: NodeUuid,
+    ) -> Result<CausalBranch, ApplicationError> {
+        self.reaction_targets(state, key, target)?;
+        self.branch
+            .admit(ReactionRoute {
+                package: self.binding.owner.identity().selection.package.clone(),
+                scope: self.binding.scope.clone(),
+                target,
+            })
+            .map_err(ApplicationError::Extension)
+    }
+
+    pub(super) fn reaction_targets<T: ProjectLifecycle>(
+        &self,
+        state: &ProductionState<T>,
+        key: &ContractKey,
+        target: NodeUuid,
+    ) -> Result<HashSet<NodeUuid>, ApplicationError> {
+        let binding = &self.binding;
+        let (policy, active) = check_binding(state, binding)?;
+        if target != binding.target_uuid || key != &policy.feature {
+            return Err(reject(
+                DiagnosticCode::PermissionDenied,
+                "reaction is outside its target or feature",
+            ));
+        }
+        for kind in [
+            PermissionKind::Command,
+            PermissionKind::ProjectWrite,
+            PermissionKind::AutonomousBehavior,
+        ] {
+            if !has_grant(active, &binding.scope, kind) {
+                return Err(reject(
+                    DiagnosticCode::PermissionDenied,
+                    "reaction requires command, write and autonomous grants",
+                ));
+            }
+        }
+        let allowed = T::extension_reaction_fields(&binding.scope);
+        let targets = binding
+            .fields
+            .iter()
+            .filter(|field| allowed.contains(&field.name))
+            .map(|field| field.uuid)
+            .collect::<HashSet<_>>();
+        if targets.is_empty() {
+            return Err(reject(
+                DiagnosticCode::PermissionDenied,
+                "host does not grant writes to these observed fields",
+            ));
+        }
+        Ok(targets)
+    }
 }
 
 /// Ordered bounded page of committed changes for one subscription.
@@ -89,7 +169,7 @@ pub struct ExtensionObservationBatch {
 
 /// A native host-owned subscription. The package and attachment are fixed at admission.
 pub struct ExtensionObservation {
-    binding: ObservationBinding,
+    binding: Arc<ObservationBinding>,
     watermark: Option<EngineTime>,
 }
 
@@ -129,7 +209,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .control
             .handle()
             .call(move |state| {
-                let policy = authorize(state, &owner, &scope, target_uuid)?;
+                let (policy, _) = authorize(state, &owner, &scope, target_uuid)?;
                 if !fields.is_subset(&policy.fields) {
                     return Err(reject(
                         DiagnosticCode::PermissionDenied,
@@ -152,7 +232,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 let snapshot = snapshot(state, &binding)?;
                 Ok((
                     ExtensionObservation {
-                        binding,
+                        binding: Arc::new(binding),
                         watermark: snapshot.watermark,
                     },
                     snapshot,
@@ -174,7 +254,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .handle()
             .call(move |state| {
                 check_binding(state, &binding)?;
-                replay(&state.engine, &binding, from)
+                replay(&mut state.engine, &binding, from)
             })?
             .output?;
         subscription.watermark = events.watermark;
@@ -201,12 +281,12 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     }
 }
 
-fn authorize<T: ProjectLifecycle>(
-    state: &ProductionState<T>,
+fn authorize<'a, T: ProjectLifecycle>(
+    state: &'a ProductionState<T>,
     owner: &ExtensionLease,
     scope: &LocalId,
     target_uuid: NodeUuid,
-) -> Result<ExtensionObservationScope, ApplicationError> {
+) -> Result<(ExtensionObservationScope, &'a ResolvedPackage), ApplicationError> {
     owner.check().map_err(ApplicationError::Extension)?;
     let engine = &state.engine;
     let package = &owner.identity().selection.package;
@@ -236,15 +316,9 @@ fn authorize<T: ProjectLifecycle>(
     let bound_feature = active
         .feature_binding(&policy.feature)
         .is_some_and(|binding| binding.target.is_some());
-    let grants_scope = |kind| {
-        active
-            .grants
-            .iter()
-            .any(|grant| grant.kind == kind && &grant.scope == scope)
-    };
     if !(owns_feature || bound_feature)
-        || !grants_scope(PermissionKind::ProjectRead)
-        || !grants_scope(PermissionKind::ProjectObserve)
+        || !has_grant(active, scope, PermissionKind::ProjectRead)
+        || !has_grant(active, scope, PermissionKind::ProjectObserve)
     {
         return Err(reject(
             DiagnosticCode::PermissionDenied,
@@ -276,7 +350,14 @@ fn authorize<T: ProjectLifecycle>(
             .authored_extension_lease(node)
             .map_err(ApplicationError::Extension)?;
     }
-    Ok(policy)
+    Ok((policy, active))
+}
+
+fn has_grant(active: &ResolvedPackage, scope: &LocalId, kind: PermissionKind) -> bool {
+    active
+        .grants
+        .iter()
+        .any(|grant| grant.kind == kind && &grant.scope == scope)
 }
 
 fn bind_fields<T: Node>(
@@ -328,14 +409,14 @@ fn bind_fields<T: Node>(
     Ok(bound)
 }
 
-fn check_binding<T: ProjectLifecycle>(
-    state: &ProductionState<T>,
+fn check_binding<'a, T: ProjectLifecycle>(
+    state: &'a ProductionState<T>,
     binding: &ObservationBinding,
-) -> Result<(), ApplicationError> {
+) -> Result<(ExtensionObservationScope, &'a ResolvedPackage), ApplicationError> {
     if state.project_generation() != binding.project_generation {
         return Err(reject(DiagnosticCode::StaleProject, "observation project was replaced"));
     }
-    let policy = authorize(state, &binding.owner, &binding.scope, binding.target_uuid)?;
+    let (policy, active) = authorize(state, &binding.owner, &binding.scope, binding.target_uuid)?;
     let engine = &state.engine;
     if engine.node_attachment(binding.target_uuid) != Some(binding.target) {
         return Err(reject(DiagnosticCode::StaleTarget, "observation target was reattached"));
@@ -359,7 +440,7 @@ fn check_binding<T: ProjectLifecycle>(
             ));
         }
     }
-    Ok(())
+    Ok((policy, active))
 }
 
 fn snapshot<T: ProjectLifecycle>(
@@ -404,8 +485,8 @@ fn snapshot<T: ProjectLifecycle>(
 }
 
 fn replay<T: Node>(
-    engine: &Engine<T>,
-    binding: &ObservationBinding,
+    engine: &mut Engine<T>,
+    binding: &Arc<ObservationBinding>,
     from: Option<EngineTime>,
 ) -> Result<ExtensionObservationBatch, ApplicationError> {
     if engine
@@ -417,12 +498,16 @@ fn replay<T: Node>(
             "observation replay gap requires a new snapshot",
         ));
     }
-    let start = engine.ui_event_log_start_index(from);
-    let events = &engine.ui_event_log()[start..];
+    let (events, causes) = engine.extension_replay(from);
+    let package = &binding.owner.identity().selection.package;
     let mut watermark = from;
     let mut changes = Vec::new();
     let mut bytes = 0usize;
     for event in events.iter().take(MAX_EVENTS_SCANNED) {
+        if causes.produced_by(event.time, package) {
+            watermark = Some(event.time);
+            continue;
+        }
         if let EventKind::ParamChanged {
             param,
             source,
@@ -459,6 +544,10 @@ fn replay<T: Node>(
                 source,
                 old_value: without_reference_hints(old_value.clone()),
                 new_value: without_reference_hints(new_value.clone()),
+                cause: ExtensionObservationCause {
+                    binding: binding.clone(),
+                    branch: causes.cause_at(event.time),
+                },
             });
         }
         watermark = Some(event.time);

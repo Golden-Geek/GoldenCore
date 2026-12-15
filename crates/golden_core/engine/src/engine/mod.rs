@@ -40,6 +40,8 @@ pub(crate) use controls::validate_authored_expression;
 mod dispatch;
 /// Ordered history capture shared by applied-prefix drains and atomic operations.
 mod edit_journal;
+mod extension_causality;
+pub(crate) use extension_causality::{CausalBranch, ReactionRoute};
 /// Engine edit error type definitions.
 mod error;
 /// Undo/redo history transaction and effect models.
@@ -182,6 +184,7 @@ pub struct Engine<T: Node> {
     /// Start index of retained events inside `ui_event_log`.
     ui_event_log_start: usize,
     ui_event_log_evicted_through: Option<EngineTime>,
+    causal_replay: extension_causality::CausalReplay,
     /// Maximum number of events retained in `ui_event_log`.
     ui_event_log_capacity: usize,
     /// Old events may be evicted during a production tick, but its new batch must reach the read model.
@@ -381,6 +384,7 @@ impl<T: Node> Engine<T> {
             ui_event_log: Vec::new(),
             ui_event_log_start: 0,
             ui_event_log_evicted_through: None,
+            causal_replay: extension_causality::CausalReplay::default(),
             ui_event_log_capacity: ui::DEFAULT_UI_EVENT_LOG_CAPACITY,
             ui_tick_capture_start: None,
             ui_event_log_custom_bytes: 0,

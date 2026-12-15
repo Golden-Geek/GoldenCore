@@ -29,8 +29,8 @@ pub use extension_manager::{
     PreparedExtensionChange,
 };
 pub use extension_observation::{
-    ExtensionObservation, ExtensionObservationBatch, ExtensionObservationScope, ExtensionObservationSnapshot,
-    ExtensionObservationSource, ExtensionObservationTarget, ExtensionParameterChange,
+    ExtensionObservation, ExtensionObservationBatch, ExtensionObservationCause, ExtensionObservationScope,
+    ExtensionObservationSnapshot, ExtensionObservationSource, ExtensionObservationTarget, ExtensionParameterChange,
 };
 pub use script_operations::service_script_app_operations;
 

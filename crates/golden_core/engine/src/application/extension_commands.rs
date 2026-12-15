@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::*;
-use crate::engine::{EngineEditError, NodeAttachment};
+use crate::engine::{CausalBranch, EngineEditError, NodeAttachment};
 use crate::extensions::{
     ChoiceRequest, ContractKey, DecisionChoice, DecisionResult, Diagnostic, DiagnosticCode, DiagnosticPhase,
     QualifiedId, RegistrySnapshot, WireCounter,
@@ -70,6 +70,7 @@ struct CommandTicket<I> {
     graph_version: u64,
     choice: DecisionChoice,
     input: I,
+    causal_branch: Option<CausalBranch>,
 }
 
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
@@ -89,6 +90,36 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         I: Clone + PartialEq + Serialize + Send + 'static,
         O: DeserializeOwned + Send + 'static,
     {
+        self.apply_extension_decision_inner(None, command, observe, propose)
+    }
+
+    /// Runs a command as the package that received an observed change. The actor checks its
+    /// live observation binding and separate command, write and autonomous permissions.
+    pub fn apply_observed_extension_decision<I, O>(
+        &self,
+        cause: &ExtensionObservationCause,
+        command: ExtensionDecisionCommand,
+        observe: impl Fn(&Engine<T>, NodeId) -> Result<(Option<QualifiedId>, I), String> + Send + 'static,
+        propose: impl FnOnce(&Engine<T>, NodeId, &O) -> Result<Vec<ExtensionParameterWrite>, String> + Send + 'static,
+    ) -> Result<ExtensionDecisionReceipt<O>, ApplicationError>
+    where
+        I: Clone + PartialEq + Serialize + Send + 'static,
+        O: DeserializeOwned + Send + 'static,
+    {
+        self.apply_extension_decision_inner(Some(cause.clone()), command, observe, propose)
+    }
+
+    fn apply_extension_decision_inner<I, O>(
+        &self,
+        reaction: Option<ExtensionObservationCause>,
+        command: ExtensionDecisionCommand,
+        observe: impl Fn(&Engine<T>, NodeId) -> Result<(Option<QualifiedId>, I), String> + Send + 'static,
+        propose: impl FnOnce(&Engine<T>, NodeId, &O) -> Result<Vec<ExtensionParameterWrite>, String> + Send + 'static,
+    ) -> Result<ExtensionDecisionReceipt<O>, ApplicationError>
+    where
+        I: Clone + PartialEq + Serialize + Send + 'static,
+        O: DeserializeOwned + Send + 'static,
+    {
         let request_id = WireCounter::new(self.inner.next_extension_command.fetch_add(1, Ordering::Relaxed));
         if command.label.trim().is_empty() || command.label.len() > 128 {
             return Err(command_error(
@@ -98,14 +129,15 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             ));
         }
         let key = command.key.clone();
-        let target = command.target;
+        let target_uuid = command.target;
         let cancellation = command.cancellation.clone();
+        let admission_reaction = reaction.clone();
         let control = self.inner.control.handle();
         let (ticket, observe) = control
             .call(move |state| {
                 check_admission(state, request_id, &cancellation)?;
                 let engine = &state.engine;
-                let target = engine.node_attachment(target).ok_or_else(|| {
+                let target = engine.node_attachment(target_uuid).ok_or_else(|| {
                     command_error(request_id, DiagnosticCode::StaleTarget, "command target is absent")
                 })?;
                 let node = target.node;
@@ -117,6 +149,10 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         "extension registry is unavailable",
                     )
                 })?;
+                let causal_branch = admission_reaction
+                    .as_ref()
+                    .map(|cause| cause.admit_reaction(state, &key, target_uuid))
+                    .transpose()?;
                 let (requested, input) = observe(engine, node)
                     .map_err(|message| command_error(request_id, DiagnosticCode::Rejected, message))?;
                 let choice = registry
@@ -131,12 +167,20 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         graph_version: engine.catalog_graph_version(),
                         choice,
                         input,
+                        causal_branch,
                     },
                     observe,
                 ))
             })?
             .output?;
 
+        if command.cancellation.is_cancelled() {
+            return Err(command_error(
+                request_id,
+                DiagnosticCode::Cancelled,
+                "command was cancelled",
+            ));
+        }
         let decision =
             ticket
                 .registry
@@ -148,12 +192,17 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .call(move |state| {
                 check_admission(state, request_id, &command.cancellation)?;
                 let project_generation = state.project_generation();
-                let engine = &mut state.engine;
-                let before = engine.ui_event_log().last().map(|event| event.time);
+                let before = state.engine.ui_event_log().last().map(|event| event.time);
                 let result = (|| {
-                    engine
+                    state
+                        .engine
                         .settle_edit_notifications(16)
                         .map_err(|error| command_error(request_id, DiagnosticCode::Rejected, error.to_string()))?;
+                    let reaction_targets = reaction
+                        .as_ref()
+                        .map(|cause| cause.reaction_targets(state, &command.key, command.target))
+                        .transpose()?;
+                    let engine = &mut state.engine;
                     if project_generation != ticket.project_generation {
                         return Err(command_error(
                             request_id,
@@ -220,6 +269,16 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                             "command exceeded the parameter write limit",
                         ));
                     }
+                    if reaction_targets
+                        .as_ref()
+                        .is_some_and(|targets| writes.iter().any(|write| !targets.contains(&write.target)))
+                    {
+                        return Err(command_error(
+                            request_id,
+                            DiagnosticCode::PermissionDenied,
+                            "reaction write exceeds the field grant",
+                        ));
+                    }
                     if command.cancellation.is_cancelled() {
                         return Err(command_error(
                             request_id,
@@ -227,10 +286,11 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                             "command was cancelled",
                         ));
                     }
-                    apply_writes(engine, node, &command.label, writes)
+                    apply_writes(engine, node, &command.label, writes, ticket.causal_branch)
                         .map_err(|error| command_error(request_id, DiagnosticCode::Rejected, error.to_string()))?;
                     Ok(decision)
                 })();
+                let engine = &mut state.engine;
                 let acknowledgement = applied_ack_since(engine, before);
                 let capture = read_model.collect_event_batch(engine, before);
                 let events = publish_event_capture(&project_document, &read_model, &publication_hook, engine, capture);
@@ -296,6 +356,7 @@ fn apply_writes<T: ProjectLifecycle>(
     target: NodeId,
     label: &str,
     writes: Vec<ExtensionParameterWrite>,
+    causal_branch: Option<CausalBranch>,
 ) -> Result<(), EngineEditError> {
     if writes.is_empty() {
         return Ok(());
@@ -307,7 +368,7 @@ fn apply_writes<T: ProjectLifecycle>(
         node_type: "application".into(),
         message,
     };
-    engine.apply_implicit_ui_edit_session(label, "__extension-command", None, |engine| {
+    let apply = |engine: &mut Engine<T>| {
         let mut changed = false;
         for write in writes {
             let node = engine
@@ -355,7 +416,23 @@ fn apply_writes<T: ProjectLifecycle>(
             T::settle_pending_operations(engine).map_err(|message| reject(target, message))?;
         }
         Ok(())
-    })
+    };
+    let changes = engine.apply_implicit_ui_edit_session(label, "__extension-command", None, |engine| {
+        if let Some(branch) = causal_branch {
+            engine
+                .stage_causal_changes(branch, |engine| {
+                    apply(engine)?;
+                    engine.settle_edit_notifications(16)
+                })
+                .map(Some)
+        } else {
+            apply(engine).map(|()| None)
+        }
+    })?;
+    if let Some(changes) = changes {
+        engine.publish_causal_changes(changes);
+    }
+    Ok(())
 }
 
 fn command_error(request_id: WireCounter, code: DiagnosticCode, message: impl Into<String>) -> ApplicationError {

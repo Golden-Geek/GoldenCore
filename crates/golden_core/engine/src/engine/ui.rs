@@ -61,6 +61,8 @@ impl<T: Node> Engine<T> {
         self.ui_pending_param_event_times.clear();
         self.ui_tick_capture_start = None;
         self.trim_ui_event_log(true);
+        let first = self.ui_event_log().first().map(|event| event.time);
+        self.causal_replay.retain_from(first);
     }
 
     pub(crate) fn ui_event_log_evicted_through(&self) -> Option<EngineTime> {
@@ -303,6 +305,9 @@ impl<T: Node> Engine<T> {
     }
 
     pub(crate) fn push_ui_event_log(&mut self, event: Event) {
+        if matches!(event.kind, EventKind::ParamChanged { .. }) {
+            self.causal_replay.record_param_change(event.time);
+        }
         if matches!(&event.kind, EventKind::Custom(custom) if custom.effective_retention() == CustomEventRetention::Transient)
         {
             return;

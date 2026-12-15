@@ -109,6 +109,14 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         None
     }
 
+    /// Opts a scoped observer into autonomous commands on the listed fields.
+    /// The caller still needs the applicable local grants and the live field binding.
+    fn extension_reaction_fields(
+        _scope: &crate::extensions::LocalId,
+    ) -> std::collections::HashSet<crate::node::DeclId> {
+        std::collections::HashSet::new()
+    }
+
     /// Prepares an admitted declarative contribution as an ordinary Golden blueprint.
     /// Preparation runs off the actor and may not acquire live resources or edit a project.
     fn prepare_extension_catalog(

@@ -111,6 +111,10 @@ impl<T: Node> Engine<T> {
             self.edits.pending.clear();
             return Err(error);
         }
+        if let Err(error) = self.charge_causal_edits() {
+            self.edits.pending.clear();
+            return Err(error);
+        }
         if !self.edits.pending.is_empty() {
             self.clear_prepared_first_tick_snapshot();
         }

@@ -2,23 +2,28 @@
 #[allow(dead_code)]
 mod level;
 
+use std::collections::HashSet;
+use std::{sync::mpsc, thread, time::Duration};
+
 use golden_core::{
     app::{ProjectLifecycle, create_new_project_engine},
     application::{
-        ApplicationError, ExtensionObservationScope, ExtensionObservationSource, ExtensionObservationTarget,
-        ProductionRuntime, ProjectReplacement,
+        ApplicationError, ExtensionCommandCancellation, ExtensionDecisionCommand, ExtensionDecisionReceipt,
+        ExtensionObservation, ExtensionObservationCause, ExtensionObservationScope, ExtensionObservationSource,
+        ExtensionObservationTarget, ExtensionParameterWrite, ProductionRuntime, ProjectReplacement,
     },
     edit::Edit,
     engine::Engine,
     extensions::{
         ArchiveLimits, ContractResult, DiagnosticCode, ExecutionClass, ExtensionBuilder, ExtensionChange, LocalId,
-        PackageArtifact, PackageManifest, PackageStore, PermissionKind, PermissionNeed, PermissionScope,
+        PackageArtifact, PackageManifest, PackageSelection, PackageStore, PermissionKind, PermissionNeed,
+        PermissionScope, QualifiedId,
     },
     node::{DeclId, Node, NodeId, NodeUuid},
     parameter::{ParamValue, ParameterEventBehaviour},
     ui_sync::{UiEditIntent, UiProjectFileSpec},
 };
-use level::Level;
+use level::{Level, LevelInput, LevelOutput};
 
 golden_core::define_node_enum!(
     pub enum WatchNode {
@@ -41,6 +46,14 @@ impl ProjectLifecycle for WatchNode {
             target_type: ExtensionObservationTarget::Native("level".into()),
             fields: [DeclId("value".into())].into(),
         })
+    }
+
+    fn extension_reaction_fields(scope: &LocalId) -> HashSet<DeclId> {
+        if scope.as_str() == "levels" {
+            [DeclId("value".into())].into()
+        } else {
+            HashSet::new()
+        }
     }
 
     fn apply_app_operation(
@@ -81,6 +94,372 @@ impl ProjectLifecycle for WatchNode {
         }
         Ok(serde_json::Value::Null)
     }
+}
+
+fn stage_reactor(
+    runtime: &ProductionRuntime<WatchNode>,
+    store: &PackageStore,
+    package: &str,
+    may_write: bool,
+) -> PackageSelection {
+    let mut manifest: PackageManifest = serde_json::from_str(include_str!(
+        "../../golden_extensions/tests/fixtures/level-package/manifest.json"
+    ))
+    .unwrap();
+    manifest.id = package.parse().unwrap();
+    manifest.permissions = [
+        PermissionKind::ProjectRead,
+        PermissionKind::ProjectObserve,
+        PermissionKind::ProjectWrite,
+        PermissionKind::Command,
+        PermissionKind::AutonomousBehavior,
+    ]
+    .into_iter()
+    .filter(|kind| may_write || matches!(kind, PermissionKind::ProjectRead | PermissionKind::ProjectObserve))
+    .map(|kind| PermissionNeed {
+        kind,
+        scope: "levels".parse().unwrap(),
+        required: false,
+    })
+    .collect();
+    let grants = manifest.permissions.clone();
+    let archive = PackageArtifact::pack(
+        manifest,
+        [(
+            "behavior.js".parse().unwrap(),
+            include_bytes!("../../golden_extensions/tests/fixtures/level-package/behavior.js").to_vec(),
+        )]
+        .into(),
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let selection = manager.stage(archive.archive_bytes().to_vec()).unwrap();
+    for grant in &grants {
+        store.set_grant(&archive, &PermissionScope::from(grant), true).unwrap();
+    }
+    manager
+        .apply(ExtensionChange::Enable {
+            selection: selection.clone(),
+        })
+        .unwrap();
+    selection
+}
+
+fn react(
+    runtime: &ProductionRuntime<WatchNode>,
+    cause: &ExtensionObservationCause,
+    target: NodeUuid,
+    provider: &str,
+    batch_size: usize,
+) -> Result<ExtensionDecisionReceipt<LevelOutput>, ApplicationError> {
+    runtime.apply_observed_extension_decision(
+        cause,
+        reaction_command(target),
+        observe_level(provider),
+        move |engine, node, output: &LevelOutput| {
+            let Some(WatchNode::Level(level)) = engine.nodes.get(node) else {
+                return Err("expected a Level".into());
+            };
+            let target = engine.nodes.get(level.value_id()).unwrap().node_data().meta.uuid;
+            Ok((0..batch_size)
+                .map(|index| ExtensionParameterWrite {
+                    target,
+                    value: ParamValue::Float(if index % 2 == 0 {
+                        output.value
+                    } else {
+                        output.value - 1.0
+                    }),
+                })
+                .collect())
+        },
+    )
+}
+
+fn reaction_command(target: NodeUuid) -> ExtensionDecisionCommand {
+    ExtensionDecisionCommand {
+        label: "React to Level".into(),
+        key: level::key(),
+        target,
+        cancellation: Default::default(),
+    }
+}
+
+fn observe_level(
+    provider: &str,
+) -> impl Fn(&Engine<WatchNode>, NodeId) -> Result<(Option<QualifiedId>, LevelInput), String> + Send + 'static {
+    let provider: QualifiedId = provider.parse().unwrap();
+    move |engine, node| {
+        let Some(WatchNode::Level(level)) = engine.nodes.get(node) else {
+            return Err("expected a Level".into());
+        };
+        let ParamValue::Float(value) = level::value(engine, level.value_id()) else {
+            return Err("expected a Float".into());
+        };
+        Ok((Some(provider.clone()), LevelInput { value }))
+    }
+}
+
+fn reactor_fixture(profile: &std::path::Path) -> (ProductionRuntime<WatchNode>, PackageStore, NodeUuid, NodeId) {
+    let store = PackageStore::open(profile, ArchiveLimits::default()).unwrap();
+    let mut engine = create_new_project_engine::<WatchNode>().unwrap();
+    engine.add_node(Level::new().into(), Some(engine.root));
+    engine.apply_edits().unwrap();
+    let (target, value) = engine
+        .nodes
+        .iter()
+        .find_map(|(_, node)| match node {
+            WatchNode::Level(level) => Some((node.node_data().meta.uuid, level.value_id())),
+            _ => None,
+        })
+        .unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        engine,
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(profile, ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    (runtime, store, target, value)
+}
+
+fn watch_level(
+    runtime: &ProductionRuntime<WatchNode>,
+    package: &PackageSelection,
+    target: NodeUuid,
+) -> ExtensionObservation {
+    let lease = runtime.extension_registry().lease(&package.package).unwrap();
+    runtime
+        .open_extension_observation(&lease, "levels".parse().unwrap(), target, vec![DeclId("value".into())])
+        .unwrap()
+        .0
+}
+
+#[test]
+fn observed_actions_drop_own_echo_bound_feedback_and_start_a_new_cause_on_undo() {
+    let profile = tempfile::tempdir().unwrap();
+    let (runtime, store, target, value) = reactor_fixture(profile.path());
+    let a = stage_reactor(&runtime, &store, "studio.alpha", true);
+    let b = stage_reactor(&runtime, &store, "studio.beta", true);
+    let passive = stage_reactor(&runtime, &store, "studio.passive", false);
+    let watch = |package: &PackageSelection| watch_level(&runtime, package, target);
+    let mut watch_a = watch(&a);
+    let mut watch_b = watch(&b);
+    let mut watch_passive = watch(&passive);
+    set_level(&runtime, value, 1.0);
+    let mut a_events = runtime.poll_extension_observation(&mut watch_a).unwrap().changes;
+    let mut passive_events = runtime.poll_extension_observation(&mut watch_passive).unwrap().changes;
+    let first = a_events.pop().unwrap();
+    assert_eq!(first.cause.root_event(), first.at);
+    assert_eq!(first.cause.hops(), 0);
+    assert_eq!(
+        error_code(
+            react(
+                &runtime,
+                &passive_events.pop().unwrap().cause,
+                target,
+                "studio.passive:double",
+                1
+            )
+            .err()
+            .unwrap()
+        ),
+        DiagnosticCode::PermissionDenied,
+    );
+    assert_eq!(
+        react(&runtime, &first.cause, target, "studio.alpha:double", 1)
+            .unwrap()
+            .decision
+            .output
+            .value,
+        2.0
+    );
+    assert!(
+        runtime
+            .poll_extension_observation(&mut watch_a)
+            .unwrap()
+            .changes
+            .is_empty()
+    );
+    let mut b_events = runtime.poll_extension_observation(&mut watch_b).unwrap().changes;
+    assert_eq!(b_events.len(), 2);
+    assert_eq!(b_events[0].cause.root_event(), first.at);
+    let after_a = b_events.pop().unwrap();
+    assert_eq!(after_a.cause.root_event(), first.at);
+    assert_eq!(after_a.cause.hops(), 1);
+    assert_eq!(
+        react(&runtime, &after_a.cause, target, "studio.beta:double", 1)
+            .unwrap()
+            .decision
+            .output
+            .value,
+        4.0
+    );
+    assert!(
+        runtime
+            .poll_extension_observation(&mut watch_b)
+            .unwrap()
+            .changes
+            .is_empty()
+    );
+    let mut a_events = runtime.poll_extension_observation(&mut watch_a).unwrap().changes;
+    assert_eq!(a_events.len(), 1);
+    let after_b = a_events.pop().unwrap();
+    assert_eq!(after_b.cause.root_event(), first.at);
+    assert_eq!(after_b.cause.hops(), 2);
+    let cursor = runtime.read_model().current_cursor();
+    let cycle = react(&runtime, &after_b.cause, target, "studio.alpha:double", 1)
+        .err()
+        .unwrap();
+    assert_eq!(error_code(cycle), DiagnosticCode::Cycle);
+    assert_eq!(runtime.read_model().current_cursor(), cursor);
+
+    assert!(
+        runtime
+            .apply_ui_transaction(UiEditIntent::Undo, None)
+            .unwrap()
+            .acknowledgement
+            .success
+    );
+    let mut a_events = runtime.poll_extension_observation(&mut watch_a).unwrap().changes;
+    let undo = a_events.pop().unwrap();
+    assert_ne!(undo.cause.root_event(), first.at);
+    assert_eq!(undo.cause.hops(), 0);
+    assert_eq!(undo.new_value, ParamValue::Float(2.0));
+
+    // Both branches draw from the same root. The failing suffix must restore the
+    // first write from B, including its observations.
+    react(&runtime, &undo.cause, target, "studio.alpha:double", 63).unwrap();
+    let mut b_events = runtime.poll_extension_observation(&mut watch_b).unwrap().changes;
+    let budget = b_events.pop().unwrap();
+    assert_eq!(budget.cause.root_event(), undo.at);
+    let cursor = runtime.read_model().current_cursor();
+    let exhausted = react(&runtime, &budget.cause, target, "studio.beta:double", 2)
+        .err()
+        .unwrap();
+    assert_eq!(error_code(exhausted), DiagnosticCode::Rejected);
+    assert_eq!(runtime.read_model().current_cursor(), cursor);
+    assert_eq!(
+        runtime.capture_app(move |engine| level::value(engine, value)).unwrap(),
+        ParamValue::Float(4.0),
+    );
+
+    set_level(&runtime, value, 3.0);
+    let root_a = runtime
+        .poll_extension_observation(&mut watch_a)
+        .unwrap()
+        .changes
+        .pop()
+        .unwrap();
+    let root_b = runtime
+        .poll_extension_observation(&mut watch_b)
+        .unwrap()
+        .changes
+        .pop()
+        .unwrap();
+    let cursor = runtime.read_model().current_cursor();
+    let cancellation = ExtensionCommandCancellation::default();
+    let mut command = reaction_command(target);
+    command.cancellation = cancellation.clone();
+    let (ready, reached_commit) = mpsc::sync_channel(1);
+    let (finish, cancelled) = mpsc::sync_channel(1);
+    let pending = {
+        let runtime = runtime.clone();
+        thread::spawn(move || {
+            runtime.apply_observed_extension_decision(
+                &root_a.cause,
+                command,
+                observe_level("studio.alpha:double"),
+                move |engine, _, output: &LevelOutput| {
+                    ready.send(()).map_err(|error| error.to_string())?;
+                    cancelled
+                        .recv_timeout(Duration::from_secs(10))
+                        .map_err(|error| error.to_string())?;
+                    let target = engine.nodes.get(value).unwrap().node_data().meta.uuid;
+                    Ok(vec![ExtensionParameterWrite {
+                        target,
+                        value: ParamValue::Float(output.value),
+                    }])
+                },
+            )
+        })
+    };
+    reached_commit.recv_timeout(Duration::from_secs(10)).unwrap();
+    cancellation.cancel();
+    finish.send(()).unwrap();
+    assert_eq!(
+        error_code(pending.join().unwrap().err().unwrap()),
+        DiagnosticCode::Cancelled
+    );
+    assert_eq!(runtime.read_model().current_cursor(), cursor);
+
+    let denied = runtime.apply_observed_extension_decision(
+        &root_b.cause,
+        reaction_command(target),
+        observe_level("studio.beta:double"),
+        move |_, _, output: &LevelOutput| {
+            Ok(vec![ExtensionParameterWrite {
+                target,
+                value: ParamValue::Float(output.value),
+            }])
+        },
+    );
+    assert_eq!(error_code(denied.err().unwrap()), DiagnosticCode::PermissionDenied);
+    assert_eq!(runtime.read_model().current_cursor(), cursor);
+}
+
+#[test]
+fn different_packages_share_the_same_eight_hop_limit() {
+    let profile = tempfile::tempdir().unwrap();
+    let (runtime, store, target, value) = reactor_fixture(profile.path());
+    let mut routes = (0..9)
+        .map(|index| {
+            let package = stage_reactor(&runtime, &store, &format!("studio.hop{index}"), true);
+            (
+                format!("{}:double", package.package),
+                watch_level(&runtime, &package, target),
+            )
+        })
+        .collect::<Vec<_>>();
+    set_level(&runtime, value, 1.0);
+    let mut root = None;
+    for (index, (provider, watch)) in routes.iter_mut().enumerate() {
+        let observed = runtime
+            .poll_extension_observation(watch)
+            .unwrap()
+            .changes
+            .pop()
+            .unwrap();
+        assert_eq!(observed.cause.root_event(), *root.get_or_insert(observed.at));
+        assert_eq!(observed.cause.hops(), index);
+        let before = runtime.read_model().current_cursor();
+        let outcome = runtime.apply_observed_extension_decision(
+            &observed.cause,
+            reaction_command(target),
+            observe_level(provider),
+            move |engine, _, output: &LevelOutput| {
+                let target = engine.nodes.get(value).unwrap().node_data().meta.uuid;
+                Ok(vec![ExtensionParameterWrite {
+                    target,
+                    value: ParamValue::Float(output.value / 2.0 + 1.0),
+                }])
+            },
+        );
+        if index < 8 {
+            outcome.unwrap();
+        } else {
+            let Some(ApplicationError::Extension(error)) = outcome.err() else {
+                panic!("expected the ninth reaction to exceed the limit");
+            };
+            assert_eq!(error.code, DiagnosticCode::Rejected);
+            assert!(error.message.contains("hop limit"));
+            assert_eq!(error.details.dependency_chain.len(), 9);
+            assert_eq!(runtime.read_model().current_cursor(), before);
+        }
+    }
+    assert_eq!(
+        runtime.capture_app(move |engine| level::value(engine, value)).unwrap(),
+        ParamValue::Float(9.0),
+    );
 }
 
 fn set_level(runtime: &ProductionRuntime<WatchNode>, node: NodeId, value: f64) {
