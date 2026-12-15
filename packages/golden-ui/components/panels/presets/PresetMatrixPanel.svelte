@@ -23,6 +23,8 @@
 	import ContextMenu from '../../common/ContextMenu.svelte';
 	import type { ContextMenuAnchor, ContextMenuItem } from '../../common/context-menu';
 	import plusIcon from '../../../style/icons/preset/plus.svg';
+	import { canDragOutlinerNode, type OutlinerDropZone } from '../outliner/drag-drop';
+	import { createOutlinerHierarchyDrag } from '../outliner/hierarchy-drag.svelte';
 	import { presetValueControl } from './preset-model';
 	import PresetLoadButtons from './PresetLoadButtons.svelte';
 	import PresetLoadProgress from './PresetLoadProgress.svelte';
@@ -55,6 +57,7 @@
 		type MatrixRow
 	} from './preset-matrix-model';
 	import {
+		isPresetMember,
 		presetAncestor,
 		presetMemberRows,
 		presetChildren,
@@ -157,23 +160,20 @@
 		return () => panelApi.setContentBinding(null);
 	});
 	const folders = $derived(presetChildren(graph, group));
+	const memberRoot = $derived(folders.find((child) => child.decl_id === 'members'));
+	const presetRoot = $derived(folders.find((child) => child.decl_id === 'presets'));
 	let collapsedFolders = $state.raw(new Set<string>());
 	let animatingFolder = $state.raw<UiNodeDto | null>(null);
 	const folderReveal = new Tween(1, { duration: 160, easing: cubicOut });
 	const memberRows = $derived(
 		visiblePresetMemberRows(
-			presetMemberRows(graph, folders.find((child) => child.decl_id === 'members')),
+			presetMemberRows(graph, memberRoot),
 			animatingFolder && collapsedFolders.has(animatingFolder.uuid)
 				? new Set([...collapsedFolders].filter((uuid) => uuid !== animatingFolder?.uuid))
 				: collapsedFolders
 		)
 	);
-	const hierarchy = $derived(
-		matrixColumns(
-			graph,
-			folders.find((child) => child.decl_id === 'presets')
-		)
-	);
+	const hierarchy = $derived(matrixColumns(graph, presetRoot));
 	const columns = $derived(hierarchy.columns);
 	const railStep = 5;
 	const customNodeColor = (node: UiNodeDto) =>
@@ -382,6 +382,24 @@
 		selectedRow && cell?.target ? { member: selectedRow.member.uuid, target: cell.target } : null
 	);
 	const ready = $derived(visible && session?.status === 'connected' && !session.loading.visible);
+	const canDrag = (node: UiNodeDto) => ready && canDragOutlinerNode(graph, node);
+	const memberDrag = createOutlinerHierarchyDrag({
+		session: () => session,
+		root: () => memberRoot?.node_id ?? null,
+		canDrag: (node) => canDrag(node) && (node.node_type === 'folder' || isPresetMember(node))
+	});
+	const presetDrag = createOutlinerHierarchyDrag({
+		session: () => session,
+		root: () => presetRoot?.node_id ?? null,
+		canDrag
+	});
+	const rootDrop = $derived(
+		memberDrag.sourceIds.size && memberRoot
+			? { drag: memberDrag, node: memberRoot }
+			: presetDrag.sourceIds.size && presetRoot
+				? { drag: presetDrag, node: presetRoot }
+				: null
+	);
 	const activeId = $derived(
 		active.row >= rowStart &&
 			active.row < rowEnd &&
@@ -401,6 +419,7 @@
 		void session?.snapshotGeneration;
 		expanded = new Map();
 		collapsedFolders = new Set();
+		endHierarchyDrag();
 		animatingFolder = null;
 		void folderReveal.set(1, { duration: 0 });
 		active = { row: 0, column: 0 };
@@ -410,6 +429,46 @@
 		issue = '';
 		viewport?.scrollTo(0, 0);
 	});
+
+	type HierarchyDrag = ReturnType<typeof createOutlinerHierarchyDrag>;
+
+	function startHierarchyDrag(drag: HierarchyDrag, event: DragEvent, node: UiNodeDto) {
+		endHierarchyDrag();
+		if (!event.dataTransfer) return;
+		drag.start(node);
+		if (!drag.sourceIds.size) {
+			event.preventDefault();
+			return;
+		}
+		menuOpen = false;
+		event.dataTransfer.effectAllowed = 'move';
+		event.dataTransfer.setData('text/plain', node.meta.label);
+	}
+
+	function clearHierarchyTarget() {
+		memberDrag.clearTarget();
+		presetDrag.clearTarget();
+	}
+
+	function endHierarchyDrag() {
+		memberDrag.end();
+		presetDrag.end();
+	}
+
+	function dropZone(event: DragEvent, horizontal: boolean, inside: boolean): OutlinerDropZone {
+		const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+		const position = horizontal
+			? (event.clientX - bounds.left) / bounds.width
+			: (event.clientY - bounds.top) / bounds.height;
+		if (inside && position > 0.3 && position < 0.7) return 'inside';
+		return position < 0.5 ? 'before' : 'after';
+	}
+
+	function overHierarchy(drag: HierarchyDrag, event: DragEvent, node: UiNodeDto, zone: OutlinerDropZone) {
+		if (!drag.sourceIds.size) return;
+		event.stopPropagation();
+		drag.over(node, event, zone);
+	}
 
 	$effect(() => {
 		const owner = session;
@@ -838,6 +897,8 @@
 	}
 </script>
 
+<svelte:window ondragend={endHierarchyDrag} />
+
 <section class="preset-matrix" aria-label="Preset Matrix" data-panel-id={panelId}>
 	{#if issue || readError}<p class="issue" role="status">{issue || readError}</p>{/if}
 	{#if layout.total && columns.length}
@@ -860,6 +921,13 @@
 			onpointerdown={releaseKeyboardReveal}
 			ontouchstart={releaseKeyboardReveal}
 			onwheel={releaseKeyboardReveal}
+			ondragover={clearHierarchyTarget}
+			ondragleave={(event) => {
+				if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+					clearHierarchyTarget();
+				}
+			}}
+			ondrop={endHierarchyDrag}
 			onkeydown={gridKey}>
 			<div
 				class="canvas"
@@ -875,7 +943,20 @@
 				style:width={`calc(var(--heading) + ${columns.length * matrixColumnWidth}px)`}
 				style:height={`${headerHeight + rowGeometry.totalHeight}px`}>
 				<div class="column-headers" role="row" aria-rowindex={1}>
-					<div class="corner" role="columnheader" aria-colindex={1}>
+					<!-- The grid owns keyboard focus. The corner only receives pointer drops. -->
+					<!-- svelte-ignore a11y_interactive_supports_focus -->
+					<div
+						class="corner"
+						role="columnheader"
+						aria-colindex={1}
+						data-drop={rootDrop && rootDrop.drag.target?.hoverNodeId === rootDrop.node.node_id ? rootDrop.drag.target.zone : undefined}
+						title={rootDrop ? 'Move to the top level' : undefined}
+						ondragover={(event) => {
+							if (rootDrop) overHierarchy(rootDrop.drag, event, rootDrop.node, 'inside');
+						}}
+						ondrop={(event) => {
+							if (rootDrop) void rootDrop.drag.drop(rootDrop.node, event, 'inside');
+						}}>
 						<div class="member-heading pinned-card">
 							<span>Member</span>
 							<button
@@ -913,11 +994,13 @@
 						{@const relationship = parentLabel ? `Child of ${parentLabel}` : undefined}
 						{@const branchParent = column.end > column.index + 1}
 						{@const color = customNodeColor(column.preset)}
+						<!-- svelte-ignore a11y_interactive_supports_focus -->
 						<div
 							class="column-header"
 							class:branch-parent={branchParent}
 							class:custom-colored={!!color}
 							data-node-id={column.preset.node_id}
+							data-drop={presetDrag.target?.hoverNodeId === column.preset.node_id ? presetDrag.target.zone : undefined}
 							style:--preset-color={color}
 							class:last-loaded={lastLoaded === column.preset.uuid}
 							aria-current={lastLoaded === column.preset.uuid ? 'true' : undefined}
@@ -932,6 +1015,8 @@
 							].filter(Boolean).join(' · ')}
 							style:left={`calc(var(--heading) + ${column.index * matrixColumnWidth + matrixColumnGap / 2 - (branchParent ? 1 : 0)}px)`}
 							style:--lead-top={branchParent ? `${4 + column.depth * railStep}px` : undefined}
+							ondragover={(event) => overHierarchy(presetDrag, event, column.preset, dropZone(event, true, true))}
+							ondrop={(event) => void presetDrag.drop(column.preset, event, dropZone(event, true, true))}
 							use:observePresetPreview={{
 								preview: session?.presetPreview,
 								kind: 'preset',
@@ -942,7 +1027,11 @@
 							{#if relationship}
 								<span id={`${domId}-branch-${column.index}`} hidden>{relationship}</span>
 							{/if}
-							<div class="column-header-label">
+							<div
+								class="column-header-label"
+								role="group"
+								draggable={canDrag(column.preset)}
+								ondragstart={(event) => startHierarchyDrag(presetDrag, event, column.preset)}>
 								<PresetNodeLabel node={column.preset} />
 							</div>
 							<PresetLoadButtons preset={column.preset} />
@@ -953,14 +1042,23 @@
 			{#each shownRows as row (matrixRowKey(row))}
 					{@const rowHeight = rowGeometry.height(row.index)}
 					{@const clipped = rowHeight - (rowGeometry.offset(row.index + 1) - rowGeometry.offset(row.index))}
+					{@const rowNode = 'folder' in row ? row.folder : row.slotIndex === null ? row.member : null}
+					<!-- svelte-ignore a11y_interactive_supports_focus -->
 					<div
 						class="matrix-row"
 						role="row"
 						aria-rowindex={row.index + 2}
+						data-drop={rowNode && memberDrag.target?.hoverNodeId === rowNode.node_id ? memberDrag.target.zone : undefined}
 						inert={!!(closingFolder && animatedSpan && row.index > animatedSpan.start && row.index < animatedSpan.end)}
 						style:--row={`${rowHeight}px`}
 						style:clip-path={clipped > 0.01 ? `inset(0 0 ${clipped}px)` : undefined}
-						style:top={`${headerHeight + rowGeometry.offset(row.index)}px`}>
+						style:top={`${headerHeight + rowGeometry.offset(row.index)}px`}
+						ondragover={(event) => {
+							if (rowNode) overHierarchy(memberDrag, event, rowNode, dropZone(event, false, 'folder' in row));
+						}}
+						ondrop={(event) => {
+							if (rowNode) void memberDrag.drop(rowNode, event, dropZone(event, false, 'folder' in row));
+						}}>
 					{#if 'folder' in row}
 						{@const folder = row.folder}
 						{@const open = !collapsedFolders.has(folder.uuid)}
@@ -981,7 +1079,11 @@
 								event.stopPropagation();
 								openNodeContextMenu(folder.node_id, event.clientX, event.clientY);
 							}}>
-							<div class="folder-caption">
+							<div
+								class="folder-caption"
+								role="group"
+								draggable={canDrag(folder)}
+								ondragstart={(event) => startHierarchyDrag(memberDrag, event, folder)}>
 								{#if graph?.childrenById.get(folder.node_id)?.length}
 									<button
 										class="expand"
@@ -997,7 +1099,7 @@
 										<Arrow direction={open ? 'down' : 'right'} color="currentColor" />
 									</button>
 								{/if}
-								<img src={getIconURLForNode(folder)} alt="" />
+								<img src={getIconURLForNode(folder)} alt="" draggable="false" />
 								<span title={folder.meta.label}>{folder.meta.label}</span>
 							</div>
 						</div>
@@ -1023,6 +1125,11 @@
 							}}>
 							<div
 								class="member-name pinned-card"
+								role="group"
+								draggable={!!rowNode && canDrag(rowNode)}
+								ondragstart={(event) => {
+									if (rowNode) startHierarchyDrag(memberDrag, event, rowNode);
+								}}
 								style:margin-inline-start={row.depth ? `${folderInset(row.depth)}px` : undefined}
 								style:margin-inline-end={row.depth > 1 ? `${folderEndInset(row.depth - 1)}px` : undefined}
 								style:padding-inline-start={row.slotIndex !== null ? '0.95rem' : undefined}>
@@ -1206,6 +1313,40 @@
 	.matrix-row {
 		position: absolute;
 	}
+	.matrix-row:is([data-drop='before'], [data-drop='after'])::after,
+	.column-header:is([data-drop='before'], [data-drop='after'])::after {
+		content: '';
+		position: absolute;
+		z-index: 2;
+		pointer-events: none;
+		background: var(--gc-color-focus);
+	}
+	.matrix-row[data-drop]::after {
+		inset-inline: calc(var(--column-gap) / 2);
+		block-size: 2px;
+	}
+	.matrix-row[data-drop='before']::after {
+		inset-block-start: 0;
+	}
+	.matrix-row[data-drop='after']::after {
+		inset-block-end: 0;
+	}
+	.column-header[data-drop]::after {
+		inset-block: 0.15rem;
+		inline-size: 2px;
+	}
+	.column-header[data-drop='before']::after {
+		inset-inline-start: 0;
+	}
+	.column-header[data-drop='after']::after {
+		inset-inline-end: 0;
+	}
+	.matrix-row[data-drop='inside'] .folder-band,
+	.column-header[data-drop='inside'],
+	.corner[data-drop='inside'] {
+		outline: 1px solid var(--gc-color-focus);
+		outline-offset: -1px;
+	}
 	.column-header,
 	.matrix-cell-shell {
 		position: absolute;
@@ -1247,6 +1388,9 @@
 	.column-header-label {
 		flex: 1;
 		min-inline-size: 0;
+	}
+	:is(.column-header-label, .folder-caption, .member-name)[draggable='true'] {
+		cursor: grab;
 	}
 	.column-header.branch-parent {
 		top: var(--lead-top);

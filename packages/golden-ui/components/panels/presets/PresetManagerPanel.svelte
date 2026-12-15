@@ -114,8 +114,30 @@
 	const graph = $derived(session?.graph.state ?? null);
 	const manager = $derived(presetManagerNode(graph));
 	const selected = $derived(session?.getFirstSelectedNode());
-	const group = $derived(presetAncestor(graph, selected, PRESET_GROUP_TYPE));
-	const preset = $derived(presetAncestor(graph, selected, PRESET_TYPE));
+	const selectedGroup = $derived(presetAncestor(graph, selected, PRESET_GROUP_TYPE));
+	const selectedSubject = $derived(
+		selectedGroup ? (presetAncestor(graph, selected, PRESET_TYPE) ?? selectedGroup) : undefined
+	);
+	let lastSubject = $state.raw<{
+		owner: NonNullable<typeof session>;
+		generation: number | null;
+		uuid: string;
+	}>();
+	$effect(() => {
+		if (session && selectedSubject) {
+			lastSubject = { owner: session, generation: session.projectGeneration, uuid: selectedSubject.uuid };
+		} else if (lastSubject?.owner !== session || lastSubject?.generation !== session?.projectGeneration) {
+			lastSubject = undefined;
+		}
+	});
+	const subject = $derived(
+		selectedSubject ??
+			(lastSubject && lastSubject.owner === session && lastSubject.generation === session?.projectGeneration
+				? graph?.nodesById.getByUuid(lastSubject.uuid)
+				: undefined)
+	);
+	const group = $derived(presetAncestor(graph, subject, PRESET_GROUP_TYPE));
+	const preset = $derived(subject?.node_type === PRESET_TYPE ? subject : null);
 	const memberRoot = $derived(
 		presetChildren(graph, group).find((child) => child.decl_id === 'members')
 	);
@@ -262,6 +284,8 @@
 						onkeydown={resizeKey}></div>
 					<aside class="members" aria-label="Members" id={memberPaneId}>
 						{#if memberRoot && group}
+							{@const heading = preset ? `${group.meta.label} / ${preset.meta.label}` : group.meta.label}
+							<h2 class="members-heading" title={heading}>{heading}</h2>
 							{#key group.uuid}
 								<PresetMemberList
 									root={memberRoot}
@@ -400,6 +424,19 @@
 		min-inline-size: 0;
 		overflow: auto;
 		background: color-mix(in srgb, currentColor 3%, transparent);
+	}
+	.members-heading {
+		position: sticky;
+		inset-block-start: 0;
+		z-index: 1;
+		margin: 0;
+		padding: 0.4rem 0.6rem;
+		background: var(--gc-color-header);
+		font-size: 0.8rem;
+		font-weight: 600;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	dialog {
 		background: var(--gc-color-background, #20232a);

@@ -15,7 +15,7 @@ import type { OutlinerRow } from './visible-rows';
 export function createOutlinerHierarchyDrag(options: {
 	session: () => WorkbenchSession | null;
 	root: () => NodeId | null;
-	rows: () => readonly OutlinerRow[];
+	rows?: () => readonly OutlinerRow[];
 	canDrag: (node: UiNodeDto) => boolean;
 	usesSessionSelection?: () => boolean;
 }) {
@@ -50,13 +50,9 @@ export function createOutlinerHierarchyDrag(options: {
 		if (!session || root === null || moving || !options.canDrag(node)) return;
 		const graph = session.graph.state;
 		if (!canDragOutlinerNode(graph, node)) return;
-		const ids = collectOutlinerDragRoots(
-			graph,
-			options.rows(),
-			options.usesSessionSelection?.() === false ? [] : session.selectedNodesIds,
-			node,
-			options.canDrag
-		);
+		const ids = options.rows && options.usesSessionSelection?.() !== false
+			? collectOutlinerDragRoots(graph, options.rows(), session.selectedNodesIds, node, options.canDrag)
+			: [node.node_id];
 		source = { session, generation: session.snapshotGeneration, root, ids };
 	}
 
