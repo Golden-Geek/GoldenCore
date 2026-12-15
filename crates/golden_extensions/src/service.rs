@@ -5,7 +5,7 @@ use ts_rs::TS;
 
 use crate::{
     ContractKey, ContractResult, FeatureBudget, LocalId, Namespace, PackageId, Schema, SchemaDocument, SchemaLimits,
-    diagnostic::invalid_contract,
+    WireCounter, diagnostic::invalid_contract,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -105,6 +105,23 @@ pub struct ServiceRequirement {
     #[serde(default)]
     pub optional: bool,
     pub methods: BTreeSet<LocalId>,
+}
+
+/// A checked method's availability in one consumer generation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceAvailability {
+    pub key: ContractKey,
+    pub method: LocalId,
+    pub status: ServiceAvailabilityStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ServiceAvailabilityStatus {
+    Available { generation: WireCounter },
+    Unavailable,
+    PermissionDenied,
 }
 
 fn carries_authority(schema: &Schema) -> bool {

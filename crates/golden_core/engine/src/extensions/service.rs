@@ -1,5 +1,81 @@
+use std::{
+    sync::{
+        Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use arc_swap::ArcSwap;
+use golden_script::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService};
+
 use super::*;
 use crate::application::ProductionRuntime;
+
+const MAX_NESTED_CALLS: usize = 8;
+const SERVICE_REPLY_POLL: Duration = Duration::from_millis(2);
+
+type RegistryRef = Weak<ArcSwap<RegistrySnapshot>>;
+
+#[derive(Clone)]
+pub(super) struct ServiceWatch {
+    registry: RegistryRef,
+    consumer: ExtensionLease,
+}
+
+impl ServiceWatch {
+    pub(super) fn snapshot(&self) -> Option<Vec<ServiceAvailability>> {
+        let registry = self.registry.upgrade()?.load_full();
+        let id = &self.consumer.identity().selection.package;
+        if !self.consumer.is_live()
+            || !registry
+                .leases
+                .get(id)
+                .is_some_and(|active| active.same(&self.consumer))
+        {
+            return None;
+        }
+        let caller = registry.plan()?.active.get(id)?;
+        Some(
+            caller
+                .bindings
+                .iter()
+                .filter_map(|binding| match &binding.requirement {
+                    BindingRequirement::Service { service } => Some(service),
+                    _ => None,
+                })
+                .flat_map(|service| {
+                    service.methods.iter().map(|method| {
+                        let status = match registry.resolve_service_method(&self.consumer, &service.key, method) {
+                            Ok(Some(handle)) => ServiceAvailabilityStatus::Available {
+                                generation: handle.publisher.identity().generation,
+                            },
+                            Err(error) if error.code == DiagnosticCode::PermissionDenied => {
+                                ServiceAvailabilityStatus::PermissionDenied
+                            }
+                            _ => ServiceAvailabilityStatus::Unavailable,
+                        };
+                        ServiceAvailability {
+                            key: service.key.clone(),
+                            method: method.clone(),
+                            status,
+                        }
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn worker_stopped(&self) {
+        if let Some(registry) = self.registry.upgrade() {
+            registry
+                .load()
+                .guests
+                .values()
+                .for_each(|worker| worker.refresh_service_availability());
+        }
+    }
+}
 
 pub(crate) type PublishedServices = BTreeMap<ContractKey, Arc<PreparedService>>;
 
@@ -9,11 +85,26 @@ pub(crate) struct PreparedService {
 }
 
 /// A checked service method bound to the exact calling and publishing generations.
+#[derive(Clone)]
 pub struct PublishedServiceMethod {
     key: ContractKey,
     method: LocalId,
     consumer: ExtensionLease,
     publisher: ExtensionLease,
+}
+
+/// A pending read-only call. Dropping it cancels its request and any descendants.
+pub struct PublishedServiceCall(PendingServiceCall);
+
+impl PublishedServiceCall {
+    /// Waits off the actor for the checked reply or a lifecycle error.
+    pub fn wait(self) -> ContractResult<serde_json::Value> {
+        loop {
+            if let Some(reply) = self.0.receive_checked(SERVICE_REPLY_POLL) {
+                return reply.map(|bytes| serde_json::from_slice(&bytes).expect("validated service reply"));
+            }
+        }
+    }
 }
 
 pub(crate) fn prepare_services(base: &RegistrySnapshot, plan: &ResolutionPlan) -> ContractResult<PublishedServices> {
@@ -84,45 +175,284 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         handle: &PublishedServiceMethod,
         input: &[u8],
     ) -> ContractResult<serde_json::Value> {
-        let registry = self.extension_registry();
-        let (service, method, wire, worker) = registry.service_method(handle)?;
-        if input.len() > method.budget.max_input_bytes as usize {
-            return Err(service_error(
-                service,
-                DiagnosticPhase::Invoke,
-                DiagnosticCode::InvalidPayload,
-                "service input exceeds the method budget",
-            ));
-        }
-        wire.0
-            .decode(input)
-            .map_err(|error| annotate_method(error, service, method, "input"))?;
-        // The worker accounts for the provider and host. Account for the distinct caller as well.
-        let _caller = if handle.consumer.same(&handle.publisher) {
-            None
-        } else {
-            Some(
-                handle
-                    .consumer
-                    .reserve_request(input.len() + method.budget.max_output_bytes as usize)?,
-            )
-        };
-        handle.consumer.check()?;
-        handle.publisher.check()?;
-        let output = worker.invoke_service(method.handler.as_str(), input.to_vec(), method.budget);
-        handle.consumer.check()?;
-        handle.publisher.check()?;
-        let output = output.map_err(|error| annotate_method(error, service, method, "output"))?;
-        let value = wire
-            .1
-            .decode(&output)
-            .map_err(|error| annotate_method(error, service, method, "output"))?;
-        self.extension_registry().service_method(handle)?;
-        Ok(value)
+        self.start_published_service_method(handle, input)?.wait()
+    }
+
+    /// Submits a read-only call through bounded admission and returns its cancellation handle.
+    pub fn start_published_service_method(
+        &self,
+        handle: &PublishedServiceMethod,
+        input: &[u8],
+    ) -> ContractResult<PublishedServiceCall> {
+        start_service(self.extension_registry_ref(), handle, Cow::Borrowed(input), None).map(PublishedServiceCall)
     }
 }
 
+struct ServiceFrame {
+    registry: RegistryRef,
+    handle: PublishedServiceMethod,
+    parent: Option<Arc<ServiceFrame>>,
+    depth: usize,
+    deadline: Instant,
+    cancelled: AtomicBool,
+}
+
+impl ServiceFrame {
+    fn check(&self) -> ContractResult<()> {
+        self.handle.consumer.check()?;
+        self.handle.publisher.check()?;
+        if let Some(parent) = &self.parent {
+            parent.check()?;
+        }
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Cancelled,
+                &self.handle.key,
+                "service caller stopped waiting",
+            ));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Timeout,
+                &self.handle.key,
+                "service deadline elapsed",
+            ));
+        }
+        Ok(())
+    }
+
+    fn service_cycle(&self, handle: &PublishedServiceMethod) -> ContractResult<()> {
+        let mut current = Some(self);
+        let mut path = Vec::new();
+        let mut repeated = false;
+        while let Some(frame) = current {
+            repeated |= frame.handle.publisher.same(&handle.publisher);
+            path.push(frame.handle.publisher.identity().selection.package.clone());
+            current = frame.parent.as_deref();
+        }
+        if repeated || self.depth >= MAX_NESTED_CALLS {
+            path.reverse();
+            path.push(handle.publisher.identity().selection.package.clone());
+            let mut error = diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Cycle,
+                &handle.key,
+                if repeated {
+                    "service call would reenter an active generation"
+                } else {
+                    "nested service call limit reached"
+                },
+            );
+            error.details.dependency_chain = path;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+struct GuestServiceHost(Arc<ServiceFrame>);
+
+impl BehaviorServiceHost for GuestServiceHost {
+    fn feature_candidates(&self, key: &str) -> BehaviorServiceReply {
+        let frame = &self.0;
+        frame.check().map_err(wire_error)?;
+        let key = key.parse().map_err(|_| bad_selector())?;
+        let registry = live_registry(&frame.registry, &key).map_err(wire_error)?;
+        let keys = registry
+            .resolve_decision_for(&frame.handle.publisher, &key)
+            .map_err(wire_error)?
+            .map(|handle| registry.published_candidates(&handle));
+        frame.check().map_err(wire_error)?;
+        Ok(serde_json::to_vec(&keys).expect("serializable candidate keys"))
+    }
+
+    fn resolve(&self, key: &str, method: &str) -> Result<Option<BehaviorServiceHandle>, Vec<u8>> {
+        let frame = &self.0;
+        frame.check().map_err(wire_error)?;
+        let key = key.parse().map_err(|_| bad_selector())?;
+        let method = method.parse().map_err(|_| bad_selector())?;
+        let registry = live_registry(&frame.registry, &key).map_err(wire_error)?;
+        registry
+            .resolve_service_method(&frame.handle.publisher, &key, &method)
+            .map(|handle| handle.map(|handle| Box::new(handle) as BehaviorServiceHandle))
+            .map_err(wire_error)
+    }
+
+    fn start(
+        &self,
+        handle: &BehaviorServiceHandle,
+        input: Vec<u8>,
+    ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        let handle = handle
+            .downcast_ref::<PublishedServiceMethod>()
+            .ok_or_else(bad_selector)?;
+        let frame = &self.0;
+        if !handle.consumer.same(&frame.handle.publisher) {
+            return Err(wire_error(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::PermissionDenied,
+                &handle.key,
+                "service handle belongs to another calling generation",
+            )));
+        }
+        start_service(frame.registry.clone(), handle, Cow::Owned(input), Some(frame.clone()))
+            .map(|call| Box::new(call) as Box<dyn PendingBehaviorService>)
+            .map_err(wire_error)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        let mut current = Some(self.0.as_ref());
+        while let Some(frame) = current {
+            if frame.cancelled.load(Ordering::Acquire)
+                || !frame.handle.consumer.is_live()
+                || !frame.handle.publisher.is_live()
+            {
+                return true;
+            }
+            current = frame.parent.as_deref();
+        }
+        false
+    }
+}
+
+fn start_service(
+    registry: RegistryRef,
+    handle: &PublishedServiceMethod,
+    input: Cow<'_, [u8]>,
+    parent: Option<Arc<ServiceFrame>>,
+) -> ContractResult<PendingServiceCall> {
+    let started = Instant::now();
+    if let Some(parent) = &parent {
+        parent.check()?;
+        parent.service_cycle(handle)?;
+    }
+    let live = live_registry(&registry, &handle.key)?;
+    let (service, method, wire, worker) = live.service_method(handle)?;
+    if input.len() > method.budget.max_input_bytes as usize {
+        return Err(service_error(
+            service,
+            DiagnosticPhase::Invoke,
+            DiagnosticCode::InvalidPayload,
+            "service input exceeds the method budget",
+        ));
+    }
+    wire.0
+        .decode(&input)
+        .map_err(|error| annotate_method(error, service, method, "input"))?;
+    let proposed = started + Duration::from_millis(u64::from(method.budget.timeout_ms));
+    let deadline = parent.as_ref().map_or(proposed, |parent| parent.deadline.min(proposed));
+    let frame = Arc::new(ServiceFrame {
+        registry,
+        handle: handle.clone(),
+        depth: parent.as_ref().map_or(0, |parent| parent.depth + 1),
+        parent,
+        deadline,
+        cancelled: AtomicBool::new(false),
+    });
+    // The worker accounts for the provider and host. Charge the distinct caller too.
+    let caller = if handle.consumer.same(&handle.publisher) {
+        None
+    } else {
+        Some(
+            handle
+                .consumer
+                .reserve_request(input.len() + method.budget.max_output_bytes as usize)?,
+        )
+    };
+    frame.check()?;
+    let pending = worker.start_service(
+        method.handler.as_str(),
+        input.into_owned(),
+        method.budget,
+        deadline,
+        Arc::new(GuestServiceHost(frame.clone())),
+    )?;
+    Ok(PendingServiceCall {
+        pending,
+        frame,
+        _caller: caller,
+    })
+}
+
+struct PendingServiceCall {
+    pending: guest::PendingGuestCall,
+    frame: Arc<ServiceFrame>,
+    _caller: Option<guest::QuotaPermit>,
+}
+
+impl PendingBehaviorService for PendingServiceCall {
+    fn receive(&mut self, timeout: Duration) -> Option<BehaviorServiceReply> {
+        self.receive_checked(timeout).map(|result| result.map_err(wire_error))
+    }
+
+    fn validate_reply(&self) -> Result<(), Vec<u8>> {
+        self.frame.check().map_err(wire_error)
+    }
+}
+
+impl PendingServiceCall {
+    fn receive_checked(&self, timeout: Duration) -> Option<ContractResult<Vec<u8>>> {
+        if let Err(error) = self.frame.check() {
+            return Some(Err(error));
+        }
+        self.pending.receive(timeout).map(|result| self.finish(result))
+    }
+
+    fn finish(&self, result: ContractResult<Vec<u8>>) -> ContractResult<Vec<u8>> {
+        self.frame.check()?;
+        let handle = &self.frame.handle;
+        let bytes = result.map_err(|mut error| {
+            error.package = Some(handle.publisher.identity().selection.package.clone());
+            error.declaration = Some(handle.key.to_string());
+            error
+        })?;
+        let live = live_registry(&self.frame.registry, &handle.key)?;
+        let (service, method, wire, _) = live.service_method(handle)?;
+        wire.1
+            .decode(&bytes)
+            .map_err(|error| annotate_method(error, service, method, "output"))?;
+        self.frame.check()?;
+        Ok(bytes)
+    }
+}
+
+impl Drop for PendingServiceCall {
+    fn drop(&mut self) {
+        self.frame.cancelled.store(true, Ordering::Release);
+    }
+}
+
+fn live_registry(registry: &RegistryRef, key: &ContractKey) -> ContractResult<Arc<RegistrySnapshot>> {
+    registry
+        .upgrade()
+        .map(|registry| registry.load_full())
+        .ok_or_else(|| unavailable(key))
+}
+
+fn bad_selector() -> Vec<u8> {
+    wire_error(Box::new(Diagnostic::new(
+        DiagnosticPhase::Invoke,
+        DiagnosticCode::InvalidPayload,
+        "invalid service method selector",
+    )))
+}
+
+fn wire_error(error: Box<Diagnostic>) -> Vec<u8> {
+    serde_json::to_vec(error.as_ref()).expect("serializable service diagnostic")
+}
+
 impl RegistrySnapshot {
+    pub(crate) fn announce_service_availability(&self, registry: &Arc<ArcSwap<Self>>) {
+        for (id, worker) in &self.guests {
+            worker.watch_services(ServiceWatch {
+                registry: Arc::downgrade(registry),
+                consumer: self.lease(id).expect("published worker has a generation lease"),
+            });
+        }
+    }
+
     fn resolve_service_method(
         &self,
         consumer: &ExtensionLease,
@@ -143,8 +473,11 @@ impl RegistrySnapshot {
             consumer: consumer.clone(),
             publisher,
         };
-        self.service_method(&handle)?;
-        Ok(Some(handle))
+        match self.service_method(&handle) {
+            Ok(_) => Ok(Some(handle)),
+            Err(error) if !binding.required && error.code == DiagnosticCode::Unavailable => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn service_method(

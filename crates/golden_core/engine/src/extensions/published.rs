@@ -89,42 +89,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         consumer: &ExtensionLease,
         key: &ContractKey,
     ) -> ContractResult<Option<PublishedDecision>> {
-        let registry = self.extension_registry();
-        let package = registry.current_published_package(consumer, key)?;
-        let plan = registry.plan().expect("active extension lease has a resolution plan");
-        let feature = plan.feature(key);
-        let publisher = feature.and_then(|feature| feature.publisher.as_ref());
-        if publisher != Some(&package.selection) {
-            let binding = package.feature_binding(key).ok_or_else(|| {
-                published_error(
-                    key,
-                    DiagnosticCode::PermissionDenied,
-                    "package did not declare this feature",
-                )
-            })?;
-            match &binding.target {
-                None if !binding.required => return Ok(None),
-                Some(BindingTarget::Package { selection }) if Some(selection) == publisher => {}
-                _ => {
-                    return Err(published_error(
-                        key,
-                        DiagnosticCode::Unavailable,
-                        "no published feature binding is available",
-                    ));
-                }
-            }
-        }
-        let publisher = publisher.expect("verified publisher binding");
-        let publisher = registry
-            .lease(&publisher.package)
-            .expect("active feature publisher has a lease");
-        let handle = PublishedDecision {
-            key: key.clone(),
-            consumer: consumer.clone(),
-            publisher,
-        };
-        registry.published_entry(&handle)?;
-        Ok(Some(handle))
+        self.extension_registry().resolve_decision_for(consumer, key)
     }
 
     /// Captures the descriptor and currently usable candidates for an admitted lookup.
@@ -134,22 +99,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     ) -> ContractResult<PublishedDecisionDescription> {
         let registry = self.extension_registry();
         let (descriptor, _) = registry.published_entry(handle)?;
-        let candidates = registry
-            .plan()
-            .expect("live feature plan")
-            .contributions
-            .iter()
-            .filter(|binding| {
-                binding.key.contract == handle.key
-                    && registry
-                        .guest_binding(&handle.key, &binding.key.implementation)
-                        .is_some()
-            })
-            .map(|binding| binding.key.implementation.clone())
-            .collect();
         Ok(PublishedDecisionDescription {
             descriptor: descriptor.clone(),
-            candidates,
+            candidates: registry.published_candidates(handle),
         })
     }
 
@@ -211,6 +163,60 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
 }
 
 impl RegistrySnapshot {
+    pub(super) fn resolve_decision_for(
+        &self,
+        consumer: &ExtensionLease,
+        key: &ContractKey,
+    ) -> ContractResult<Option<PublishedDecision>> {
+        let package = self.current_published_package(consumer, key)?;
+        let plan = self.plan().expect("active extension lease has a resolution plan");
+        let publisher = plan.feature(key).and_then(|feature| feature.publisher.as_ref());
+        if publisher != Some(&package.selection) {
+            let binding = package.feature_binding(key).ok_or_else(|| {
+                published_error(
+                    key,
+                    DiagnosticCode::PermissionDenied,
+                    "package did not declare this feature",
+                )
+            })?;
+            match &binding.target {
+                None if !binding.required => return Ok(None),
+                Some(BindingTarget::Package { selection }) if Some(selection) == publisher => {}
+                _ => {
+                    return Err(published_error(
+                        key,
+                        DiagnosticCode::Unavailable,
+                        "no published feature binding is available",
+                    ));
+                }
+            }
+        }
+        let publisher = publisher.expect("verified publisher binding");
+        let publisher = self
+            .lease(&publisher.package)
+            .expect("active feature publisher has a lease");
+        let handle = PublishedDecision {
+            key: key.clone(),
+            consumer: consumer.clone(),
+            publisher,
+        };
+        self.published_entry(&handle)?;
+        Ok(Some(handle))
+    }
+
+    pub(super) fn published_candidates(&self, handle: &PublishedDecision) -> BTreeSet<QualifiedId> {
+        self.plan()
+            .expect("live feature plan")
+            .contributions
+            .iter()
+            .filter(|binding| {
+                binding.key.contract == handle.key
+                    && self.guest_binding(&handle.key, &binding.key.implementation).is_some()
+            })
+            .map(|binding| binding.key.implementation.clone())
+            .collect()
+    }
+
     pub(super) fn current_published_package(
         &self,
         lease: &ExtensionLease,

@@ -240,7 +240,7 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     use golden_extensions::{
         AuthoredType, AuthoredTypeIdentity, CompatibilityReport, ContractRequirement, DecisionChoice, Diagnostic,
         ExtensionStatus, HostDescription, ImplementationKey, ModifierSelection, PackageInspection, PackageManifest,
-        PackageVersion, ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI, WireCounter,
+        PackageVersion, ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI, ServiceAvailability, WireCounter,
     };
 
     if out_dir.exists() {
@@ -261,6 +261,7 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<CompatibilityReport>(&config, "CompatibilityReport");
     export_binding::<ResolutionPlan>(&config, "ResolutionPlan");
     export_binding::<ResolutionImpact>(&config, "ResolutionImpact");
+    export_binding::<ServiceAvailability>(&config, "ServiceAvailability");
     export_binding::<ExtensionStatus>(&config, "ExtensionStatus");
     export_binding::<RevokedGrant>(&config, "RevokedGrant");
     export_binding::<ModifierSelection>(&config, "ModifierSelection");

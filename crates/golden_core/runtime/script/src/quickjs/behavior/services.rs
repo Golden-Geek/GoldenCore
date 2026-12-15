@@ -1,0 +1,219 @@
+use std::any::Any;
+
+use rquickjs::Promise;
+
+use super::*;
+
+const MAX_CALLS: usize = 64;
+const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+/// A host token exposed to the guest as a callable proxy.
+pub type BehaviorServiceHandle = Box<dyn Any + Send + Sync>;
+/// A checked JSON reply or a host diagnostic encoded as JSON.
+pub type BehaviorServiceReply = Result<Vec<u8>, Vec<u8>>;
+
+/// Services available under the current invocation's authority and deadline.
+pub trait BehaviorServiceHost: Send + Sync {
+    /// Returns the implementation keys of a published decision bound to the caller.
+    fn feature_candidates(&self, key: &str) -> BehaviorServiceReply;
+    /// Resolves a declared method, or reports an absent optional binding.
+    fn resolve(&self, key: &str, method: &str) -> Result<Option<BehaviorServiceHandle>, Vec<u8>>;
+    /// Validates and admits an invocation to the provider worker.
+    fn start(&self, handle: &BehaviorServiceHandle, input: Vec<u8>)
+    -> Result<Box<dyn PendingBehaviorService>, Vec<u8>>;
+    /// Reports revoked authority or an abandoned request in the call chain.
+    fn is_cancelled(&self) -> bool;
+}
+
+/// A pending host reply. Dropping it abandons the request.
+pub trait PendingBehaviorService {
+    /// Returns a checked result when ready, waiting at most `timeout`.
+    fn receive(&mut self, timeout: Duration) -> Option<BehaviorServiceReply>;
+    /// Rechecks the reply lease immediately before delivering it to JavaScript.
+    fn validate_reply(&self) -> Result<(), Vec<u8>>;
+}
+
+pub(super) type ServiceSlot = Rc<RefCell<Option<ServiceTurn>>>;
+
+pub(super) struct ServiceTurn {
+    host: Arc<dyn BehaviorServiceHost>,
+    started: usize,
+    pending: Vec<PendingPromise>,
+}
+
+struct PendingPromise {
+    call: Box<dyn PendingBehaviorService>,
+    resolve: Handler,
+    reject: Handler,
+}
+
+impl QuickJsBehavior {
+    pub(super) fn run_service(
+        &self,
+        handler: &str,
+        input: &[u8],
+        maximum_output: usize,
+        deadline: Instant,
+        host: Arc<dyn BehaviorServiceHost>,
+    ) -> Result<Vec<u8>, BehaviorError> {
+        let handler = self.services.get(handler).ok_or(BehaviorError::GuestFault)?;
+        self.context.with(|ctx| {
+            *self.service_turn.borrow_mut() = Some(ServiceTurn {
+                host: host.clone(),
+                started: 0,
+                pending: Vec::new(),
+            });
+            let result = (|| {
+                let mut jobs = MAX_PROMISE_JOBS;
+                let mut handler_result = None;
+                let mut replies = Vec::new();
+                loop {
+                    if self.cancellation.is_cancelled() {
+                        return Err(BehaviorError::Cancelled);
+                    }
+                    if host.is_cancelled() {
+                        return Err(BehaviorError::RequestCancelled);
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(BehaviorError::RequestTimeout);
+                    }
+                    let output = self.timed(remaining.min(Duration::from_millis(20)), || {
+                        let result = (|| {
+                            if handler_result.is_none() {
+                                let handler = handler.clone().restore(&ctx)?;
+                                let context = service_context(&ctx, self.service_turn.clone())?;
+                                handler_result =
+                                    Some(handler.call::<_, MaybePromise>((ctx.json_parse(input)?, context))?);
+                            }
+                            for (promise, reply) in replies.drain(..) {
+                                deliver(&ctx, promise, reply)?;
+                            }
+                            drain_jobs(&ctx, &mut jobs)?;
+                            let Some(value) = handler_result.as_ref().and_then(MaybePromise::result::<QuickJsValue>)
+                            else {
+                                return Ok(None);
+                            };
+                            let bytes = ctx.json_stringify(value?)?.map(|json| json.to_string()).transpose()?;
+                            drain_jobs(&ctx, &mut jobs)?;
+                            Ok(Some(bytes.map(String::into_bytes)))
+                        })();
+                        map_js(&ctx, result)
+                    })?;
+                    if let Some(output) = output {
+                        return output
+                            .filter(|value| value.len() <= maximum_output)
+                            .ok_or(BehaviorError::InvalidResult);
+                    }
+                    let mut turn = self.service_turn.borrow_mut();
+                    let pending = &mut turn.as_mut().expect("active service turn").pending;
+                    if pending.is_empty() {
+                        return Err(BehaviorError::GuestFault);
+                    }
+                    // Awaiting a reply leaves the VM idle. Ready replies are delivered inside
+                    // the next bounded JavaScript slice, along with their promise jobs.
+                    for index in (0..pending.len()).rev() {
+                        if let Some(reply) = pending[index].call.receive(Duration::ZERO) {
+                            replies.push((pending.swap_remove(index), reply));
+                        }
+                    }
+                    if replies.is_empty()
+                        && let Some(reply) = pending[0].call.receive(SERVICE_POLL_INTERVAL.min(remaining))
+                    {
+                        replies.push((pending.swap_remove(0), reply));
+                    }
+                }
+            })();
+            self.service_turn.borrow_mut().take();
+            result
+        })
+    }
+}
+
+fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<QuickJsObject<'js>, QuickJsError> {
+    let api = QuickJsObject::new(ctx.clone())?;
+    let services = QuickJsObject::new(ctx.clone())?;
+    let resolve_slot = slot.clone();
+    let resolve = QuickJsFunction::new(ctx.clone(), move |ctx: QuickJsCtx<'js>, key: String, method: String| {
+        let host = current_host(&ctx, &resolve_slot)?;
+        let handle = host
+            .resolve(&key, &method)
+            .map_err(|error| throw_diagnostic(&ctx, error))?;
+        let Some(handle) = handle else {
+            return Ok(QuickJsValue::new_null(ctx));
+        };
+        let slot = resolve_slot.clone();
+        QuickJsFunction::new(ctx.clone(), move |input: QuickJsValue<'js>| {
+            start_call(input, &slot, &handle)
+        })
+        .map(QuickJsFunction::into_value)
+    })?;
+    services.set("resolve", resolve)?;
+    api.set("services", services)?;
+    let features = QuickJsObject::new(ctx.clone())?;
+    features.set(
+        "candidates",
+        QuickJsFunction::new(ctx.clone(), move |ctx: QuickJsCtx<'js>, key: String| {
+            let host = current_host(&ctx, &slot)?;
+            match host.feature_candidates(&key) {
+                Ok(keys) => ctx.json_parse(keys),
+                Err(error) => Err(throw_diagnostic(&ctx, error)),
+            }
+        })?,
+    )?;
+    api.set("features", features)?;
+    Ok(api)
+}
+
+fn current_host(ctx: &QuickJsCtx<'_>, slot: &ServiceSlot) -> Result<Arc<dyn BehaviorServiceHost>, QuickJsError> {
+    slot.borrow()
+        .as_ref()
+        .map(|turn| turn.host.clone())
+        .ok_or_else(|| Exception::throw_type(ctx, "service access is closed outside a service invocation"))
+}
+
+fn start_call<'js>(
+    input: QuickJsValue<'js>,
+    slot: &ServiceSlot,
+    handle: &BehaviorServiceHandle,
+) -> Result<Promise<'js>, QuickJsError> {
+    let ctx = input.ctx().clone();
+    let host = current_host(&ctx, slot)?;
+    // Serialize without a host borrow. Guest JSON conversion may call this proxy again.
+    let incoming = ctx
+        .json_stringify(input)?
+        .ok_or_else(|| Exception::throw_type(&ctx, "service input must be JSON"))?
+        .to_string()?
+        .into_bytes();
+    let (promise, resolve, reject) = Promise::new(&ctx)?;
+    let mut slot = slot.borrow_mut();
+    let turn = slot.as_mut().expect("active service turn");
+    if turn.started == MAX_CALLS {
+        return Err(Exception::throw_type(&ctx, "service call budget exhausted"));
+    }
+    turn.started += 1;
+    match host.start(handle, incoming) {
+        Ok(call) => turn.pending.push(PendingPromise {
+            call,
+            resolve: Persistent::save(&ctx, resolve),
+            reject: Persistent::save(&ctx, reject),
+        }),
+        Err(error) => reject.call::<_, ()>((ctx.json_parse(error)?,))?,
+    }
+    Ok(promise)
+}
+
+fn deliver(ctx: &QuickJsCtx<'_>, promise: PendingPromise, reply: BehaviorServiceReply) -> Result<(), QuickJsError> {
+    let (callback, bytes) = match reply.and_then(|output| promise.call.validate_reply().map(|()| output)) {
+        Ok(output) => (promise.resolve, output),
+        Err(error) => (promise.reject, error),
+    };
+    callback.restore(ctx)?.call((ctx.json_parse(bytes)?,))
+}
+
+fn throw_diagnostic(ctx: &QuickJsCtx<'_>, error: Vec<u8>) -> QuickJsError {
+    match ctx.json_parse(error) {
+        Ok(diagnostic) => ctx.throw(diagnostic),
+        Err(error) => error,
+    }
+}

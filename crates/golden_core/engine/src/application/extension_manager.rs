@@ -607,6 +607,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 }
                 state.engine.extension_registry = Some(next.clone());
                 published.store(next.clone());
+                next.announce_service_availability(&published);
                 if manager.closed.load(Ordering::Acquire) {
                     manager.close(&next);
                 }

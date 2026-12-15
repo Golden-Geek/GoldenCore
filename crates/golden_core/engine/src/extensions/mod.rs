@@ -25,8 +25,8 @@ pub(crate) use authored::{
 };
 pub(crate) use published::prepare_published_decisions;
 pub use published::{PublishedDecision, PublishedDecisionDescription};
-pub use service::PublishedServiceMethod;
 pub(crate) use service::prepare_services;
+pub use service::{PublishedServiceCall, PublishedServiceMethod};
 
 type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);

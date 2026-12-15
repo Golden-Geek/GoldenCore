@@ -3,15 +3,18 @@ use std::{
     num::NonZeroUsize,
     sync::{
         Arc, Mutex,
-        mpsc::{self, RecvTimeoutError, SyncSender},
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     time::{Duration, Instant},
 };
 
-use golden_io::{BoundedWorker, PendingSendError, RetirementPool, WorkerLimits, WorkerStartError};
-use golden_script::{BehaviorError, QuickJsBehavior};
+use golden_io::{
+    BoundedWorker, PendingSendError, RetirementPool, WorkerLimits, WorkerReceive, WorkerStartError, WorkerWake,
+};
+use golden_script::{BehaviorError, BehaviorServiceHost, QuickJsBehavior};
 
-use super::{ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, FeatureBudget};
+use super::{ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, FeatureBudget, service::ServiceWatch};
 
 const PREPARATION_DEADLINE: Duration = Duration::from_secs(5);
 const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
@@ -97,15 +100,63 @@ struct Invocation {
     input: Vec<u8>,
     maximum_output: usize,
     deadline: Instant,
-    service: bool,
+    service: Option<Arc<dyn BehaviorServiceHost>>,
     reply: SyncSender<Reply>,
     permits: [QuotaPermit; 2],
+}
+
+pub(crate) struct PendingGuestCall {
+    result: Receiver<Reply>,
+    deadline: Instant,
+}
+
+impl PendingGuestCall {
+    pub(crate) fn receive(&self, timeout: Duration) -> Option<ContractResult<Vec<u8>>> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Some(Err(invoke_error(
+                DiagnosticCode::Timeout,
+                "extension request deadline elapsed",
+            )));
+        }
+        match self.result.recv_timeout(timeout.min(remaining)) {
+            Ok((output, _permits)) => Some(output),
+            Err(RecvTimeoutError::Disconnected) => Some(Err(invoke_error(
+                DiagnosticCode::Unavailable,
+                "extension worker stopped",
+            ))),
+            Err(RecvTimeoutError::Timeout) if Instant::now() >= self.deadline => Some(Err(invoke_error(
+                DiagnosticCode::Timeout,
+                "extension request deadline elapsed",
+            ))),
+            Err(RecvTimeoutError::Timeout) => None,
+        }
+    }
 }
 
 pub(crate) struct GuestWorker {
     worker: BoundedWorker<Invocation, ()>,
     host_requests: Arc<RequestQuota>,
     requests: Arc<RequestQuota>,
+    availability: Arc<AvailabilityInbox>,
+}
+
+#[derive(Default)]
+struct AvailabilityInbox {
+    watch: Mutex<Option<ServiceWatch>>,
+    refresh: AtomicBool,
+}
+
+impl AvailabilityInbox {
+    fn watch(&self) -> Option<ServiceWatch> {
+        self.watch.lock().expect("service watch mutex poisoned").clone()
+    }
+
+    fn worker_stopped(&self) {
+        if let Some(watch) = self.watch() {
+            watch.worker_stopped();
+        }
+    }
 }
 
 impl GuestWorker {
@@ -116,6 +167,8 @@ impl GuestWorker {
         services: BTreeSet<String>,
     ) -> ContractResult<Self> {
         let (ready, readiness) = mpsc::sync_channel(1);
+        let availability = Arc::new(AvailabilityInbox::default());
+        let inbox = availability.clone();
         let worker = BoundedWorker::<Invocation, ()>::spawn(
             "golden-extension-behavior",
             &host.workers,
@@ -137,13 +190,45 @@ impl GuestWorker {
                         return;
                     }
                 };
-                while let Some(call) = worker.receive() {
+                let mut last_availability = None;
+                loop {
+                    let wake = worker.wake_checkpoint();
+                    let queued = worker.receive_until(Instant::now());
+                    if matches!(queued, WorkerReceive::Disconnected) {
+                        return;
+                    }
+                    if inbox.refresh.swap(false, Ordering::AcqRel)
+                        && let Some(watch) = inbox.watch()
+                        && let Some(snapshot) = watch.snapshot()
+                        && last_availability.as_ref() != Some(&snapshot)
+                    {
+                        let input = serde_json::to_vec(&snapshot).expect("serializable service availability");
+                        if behavior.notify_service_availability(&input).is_err() {
+                            worker.close_command_admission();
+                            inbox.worker_stopped();
+                            return;
+                        }
+                        last_availability = Some(snapshot);
+                    }
+                    let call = match queued {
+                        WorkerReceive::Command(call) => call,
+                        WorkerReceive::Disconnected => return,
+                        WorkerReceive::Deadline => {
+                            if worker.wait_until(wake, Instant::now() + Duration::from_secs(60))
+                                == WorkerWake::Disconnected
+                            {
+                                return;
+                            }
+                            continue;
+                        }
+                    };
                     let remaining = call.deadline.saturating_duration_since(Instant::now());
                     let Invocation {
                         handler,
                         input,
                         maximum_output,
                         service,
+                        deadline,
                         reply,
                         permits,
                         ..
@@ -158,8 +243,8 @@ impl GuestWorker {
                         ));
                         continue;
                     }
-                    let result = if service {
-                        behavior.invoke_service(&handler, &input, maximum_output, remaining)
+                    let result = if let Some(service) = service {
+                        behavior.invoke_service(&handler, &input, maximum_output, deadline, service)
                     } else {
                         behavior.invoke(&handler, &input, maximum_output, remaining)
                     };
@@ -169,6 +254,7 @@ impl GuestWorker {
                     );
                     if faulted {
                         worker.close_command_admission();
+                        inbox.worker_stopped();
                     }
                     let _ = reply.send((
                         result.map_err(|error| guest_error(DiagnosticPhase::Invoke, error)),
@@ -209,6 +295,7 @@ impl GuestWorker {
             worker,
             host_requests: host.requests.clone(),
             requests: RequestQuota::package(),
+            availability,
         })
     }
 
@@ -224,28 +311,49 @@ impl GuestWorker {
         self.worker.cancel();
     }
 
+    pub(super) fn watch_services(&self, watch: ServiceWatch) {
+        self.availability
+            .watch
+            .lock()
+            .expect("service watch mutex poisoned")
+            .get_or_insert(watch);
+        self.refresh_service_availability();
+    }
+
+    pub(super) fn refresh_service_availability(&self) {
+        self.availability.refresh.store(true, Ordering::Release);
+        self.worker.wake_notifier().notify();
+    }
+
     pub(crate) fn invoke(&self, handler: &str, input: Vec<u8>, budget: FeatureBudget) -> ContractResult<Vec<u8>> {
-        self.invoke_bound(handler, input, budget, false)
-    }
-
-    pub(crate) fn invoke_service(
-        &self,
-        handler: &str,
-        input: Vec<u8>,
-        budget: FeatureBudget,
-    ) -> ContractResult<Vec<u8>> {
-        self.invoke_bound(handler, input, budget, true)
-    }
-
-    fn invoke_bound(
-        &self,
-        handler: &str,
-        input: Vec<u8>,
-        budget: FeatureBudget,
-        service: bool,
-    ) -> ContractResult<Vec<u8>> {
         let timeout = Duration::from_millis(u64::from(budget.timeout_ms)).min(REQUEST_DEADLINE);
-        let deadline = Instant::now() + timeout;
+        let call = self.start(handler, input, budget, Instant::now() + timeout, None)?;
+        loop {
+            if let Some(result) = call.receive(timeout) {
+                return result;
+            }
+        }
+    }
+
+    pub(crate) fn start_service(
+        &self,
+        handler: &str,
+        input: Vec<u8>,
+        budget: FeatureBudget,
+        deadline: Instant,
+        service: Arc<dyn BehaviorServiceHost>,
+    ) -> ContractResult<PendingGuestCall> {
+        self.start(handler, input, budget, deadline, Some(service))
+    }
+
+    fn start(
+        &self,
+        handler: &str,
+        input: Vec<u8>,
+        budget: FeatureBudget,
+        deadline: Instant,
+        service: Option<Arc<dyn BehaviorServiceHost>>,
+    ) -> ContractResult<PendingGuestCall> {
         let maximum_output = budget.max_output_bytes as usize;
         let weight = input.len() + maximum_output;
         let permits = [self.host_requests.reserve(weight)?, self.requests.reserve(weight)?];
@@ -269,16 +377,7 @@ impl GuestWorker {
                     invoke_error(DiagnosticCode::Unavailable, "extension behavior is unavailable")
                 }
             })?;
-        match result.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok((output, _permits)) => output,
-            Err(RecvTimeoutError::Timeout) => Err(invoke_error(
-                DiagnosticCode::Timeout,
-                "extension request deadline elapsed",
-            )),
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(invoke_error(DiagnosticCode::Unavailable, "extension worker stopped"))
-            }
-        }
+        Ok(PendingGuestCall { result, deadline })
     }
 }
 
@@ -294,6 +393,11 @@ fn guest_error(phase: DiagnosticPhase, error: BehaviorError) -> Box<Diagnostic> 
             "extension exceeded its JavaScript execution budget".into(),
         ),
         BehaviorError::Cancelled => (DiagnosticCode::Cancelled, "extension behavior was cancelled".into()),
+        BehaviorError::RequestCancelled => (
+            DiagnosticCode::Cancelled,
+            "extension caller cancelled the request".into(),
+        ),
+        BehaviorError::RequestTimeout => (DiagnosticCode::Timeout, "extension request deadline elapsed".into()),
         BehaviorError::GuestFault => (
             DiagnosticCode::GuestFault,
             "extension behavior could not complete its JavaScript turn".into(),

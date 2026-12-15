@@ -404,6 +404,12 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         self.inner.extensions.load_full()
     }
 
+    pub(crate) fn extension_registry_ref(
+        &self,
+    ) -> std::sync::Weak<arc_swap::ArcSwap<crate::extensions::RegistrySnapshot>> {
+        Arc::downgrade(&self.inner.extensions)
+    }
+
     /// Invokes one typed extension decision off the control actor.
     /// The caller owns any subsequent authored transaction and must recheck its target.
     pub fn invoke_extension_decision<I: serde::Serialize + 'static, O: serde::de::DeserializeOwned + 'static>(

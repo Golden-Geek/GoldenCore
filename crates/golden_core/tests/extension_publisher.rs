@@ -5,7 +5,7 @@ use golden_core::{
     application::ProductionRuntime,
     extensions::{
         ArchiveLimits, ChoiceRequest, ChoiceStatus, DiagnosticCode, ExtensionChange, PackageArtifact, PackageManifest,
-        PackageSelection, PackageStore, PermissionScope,
+        PackageSelection, PackageStore, PermissionScope, ServiceRequirement,
     },
     ui_sync::UiProjectFileSpec,
 };
@@ -150,6 +150,253 @@ fn service_methods_validate_wire_types_and_revoke_handles_on_disable_or_grant_ch
         DiagnosticCode::StaleGeneration
     );
     assert_eq!(resolve(&b).err().unwrap().code, DiagnosticCode::PermissionDenied);
+}
+
+#[test]
+fn quickjs_service_calls_await_checked_replies_and_reject_cycles_before_dispatch() {
+    let directory = tempfile::tempdir().unwrap();
+    let open_store = || PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap();
+    let store = open_store();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<PublisherApp>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(open_store()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let stage = |manifest, source| {
+        let archive = artifact(manifest, source);
+        let selection = manager.stage(archive.archive_bytes().to_vec()).unwrap();
+        store
+            .set_grant(
+                &archive,
+                &PermissionScope::from(&archive.manifest().permissions[0]),
+                true,
+            )
+            .unwrap();
+        selection
+    };
+    let mut publisher: PackageManifest = serde_json::from_str(PUBLISHER).unwrap();
+    let fixture: PackageManifest =
+        serde_json::from_str(include_str!("fixtures/published_palette/service.json")).unwrap();
+    publisher.publishes_services = fixture.publishes_services;
+    publisher.publishes_services[0].methods[0].budget.timeout_ms = 1_000;
+    let use_service = |owner: &str, name: &str, optional| -> ServiceRequirement {
+        serde_json::from_value(
+            json!({"owner": owner, "key": format!("{owner}.{name}@1"), "optional": optional, "methods": ["color"]}),
+        )
+        .unwrap()
+    };
+    let grant = serde_json::from_value(json!({"kind":"service", "scope":"palette-read", "required":true})).unwrap();
+    publisher.permissions = vec![grant];
+    publisher.uses_services = vec![use_service("studio.palette", "lookup", false)];
+
+    let relay = |mut manifest: PackageManifest, optional| {
+        let mut service = publisher.publishes_services[0].clone();
+        service.owner = manifest.id.clone();
+        service.key = format!("{}.relay@1", manifest.id).parse().unwrap();
+        service.methods[0].handler = "relay-color".parse().unwrap();
+        manifest.publishes_services = vec![service];
+        manifest.permissions = publisher.permissions.clone();
+        manifest.uses_services = vec![
+            use_service("studio.palette", "lookup", optional),
+            use_service(manifest.id.as_str(), "relay", false),
+        ];
+        manifest
+    };
+    let b = stage(
+        relay(serde_json::from_str(CONSUMER).unwrap(), false),
+        include_bytes!("fixtures/published_palette/service_consumer.js"),
+    );
+    let c = stage(
+        relay(independently_published("studio.optional", true), true),
+        include_bytes!("fixtures/published_palette/service_optional.js"),
+    );
+    let a = stage(
+        publisher.clone(),
+        include_bytes!("fixtures/published_palette/service_publisher.js"),
+    );
+    let n_archive = artifact(
+        independently_published("studio.counter", false),
+        b"let calls = 0; export default {activate(ctx){ctx.features.bind('original',()=>({rgb:[++calls/8,0.25,0.5]}))}}",
+    );
+    let n = manager.stage(n_archive.archive_bytes().to_vec()).unwrap();
+    let enable = |selection: &PackageSelection| {
+        manager.apply(ExtensionChange::Enable {
+            selection: selection.clone(),
+        })
+    };
+    let root = |owner: &PackageSelection, service: &str| {
+        let lease = runtime.extension_registry().lease(&owner.package).unwrap();
+        runtime
+            .resolve_published_service_method(
+                &lease,
+                &format!("{}.{service}@1", owner.package).parse().unwrap(),
+                &"color".parse().unwrap(),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let invoke = |handle: &_, name: &str| {
+        runtime
+            .invoke_published_service_method(handle, &serde_json::to_vec(name).unwrap())
+            .unwrap_or_else(|error| panic!("service call {name} failed: {error:?}"))
+    };
+
+    assert_eq!(enable(&b).unwrap_err().code, DiagnosticCode::DependencyMissing);
+    enable(&n).unwrap();
+    let n_lease = runtime.extension_registry().lease(&n.package).unwrap();
+    let counter = runtime
+        .resolve_published_decision(&n_lease, &"studio.counter.echo@1".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    let count = || {
+        runtime
+            .invoke_published_decision(&counter, ChoiceRequest::Selected(None), MIX)
+            .unwrap()
+            .output
+    };
+    assert_eq!(count(), json!({"rgb":[0.125,0.25,0.5]}));
+    enable(&c).unwrap();
+    assert_eq!(invoke(&root(&c, "relay"), "orange"), json!(11));
+    assert_eq!(invoke(&root(&c, "relay"), "availability"), json!(22));
+    enable(&a).unwrap();
+    let a_lookup = root(&a, "lookup");
+    assert_eq!(invoke(&a_lookup, "providers"), json!(1));
+    enable(&b).unwrap();
+    assert_eq!(invoke(&a_lookup, "providers"), json!(2));
+    let b_lease = runtime.extension_registry().lease(&b.package).unwrap();
+    let mix = runtime
+        .resolve_published_decision(&b_lease, &"studio.palette.mix@1".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        runtime
+            .invoke_published_decision(
+                &mix,
+                ChoiceRequest::Keyed(&"studio.blender:blend".parse().unwrap()),
+                MIX
+            )
+            .unwrap()
+            .output,
+        json!({"rgb":[0.5,0.25,0.5]})
+    );
+    let b_relay = root(&b, "relay");
+    assert_eq!(invoke(&b_relay, "orange"), json!(16744448));
+    assert_eq!(invoke(&root(&c, "relay"), "orange"), json!(16744448));
+    assert_eq!(invoke(&root(&c, "relay"), "availability"), json!(21));
+    assert_eq!(invoke(&b_relay, "recursive"), json!(777));
+    assert_eq!(invoke(&b_relay, "count"), json!(3));
+
+    let pending = runtime
+        .start_published_service_method(&b_relay, br#""orange""#)
+        .unwrap();
+    manager
+        .apply(ExtensionChange::Disable {
+            package: a.package.clone(),
+        })
+        .unwrap();
+    assert_eq!(pending.wait().unwrap_err().code, DiagnosticCode::StaleGeneration);
+    assert!(runtime.extension_registry().lease(&b.package).is_none());
+    assert_eq!(invoke(&root(&c, "relay"), "orange"), json!(11));
+    assert_eq!(invoke(&root(&c, "relay"), "availability"), json!(22));
+    enable(&a).unwrap();
+    assert_eq!(
+        runtime
+            .invoke_published_service_method(&b_relay, br#""orange""#)
+            .unwrap_err()
+            .code,
+        DiagnosticCode::StaleGeneration
+    );
+
+    let before = runtime.extension_registry();
+    publisher.version = "1.0.1".parse().unwrap();
+    let broken = stage(publisher, PUBLISHER_JS);
+    assert_eq!(enable(&broken).unwrap_err().code, DiagnosticCode::InvalidPackage);
+    assert!(Arc::ptr_eq(&before, &runtime.extension_registry()));
+    assert_eq!(invoke(&root(&b, "relay"), "orange"), json!(16744448));
+
+    let c_after_restore = root(&c, "relay");
+    assert_eq!(invoke(&c_after_restore, "availability"), json!(21));
+    let failure = runtime
+        .invoke_published_service_method(&root(&a, "lookup"), br#""fault""#)
+        .unwrap_err();
+    assert_eq!(failure.code, DiagnosticCode::GuestFault);
+    assert_eq!(invoke(&c_after_restore, "availability"), json!(22));
+    assert_eq!(invoke(&c_after_restore, "orange"), json!(11));
+    assert_eq!(count(), json!({"rgb":[0.25,0.25,0.5]}));
+    assert_eq!(
+        runtime.extension_registry().lease(&n.package).unwrap().identity(),
+        n_lease.identity()
+    );
+}
+
+#[test]
+fn service_depth_allows_eight_nested_calls_and_rejects_the_ninth() {
+    let directory = tempfile::tempdir().unwrap();
+    let open_store = || PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap();
+    let store = open_store();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<PublisherApp>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(open_store()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let fixture = include_str!("fixtures/published_palette/service.json");
+    let service_id = |owner: &str| format!("{owner}.lookup@1");
+    let names: Vec<_> = (0..10).map(|index| format!("studio.depth{index}")).collect();
+    for (index, owner) in names.iter().enumerate().rev() {
+        let next = names.get(index + 1);
+        let mut manifest: PackageManifest = serde_json::from_str(fixture).unwrap();
+        manifest.id = owner.parse().unwrap();
+        let service = &mut manifest.publishes_services[0];
+        service.owner = manifest.id.clone();
+        service.key = service_id(owner).parse().unwrap();
+        service.methods[0].budget.timeout_ms = 1_000;
+        manifest.permissions =
+            vec![serde_json::from_value(json!({"kind":"service", "scope":"palette-read", "required":true})).unwrap()];
+        manifest.uses_services = std::iter::once(owner)
+            .chain(next)
+            .map(|publisher| {
+                serde_json::from_value(json!({
+                    "owner": publisher, "key": service_id(publisher), "methods": ["color"]
+                }))
+                .unwrap()
+            })
+            .collect();
+        manifest.dependencies = next
+            .into_iter()
+            .map(|publisher| serde_json::from_value(json!({"id":publisher,"range":"^1"})).unwrap())
+            .collect();
+        let next = serde_json::to_string(&next.map(|owner| service_id(owner))).unwrap();
+        let source = format!(
+            "const next = {next};{}",
+            include_str!("fixtures/published_palette/service_chain.js")
+        );
+        let archive = artifact(manifest, source.as_bytes());
+        let selection = manager.stage(archive.archive_bytes().to_vec()).unwrap();
+        store
+            .set_grant(
+                &archive,
+                &PermissionScope::from(&archive.manifest().permissions[0]),
+                true,
+            )
+            .unwrap();
+        manager.apply(ExtensionChange::Enable { selection }).unwrap();
+    }
+    let invoke = |owner: &str| {
+        let lease = runtime.extension_registry().lease(&owner.parse().unwrap()).unwrap();
+        let handle = runtime
+            .resolve_published_service_method(&lease, &service_id(owner).parse().unwrap(), &"color".parse().unwrap())
+            .unwrap()
+            .unwrap();
+        runtime
+            .invoke_published_service_method(&handle, br#""orange""#)
+            .unwrap()
+    };
+    assert_eq!(invoke(&names[1]), json!(9));
+    assert_eq!(invoke(&names[0]), json!(7));
 }
 
 #[test]

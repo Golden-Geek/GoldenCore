@@ -36,7 +36,7 @@ impl ExtensionLease {
 
     /// Checks liveness. An effect still needs admission on its authoritative owner.
     pub fn check(&self) -> ContractResult<()> {
-        if self.0.live.load(Ordering::Acquire) {
+        if self.is_live() {
             return Ok(());
         }
         let mut diagnostic = Diagnostic::new(
@@ -46,6 +46,10 @@ impl ExtensionLease {
         );
         diagnostic.package = Some(self.identity().selection.package.clone());
         Err(Box::new(diagnostic))
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.0.live.load(Ordering::Acquire)
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {

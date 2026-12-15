@@ -9,6 +9,11 @@ use rquickjs::{Exception, Module, Persistent, promise::MaybePromise};
 
 use super::*;
 
+mod services;
+pub use services::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService};
+
+const MAX_PROMISE_JOBS: usize = 64;
+
 /// Failure reported by the restricted package runtime.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BehaviorError {
@@ -20,6 +25,10 @@ pub enum BehaviorError {
     Timeout,
     /// The owning worker cancelled the generation.
     Cancelled,
+    /// The caller stopped waiting while the runtime was suspended.
+    RequestCancelled,
+    /// The end-to-end deadline elapsed outside a JavaScript slice.
+    RequestTimeout,
     /// QuickJS could no longer complete the current operation safely.
     GuestFault,
 }
@@ -42,6 +51,8 @@ pub struct QuickJsBehavior {
     // Drop all VM-owned values before the context and runtime.
     handlers: Handlers,
     services: Handlers,
+    availability: Option<Handler>,
+    service_turn: services::ServiceSlot,
     context: QuickJsContext,
     _runtime: QuickJsRuntimeHandle,
     interrupts: Arc<ScriptInterruptState>,
@@ -81,17 +92,38 @@ impl QuickJsBehavior {
         let mut behavior = Self {
             handlers: BTreeMap::new(),
             services: BTreeMap::new(),
+            availability: None,
+            service_turn: Rc::default(),
             context,
             _runtime: runtime,
             interrupts,
             cancellation,
         };
-        (behavior.handlers, behavior.services) = behavior.timed(Duration::from_millis(250), || {
-            behavior
-                .context
-                .with(|ctx| activate_module(ctx, source, handlers, services))
-        })?;
+        (behavior.handlers, behavior.services, behavior.availability) =
+            behavior.timed(Duration::from_millis(250), || {
+                behavior
+                    .context
+                    .with(|ctx| activate_module(ctx, source, handlers, services))
+            })?;
         Ok(behavior)
+    }
+
+    /// Delivers the latest committed availability snapshot to the registered observer.
+    pub fn notify_service_availability(&self, snapshot: &[u8]) -> Result<(), BehaviorError> {
+        let Some(observer) = &self.availability else {
+            return Ok(());
+        };
+        self.timed(Duration::from_millis(20), || {
+            self.context.with(|ctx| {
+                let result = (|| {
+                    let observer = observer.clone().restore(&ctx)?;
+                    let result: MaybePromise = observer.call((ctx.json_parse(snapshot)?,))?;
+                    settle(result)?;
+                    Ok(())
+                })();
+                map_js(&ctx, result)
+            })
+        })
     }
 
     /// Invokes one privately bound handler with only the validated JSON input.
@@ -111,9 +143,10 @@ impl QuickJsBehavior {
         handler: &str,
         input: &[u8],
         maximum_output: usize,
-        timeout: Duration,
+        deadline: Instant,
+        host: Arc<dyn BehaviorServiceHost>,
     ) -> Result<Vec<u8>, BehaviorError> {
-        self.invoke_bound(&self.services, handler, input, maximum_output, timeout)
+        self.run_service(handler, input, maximum_output, deadline, host)
     }
 
     fn invoke_bound(
@@ -131,11 +164,12 @@ impl QuickJsBehavior {
                     let argument = ctx.json_parse(input)?;
                     let function = function.clone().restore(&ctx)?;
                     let result: MaybePromise = function.call((argument,))?;
-                    let result = settle(result)?;
-                    let Some(json) = ctx.json_stringify(result)? else {
-                        return Ok(None);
-                    };
-                    Ok(Some(json.to_string()?.into_bytes()))
+                    let mut jobs = MAX_PROMISE_JOBS;
+                    drain_jobs(&ctx, &mut jobs)?;
+                    let result = result.result::<QuickJsValue>().ok_or(QuickJsError::WouldBlock)??;
+                    let json = ctx.json_stringify(result)?;
+                    drain_jobs(&ctx, &mut jobs)?;
+                    json.map(|json| json.to_string().map(String::into_bytes)).transpose()
                 })();
                 let json = map_js(&ctx, result)?.ok_or(BehaviorError::InvalidResult)?;
                 if json.len() > maximum_output {
@@ -172,9 +206,11 @@ fn activate_module(
     source: &[u8],
     handlers: BTreeSet<String>,
     services: BTreeSet<String>,
-) -> Result<(Handlers, Handlers), BehaviorError> {
+) -> Result<(Handlers, Handlers, Option<Handler>), BehaviorError> {
     let features = registration(handlers);
     let services = registration(services);
+    let availability = registration(BTreeSet::from(["availability".into()]));
+    let availability_binding = availability.clone();
     let operation = (|| {
         let (module, ready) = Module::declare(ctx.clone(), "behavior.js", source)?.eval()?;
         settle(MaybePromise::from_value(ready.into_value()))?;
@@ -182,7 +218,14 @@ fn activate_module(
         let activate: QuickJsFunction = entry.get("activate")?;
         let api = QuickJsObject::new(ctx.clone())?;
         api.set("features", binding_api(&ctx, features.clone())?)?;
-        api.set("services", binding_api(&ctx, services.clone())?)?;
+        let service_api = binding_api(&ctx, services.clone())?;
+        service_api.set(
+            "onAvailability",
+            QuickJsFunc::from(move |observer: QuickJsFunction<'_>| {
+                bind_handler(&availability_binding, "availability", observer)
+            }),
+        )?;
+        api.set("services", service_api)?;
         let result: MaybePromise = activate.call((api,))?;
         settle(result)?;
         Ok(())
@@ -190,7 +233,8 @@ fn activate_module(
 
     let feature_handlers = close_bindings(&features);
     let service_handlers = close_bindings(&services);
-    if features.borrow().invalid || services.borrow().invalid {
+    let observer = close_bindings(&availability).remove("availability");
+    if features.borrow().invalid || services.borrow().invalid || availability.borrow().invalid {
         return Err(BehaviorError::Bindings(
             "handler binding is duplicate or undeclared".into(),
         ));
@@ -198,7 +242,7 @@ fn activate_module(
     map_js(&ctx, operation)?;
     check_bindings(&features.borrow(), "feature")?;
     check_bindings(&services.borrow(), "service")?;
-    Ok((feature_handlers, service_handlers))
+    Ok((feature_handlers, service_handlers, observer))
 }
 
 fn registration(remaining: BTreeSet<String>) -> Rc<RefCell<BindingRegistration>> {
@@ -217,21 +261,29 @@ fn binding_api<'js>(
     let api = QuickJsObject::new(ctx.clone())?;
     api.set(
         "bind",
-        QuickJsFunc::from(move |name: String, function: QuickJsFunction<'_>| {
-            let ctx = function.ctx().clone();
-            let mut binding = bindings.borrow_mut();
-            if !binding.open || !binding.remaining.remove(&name) {
-                binding.invalid = true;
-                return Err(Exception::throw_type(
-                    &ctx,
-                    "handler binding is closed, duplicate, or undeclared",
-                ));
-            }
-            binding.handlers.insert(name, Persistent::save(&ctx, function));
-            Ok(())
-        }),
+        QuickJsFunc::from(move |name: String, function: QuickJsFunction<'_>| bind_handler(&bindings, &name, function)),
     )?;
     Ok(api)
+}
+
+fn bind_handler(
+    registration: &RefCell<BindingRegistration>,
+    name: &str,
+    function: QuickJsFunction<'_>,
+) -> Result<(), QuickJsError> {
+    let ctx = function.ctx().clone();
+    let mut binding = registration.borrow_mut();
+    if !binding.open || !binding.remaining.remove(name) {
+        binding.invalid = true;
+        return Err(Exception::throw_type(
+            &ctx,
+            "handler binding is closed, duplicate, or undeclared",
+        ));
+    }
+    binding
+        .handlers
+        .insert(name.to_owned(), Persistent::save(&ctx, function));
+    Ok(())
 }
 
 fn close_bindings(registration: &RefCell<BindingRegistration>) -> Handlers {
@@ -251,14 +303,16 @@ fn check_bindings(registration: &BindingRegistration, kind: &str) -> Result<(), 
 }
 
 fn settle<'js>(value: MaybePromise<'js>) -> Result<QuickJsValue<'js>, QuickJsError> {
-    // Don't retain orphaned jobs across invocations. With no async host services
-    // an unresolved promise can only be completed by the current bounded job queue.
-    for _ in 0..64 {
-        if !value.ctx().execute_pending_job() {
-            return value.result().ok_or(QuickJsError::WouldBlock)?;
-        }
+    let mut jobs = MAX_PROMISE_JOBS;
+    drain_jobs(value.ctx(), &mut jobs)?;
+    value.result().ok_or(QuickJsError::WouldBlock)?
+}
+
+fn drain_jobs(ctx: &QuickJsCtx<'_>, remaining: &mut usize) -> Result<(), QuickJsError> {
+    while ctx.execute_pending_job() {
+        *remaining = remaining.checked_sub(1).ok_or(QuickJsError::WouldBlock)?;
     }
-    Err(QuickJsError::WouldBlock)
+    Ok(())
 }
 
 fn map_js<T>(ctx: &QuickJsCtx<'_>, result: Result<T, QuickJsError>) -> Result<T, BehaviorError> {
