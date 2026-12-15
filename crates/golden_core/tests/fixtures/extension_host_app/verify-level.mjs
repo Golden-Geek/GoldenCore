@@ -6,7 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [executable, evidence, lane = 'headless', surface = 'automation'] = process.argv.slice(2);
+const [executable, evidence, lane = 'headless', surface = 'automation', compiledPackage] = process.argv.slice(2);
 assert(executable && evidence && ['headless', 'desktop'].includes(lane), 'pass the Level fixture binary, a new evidence directory and a lane');
 assert(['automation', 'script'].includes(surface), 'choose the automation or script surface');
 const directory = path.resolve(evidence);
@@ -29,7 +29,8 @@ const app = spawn(path.resolve(executable), [
 	windowsHide: true,
 	env: {
 		...process.env, APPDATA: directory, LOCALAPPDATA: directory, XDG_DATA_HOME: directory, XDG_CONFIG_HOME: directory,
-		GC_UI_BIND: `127.0.0.1:${port}`, GOLDEN_EXTENSION_FIXTURE_GATE: directory
+		GC_UI_BIND: `127.0.0.1:${port}`, GOLDEN_EXTENSION_FIXTURE_GATE: directory,
+		...(compiledPackage && { GOLDEN_LEVEL_COMPILED_PACKAGE: path.resolve(compiledPackage) })
 	}
 });
 const exit = once(app, 'exit');

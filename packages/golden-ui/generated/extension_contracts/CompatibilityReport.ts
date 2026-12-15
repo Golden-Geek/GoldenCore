@@ -2,10 +2,12 @@
 import type { CompatibilityIssue } from "./CompatibilityIssue";
 import type { ContentDigest } from "./ContentDigest";
 import type { ContractKey } from "./ContractKey";
+import type { FeatureProvider } from "./FeatureProvider";
 import type { LocalId } from "./LocalId";
 import type { PackageId } from "./PackageId";
+import type { ServiceProvider } from "./ServiceProvider";
 
 /**
  * Offline compatibility against an explicit host description and selected dependencies.
  */
-export type CompatibilityReport = { package: PackageId, digest: ContentDigest, compatible: boolean, missingOptionalPackages: Array<PackageId>, missingOptionalFeatures: Array<ContractKey>, missingOptionalServices?: Array<ContractKey>, unavailableContributions: Array<LocalId>, diagnostics: Array<CompatibilityIssue>, };
+export type CompatibilityReport = { package: PackageId, digest: ContentDigest, compatible: boolean, missingOptionalPackages: Array<PackageId>, missingOptionalFeatures: Array<ContractKey>, missingOptionalServices?: Array<ContractKey>, unavailableContributions: Array<LocalId>, featureProviders?: Array<FeatureProvider>, serviceProviders?: Array<ServiceProvider>, diagnostics: Array<CompatibilityIssue>, };

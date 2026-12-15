@@ -113,7 +113,10 @@ fn exercise(runtime: ProductionRuntime<BehaviorNode>, directory: &Path) -> Exten
         .unwrap();
         manager.stage(artifact.archive_bytes().to_vec()).unwrap()
     };
-    let double = stage("1.0.0".parse().unwrap(), DOUBLE);
+    let double = match std::env::var_os("GOLDEN_LEVEL_COMPILED_PACKAGE") {
+        Some(path) => manager.stage_file(Path::new(&path)).unwrap(),
+        None => stage("1.0.0".parse().unwrap(), DOUBLE),
+    };
     let triple = stage("1.1.0".parse().unwrap(), TRIPLE);
     let broken = stage("1.2.0".parse().unwrap(), BROKEN);
     gate(directory, "staged");

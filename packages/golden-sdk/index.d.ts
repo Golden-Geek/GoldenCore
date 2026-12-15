@@ -8,6 +8,8 @@ import type {
 	ServiceRequirement
 } from './generated/wire.js';
 
+export { schema } from './schema.js';
+
 export type {
 	ContractDescriptor,
 	Diagnostic,
@@ -111,10 +113,14 @@ type Definition<
 	S extends readonly ReadonlyData<ServiceDescriptor>[],
 	U extends readonly AuthorServiceRequirement[]
 > = Metadata & {
+	/** Relative paths of assets to include verbatim. */
+	readonly assets?: readonly string[];
+	/** Browser modules compiled independently to declared .js paths in the archive. */
+	readonly ui?: readonly { readonly entry: string; readonly path: string }[];
 	readonly contributes?: C;
 	readonly publishesServices?: S;
 	readonly usesServices?: U;
-	activate(context: ActivationContext<C, S, U>): void | Promise<void>;
+	activate?(context: ActivationContext<C, S, U>): void | Promise<void>;
 };
 
 /** Declares an extension whose metadata is read statically by Golden's compiler. */

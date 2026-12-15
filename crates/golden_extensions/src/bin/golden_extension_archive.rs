@@ -10,7 +10,7 @@ use std::{
 
 use golden_extensions::{
     ArchiveLimits, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, HostDescription, MAX_REGISTRATIONS,
-    PackageArtifact, PackageId, PackageRevision, SdkExport,
+    PackageArtifact, PackageFormat, PackageId, PackageRevision, SdkExport,
 };
 use serde_json::{Value, json};
 
@@ -21,6 +21,7 @@ const USAGE: &str = concat!(
     "  inspect ARCHIVE [--host HOST] [--dependency ARCHIVE ...]\n",
     "  validate ARCHIVE [--host HOST] [--dependency ARCHIVE ...]\n",
     "  pack OUTPUT [--host HOST] [--dependency ARCHIVE ...]   (compiler payload on stdin)\n",
+    "  publish ARCHIVE OUTPUT [--host HOST] [--dependency ARCHIVE ...]\n",
 );
 
 fn main() -> ExitCode {
@@ -53,7 +54,15 @@ fn run(args: &[OsString]) -> ContractResult<(Value, bool)> {
         (Some("host-sdk"), [source, output]) => {
             let host = HostDescription::read(open(source)?)?;
             export(SdkExport::host(&host)?, output)?;
-            Ok((json!({"hostDigest": host.digest()?}), true))
+            Ok((
+                json!({
+                    "hostDigest": host.digest()?,
+                    "sdkAbi": host.sdk_abi,
+                    "archiveLimits": ArchiveLimits::default(),
+                    "packageFormat": PackageFormat::GoldenPackage1,
+                }),
+                true,
+            ))
         }
         (Some("publisher-sdk"), [source, output]) => {
             let artifact = PackageArtifact::read(open(source)?, ArchiveLimits::default())?;
@@ -61,44 +70,26 @@ fn run(args: &[OsString]) -> ContractResult<(Value, bool)> {
             Ok((json!({"digest": artifact.digest()}), true))
         }
         (Some(command @ ("inspect" | "validate" | "pack")), [file, options @ ..]) => {
-            let inputs = Inputs::parse(options)?;
-            let limits = inputs
-                .host
-                .as_ref()
-                .map_or_else(ArchiveLimits::default, |host| host.archive_limits);
+            let limits = ArchiveLimits::default();
             let artifact = if command == "pack" {
                 PackageArtifact::pack_compiler_output(io::stdin().lock(), limits)?
             } else {
                 PackageArtifact::read(open(file)?, limits)?
             };
-            let compatibility = inputs
-                .host
-                .as_ref()
-                .map(|host| artifact.offline_compatibility(host, &inputs.dependencies))
-                .transpose()?;
-            let compatible = compatibility.as_ref().is_none_or(|report| report.compatible);
-            let host_digest = inputs.host.as_ref().map(HostDescription::digest).transpose()?;
-            let selected_dependencies: Vec<_> = inputs
-                .dependencies
-                .iter()
-                .map(|(id, revision)| {
-                    json!({"id": id, "version": revision.manifest().version, "digest": revision.digest()})
-                })
-                .collect();
+            let (report, compatible) = Inputs::parse(options)?.report(&artifact)?;
             if command == "pack" && compatible {
                 publish(&artifact, Path::new(file), limits)?;
             }
-            Ok((
-                json!({
-                    "structure": "valid",
-                    "inspection": artifact.inspection(),
-                    "hostDigest": host_digest,
-                    "selectedDependencies": selected_dependencies,
-                    "compatibility": compatibility,
-                    "preparation": "unverified",
-                }),
-                command == "inspect" || compatible,
-            ))
+            Ok((report, command == "inspect" || compatible))
+        }
+        (Some("publish"), [source, output, options @ ..]) => {
+            let limits = ArchiveLimits::default();
+            let artifact = PackageArtifact::read(open(source)?, limits)?;
+            let (report, compatible) = Inputs::parse(options)?.report(&artifact)?;
+            if compatible {
+                publish(&artifact, Path::new(output), limits)?;
+            }
+            Ok((report, compatible))
         }
         _ => Err(usage("unknown operation or arguments")),
     }
@@ -133,12 +124,7 @@ impl Inputs {
             dependencies: BTreeMap::new(),
         };
         for path in dependency_files {
-            let limits = result
-                .host
-                .as_ref()
-                .expect("explicit host with dependencies")
-                .archive_limits;
-            let artifact = PackageArtifact::read(open(path)?, limits)?;
+            let artifact = PackageArtifact::read(open(path)?, ArchiveLimits::default())?;
             let id = artifact.manifest().id.clone();
             if result.dependencies.insert(id.clone(), artifact.revision()).is_some() {
                 return Err(diagnostic(
@@ -148,6 +134,34 @@ impl Inputs {
             }
         }
         Ok(result)
+    }
+
+    fn report(&self, artifact: &PackageArtifact) -> ContractResult<(Value, bool)> {
+        let compatibility = self
+            .host
+            .as_ref()
+            .map(|host| artifact.offline_compatibility(host, &self.dependencies))
+            .transpose()?;
+        let compatible = compatibility.as_ref().is_none_or(|report| report.compatible);
+        let host_digest = self.host.as_ref().map(HostDescription::digest).transpose()?;
+        let selected_dependencies: Vec<_> = self
+            .dependencies
+            .iter()
+            .map(
+                |(id, revision)| json!({"id": id, "version": revision.manifest().version, "digest": revision.digest()}),
+            )
+            .collect();
+        Ok((
+            json!({
+                "structure": "valid",
+                "inspection": artifact.inspection(),
+                "hostDigest": host_digest,
+                "selectedDependencies": selected_dependencies,
+                "compatibility": compatibility,
+                "preparation": "unverified",
+            }),
+            compatible,
+        ))
     }
 }
 

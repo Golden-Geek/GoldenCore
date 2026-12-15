@@ -9,5 +9,5 @@
 			"default": "./index.js"
 		}
 	},
-	"files": ["index.js", "index.d.ts", "generated", "README.md"]
+	"files": ["index.js", "index.d.ts", "schema.js", "schema.d.ts", "generated", "README.md"]
 }

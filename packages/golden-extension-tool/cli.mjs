@@ -1,0 +1,105 @@
+#!/usr/bin/env node
+import { statSync } from 'node:fs';
+import path from 'node:path';
+import { BuildFailure, diagnostic, fail } from './diagnostics.mjs';
+import { hostOptions, native } from './native.mjs';
+
+const HELP = `Golden extension author tools
+
+  golden_extension inspect PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
+  golden_extension validate PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
+  golden_extension pack PROJECT --out FILE.golden-extension --host SDK [--dependency ARCHIVE ...] [--debug] [--json]
+  golden_extension inspect|validate ARCHIVE [--host SDK] [--dependency ARCHIVE ...] [--json]
+  golden_extension publisher-sdk ARCHIVE OUTPUT-DIRECTORY [--json]
+
+PROJECT is a directory containing extension.ts. SDK is the host's exported sdk.json.
+Inspection, validation and packing do not activate extension code.
+`;
+
+const argv = process.argv.slice(2);
+const json = argv.includes('--json');
+try {
+	if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
+		process.stdout.write(HELP);
+	} else {
+		const result = await run(argv);
+		process.stdout.write(json ? JSON.stringify(result.report) + '\n' : formatReport(result.report, argv[0]));
+		process.exitCode = result.status;
+	}
+} catch (error) {
+	const diagnostics = error instanceof BuildFailure ? error.diagnostics : [diagnostic(
+		'rejected', error.code === 'ENOENT' ? 'An input or output directory could not be found.' : error.message,
+		{ recovery: 'Check the selected files and directories and retry.' }
+	)];
+	process.stderr.write(json ? JSON.stringify({ diagnostics }) + '\n' : diagnostics.map(formatDiagnostic).join('\n') + '\n');
+	process.exitCode = 2;
+}
+
+async function run([operation, ...args]) {
+	if (operation === 'publisher-sdk') {
+		const files = args.filter((arg) => arg !== '--json');
+		if (files.length !== 2 || files.some((arg) => arg.startsWith('--'))) usage('Supply an archive and a new SDK directory.');
+		return native(['publisher-sdk', ...files.map((file) => path.resolve(file))]);
+	}
+	const [input, ...options] = args;
+	if (!input || input.startsWith('--') || !['inspect', 'validate', 'pack'].includes(operation)) {
+		usage('Choose an operation and a project directory or archive.');
+	}
+	let host;
+	let output;
+	let debug = false;
+	const dependencies = [];
+	for (let index = 0; index < options.length; index++) {
+		const option = options[index];
+		if (option === '--json') continue;
+		if (option === '--debug' && operation === 'pack' && !debug) {
+			debug = true;
+			continue;
+		}
+		const value = options[++index];
+		if (!value || value.startsWith('--')) usage('Supply a value for ' + option + '.');
+		if (option === '--host' && !host) host = path.resolve(value);
+		else if (option === '--out' && !output && operation === 'pack') output = path.resolve(value);
+		else if (option === '--dependency' && dependencies.length < 256) dependencies.push(path.resolve(value));
+		else usage('Unknown, repeated or excessive option ' + option + '.');
+	}
+	if (dependencies.length && !host) usage('Selected dependencies require --host.');
+	const root = path.resolve(input);
+	const kind = statSync(root);
+	if (kind.isDirectory()) {
+		if (!host) usage('A source project requires --host.');
+		if (operation === 'pack' && (!output || !output.toLowerCase().endsWith('.golden-extension'))) {
+			usage('Pack requires --out FILE.golden-extension.');
+		}
+		const { buildProject } = await import('./compile.mjs');
+		return buildProject({ root, operation, host, dependencies, output, debug });
+	}
+	if (operation === 'pack' || !kind.isFile()) usage('Pack requires an author project directory.');
+	return native([operation, root, ...hostOptions(host, dependencies)]);
+}
+
+function usage(message) {
+	fail('invalid_payload', message, { recovery: 'Run golden_extension --help.' });
+}
+
+function formatDiagnostic(issue) {
+	const source = issue.details.source;
+	const where = source ? source.file + ':' + source.line + ':' + source.column + ': ' : '';
+	const recovery = issue.details.recovery ? ' ' + issue.details.recovery : '';
+	return where + issue.message + ' [' + issue.code + ']' + recovery;
+}
+
+function formatReport(report, operation) {
+	if (!report.inspection) return 'Exported publisher SDK for ' + report.digest + '\n';
+	const { manifest, digest, archiveBytes } = report.inspection;
+	const compatibility = report.compatibility === null ? 'unverified' : report.compatibility.compatible ? 'compatible' : 'incompatible';
+	const message = [
+		manifest.id + ' ' + manifest.version + ' · ' + archiveBytes + ' bytes · ' + digest,
+		'Structure ' + report.structure + ', compatibility ' + compatibility + ', preparation ' + report.preparation,
+		...(operation === 'inspect' ? [JSON.stringify({
+			manifest, selectedDependencies: report.selectedDependencies, compatibility: report.compatibility
+		}, null, 2)] : []),
+		...(report.compatibility?.diagnostics ?? []).map(({ diagnostic: issue }) => formatDiagnostic(issue))
+	];
+	return message.join('\n') + '\n';
+}

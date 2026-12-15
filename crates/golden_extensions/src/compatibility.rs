@@ -5,9 +5,9 @@ use ts_rs::TS;
 
 use crate::{
     ContentDigest, ContractAvailability, ContractDescriptor, ContractKey, ContractResult, Contribution, Diagnostic,
-    DiagnosticCode, DiagnosticPhase, ExecutionClass, FeatureRequirement, HostDescription, LocalId, PackageArtifact,
-    PackageId, PackageManifest, PackageRevision, PermissionKind, PermissionScope, ServiceRequirement,
-    archive::MANIFEST_PATH,
+    DiagnosticCode, DiagnosticPhase, ExecutionClass, FeatureRequirement, HostDescription, LocalId, Namespace,
+    PackageArtifact, PackageId, PackageManifest, PackageRevision, PackageVersion, PermissionKind, PermissionScope,
+    QualifiedId, ServiceDescriptor, ServiceRequirement, archive::MANIFEST_PATH,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -95,6 +95,24 @@ pub struct CompatibilityIssue {
     pub blocking: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeatureProvider {
+    pub key: ContractKey,
+    pub owner: Namespace,
+    pub minor: u32,
+    pub default_implementation: Option<QualifiedId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceProvider {
+    pub key: ContractKey,
+    pub owner: PackageId,
+    pub version: PackageVersion,
+    pub minor: u32,
+}
+
 /// Offline compatibility against an explicit host description and selected dependencies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -108,6 +126,12 @@ pub struct CompatibilityReport {
     #[ts(as = "Option<Vec<ContractKey>>", optional)]
     pub missing_optional_services: Vec<ContractKey>,
     pub unavailable_contributions: Vec<LocalId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<FeatureProvider>>", optional)]
+    pub feature_providers: Vec<FeatureProvider>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ServiceProvider>>", optional)]
+    pub service_providers: Vec<ServiceProvider>,
     pub diagnostics: Vec<CompatibilityIssue>,
 }
 
@@ -122,6 +146,7 @@ impl CompatibilityReport {
         self.missing_optional_features.sort();
         self.missing_optional_services.sort();
         self.unavailable_contributions.sort();
+        self.service_providers.sort_by(|left, right| left.key.cmp(&right.key));
         self.diagnostics.sort();
         self
     }
@@ -175,6 +200,8 @@ impl PackageArtifact {
             missing_optional_features: Vec::new(),
             missing_optional_services: Vec::new(),
             unavailable_contributions: Vec::new(),
+            feature_providers: Vec::new(),
+            service_providers: Vec::new(),
             diagnostics: Vec::new(),
         };
         if manifest.sdk_abi != host.sdk_abi {
@@ -326,18 +353,36 @@ impl PackageArtifact {
             } else {
                 dependencies.get(&requirement.owner).copied()
             };
-            if let Err((code, message)) = check_service_requirement(manifest, requirement, publisher) {
-                let mut diagnostic = issue(manifest, code, "/usesServices", message);
-                diagnostic.declaration = Some(requirement.key.to_string());
-                if requirement.owner != manifest.id {
-                    diagnostic.details.dependency_chain = vec![manifest.id.clone(), requirement.owner.clone()];
-                }
-                report.add(diagnostic, !requirement.optional);
-                if requirement.optional {
-                    report.missing_optional_services.push(requirement.key.clone());
+            match check_service_requirement(manifest, requirement, publisher) {
+                Ok((publisher, service)) => report.service_providers.push(ServiceProvider {
+                    key: service.key.clone(),
+                    owner: publisher.id.clone(),
+                    version: publisher.version.clone(),
+                    minor: service.minor,
+                }),
+                Err((code, message)) => {
+                    let mut diagnostic = issue(manifest, code, "/usesServices", message);
+                    diagnostic.declaration = Some(requirement.key.to_string());
+                    if requirement.owner != manifest.id {
+                        diagnostic.details.dependency_chain = vec![manifest.id.clone(), requirement.owner.clone()];
+                    }
+                    report.add(diagnostic, !requirement.optional);
+                    if requirement.optional {
+                        report.missing_optional_services.push(requirement.key.clone());
+                    }
                 }
             }
         }
+
+        report.feature_providers = available
+            .values()
+            .map(|descriptor| FeatureProvider {
+                key: descriptor.key.clone(),
+                owner: descriptor.owner.clone(),
+                minor: descriptor.minor,
+                default_implementation: descriptor.default_implementation.clone(),
+            })
+            .collect();
 
         let mut denied = BTreeSet::new();
         for need in &manifest.permissions {
@@ -388,17 +433,18 @@ impl PackageArtifact {
 
 type RequirementFailure = (DiagnosticCode, String, Option<String>);
 
-fn check_service_requirement(
+fn check_service_requirement<'a>(
     manifest: &PackageManifest,
     need: &ServiceRequirement,
-    publisher: Option<&PackageManifest>,
-) -> Result<(), (DiagnosticCode, String)> {
-    let service = publisher
+    publisher: Option<&'a PackageManifest>,
+) -> Result<(&'a PackageManifest, &'a ServiceDescriptor), (DiagnosticCode, String)> {
+    let (publisher, service) = publisher
         .and_then(|publisher| {
             publisher
                 .publishes_services
                 .iter()
                 .find(|service| service.key == need.key && service.minor >= need.min_minor)
+                .map(|service| (publisher, service))
         })
         .ok_or_else(|| {
             (
@@ -424,7 +470,7 @@ fn check_service_requirement(
             ));
         }
     }
-    Ok(())
+    Ok((publisher, service))
 }
 
 fn lookup<'a>(

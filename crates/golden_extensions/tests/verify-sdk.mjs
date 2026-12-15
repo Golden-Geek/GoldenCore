@@ -131,9 +131,12 @@ const consumer = {
 	publishesServices: [proxy],
 	behavior: 'behavior.js'
 };
-archive(['pack', 'lookup-user.golden-extension', '--host', 'host.json', '--dependency', 'palette.golden-extension'], {
+const relay = archive(['pack', 'lookup-user.golden-extension', '--host', 'host.json', '--dependency', 'palette.golden-extension'], {
 	input: frame(consumer, [['behavior.js', mustNotRun]])
 });
+assert.deepEqual(relay.compatibility.serviceProviders, [{
+	key: lookup.key, owner: description.package, version: description.version, minor: lookup.minor
+}]);
 archive(['publisher-sdk', 'lookup-user.golden-extension', 'lookup-user-sdk']);
 
 const authorSdk = path.join(output, 'node_modules/@golden/sdk');
