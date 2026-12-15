@@ -130,6 +130,11 @@ pub mod app {
     };
 }
 
+/// Portable extension contracts and typed host dispatch.
+pub mod extensions {
+    pub use golden_engine::extensions::*;
+}
+
 /// UI protocol DTOs and transport-oriented helpers.
 pub mod ui_sync {
     pub use golden_protocol::*;

@@ -536,6 +536,7 @@ pub fn run_with_ui_server_config_and_ready<T: ProjectLifecycle + 'static, S>(
     if config.shutdown.as_ref().is_some_and(UiServerShutdown::is_requested) {
         return Ok(());
     }
+    engine.prepare_extension_registry().map_err(Error::other)?;
     project_host::load_preferences_into_engine(&mut engine, config.preferences.as_ref()).map_err(Error::other)?;
     startup::prepare_engine_for_host_startup(&mut engine)?;
     apply_preferences_runtime_limits(&mut engine);

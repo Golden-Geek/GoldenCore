@@ -1,5 +1,5 @@
 use std::env;
-use std::io::{Error, ErrorKind};
+use std::io::{Error, ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
@@ -43,6 +43,8 @@ pub struct LaunchArgs {
     pub automation_webview_debug_port: Option<NonZeroU16>,
     /// Prints default launch usage instead of starting the app.
     pub show_help: bool,
+    /// Writes the offline extension host description and exits before startup.
+    pub export_extension_host: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -164,8 +166,7 @@ where
         print_usage();
         return Ok(());
     }
-    let engine = create_new_project_engine::<T>().map_err(Error::other)?;
-    launch_engine_with_services(engine, args, tauri_context, config, services)
+    launch_with_engine_factory(create_new_project_engine::<T>, args, tauri_context, config, services)
 }
 
 /// Parses launch flags from the current process environment.
@@ -189,6 +190,18 @@ where
             "--no-frontend" => parsed.no_frontend = true,
             "--show-output" => parsed.show_output = true,
             "--no-remote" => parsed.no_remote = true,
+            "--export-extension-host" => {
+                let path = args
+                    .next()
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "--export-extension-host requires a path"))?;
+                if path.as_ref().is_empty() || parsed.export_extension_host.is_some() {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        "--export-extension-host requires one output path",
+                    ));
+                }
+                parsed.export_extension_host = Some(PathBuf::from(path.as_ref()));
+            }
             "--automation-shutdown-file" => {
                 let path = args
                     .next()
@@ -298,8 +311,13 @@ where
     T: ProjectLifecycle + 'static,
     R: Runtime,
 {
-    let engine = create_new_project_engine::<T>().map_err(Error::other)?;
-    launch_engine_with_config(engine, args, tauri_context, config)
+    launch_with_engine_factory(
+        create_new_project_engine::<T>,
+        args,
+        tauri_context,
+        config,
+        HostServices::default(),
+    )
 }
 
 /// Launches a caller-provided engine through the default desktop or headless host runtime.
@@ -407,6 +425,35 @@ where
     T: ProjectLifecycle + 'static,
     R: Runtime,
 {
+    launch_with_engine_factory(|| Ok(engine), args, tauri_context, host_config, services)
+}
+
+fn launch_with_engine_factory<T, R>(
+    create_engine: impl FnOnce() -> Result<Engine<T>, String>,
+    args: LaunchArgs,
+    tauri_context: tauri::Context<R>,
+    host_config: DesktopHostConfig,
+    services: HostServices<T, R>,
+) -> std::io::Result<()>
+where
+    T: ProjectLifecycle + 'static,
+    R: Runtime,
+{
+    args.validate_webview_automation()?;
+    if let Some(path) = &args.export_extension_host {
+        let description = golden_engine::extensions::describe_host::<T>().map_err(Error::other)?;
+        let bytes = description.canonical_bytes().map_err(Error::other)?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut candidate = tempfile::NamedTempFile::new_in(parent)?;
+        candidate.write_all(&bytes)?;
+        candidate.as_file().sync_all()?;
+        candidate.persist_noclobber(path).map_err(|error| error.error)?;
+        return Ok(());
+    }
+
     let HostServices {
         presentation,
         headless,
@@ -414,7 +461,6 @@ where
         desktop_plugins,
         desktop_updates,
     } = services;
-    args.validate_webview_automation()?;
     if let Some(path) = args.automation_shutdown_file.as_ref()
         && path.exists()
     {
@@ -424,6 +470,7 @@ where
         ));
     }
 
+    let engine = create_engine().map_err(Error::other)?;
     let DesktopHostConfig {
         ui_server: mut config,
         dev_server,
@@ -584,6 +631,7 @@ fn print_usage() {
     println!("  --show-output  Attach or create a console window for stdout/stderr logs.");
     println!("  --no-remote  Bind UI API to loopback only (blocks non-local browser access).");
     println!("  --automation-shutdown-file PATH  Stop the host when PATH appears.");
+    println!("  --export-extension-host PATH  Write the supported extension contracts and exit.");
     if cfg!(all(target_os = "windows", debug_assertions)) {
         println!(
             "  --automation-webview-debug-port PORT  Owned loopback WebView debugging; requires --no-remote and an absolute shutdown sentinel."

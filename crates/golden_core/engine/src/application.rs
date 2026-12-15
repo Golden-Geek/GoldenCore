@@ -291,6 +291,7 @@ pub struct RuntimeStartRequest {
 
 struct ProductionRuntimeInner<T: ProjectLifecycle> {
     control: ControlActor<ProductionState<T>>,
+    extensions: Arc<crate::extensions::RegistrySnapshot>,
     read_model: Arc<UiReadModel>,
     project_document: Arc<ProjectDocumentReadModel>,
     read_model_publication_hook: ReadModelPublicationHook,
@@ -325,6 +326,9 @@ impl<T: ProjectLifecycle> Clone for ProductionRuntime<T> {
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
     /// Wraps an already-created engine and seeds its immutable observation projection.
     pub fn new(mut engine: Engine<T>, project_file: UiProjectFileSpec) -> Result<Self, ApplicationError> {
+        let extensions = engine
+            .prepare_extension_registry()
+            .map_err(ApplicationError::Extension)?;
         let project_was_saved = project_file.current_path.is_some();
         engine.set_project_file_path(project_file.current_path.as_deref().map(std::path::Path::new));
         let read_model = Arc::new(UiReadModel::from_engine(&engine, project_file));
@@ -335,6 +339,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         Ok(Self {
             inner: Arc::new(ProductionRuntimeInner {
                 control,
+                extensions,
                 read_model,
                 project_document,
                 read_model_publication_hook: ReadModelPublicationHook::default(),
@@ -351,6 +356,11 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 preferences_subtree_collection_count: Arc::new(AtomicUsize::new(0)),
             }),
         })
+    }
+
+    /// Captures the immutable extension registry for this host.
+    pub fn extension_registry(&self) -> Arc<crate::extensions::RegistrySnapshot> {
+        self.inner.extensions.clone()
     }
 
     /// Returns the immutable observation projection used by transport read paths.

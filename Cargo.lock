@@ -2410,6 +2410,7 @@ dependencies = [
  "golden_application",
  "golden_context",
  "golden_core_macros",
+ "golden_extensions",
  "golden_io",
  "golden_model",
  "golden_parameters",

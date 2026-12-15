@@ -46,6 +46,9 @@ pub mod logger;
 /// App lifecycle hooks and host-independent runtime preparation.
 pub mod app;
 
+/// Typed host extension registration and immutable dispatch.
+pub mod extensions;
+
 /// Stable application-facing facade contracts and the production engine adapter.
 pub mod application;
 

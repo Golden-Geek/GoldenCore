@@ -1,0 +1,439 @@
+use std::{
+    any::Any,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    marker::PhantomData,
+    sync::Arc,
+};
+
+pub use golden_extensions::*;
+
+use crate::{app::ProjectLifecycle, engine::Engine, node::Node};
+
+mod native_schema;
+pub use native_schema::NativeSchema;
+
+type Opaque = Box<dyn Any + Send + Sync>;
+type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
+type NativeHandler<I, O> = Box<dyn Fn(I) -> Result<O, String> + Send + Sync>;
+
+struct ContractEntry {
+    advertised: HostContract,
+    signature: Option<Opaque>,
+    implementations: BTreeMap<QualifiedId, Opaque>,
+}
+
+/// The immutable host export and typed native dispatch table.
+pub struct RegistrySnapshot {
+    description: HostDescription,
+    contracts: BTreeMap<ContractKey, ContractEntry>,
+}
+
+impl RegistrySnapshot {
+    /// Serializable offline description of this host configuration.
+    pub fn description(&self) -> &HostDescription {
+        &self.description
+    }
+
+    /// Looks up a decision and checks the caller's Rust input and output types
+    /// against its registered signature. The handle borrows this exact snapshot.
+    pub fn decision<I: 'static, O: 'static>(&self, key: &ContractKey) -> ContractResult<FeatureHandle<'_, I, O>> {
+        let entry = self.contracts.get(key).ok_or_else(|| {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unavailable,
+                key,
+                "decision is unavailable",
+            )
+        })?;
+        if let ContractAvailability::Unavailable { reason } = &entry.advertised.availability {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unavailable,
+                key,
+                reason,
+            ));
+        }
+        let signature = signature::<I, O>(entry, DiagnosticPhase::Invoke)?;
+        Ok(FeatureHandle { entry, signature })
+    }
+}
+
+/// A Rust signature bound to a contract key during host composition.
+pub struct DecisionKey<I, O> {
+    key: ContractKey,
+    signature: PhantomData<fn(I) -> O>,
+}
+
+/// A typed decision in an immutable registry snapshot.
+pub struct FeatureHandle<'a, I, O> {
+    entry: &'a ContractEntry,
+    signature: &'a Signature<I, O>,
+}
+
+/// One pure decision result and the exact implementation that produced it.
+pub struct DecisionResult<O> {
+    /// Effective implementation key within this decision.
+    pub implementation: QualifiedId,
+    /// Validated proposal for the caller's own domain checks and commit.
+    pub output: O,
+}
+
+impl<I: 'static, O: 'static> FeatureHandle<'_, I, O> {
+    /// Available native implementations in stable key order.
+    pub fn candidates(&self) -> impl Iterator<Item = &QualifiedId> {
+        self.entry.implementations.keys()
+    }
+
+    /// Evaluates the requested implementation or the declared default.
+    /// The caller still owns domain validation and any subsequent edit.
+    pub fn invoke(&self, requested: Option<&QualifiedId>, input: I) -> ContractResult<DecisionResult<O>> {
+        let descriptor = &self.entry.advertised.descriptor;
+        let (implementation, handler) = requested
+            .or(descriptor.default_implementation.as_ref())
+            .and_then(|id| self.entry.implementations.get_key_value(id))
+            .ok_or_else(|| {
+                diagnostic(
+                    DiagnosticPhase::Invoke,
+                    DiagnosticCode::Unavailable,
+                    &descriptor.key,
+                    "requested implementation or default is unavailable",
+                )
+            })?;
+        let Some(handler) = handler.downcast_ref::<NativeHandler<I, O>>() else {
+            return Err(wrong_signature(DiagnosticPhase::Invoke, &descriptor.key));
+        };
+        let (input_schema, output_schema) = self.signature;
+        input_schema
+            .validate(&input)
+            .map_err(|error| annotate(error, descriptor, "input"))?;
+        let output = handler(input).map_err(|message| {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Rejected,
+                &descriptor.key,
+                message,
+            )
+        })?;
+        output_schema
+            .validate(&output)
+            .map_err(|error| annotate(error, descriptor, "output"))?;
+        Ok(DecisionResult {
+            implementation: implementation.clone(),
+            output,
+        })
+    }
+}
+
+struct DraftRegistry {
+    limits: SchemaLimits,
+    classes: BTreeSet<ExecutionClass>,
+    contracts: BTreeMap<ContractKey, ContractEntry>,
+    registrations: usize,
+}
+
+/// Registration scope for one trusted Golden module or application.
+pub struct ExtensionBuilder<'a> {
+    owner: &'a Namespace,
+    registry: &'a mut DraftRegistry,
+}
+
+impl ExtensionBuilder<'_> {
+    /// Declares a pure, typed Rust decision and validates its exported shape.
+    pub fn decision<I: 'static, O: 'static>(
+        &mut self,
+        descriptor: ContractDescriptor,
+        input: NativeSchema<I>,
+        output: NativeSchema<O>,
+    ) -> ContractResult<DecisionKey<I, O>> {
+        let key = descriptor.key.clone();
+        if !descriptor.classes.is_subset(&self.registry.classes) {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::Unsupported,
+                &key,
+                "decision requires an execution class unavailable in this host",
+            ));
+        }
+        if descriptor.cardinality != Cardinality::Single
+            || descriptor
+                .participation
+                .is_disjoint(&[Participation::Provide, Participation::Replace].into())
+            || !descriptor.classes.contains(&ExecutionClass::Rust)
+            || &descriptor.input != input.document()
+            || &descriptor.output != output.document()
+        {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::InvalidContract,
+                &key,
+                "decision requires a single Rust proposal route with matching input and output schemas",
+            ));
+        }
+        self.insert(
+            descriptor,
+            ContractAvailability::Available,
+            Some(Box::new((input, output))),
+        )?;
+        Ok(DecisionKey {
+            key,
+            signature: PhantomData,
+        })
+    }
+
+    /// Includes a known contract in the host export with its availability reason.
+    pub fn unavailable(&mut self, descriptor: ContractDescriptor, reason: impl Into<String>) -> ContractResult<()> {
+        self.insert(
+            descriptor,
+            ContractAvailability::Unavailable { reason: reason.into() },
+            None,
+        )
+    }
+
+    /// Registers one pure bounded native implementation. Handlers receive data
+    /// only and must finish without waiting or performing external effects.
+    pub fn builtin<I: 'static, O: 'static>(
+        &mut self,
+        decision: &DecisionKey<I, O>,
+        id: QualifiedId,
+        run: impl Fn(I) -> Result<O, String> + Send + Sync + 'static,
+    ) -> ContractResult<()> {
+        let key = &decision.key;
+        require_registration_capacity(self.registry.registrations, key)?;
+        let contract = self.registry.contracts.get_mut(key).ok_or_else(|| {
+            diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::InvalidContract,
+                key,
+                "unknown decision registration",
+            )
+        })?;
+        if &contract.advertised.descriptor.owner != self.owner || !self.owner.contains(id.owner()) {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::InvalidContract,
+                key,
+                "built-in implementation is outside the registration owner's namespace",
+            ));
+        }
+        signature::<I, O>(contract, DiagnosticPhase::Prepare)?;
+        match contract.implementations.entry(id) {
+            Entry::Occupied(occupied) => {
+                return Err(diagnostic(
+                    DiagnosticPhase::Prepare,
+                    DiagnosticCode::Conflict,
+                    key,
+                    format!("duplicate implementation {}", occupied.key()),
+                ));
+            }
+            Entry::Vacant(slot) => {
+                let handler: NativeHandler<I, O> = Box::new(run);
+                slot.insert(Box::new(handler));
+            }
+        }
+        self.registry.registrations += 1;
+        Ok(())
+    }
+
+    fn insert(
+        &mut self,
+        descriptor: ContractDescriptor,
+        availability: ContractAvailability,
+        signature: Option<Opaque>,
+    ) -> ContractResult<()> {
+        let key = &descriptor.key;
+        require_registration_capacity(self.registry.registrations, key)?;
+        if &descriptor.owner != self.owner {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::InvalidContract,
+                key,
+                format!("contract owner does not match registration scope {}", self.owner),
+            ));
+        }
+        descriptor.check(self.registry.limits).map_err(|mut error| {
+            error.phase = DiagnosticPhase::Prepare;
+            error
+        })?;
+        let Entry::Vacant(slot) = self.registry.contracts.entry(key.clone()) else {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::Conflict,
+                key,
+                "duplicate contract key",
+            ));
+        };
+        slot.insert(ContractEntry {
+            advertised: HostContract {
+                descriptor,
+                availability,
+            },
+            signature,
+            implementations: BTreeMap::new(),
+        });
+        self.registry.registrations += 1;
+        Ok(())
+    }
+}
+
+/// Scopes explicitly enabled module registrations before app registrations.
+pub struct ModuleExtensions<'a> {
+    app: &'a Namespace,
+    registry: &'a mut DraftRegistry,
+}
+
+impl ModuleExtensions<'_> {
+    /// Adds the given module's contracts with an explicit namespace owner.
+    pub fn register(
+        &mut self,
+        owner: &Namespace,
+        register: impl FnOnce(&mut ExtensionBuilder<'_>) -> ContractResult<()>,
+    ) -> ContractResult<()> {
+        if owner == self.app {
+            return Err(Box::new(Diagnostic::new(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::Conflict,
+                "module registration claims the application namespace",
+            )));
+        }
+        register(&mut ExtensionBuilder {
+            owner,
+            registry: self.registry,
+        })
+    }
+}
+
+/// Builds the same host export used by the live runtime without creating
+/// a project, loading preferences or executing implementations.
+pub fn describe_host<T: ProjectLifecycle>() -> ContractResult<HostDescription> {
+    Ok(compose::<T>()?.description)
+}
+
+pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot> {
+    let id = T::application_id().parse::<Namespace>().map_err(|error| {
+        Box::new(Diagnostic::new(
+            DiagnosticPhase::Prepare,
+            DiagnosticCode::InvalidContract,
+            error.to_string(),
+        ))
+    })?;
+    let mut registry = DraftRegistry {
+        limits: SchemaLimits::default(),
+        classes: [ExecutionClass::Rust].into(),
+        contracts: BTreeMap::new(),
+        registrations: 0,
+    };
+    T::register_extension_modules(&mut ModuleExtensions {
+        app: &id,
+        registry: &mut registry,
+    })?;
+    T::register_extensions(&mut ExtensionBuilder {
+        owner: &id,
+        registry: &mut registry,
+    })?;
+    let description = HostDescription {
+        sdk_abi: SDK_ABI,
+        id,
+        build: T::application_version().into(),
+        classes: registry.classes,
+        limits: registry.limits,
+        contracts: registry
+            .contracts
+            .values()
+            .map(|entry| entry.advertised.clone())
+            .collect(),
+    };
+    description.check()?;
+    for (key, entry) in &registry.contracts {
+        if entry.signature.is_some()
+            && (entry.implementations.is_empty()
+                || entry
+                    .advertised
+                    .descriptor
+                    .default_implementation
+                    .as_ref()
+                    .is_some_and(|id| !entry.implementations.contains_key(id)))
+        {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::InvalidContract,
+                key,
+                "available decision requires a registered implementation and any declared default",
+            ));
+        }
+    }
+    Ok(RegistrySnapshot {
+        description,
+        contracts: registry.contracts,
+    })
+}
+
+impl<T: Node> Engine<T> {
+    /// Returns the host-owned snapshot available at app operation boundaries.
+    pub fn extension_registry(&self) -> Option<&RegistrySnapshot> {
+        self.extension_registry.as_deref()
+    }
+}
+
+impl<T: ProjectLifecycle> Engine<T> {
+    /// Validates and attaches host extension registrations before live startup.
+    /// Running this again retains the same immutable host configuration.
+    pub fn prepare_extension_registry(&mut self) -> ContractResult<Arc<RegistrySnapshot>> {
+        if let Some(registry) = &self.extension_registry {
+            return Ok(registry.clone());
+        }
+        let registry = Arc::new(compose::<T>()?);
+        self.extension_registry = Some(registry.clone());
+        Ok(registry)
+    }
+}
+
+fn signature<I: 'static, O: 'static>(
+    contract: &ContractEntry,
+    phase: DiagnosticPhase,
+) -> ContractResult<&Signature<I, O>> {
+    contract
+        .signature
+        .as_ref()
+        .and_then(|typed| typed.downcast_ref())
+        .ok_or_else(|| wrong_signature(phase, &contract.advertised.descriptor.key))
+}
+
+fn wrong_signature(phase: DiagnosticPhase, key: &ContractKey) -> Box<Diagnostic> {
+    diagnostic(
+        phase,
+        DiagnosticCode::InvalidContract,
+        key,
+        "Rust types do not match the registered decision signature",
+    )
+}
+
+fn require_registration_capacity(registrations: usize, key: &ContractKey) -> ContractResult<()> {
+    if registrations >= MAX_REGISTRATIONS {
+        return Err(diagnostic(
+            DiagnosticPhase::Prepare,
+            DiagnosticCode::InvalidContract,
+            key,
+            "too many host extension registrations",
+        ));
+    }
+    Ok(())
+}
+
+fn annotate(mut error: Box<Diagnostic>, descriptor: &ContractDescriptor, payload: &str) -> Box<Diagnostic> {
+    error.phase = DiagnosticPhase::Invoke;
+    error.owner = Some(descriptor.owner.clone());
+    error.declaration = Some(descriptor.key.to_string());
+    error.details.path.insert_str(0, &format!("/{payload}"));
+    error
+}
+
+fn diagnostic(
+    phase: DiagnosticPhase,
+    code: DiagnosticCode,
+    key: &ContractKey,
+    message: impl Into<String>,
+) -> Box<Diagnostic> {
+    let mut diagnostic = Diagnostic::new(phase, code, message);
+    diagnostic.declaration = Some(key.to_string());
+    Box::new(diagnostic)
+}

@@ -166,6 +166,7 @@ pub struct Engine<T: Node> {
     reference_filters: HashMap<String, Box<ReferenceFilterFn<T>>>,
     /// Unified catalog registry for blueprint-backed dynamic node types.
     blueprints: crate::blueprints::BlueprintRegistry<T>,
+    pub(crate) extension_registry: Option<Arc<crate::extensions::RegistrySnapshot>>,
     pub(crate) preset_providers: HashMap<String, Arc<dyn crate::presets::PresetProvider>>,
     pub(crate) preset_resolution_cache: std::sync::Mutex<crate::presets::PresetResolutionCache>,
     pub(crate) preset_state_index: crate::presets::PresetStateIndex,
@@ -366,6 +367,7 @@ impl<T: Node> Engine<T> {
             event_listeners: listener_index::ListenerIndex::default(),
             reference_filters: HashMap::new(),
             blueprints: crate::blueprints::BlueprintRegistry::new(),
+            extension_registry: None,
             preset_providers: HashMap::new(),
             preset_resolution_cache: Default::default(),
             preset_state_index: Default::default(),

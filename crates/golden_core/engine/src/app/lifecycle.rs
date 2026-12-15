@@ -3,6 +3,7 @@
 use super::{ProjectFileSpec, add_default_project_nodes};
 use crate::{
     engine::Engine,
+    extensions::{ContractResult, ExtensionBuilder, ModuleExtensions},
     node::{DashboardNode, Folder, Node, NodeMeta},
 };
 
@@ -88,6 +89,17 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
     /// Installs the shared project-owned Presets and its authoring operations.
     fn presets_enabled() -> bool {
         false
+    }
+
+    /// Registers contracts from explicitly enabled Golden modules, before the app.
+    /// Registration describes capabilities and installs callables without invoking them.
+    fn register_extension_modules(_modules: &mut ModuleExtensions<'_>) -> ContractResult<()> {
+        Ok(())
+    }
+
+    /// Registers the app's own contracts without reading or starting a project.
+    fn register_extensions(_builder: &mut ExtensionBuilder<'_>) -> ContractResult<()> {
+        Ok(())
     }
 
     /// Applies runtime-only engine setup that must run on every recreation.

@@ -21,6 +21,8 @@ pub enum ApplicationError {
     Runtime(EngineRuntimeError),
     /// A domain operation returned its actionable diagnostic.
     Operation(String),
+    /// Host extension configuration failed validation before runtime startup.
+    Extension(Box<golden_extensions::Diagnostic>),
     /// Starting an owned runtime service failed.
     Io(std::io::Error),
 }
@@ -71,6 +73,7 @@ impl std::fmt::Display for ApplicationError {
             Self::Rejected(error) => error.fmt(f),
             Self::Runtime(error) => error.fmt(f),
             Self::Operation(message) => f.write_str(message),
+            Self::Extension(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
         }
     }
@@ -83,6 +86,7 @@ impl std::error::Error for ApplicationError {
             Self::Rejected(error) => Some(error),
             Self::Runtime(error) => Some(error),
             Self::Operation(_) => None,
+            Self::Extension(error) => Some(error.as_ref()),
             Self::Io(error) => Some(error),
         }
     }

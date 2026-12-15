@@ -1,0 +1,220 @@
+use golden_core::{
+    app::{PROJECT_SETTINGS_DECL_ID, ProjectLifecycle, default_project_settings_tree},
+    edit::{Edit, NodeTree},
+    engine::Engine,
+    extensions::{
+        Cardinality, ContractDescriptor, ContractKey, ContractResult, ExecutionClass, ExtensionBuilder, FallbackPolicy,
+        FeatureBudget, NativeSchema, Participation, PreparationPolicy, RetirementPolicy, SelectionScope,
+    },
+    node::{DeclId, Node, NodeId},
+    parameter::{
+        ParamValue, Parameter, ParameterChangeCheck, ParameterEnumDomainPolicy, ParameterEnumOption,
+        ParameterEventBehaviour,
+    },
+    ui_sync::UiEditIntent,
+};
+use serde_json::{Value, json};
+
+pub const IDENTITY: &str = "fixture.core:identity";
+pub const DOUBLE: &str = "fixture.core:double";
+const CHOICE: &str = "level_transform";
+const DEFAULT: &str = "default";
+
+#[golden_core::node("level")]
+#[children(value: f64 = 3.0 [0.0..10.0] (constraint_policy = "reject");)]
+pub struct Level {}
+
+#[golden_core::node("level", from_struct)]
+impl Node for Level {}
+
+golden_core::define_node_enum!(
+    pub enum FixtureNode {
+        Level,
+    }
+);
+
+#[derive(Clone, Copy)]
+pub struct LevelInput {
+    pub value: f64,
+}
+
+pub struct LevelOutput {
+    pub value: f64,
+}
+
+pub fn key() -> ContractKey {
+    "fixture.level.transform@1".parse().unwrap()
+}
+
+pub fn register(builder: &mut ExtensionBuilder<'_>, class: ExecutionClass, duplicate: bool) -> ContractResult<()> {
+    let input = NativeSchema::record_field(
+        "value",
+        |input: &LevelInput| &input.value,
+        NativeSchema::number(Some(0.0), Some(10.0)),
+    );
+    let output = NativeSchema::record_field(
+        "value",
+        |output: &LevelOutput| &output.value,
+        NativeSchema::number(None, None),
+    );
+    let handle = builder.decision(
+        ContractDescriptor {
+            owner: "fixture".parse().unwrap(),
+            key: key(),
+            minor: 0,
+            documentation: "Derive an authored Level proposal.".into(),
+            input: input.document().clone(),
+            output: output.document().clone(),
+            contribution: None,
+            participation: [Participation::Provide].into(),
+            cardinality: Cardinality::Single,
+            selection: SelectionScope::Project,
+            classes: [class].into(),
+            budget: FeatureBudget {
+                max_input_bytes: 1024,
+                max_output_bytes: 1024,
+                timeout_ms: 2_000,
+            },
+            permissions: Vec::new(),
+            default_implementation: Some(IDENTITY.parse().unwrap()),
+            fallback: FallbackPolicy::RejectInvocation,
+            preparation: PreparationPolicy::Prepare,
+            retirement: RetirementPolicy::Cancel,
+        },
+        input,
+        output,
+    )?;
+    builder.builtin(&handle, IDENTITY.parse().unwrap(), |input| {
+        Ok(LevelOutput { value: input.value })
+    })?;
+    builder.builtin(&handle, DOUBLE.parse().unwrap(), |input| {
+        Ok(LevelOutput {
+            value: input.value * 2.0,
+        })
+    })?;
+    if duplicate {
+        builder.builtin(&handle, IDENTITY.parse().unwrap(), |_| unreachable!())?;
+    }
+    Ok(())
+}
+
+impl ProjectLifecycle for FixtureNode {
+    fn application_id() -> &'static str {
+        "fixture"
+    }
+
+    fn register_extensions(builder: &mut ExtensionBuilder<'_>) -> ContractResult<()> {
+        register(builder, ExecutionClass::Rust, false)
+    }
+
+    fn project_settings_tree() -> Option<NodeTree> {
+        let mut choice = Parameter::new(
+            "Level transform",
+            ParamValue::Enum(DEFAULT.into()),
+            ParameterChangeCheck::ValueChange,
+        );
+        choice.node_data_mut().meta.decl_id = DeclId(CHOICE.into());
+        choice.constraints.enum_domain = Some(ParameterEnumDomainPolicy::Open);
+        choice.constraints.enum_options = [(DEFAULT, "Default"), (IDENTITY, "Identity"), (DOUBLE, "Double")]
+            .into_iter()
+            .map(|(id, label)| ParameterEnumOption {
+                variant_id: id.into(),
+                value: ParamValue::Enum(id.into()),
+                label: label.into(),
+                tags: Vec::new(),
+                ordering: None,
+            })
+            .collect::<Vec<_>>()
+            .into();
+        choice.control_modes_enabled = false;
+        Some(default_project_settings_tree().with_child(NodeTree::new(choice)))
+    }
+
+    fn initialize_new_project(engine: &mut Engine<Self>) -> Result<(), String> {
+        engine.add_node(Level::new().into(), Some(engine.root));
+        engine.apply_edits().map_err(|error| error.to_string())
+    }
+
+    fn apply_app_operation(
+        engine: &mut Engine<Self>,
+        namespace: &str,
+        operation: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        if namespace != "fixture" || operation != "apply" {
+            return Err("unsupported Level operation".into());
+        }
+        let target: NodeId = serde_json::from_value(payload).map_err(|error| error.to_string())?;
+        let Some(Self::Level(level)) = engine.nodes.get(target) else {
+            return Err("Apply requires a Level item".into());
+        };
+        let value = level.value.id();
+        let snapshot = parameter(engine, value);
+        let ParamValue::Float(current) = snapshot.value else {
+            return Err("Level must be a Float".into());
+        };
+        let ParamValue::Enum(choice) = parameter(engine, choice_id(engine)).value else {
+            return Err("Level transform must be a choice".into());
+        };
+        let choice = (choice != DEFAULT)
+            .then(|| choice.parse())
+            .transpose()
+            .map_err(|_| "invalid Level transform identity")?;
+        let registry = engine.extension_registry().ok_or("extensions are unavailable")?;
+        let decision = registry
+            .decision::<LevelInput, LevelOutput>(&key())
+            .map_err(|error| error.to_string())?;
+        let result = decision
+            .invoke(choice.as_ref(), LevelInput { value: current })
+            .map_err(|error| error.to_string())?;
+        let proposed = ParamValue::Float(result.output.value);
+        // An Apply proposal must satisfy the live parameter exactly. Ordinary
+        // parameter edits may adapt incoming numbers to the authored bounds.
+        if snapshot.constraints.normalize_ref(&proposed)?.as_ref() != &proposed {
+            return Err("Level proposal requires normalization".into());
+        }
+        if result.output.value != current {
+            engine.edits.push(Edit::SetParam {
+                node: value,
+                value: proposed,
+                behaviour: ParameterEventBehaviour::Append,
+            });
+        }
+        Ok(json!({"value":result.output.value, "implementation":result.implementation}))
+    }
+}
+
+pub fn level_ids(engine: &Engine<FixtureNode>) -> (NodeId, NodeId) {
+    engine
+        .nodes
+        .iter()
+        .find_map(|(id, node)| match node {
+            FixtureNode::Level(level) => Some((id, level.value.id())),
+            _ => None,
+        })
+        .unwrap()
+}
+
+pub fn choice_id(engine: &Engine<FixtureNode>) -> NodeId {
+    let tree = engine.process_tree_snapshot();
+    let settings = tree
+        .find_child_by_decl_id(engine.root, PROJECT_SETTINGS_DECL_ID)
+        .unwrap();
+    tree.find_child_by_decl_id(settings, CHOICE).unwrap()
+}
+
+fn parameter(engine: &Engine<FixtureNode>, id: NodeId) -> golden_core::parameter::ParameterSnapshot {
+    engine.nodes.get(id).unwrap().engine_param_snapshot().unwrap()
+}
+
+pub fn value(engine: &Engine<FixtureNode>, id: NodeId) -> ParamValue {
+    parameter(engine, id).value
+}
+
+pub fn apply(level: NodeId) -> UiEditIntent {
+    UiEditIntent::InvokeAppOperation {
+        namespace: "fixture".into(),
+        operation: "apply".into(),
+        payload: json!(level),
+    }
+}

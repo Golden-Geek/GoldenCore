@@ -31,6 +31,27 @@ fn automation_shutdown_file_requires_a_path() {
 }
 
 #[test]
+fn host_export_requires_one_output_path() {
+    let parsed = parse_launch_args(["--export-extension-host", "sdk.json"]).unwrap();
+    assert_eq!(parsed.export_extension_host, Some(PathBuf::from("sdk.json")));
+    for arguments in [
+        vec!["--export-extension-host"],
+        vec!["--export-extension-host", ""],
+        vec![
+            "--export-extension-host",
+            "sdk.json",
+            "--export-extension-host",
+            "other.json",
+        ],
+    ] {
+        assert_eq!(
+            parse_launch_args(arguments).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
 fn webview_automation_rejects_invalid_ports_and_incomplete_ownership() {
     for arguments in [
         vec!["--automation-webview-debug-port"],
