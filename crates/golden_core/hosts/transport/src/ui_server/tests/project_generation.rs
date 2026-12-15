@@ -40,7 +40,7 @@ fn assert_stale_subscription(context: &WsHubContext<ReplacementNode>, from: UiRe
         context,
         &mut clients,
         &mut HashMap::new(),
-        &mut PendingWsSnapshots::default(),
+        &mut PendingWsWork::default(),
         WsHubCommand::Subscribe {
             client_id: 1,
             subscription_id: "stale".into(),
@@ -188,7 +188,7 @@ fn prior_project_origin_does_not_suppress_an_equal_time_event_in_the_new_project
     subscription.cursor = Some(before);
     let outbound = client.outbound.clone();
     let mut clients = HashMap::from([(1, client)]);
-    dispatch_ws_batches(&model, &mut clients, &mut origins, true);
+    dispatch_ws_batches(&model, &mut clients, &mut origins, true, &[]);
     let Some(WsOutbound::Message(WsServerMessage::Delta {
         project_generation,
         deltas,
@@ -257,12 +257,12 @@ fn project_generation_resyncs_an_idle_subscription_even_when_event_times_match()
         .unwrap()
         .cursor = Some(read_model.current_revision());
     let mut origins = HashMap::new();
-    dispatch_ws_batches(&read_model, &mut clients, &mut origins, false);
+    dispatch_ws_batches(&read_model, &mut clients, &mut origins, false, &[]);
     assert!(
         matches!(outbound.pop(), Some(WsOutbound::Message(WsServerMessage::ResyncRequired { reason, .. })) if reason == "project_generation_changed")
     );
     assert!(clients[&1].subscriptions["subscription-0"].awaiting_resync);
-    dispatch_ws_batches(&read_model, &mut clients, &mut origins, false);
+    dispatch_ws_batches(&read_model, &mut clients, &mut origins, false, &[]);
     assert!(
         outbound.pop().is_none(),
         "An idle replacement must request exactly one resync"

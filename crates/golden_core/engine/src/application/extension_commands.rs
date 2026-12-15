@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Serialize, de::DeserializeOwned};
 
+use super::extension_app_operations::ExtensionOperationGuard;
 use super::*;
 use crate::engine::{CausalBranch, EngineEditError, NodeAttachment};
 use crate::extensions::{
@@ -10,6 +11,7 @@ use crate::extensions::{
 };
 use crate::node::NodeUuid;
 use crate::parameter::ParameterEventBehaviour;
+use crate::ui_sync::UiAppOperationResult;
 
 const MAX_COMMAND_WRITES: usize = 64;
 
@@ -74,6 +76,30 @@ struct CommandTicket<I> {
     causal_branch: Option<CausalBranch>,
 }
 
+struct CommandCompletion<O> {
+    receipt: ExtensionDecisionReceipt<O>,
+    preferences_changed: bool,
+}
+
+type EncodeReply<O> = fn(&DecisionResult<O>) -> Result<serde_json::Value, serde_json::Error>;
+
+fn encode_operation_reply<O: Serialize>(result: &DecisionResult<O>) -> Result<serde_json::Value, serde_json::Error> {
+    #[derive(Serialize)]
+    struct Reply<'a, O> {
+        implementation: &'a QualifiedId,
+        requested: &'a Option<QualifiedId>,
+        status: crate::extensions::ChoiceStatus,
+        output: &'a O,
+    }
+
+    serde_json::to_value(Reply {
+        implementation: &result.implementation,
+        requested: &result.requested,
+        status: result.status,
+        output: &result.output,
+    })
+}
+
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
     /// Runs a native app-owned command from a host thread. The actor captures the input, the
     /// selected pure decision runs off the actor, and a second actor turn validates and commits.
@@ -91,7 +117,8 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         I: Clone + PartialEq + Serialize + Send + 'static,
         O: DeserializeOwned + Send + 'static,
     {
-        self.apply_extension_decision_inner(None, command, observe, propose)
+        self.apply_extension_decision_inner(None, None, command, observe, propose)
+            .map(|done| done.receipt)
     }
 
     /// Runs a command as the package that received an observed change. The actor checks its
@@ -107,16 +134,50 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         I: Clone + PartialEq + Serialize + Send + 'static,
         O: DeserializeOwned + Send + 'static,
     {
-        self.apply_extension_decision_inner(Some(cause.clone()), command, observe, propose)
+        self.apply_extension_decision_inner(Some(cause.clone()), None, command, observe, propose)
+            .map(|done| done.receipt)
+    }
+
+    pub(super) fn apply_extension_app_decision<I, O>(
+        &self,
+        guard: ExtensionOperationGuard,
+        command: ExtensionDecisionCommand,
+        observe: impl Fn(&Engine<T>, NodeId) -> Result<(Option<QualifiedId>, I), String> + Send + 'static,
+        propose: impl FnOnce(&Engine<T>, NodeId, &O) -> Result<Vec<ExtensionParameterWrite>, String> + Send + 'static,
+    ) -> Result<AppliedUiTransaction, ApplicationError>
+    where
+        I: Clone + PartialEq + Serialize + Send + 'static,
+        O: DeserializeOwned + Serialize + Send + 'static,
+    {
+        let started = Instant::now();
+        let done = self.apply_extension_decision_inner(
+            None,
+            Some((Arc::new(guard), encode_operation_reply::<O>)),
+            command,
+            observe,
+            propose,
+        )?;
+        let receipt = done.receipt;
+        Ok(AppliedUiTransaction {
+            project_generation: receipt.project_generation,
+            acknowledgement: receipt.acknowledgement,
+            events: receipt.events,
+            preferences_changed: done.preferences_changed,
+            timing: ApplicationTransactionTiming {
+                total: started.elapsed(),
+                ..Default::default()
+            },
+        })
     }
 
     fn apply_extension_decision_inner<I, O>(
         &self,
         reaction: Option<ExtensionObservationCause>,
+        operation: Option<(Arc<ExtensionOperationGuard>, EncodeReply<O>)>,
         command: ExtensionDecisionCommand,
         observe: impl Fn(&Engine<T>, NodeId) -> Result<(Option<QualifiedId>, I), String> + Send + 'static,
         propose: impl FnOnce(&Engine<T>, NodeId, &O) -> Result<Vec<ExtensionParameterWrite>, String> + Send + 'static,
-    ) -> Result<ExtensionDecisionReceipt<O>, ApplicationError>
+    ) -> Result<CommandCompletion<O>, ApplicationError>
     where
         I: Clone + PartialEq + Serialize + Send + 'static,
         O: DeserializeOwned + Send + 'static,
@@ -133,10 +194,16 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         let target_uuid = command.target;
         let cancellation = command.cancellation.clone();
         let admission_reaction = reaction.clone();
+        let admission_guard = operation.as_ref().map(|(guard, _)| guard.clone());
         let control = self.inner.control.handle();
         let (ticket, observe) = control
             .call(move |state| {
                 check_admission(state, request_id, &cancellation)?;
+                if let Some(guard) = admission_guard {
+                    guard
+                        .check(state)
+                        .map_err(|(code, message)| command_error(request_id, code, message))?;
+                }
                 let engine = &state.engine;
                 let target = engine.node_attachment(target_uuid).ok_or_else(|| {
                     command_error(request_id, DiagnosticCode::StaleTarget, "command target is absent")
@@ -213,6 +280,11 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         .as_ref()
                         .map(|cause| cause.reaction_targets(state, &command.key, command.target))
                         .transpose()?;
+                    if let Some((guard, _)) = &operation {
+                        guard
+                            .check(state)
+                            .map_err(|(code, message)| command_error(request_id, code, message))?;
+                    }
                     let engine = &mut state.engine;
                     if project_generation != ticket.project_generation {
                         return Err(command_error(
@@ -282,6 +354,13 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                             "decision route changed",
                         ));
                     }
+                    let reply = operation
+                        .as_ref()
+                        .map(|(_, encode)| encode(&decision))
+                        .transpose()
+                        .map_err(|error| {
+                            command_error(request_id, DiagnosticCode::InvalidPayload, error.to_string())
+                        })?;
                     let writes = propose(engine, node, &decision.output)
                         .map_err(|message| command_error(request_id, DiagnosticCode::Rejected, message))?;
                     if writes.len() > MAX_COMMAND_WRITES {
@@ -310,18 +389,26 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     }
                     apply_writes(engine, node, &command.label, writes, ticket.causal_branch)
                         .map_err(|error| command_error(request_id, DiagnosticCode::Rejected, error.to_string()))?;
-                    Ok(decision)
+                    Ok((decision, reply))
                 })();
                 let engine = &mut state.engine;
                 let acknowledgement = applied_ack_since(engine, before);
                 let capture = read_model.collect_event_batch(engine, before);
+                let preferences_changed = operation.is_some()
+                    && event_batch_changes_preferences(capture.batch(), &preferences_subtree_node_ids(engine));
                 let events = publish_event_capture(&project_document, &read_model, &publication_hook, engine, capture);
-                result.map(|decision| ExtensionDecisionReceipt {
-                    request_id,
-                    decision,
-                    project_generation,
-                    acknowledgement,
-                    events,
+                result.map(|(decision, reply)| CommandCompletion {
+                    receipt: ExtensionDecisionReceipt {
+                        request_id,
+                        decision,
+                        project_generation,
+                        acknowledgement: UiAck {
+                            result: reply.map(|value| UiAppOperationResult { value }),
+                            ..acknowledgement
+                        },
+                        events,
+                    },
+                    preferences_changed,
                 })
             })?
             .output

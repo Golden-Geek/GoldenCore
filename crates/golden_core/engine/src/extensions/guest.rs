@@ -62,7 +62,7 @@ pub(crate) struct RequestQuota {
 }
 
 impl RequestQuota {
-    fn new(items: usize, bytes: usize) -> Self {
+    pub(crate) fn new(items: usize, bytes: usize) -> Self {
         Self {
             admitted: Mutex::new((0, 0)),
             items,

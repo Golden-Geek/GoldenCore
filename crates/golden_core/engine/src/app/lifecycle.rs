@@ -205,6 +205,20 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         Err(format!("unsupported app operation '{namespace}.{operation}'"))
     }
 
+    /// Resolves an app operation to a typed extension command for the production runtime.
+    /// Return `None` to keep ordinary query and mutation dispatch. This hook only decodes
+    /// the request and captures callbacks. The actor checks project policy and commits writes.
+    fn extension_app_operation(
+        _namespace: &str,
+        _operation: &str,
+        _payload: &serde_json::Value,
+    ) -> Option<Result<crate::application::ExtensionAppOperation<Self>, String>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// Seeds a fresh project with default content.
     fn initialize_new_project(engine: &mut Engine<Self>) -> Result<(), String>
     where

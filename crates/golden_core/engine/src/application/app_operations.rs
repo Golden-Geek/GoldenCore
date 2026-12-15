@@ -22,10 +22,7 @@ pub(super) fn apply<T: ProjectLifecycle>(
     client: Option<&str>,
     before: Option<EngineTime>,
 ) -> UiAck {
-    if [&namespace, &operation]
-        .iter()
-        .any(|name| name.trim().is_empty() || name.len() > 128)
-    {
+    if !valid_names(&namespace, &operation) {
         return rejected_ack(
             engine,
             "invalid_app_operation",
@@ -41,6 +38,12 @@ pub(super) fn apply<T: ProjectLifecycle>(
         }
         Err(error) => rejected_ack(engine, "app_operation_failed", error.to_string()),
     }
+}
+
+pub(super) fn valid_names(namespace: &str, operation: &str) -> bool {
+    [namespace, operation]
+        .into_iter()
+        .all(|name| !name.trim().is_empty() && name.len() <= 128)
 }
 
 pub(super) fn execute<T: ProjectLifecycle, R>(

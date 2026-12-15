@@ -1,0 +1,215 @@
+#[path = "extension_level.rs"]
+#[allow(dead_code)]
+pub mod level;
+
+use golden_core::{
+    app::{PROJECT_SETTINGS_DECL_ID, ProjectLifecycle},
+    application::{
+        ApplicationError, ExtensionAppOperation, ExtensionDecisionCommand, ExtensionDecisionReceipt,
+        ExtensionParameterWrite, ProductionRuntime,
+    },
+    edit::NodeTree,
+    engine::Engine,
+    extensions::{
+        ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionBuilder, ModifierScope,
+        ModifierSelection, ModifierStage, QualifiedId,
+    },
+    node::{DeclId, Folder, Node, NodeId, NodeUuid},
+    parameter::{ParamValue, Parameter, ParameterChangeCheck},
+    ui_sync::UiEditIntent,
+};
+use level::{Level, LevelInput, LevelOutput};
+
+pub const DOUBLE: &str = "studio.levels:double";
+const MODIFIER_ROWS: [&str; 2] = ["plus-one", "times-two"];
+
+golden_core::define_node_enum!(
+    pub enum BehaviorNode {
+        Level,
+    }
+);
+
+impl ProjectLifecycle for BehaviorNode {
+    fn application_id() -> &'static str {
+        "fixture"
+    }
+
+    fn register_extensions(builder: &mut ExtensionBuilder<'_>) -> ContractResult<()> {
+        level::register_composable_level_decision(builder)
+    }
+
+    fn project_settings_tree() -> Option<NodeTree> {
+        Some(
+            level::settings_tree(false)
+                .with_child(modifier_folder("Input modifiers", "input_modifiers", &MODIFIER_ROWS))
+                .with_child(modifier_folder(
+                    "Output modifiers",
+                    "output_modifiers",
+                    &["subtract-one"],
+                )),
+        )
+    }
+
+    fn extension_modifier_selections(engine: &Engine<Self>) -> ContractResult<Vec<ModifierSelection>> {
+        let tree = engine.process_tree_snapshot();
+        let Some(settings) = tree.find_child_by_decl_id(engine.root, PROJECT_SETTINGS_DECL_ID) else {
+            return Ok(Vec::new());
+        };
+        let mut selections = Vec::new();
+        for (stage, folder) in [
+            (ModifierStage::Input, "input_modifiers"),
+            (ModifierStage::Output, "output_modifiers"),
+        ] {
+            let Some(folder) = tree.find_child_by_decl_id(settings, folder) else {
+                continue;
+            };
+            let mut selected = Vec::new();
+            for &row in tree.child_ids_slice(folder) {
+                let Some(enabled) = tree.find_child_by_decl_id(row, "selected") else {
+                    continue;
+                };
+                if level::value(engine, enabled) == ParamValue::Bool(true) {
+                    let implementation = tree
+                        .find_child_by_decl_id(row, "implementation")
+                        .map(|key| level::value(engine, key));
+                    let Some(ParamValue::Enum(key)) = implementation else {
+                        return Err(invalid_modifier_row());
+                    };
+                    selected.push(key.parse().map_err(|_| invalid_modifier_row())?);
+                }
+            }
+            selections.push(ModifierSelection {
+                contract: level::key(),
+                stage,
+                scope: ModifierScope::Project,
+                enabled: selected.iter().cloned().collect(),
+                user_order: selected,
+            });
+        }
+        Ok(selections)
+    }
+
+    fn initialize_new_project(engine: &mut Engine<Self>) -> Result<(), String> {
+        engine.add_node(Level::new().into(), Some(engine.root));
+        engine.apply_edits().map_err(|error| error.to_string())
+    }
+
+    fn extension_app_operation(
+        namespace: &str,
+        operation: &str,
+        payload: &serde_json::Value,
+    ) -> Option<Result<ExtensionAppOperation<Self>, String>> {
+        if (namespace, operation) != ("fixture", "apply-level") {
+            return None;
+        }
+        Some(
+            serde_json::from_value(payload["target"].clone())
+                .map(|target| ExtensionAppOperation::decision(command(target), observe, propose))
+                .map_err(|error| error.to_string()),
+        )
+    }
+
+    fn validate_ui_intent(_engine: &Engine<Self>, intent: &UiEditIntent) -> Result<(), String> {
+        if matches!(
+            intent,
+            UiEditIntent::SetParam {
+                value: ParamValue::Float(8.0),
+                ..
+            }
+        ) {
+            return Err("fixture app policy rejects 8".into());
+        }
+        Ok(())
+    }
+}
+
+fn modifier_folder(name: &str, id: &str, rows: &[&str]) -> NodeTree {
+    let mut folder = Folder::new(name);
+    folder.node_data_mut().meta.decl_id = DeclId(id.into());
+    let mut folder = NodeTree::new(folder);
+    for &id in rows {
+        let mut row = Folder::new(id);
+        row.node_data_mut().meta.decl_id = DeclId(id.into());
+        let mut selected = Parameter::new(
+            "Include modifier",
+            ParamValue::Bool(false),
+            ParameterChangeCheck::ValueChange,
+        );
+        selected.node_data_mut().meta.decl_id = DeclId("selected".into());
+        selected.control_modes_enabled = false;
+        let mut implementation = Parameter::new(
+            "Implementation",
+            ParamValue::Enum(format!("studio.arithmetic:{id}")),
+            ParameterChangeCheck::ValueChange,
+        );
+        implementation.node_data_mut().meta.decl_id = DeclId("implementation".into());
+        implementation.control_modes_enabled = false;
+        folder = folder.with_child(
+            NodeTree::new(row)
+                .with_child(NodeTree::new(implementation))
+                .with_child(NodeTree::new(selected)),
+        );
+    }
+    folder
+}
+
+fn invalid_modifier_row() -> Box<Diagnostic> {
+    Box::new(Diagnostic::new(
+        DiagnosticPhase::Resolve,
+        DiagnosticCode::InvalidPayload,
+        "modifier row has an invalid implementation key",
+    ))
+}
+
+pub fn level_param(engine: &Engine<BehaviorNode>, id: NodeId) -> Result<NodeId, String> {
+    match engine.nodes.get(id) {
+        Some(BehaviorNode::Level(level)) => Ok(level.value_id()),
+        _ => Err("Apply requires a Level item".into()),
+    }
+}
+
+pub fn observe(engine: &Engine<BehaviorNode>, id: NodeId) -> Result<(Option<QualifiedId>, LevelInput), String> {
+    let node = level_param(engine, id)?;
+    let ParamValue::Float(value) = level::value(engine, node) else {
+        return Err("Level must be a Float".into());
+    };
+    let ParamValue::Enum(selection) = level::value(engine, level::choice_id(engine)) else {
+        return Err("Level transform must be a choice".into());
+    };
+    let selection = (selection != "default")
+        .then(|| selection.parse())
+        .transpose()
+        .map_err(|_| "invalid Level transform identity")?;
+    Ok((selection, LevelInput { value }))
+}
+
+pub fn uuid(engine: &Engine<BehaviorNode>, node: NodeId) -> NodeUuid {
+    engine.nodes.get(node).unwrap().node_data().meta.uuid
+}
+
+pub fn command(target: NodeUuid) -> ExtensionDecisionCommand {
+    ExtensionDecisionCommand {
+        label: "Apply Level transform".into(),
+        key: level::key(),
+        target,
+        cancellation: Default::default(),
+    }
+}
+
+pub fn apply(
+    runtime: &ProductionRuntime<BehaviorNode>,
+    target: NodeUuid,
+) -> Result<ExtensionDecisionReceipt<LevelOutput>, ApplicationError> {
+    runtime.apply_extension_decision(command(target), observe, propose)
+}
+
+fn propose(
+    engine: &Engine<BehaviorNode>,
+    node: NodeId,
+    output: &LevelOutput,
+) -> Result<Vec<ExtensionParameterWrite>, String> {
+    Ok(vec![ExtensionParameterWrite {
+        target: uuid(engine, level_param(engine, node)?),
+        value: ParamValue::Float(output.value),
+    }])
+}

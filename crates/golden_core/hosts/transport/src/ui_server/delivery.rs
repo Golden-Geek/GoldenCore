@@ -9,6 +9,7 @@ pub(super) fn dispatch_ws_batches(
     clients: &mut HashMap<u64, WsClientState>,
     origins: &mut HashMap<EngineTime, WsEventOrigin>,
     value_flush_due: bool,
+    awaiting_origin: &[u64],
 ) -> bool {
     let total_started = Instant::now();
     let mut pending = Vec::<(u64, WsServerMessage)>::new();
@@ -22,6 +23,11 @@ pub(super) fn dispatch_ws_batches(
     let last_evicted = read_model.last_evicted_event_time();
 
     for (client_id, client) in clients.iter_mut() {
+        // A deferred command may have published while its receipt is still in transit.
+        // With no self-echo, wait for that sender's origin filter before moving its cursor.
+        if awaiting_origin.contains(client_id) {
+            continue;
+        }
         for (subscription_id, subscription) in client.subscriptions.iter_mut() {
             subscriptions_count += 1;
             if subscription.project_generation != project_generation {

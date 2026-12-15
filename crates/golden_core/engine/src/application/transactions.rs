@@ -1,6 +1,8 @@
+use super::extension_app_operations::{ExtensionOperationGuard, extension_app_operation, operation_rejection};
 use super::*;
 use golden_protocol::UiNodeMetaDto;
 use golden_runtime::PendingControl;
+use std::sync::mpsc;
 
 type ActorTransaction = (
     ProjectGeneration,
@@ -17,13 +19,43 @@ struct ProjectIntentTarget {
 
 /// An actor-admitted batch. No engine acknowledgement exists until completion.
 pub struct PendingUiTransactionBatch {
-    pending: PendingControl<Result<Vec<ActorTransaction>, ApplicationError>>,
+    pending: PendingTransactions,
+}
+
+enum PendingTransactions {
+    Actor(PendingControl<Result<Vec<ActorTransaction>, ApplicationError>>),
+    Extension(mpsc::Receiver<Result<AppliedUiTransaction, ApplicationError>>),
 }
 
 impl PendingUiTransactionBatch {
+    /// True if the intent evaluates a decision off the actor before it can commit.
+    pub fn is_deferred(&self) -> bool {
+        matches!(&self.pending, PendingTransactions::Extension(_))
+    }
+
+    /// Collects a deferred decision receipt without holding the transport while the guest runs.
+    pub fn try_complete_deferred(&self) -> Option<Result<AppliedUiTransactionBatch, ApplicationError>> {
+        let PendingTransactions::Extension(receiver) = &self.pending else {
+            return None;
+        };
+        match receiver.try_recv() {
+            Ok(result) => Some(result.map(extension_batch)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(extension_worker_stopped())),
+        }
+    }
+
     /// Waits for the authoritative batch result or a typed completion failure.
     pub fn wait(self) -> Result<AppliedUiTransactionBatch, ApplicationError> {
-        let receipt = self.pending.wait()?;
+        let receipt = match self.pending {
+            PendingTransactions::Actor(pending) => pending.wait()?,
+            PendingTransactions::Extension(receiver) => {
+                return receiver
+                    .recv()
+                    .map_err(|_| extension_worker_stopped())?
+                    .map(extension_batch);
+            }
+        };
         let lock_wait = receipt.queue_wait;
         let pending = receipt.output?;
 
@@ -58,6 +90,18 @@ impl PendingUiTransactionBatch {
     }
 }
 
+fn extension_batch(transaction: AppliedUiTransaction) -> AppliedUiTransactionBatch {
+    AppliedUiTransactionBatch {
+        preferences_changed: transaction.preferences_changed,
+        transactions: vec![transaction],
+        lock_wait: Duration::ZERO,
+    }
+}
+
+fn extension_worker_stopped() -> ApplicationError {
+    ApplicationError::Io(std::io::Error::other("extension app operation ended without a receipt"))
+}
+
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
     /// Admits and waits for an ordered batch; admission/completion failures remain typed.
     pub fn apply_ui_transaction_batch(
@@ -84,7 +128,8 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .expect("single transaction batch always returns one result"))
     }
 
-    /// Applies ordered UI transactions under one control-plane lock.
+    /// Applies ordered UI transactions under one control-plane lock. An extension decision
+    /// runs between two actor turns, so an intent invoking one is submitted on its own.
     ///
     /// When `stop_after_failure` is true, later transactions receive deterministic skipped
     /// acknowledgements and are not applied.
@@ -143,6 +188,42 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         expected_project: Option<ProjectIntentTarget>,
         stop_after_failure: bool,
     ) -> Result<PendingUiTransactionBatch, ApplicationError> {
+        if let Some(operation) = intents.iter().find_map(extension_app_operation::<T>) {
+            let [intent] = <[UiEditIntent; 1]>::try_from(intents).map_err(|_| {
+                ApplicationError::Operation("submit an extension app operation as a single intent".into())
+            })?;
+            let expected = expected_project.unwrap_or_else(|| ProjectIntentTarget {
+                generation: self.current_project_generation(),
+                node_meta: None,
+            });
+            let bytes = serde_json::to_vec(&intent).map_err(|error| error.to_string())?.len();
+            let permit = self
+                .inner
+                .extension_app_requests
+                .reserve(bytes)
+                .map_err(ApplicationError::Extension)?;
+            let guard = ExtensionOperationGuard {
+                project: expected.generation,
+                expected_meta: expected.node_meta,
+                client,
+                intent,
+            };
+            let runtime = self.clone();
+            let (send, receive) = mpsc::sync_channel(1);
+            std::thread::Builder::new()
+                .name("golden-extension-app-operation".into())
+                .spawn(move || {
+                    let result = operation
+                        .map_err(ApplicationError::Operation)
+                        .and_then(|operation| operation.invoke(&runtime, guard))
+                        .or_else(|error| operation_rejection(&runtime, error));
+                    let _ = send.send(result);
+                    drop(permit);
+                })?;
+            return Ok(PendingUiTransactionBatch {
+                pending: PendingTransactions::Extension(receive),
+            });
+        }
         let ui_client_instance_id = ui_client_instance_id.map(str::to_owned);
         let read_model = self.inner.read_model.clone();
         let project_document = self.inner.project_document.clone();
@@ -319,6 +400,8 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 Ok(pending)
             })
             ?;
-        Ok(PendingUiTransactionBatch { pending })
+        Ok(PendingUiTransactionBatch {
+            pending: PendingTransactions::Actor(pending),
+        })
     }
 }

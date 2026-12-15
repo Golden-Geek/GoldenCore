@@ -1,4 +1,23 @@
 use super::*;
+use golden_engine::application::{AppliedUiTransactionBatch, PendingUiTransactionBatch};
+
+#[derive(Default)]
+pub(super) struct PendingWsWork {
+    snapshots: PendingWsSnapshots,
+    operations: Vec<(WsControlRequest, PendingUiTransactionBatch)>,
+}
+
+struct WsControlRequest {
+    client_id: u64,
+    request_id: String,
+    include_self_events: bool,
+    format: WsControlFormat,
+}
+
+enum WsControlFormat {
+    Single(Option<&'static str>),
+    Batch(Option<Instant>),
+}
 
 pub(super) fn spawn_ws_hub<T: ProjectLifecycle + 'static>(
     context: WsHubContext<T>,
@@ -25,13 +44,13 @@ pub(super) fn ws_hub_loop<T: ProjectLifecycle>(
     let mut clients = HashMap::<u64, WsClientState>::new();
     let mut origins = HashMap::<EngineTime, WsEventOrigin>::new();
     let mut last_value_flush_at = Instant::now();
-    let mut pending_snapshots = PendingWsSnapshots::default();
+    let mut pending = PendingWsWork::default();
 
     while !shutdown.is_requested() {
         match cmd_rx.recv_timeout(dispatch_interval) {
             Ok(WsHubCommand::Shutdown) => break,
             Ok(command) => {
-                handle_ws_hub_command(&context, &mut clients, &mut origins, &mut pending_snapshots, command);
+                handle_ws_hub_command(&context, &mut clients, &mut origins, &mut pending, command);
                 for _ in 1..WS_HUB_SERVICE_BUDGET {
                     if shutdown.is_requested() {
                         break;
@@ -39,17 +58,36 @@ pub(super) fn ws_hub_loop<T: ProjectLifecycle>(
                     let Ok(next) = cmd_rx.try_recv() else {
                         break;
                     };
-                    handle_ws_hub_command(&context, &mut clients, &mut origins, &mut pending_snapshots, next);
+                    handle_ws_hub_command(&context, &mut clients, &mut origins, &mut pending, next);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        collect_ws_snapshot_completions(&mut pending_snapshots, &mut clients);
+        collect_ws_snapshot_completions(&mut pending.snapshots, &mut clients);
+        let mut operations = std::mem::take(&mut pending.operations);
+        operations.retain_mut(|(request, operation)| {
+            let Some(result) = operation.try_complete_deferred() else {
+                return true;
+            };
+            finish_ws_transactions(&context, &mut clients, &mut origins, request, result);
+            false
+        });
+        let awaiting_origin: Vec<_> = operations
+            .iter()
+            .filter_map(|(request, _)| (!request.include_self_events).then_some(request.client_id))
+            .collect();
+        pending.operations = operations;
 
         let value_flush_due = last_value_flush_at.elapsed() >= value_flush_interval;
-        if dispatch_ws_batches(&context.read_model, &mut clients, &mut origins, value_flush_due) {
+        if dispatch_ws_batches(
+            &context.read_model,
+            &mut clients,
+            &mut origins,
+            value_flush_due,
+            &awaiting_origin,
+        ) {
             last_value_flush_at = Instant::now();
         }
     }
@@ -63,7 +101,7 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
     context: &WsHubContext<T>,
     clients: &mut HashMap<u64, WsClientState>,
     origins: &mut HashMap<EngineTime, WsEventOrigin>,
-    pending_snapshots: &mut PendingWsSnapshots,
+    pending: &mut PendingWsWork,
     command: WsHubCommand,
 ) {
     match command {
@@ -129,11 +167,12 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
             if let Some(previous) = previous
                 && let Some(client) = clients.remove(&previous)
             {
+                client.connection.close();
                 let _ = client.outbound.push(WsOutbound::Close);
             }
         }
         WsHubCommand::UnregisterClient { client_id } => {
-            pending_snapshots.remove_client(client_id);
+            pending.snapshots.remove_client(client_id);
             let removed = clients.remove(&client_id);
             let subscription_count = removed.as_ref().map_or(0, |client| client.subscriptions.len());
             eprintln!(
@@ -209,7 +248,10 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
             scope,
         } => {
             let capture = context.read_model.capture_snapshot(scope);
-            match pending_snapshots.submit(&context.snapshot_encoding, client_id, request_id.clone(), capture) {
+            match pending
+                .snapshots
+                .submit(&context.snapshot_encoding, client_id, request_id.clone(), capture)
+            {
                 Ok(()) => {}
                 Err(error) => send_to_client(
                     clients,
@@ -247,53 +289,19 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
             include_self_events,
         } => {
             let kind = ui_perf_trace_enabled().then(|| ui_intent_kind(&intent));
-            let Some(batch) = apply_ws_transactions(
+            apply_ws_transactions(
                 context,
                 clients,
-                client_id,
-                &request_id,
+                origins,
+                pending,
+                WsControlRequest {
+                    client_id,
+                    request_id,
+                    include_self_events,
+                    format: WsControlFormat::Single(kind),
+                },
                 project_generation,
                 vec![*intent],
-            ) else {
-                return;
-            };
-            let result = batch.transactions.into_iter().next().expect("single-intent batch");
-            save_preferences_after_change(
-                &context.runtime,
-                context.preferences.as_ref(),
-                result.preferences_changed,
-            );
-            if let Some(kind) = kind {
-                log_ui_intent_timing("ui-ws", &ui_intent_timing_from_application(kind, &result));
-            }
-
-            for time in result.events.events.iter().map(|event| event.time) {
-                origins.insert(
-                    time,
-                    WsEventOrigin {
-                        project_generation: result.project_generation,
-                        client_id,
-                        include_self_events,
-                    },
-                );
-            }
-
-            let phase = if result.acknowledgement.success {
-                UiControlPhase::Applied
-            } else {
-                UiControlPhase::Rejected
-            };
-            send_to_client(
-                clients,
-                client_id,
-                WsServerMessage::Control {
-                    update: UiControlUpdate {
-                        request_id,
-                        phase,
-                        acknowledgement: Some(result.acknowledgement),
-                        acknowledgements: Vec::new(),
-                    },
-                },
             );
         }
         WsHubCommand::IntentBatch {
@@ -303,75 +311,19 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
             intents,
             include_self_events,
         } => {
-            let total_started = ui_perf_trace_enabled().then(Instant::now);
-            let Some(batch) =
-                apply_ws_transactions(context, clients, client_id, &request_id, project_generation, intents)
-            else {
-                return;
-            };
-            save_preferences_after_change(
-                &context.runtime,
-                context.preferences.as_ref(),
-                batch.preferences_changed,
-            );
-            let mut produced_times = Vec::<(ProjectGeneration, EngineTime)>::new();
-            let mut acks = Vec::<UiAck>::with_capacity(batch.transactions.len());
-            let mut timing_rows = total_started.map(|_| Vec::with_capacity(batch.transactions.len()));
-            for result in batch.transactions {
-                produced_times.extend(
-                    result
-                        .events
-                        .events
-                        .iter()
-                        .map(|event| (result.project_generation, event.time)),
-                );
-                if let Some(rows) = timing_rows.as_mut() {
-                    rows.push(ui_intent_timing_from_application("batch", &result));
-                }
-                acks.push(result.acknowledgement);
-            }
-            if let Some((total_started, rows)) = total_started.zip(timing_rows) {
-                let batch_total_ms = total_started.elapsed().as_millis();
-                for timing in &rows {
-                    log_ui_intent_timing("ui-ws", timing);
-                }
-                if acks.len() > 1 || batch_total_ms >= 5 {
-                    eprintln!(
-                        "[ui-ws] intent_batch count={} events={} total_ms={}",
-                        acks.len(),
-                        produced_times.len(),
-                        batch_total_ms
-                    );
-                }
-            }
-
-            for (project_generation, time) in produced_times {
-                origins.insert(
-                    time,
-                    WsEventOrigin {
-                        project_generation,
-                        client_id,
-                        include_self_events,
-                    },
-                );
-            }
-
-            let phase = if acks.iter().all(|ack| ack.success) {
-                UiControlPhase::Applied
-            } else {
-                UiControlPhase::Rejected
-            };
-            send_to_client(
+            apply_ws_transactions(
+                context,
                 clients,
-                client_id,
-                WsServerMessage::Control {
-                    update: UiControlUpdate {
-                        request_id,
-                        phase,
-                        acknowledgement: None,
-                        acknowledgements: acks,
-                    },
+                origins,
+                pending,
+                WsControlRequest {
+                    client_id,
+                    request_id,
+                    include_self_events,
+                    format: WsControlFormat::Batch(ui_perf_trace_enabled().then(Instant::now)),
                 },
+                project_generation,
+                intents,
             );
         }
     }
@@ -381,35 +333,111 @@ pub(super) fn handle_ws_hub_command<T: ProjectLifecycle>(
 fn apply_ws_transactions<T: ProjectLifecycle>(
     context: &WsHubContext<T>,
     clients: &mut HashMap<u64, WsClientState>,
-    client_id: u64,
-    request_id: &str,
+    origins: &mut HashMap<EngineTime, WsEventOrigin>,
+    pending: &mut PendingWsWork,
+    request: WsControlRequest,
     project_generation: Option<u64>,
     intents: Vec<UiEditIntent>,
-) -> Option<golden_engine::application::AppliedUiTransactionBatch> {
-    let client = clients.get(&client_id)?;
-    let pending =
+) {
+    let Some(client) = clients.get(&request.client_id) else {
+        return;
+    };
+    let operation =
         match context
             .runtime
             .submit_ui_client_transaction_batch(intents, &client.connection, project_generation, true)
         {
-            Ok(pending) => pending,
+            Ok(operation) => operation,
             Err(error) => {
-                send_application_error(clients, client_id, request_id.to_owned(), &error);
-                return None;
+                send_application_error(clients, request.client_id, request.request_id, &error);
+                return;
             }
         };
     send_to_client(
         clients,
-        client_id,
+        request.client_id,
         WsServerMessage::Control {
-            update: UiControlUpdate::pending(request_id.to_owned(), UiControlPhase::Accepted),
+            update: UiControlUpdate::pending(request.request_id.clone(), UiControlPhase::Accepted),
         },
     );
-    match pending.wait() {
-        Ok(result) => Some(result),
+    if operation.is_deferred() {
+        pending.operations.push((request, operation));
+    } else {
+        finish_ws_transactions(context, clients, origins, &request, operation.wait());
+    }
+}
+
+fn finish_ws_transactions<T: ProjectLifecycle>(
+    context: &WsHubContext<T>,
+    clients: &mut HashMap<u64, WsClientState>,
+    origins: &mut HashMap<EngineTime, WsEventOrigin>,
+    request: &WsControlRequest,
+    result: Result<AppliedUiTransactionBatch, ApplicationError>,
+) {
+    let batch = match result {
+        Ok(batch) => batch,
         Err(error) => {
-            send_application_error(clients, client_id, request_id.to_owned(), &error);
-            None
+            send_application_error(clients, request.client_id, request.request_id.clone(), &error);
+            return;
+        }
+    };
+    save_preferences_after_change(
+        &context.runtime,
+        context.preferences.as_ref(),
+        batch.preferences_changed,
+    );
+    let mut event_count = 0;
+    let kind = match request.format {
+        WsControlFormat::Single(kind) => kind,
+        WsControlFormat::Batch(Some(_)) => Some("batch"),
+        WsControlFormat::Batch(None) => None,
+    };
+    let mut acks = Vec::with_capacity(batch.transactions.len());
+    for result in batch.transactions {
+        for event in result.events.events.iter() {
+            origins.insert(
+                event.time,
+                WsEventOrigin {
+                    project_generation: result.project_generation,
+                    client_id: request.client_id,
+                    include_self_events: request.include_self_events,
+                },
+            );
+        }
+        event_count += result.events.events.len();
+        if let Some(kind) = kind {
+            log_ui_intent_timing("ui-ws", &ui_intent_timing_from_application(kind, &result));
+        }
+        acks.push(result.acknowledgement);
+    }
+    if let WsControlFormat::Batch(Some(started)) = request.format {
+        let total_ms = started.elapsed().as_millis();
+        if acks.len() > 1 || total_ms >= 5 {
+            eprintln!(
+                "[ui-ws] intent_batch count={} events={event_count} total_ms={total_ms}",
+                acks.len()
+            );
         }
     }
+    let phase = if acks.iter().all(|ack| ack.success) {
+        UiControlPhase::Applied
+    } else {
+        UiControlPhase::Rejected
+    };
+    let acknowledgement = match request.format {
+        WsControlFormat::Single(_) => Some(acks.pop().expect("single intent acknowledgement")),
+        WsControlFormat::Batch(_) => None,
+    };
+    send_to_client(
+        clients,
+        request.client_id,
+        WsServerMessage::Control {
+            update: UiControlUpdate {
+                request_id: request.request_id.clone(),
+                phase,
+                acknowledgement,
+                acknowledgements: acks,
+            },
+        },
+    );
 }

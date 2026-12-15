@@ -70,6 +70,22 @@ fn decode_level_reply<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64,
             .recv_timeout(Duration::from_secs(8))
             .map_err(serde::de::Error::custom)?;
     }
+    if let Some(directory) = std::env::var_os("GOLDEN_EXTENSION_FIXTURE_GATE") {
+        let directory = std::path::PathBuf::from(directory);
+        match std::fs::rename(directory.join("reply.arm"), directory.join("reply.ready")) {
+            Ok(()) => {
+                let until = std::time::Instant::now() + Duration::from_secs(8);
+                while !directory.join("reply.resume").exists() {
+                    if std::time::Instant::now() >= until {
+                        return Err(serde::de::Error::custom("Level fixture reply was not released"));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(serde::de::Error::custom(error)),
+        }
+    }
     Ok(value)
 }
 

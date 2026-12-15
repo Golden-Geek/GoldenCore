@@ -10,6 +10,7 @@ mod graph_editing;
 pub use error::{ApplicationError, CommittedSave};
 pub use golden_runtime::{ControlError, ControlErrorKind};
 mod app_operations;
+mod extension_app_operations;
 mod extension_catalog;
 mod extension_commands;
 mod extension_gestures;
@@ -22,6 +23,7 @@ mod script_operations;
 mod transactions;
 
 pub use app_operations::apply_project_intent;
+pub use extension_app_operations::ExtensionAppOperation;
 pub use extension_commands::{
     ExtensionCommandCancellation, ExtensionDecisionCommand, ExtensionDecisionReceipt, ExtensionParameterWrite,
 };
@@ -318,6 +320,7 @@ struct ProductionRuntimeInner<T: ProjectLifecycle> {
     input_port: ProductionInputPort,
     next_project_generation: AtomicU64,
     next_extension_command: AtomicU64,
+    extension_app_requests: Arc<crate::extensions::guest::RequestQuota>,
     latest_requested_project_generation: Arc<AtomicU64>,
     project_replacement_fault_hook: ProjectReplacementFaultHook,
     project_retirements: RetirementPool,
@@ -384,6 +387,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 input_port,
                 next_project_generation: AtomicU64::new(ProjectGeneration::INITIAL.get() + 1),
                 next_extension_command: AtomicU64::new(1),
+                extension_app_requests: Arc::new(crate::extensions::guest::RequestQuota::new(8, 2 * 1024 * 1024)),
                 latest_requested_project_generation: Arc::new(AtomicU64::new(ProjectGeneration::INITIAL.get())),
                 project_replacement_fault_hook: ProjectReplacementFaultHook::default(),
                 project_retirements: RetirementPool::new(

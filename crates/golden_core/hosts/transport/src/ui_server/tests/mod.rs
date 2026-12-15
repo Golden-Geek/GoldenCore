@@ -693,8 +693,8 @@ fn cursor_resync_advances_past_the_replacement_marker() {
     let outbound = clients.get(&1).unwrap().outbound.clone();
     let mut origins = HashMap::new();
 
-    dispatch_ws_batches(&read_model, &mut clients, &mut origins, false);
-    dispatch_ws_batches(&read_model, &mut clients, &mut origins, false);
+    dispatch_ws_batches(&read_model, &mut clients, &mut origins, false, &[]);
+    dispatch_ws_batches(&read_model, &mut clients, &mut origins, false, &[]);
 
     assert_eq!(
         clients

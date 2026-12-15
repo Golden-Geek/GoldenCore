@@ -1,203 +1,27 @@
-#[path = "fixtures/extension_level.rs"]
-#[allow(dead_code)]
-mod level;
+#[path = "fixtures/extension_behavior_app.rs"]
+mod fixture;
 
 use std::{sync::mpsc, thread, time::Duration};
 
+use fixture::{BehaviorNode, DOUBLE, apply, command, level, level_param, observe, uuid};
 use golden_core::{
-    app::PROJECT_SETTINGS_DECL_ID,
-    app::{ProjectLifecycle, create_new_project_engine, load_sparse_project_file, prepare_engine_for_runtime},
+    app::{PROJECT_SETTINGS_DECL_ID, create_new_project_engine, load_sparse_project_file, prepare_engine_for_runtime},
     application::{
-        ApplicationError, ExtensionDecisionCommand, ExtensionDecisionReceipt, ExtensionParameterWrite,
-        ProductionRuntime, ProjectReplacement, ProjectSaveRequest,
+        ApplicationError, ExtensionDecisionReceipt, ExtensionParameterWrite, ProductionRuntime, ProjectReplacement,
+        ProjectSaveRequest, UiClientLease,
     },
-    edit::NodeTree,
-    engine::Engine,
     extensions::{
-        ArchiveLimits, ChoiceRequest, ChoiceStatus, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase,
-        ExtensionBuilder, ExtensionChange, ModifierScope, ModifierSelection, ModifierStage, PackageArtifact,
-        PackageManifest, PackageStore, QualifiedId,
+        ArchiveLimits, ChoiceRequest, ChoiceStatus, DiagnosticCode, ExtensionChange, PackageArtifact, PackageManifest,
+        PackageStore,
     },
-    node::{DeclId, Folder, Node, NodeId, NodeUuid},
-    parameter::{ParamValue, Parameter, ParameterChangeCheck, ParameterEventBehaviour},
+    node::{Node, NodeUuid},
+    parameter::{ParamValue, ParameterEventBehaviour},
     transport::{UiServerConfig, UiServerShutdown, run_with_ui_server_config_and_ready},
     ui_sync::{UiEditIntent, UiEventKind, UiProjectFileSpec},
 };
-use level::{IDENTITY, Level, LevelInput, LevelOutput};
+use level::{IDENTITY, LevelInput, LevelOutput};
 
-const DOUBLE: &str = "studio.levels:double";
-const MODIFIER_ROWS: [&str; 2] = ["plus-one", "times-two"];
 const PACKAGE_DIGEST: &str = "48029c1b3d276c2d9037e081d4364d0d5985c7c28a7b61a4dfbcc503dabc4210";
-
-golden_core::define_node_enum!(
-    pub enum BehaviorNode {
-        Level,
-    }
-);
-
-impl ProjectLifecycle for BehaviorNode {
-    fn application_id() -> &'static str {
-        "fixture"
-    }
-
-    fn register_extensions(builder: &mut ExtensionBuilder<'_>) -> ContractResult<()> {
-        level::register_composable_level_decision(builder)
-    }
-
-    fn project_settings_tree() -> Option<NodeTree> {
-        Some(
-            level::settings_tree(false)
-                .with_child(modifier_folder("Input modifiers", "input_modifiers", &MODIFIER_ROWS))
-                .with_child(modifier_folder(
-                    "Output modifiers",
-                    "output_modifiers",
-                    &["subtract-one"],
-                )),
-        )
-    }
-
-    fn extension_modifier_selections(engine: &Engine<Self>) -> ContractResult<Vec<ModifierSelection>> {
-        let tree = engine.process_tree_snapshot();
-        let Some(settings) = tree.find_child_by_decl_id(engine.root, PROJECT_SETTINGS_DECL_ID) else {
-            return Ok(Vec::new());
-        };
-        let mut selections = Vec::new();
-        for (stage, folder) in [
-            (ModifierStage::Input, "input_modifiers"),
-            (ModifierStage::Output, "output_modifiers"),
-        ] {
-            let Some(folder) = tree.find_child_by_decl_id(settings, folder) else {
-                continue;
-            };
-            let mut selected = Vec::new();
-            for &row in tree.child_ids_slice(folder) {
-                let Some(enabled) = tree.find_child_by_decl_id(row, "selected") else {
-                    continue;
-                };
-                if level::value(engine, enabled) == ParamValue::Bool(true) {
-                    let implementation = tree
-                        .find_child_by_decl_id(row, "implementation")
-                        .map(|key| level::value(engine, key));
-                    let Some(ParamValue::Enum(key)) = implementation else {
-                        return Err(invalid_modifier_row());
-                    };
-                    selected.push(key.parse().map_err(|_| invalid_modifier_row())?);
-                }
-            }
-            selections.push(ModifierSelection {
-                contract: level::key(),
-                stage,
-                scope: ModifierScope::Project,
-                enabled: selected.iter().cloned().collect(),
-                user_order: selected,
-            });
-        }
-        Ok(selections)
-    }
-
-    fn initialize_new_project(engine: &mut Engine<Self>) -> Result<(), String> {
-        engine.add_node(Level::new().into(), Some(engine.root));
-        engine.apply_edits().map_err(|error| error.to_string())
-    }
-
-    fn validate_ui_intent(_engine: &Engine<Self>, intent: &UiEditIntent) -> Result<(), String> {
-        if matches!(
-            intent,
-            UiEditIntent::SetParam {
-                value: ParamValue::Float(8.0),
-                ..
-            }
-        ) {
-            return Err("fixture app policy rejects 8".into());
-        }
-        Ok(())
-    }
-}
-
-fn modifier_folder(name: &str, id: &str, rows: &[&str]) -> NodeTree {
-    let mut folder = Folder::new(name);
-    folder.node_data_mut().meta.decl_id = DeclId(id.into());
-    let mut folder = NodeTree::new(folder);
-    for &id in rows {
-        let mut row = Folder::new(id);
-        row.node_data_mut().meta.decl_id = DeclId(id.into());
-        let mut selected = Parameter::new(
-            "Include modifier",
-            ParamValue::Bool(false),
-            ParameterChangeCheck::ValueChange,
-        );
-        selected.node_data_mut().meta.decl_id = DeclId("selected".into());
-        selected.control_modes_enabled = false;
-        let mut implementation = Parameter::new(
-            "Implementation",
-            ParamValue::Enum(format!("studio.arithmetic:{id}")),
-            ParameterChangeCheck::ValueChange,
-        );
-        implementation.node_data_mut().meta.decl_id = DeclId("implementation".into());
-        implementation.control_modes_enabled = false;
-        folder = folder.with_child(
-            NodeTree::new(row)
-                .with_child(NodeTree::new(implementation))
-                .with_child(NodeTree::new(selected)),
-        );
-    }
-    folder
-}
-
-fn invalid_modifier_row() -> Box<Diagnostic> {
-    Box::new(Diagnostic::new(
-        DiagnosticPhase::Resolve,
-        DiagnosticCode::InvalidPayload,
-        "modifier row has an invalid implementation key",
-    ))
-}
-
-fn level_param(engine: &Engine<BehaviorNode>, id: NodeId) -> Result<NodeId, String> {
-    match engine.nodes.get(id) {
-        Some(BehaviorNode::Level(level)) => Ok(level.value_id()),
-        _ => Err("Apply requires a Level item".into()),
-    }
-}
-
-fn observe(engine: &Engine<BehaviorNode>, id: NodeId) -> Result<(Option<QualifiedId>, LevelInput), String> {
-    let node = level_param(engine, id)?;
-    let ParamValue::Float(value) = level::value(engine, node) else {
-        return Err("Level must be a Float".into());
-    };
-    let ParamValue::Enum(selection) = level::value(engine, level::choice_id(engine)) else {
-        return Err("Level transform must be a choice".into());
-    };
-    let selection = (selection != "default")
-        .then(|| selection.parse())
-        .transpose()
-        .map_err(|_| "invalid Level transform identity")?;
-    Ok((selection, LevelInput { value }))
-}
-
-fn uuid(engine: &Engine<BehaviorNode>, node: NodeId) -> NodeUuid {
-    engine.nodes.get(node).unwrap().node_data().meta.uuid
-}
-
-fn command(target: NodeUuid) -> ExtensionDecisionCommand {
-    ExtensionDecisionCommand {
-        label: "Apply Level transform".into(),
-        key: level::key(),
-        target,
-        cancellation: Default::default(),
-    }
-}
-
-fn apply(
-    runtime: &ProductionRuntime<BehaviorNode>,
-    target: NodeUuid,
-) -> Result<ExtensionDecisionReceipt<LevelOutput>, ApplicationError> {
-    runtime.apply_extension_decision(command(target), observe, |engine, node, output: &LevelOutput| {
-        Ok(vec![ExtensionParameterWrite {
-            target: uuid(engine, level_param(engine, node)?),
-            value: ParamValue::Float(output.value),
-        }])
-    })
-}
 
 fn rejected(result: Result<ExtensionDecisionReceipt<LevelOutput>, ApplicationError>, code: DiagnosticCode) -> String {
     let Some(ApplicationError::Extension(error)) = result.err() else {
@@ -212,6 +36,72 @@ type PausedApply = (
     thread::JoinHandle<Result<ExtensionDecisionReceipt<LevelOutput>, ApplicationError>>,
     mpsc::Sender<()>,
 );
+
+fn automation_apply(target: NodeUuid) -> UiEditIntent {
+    UiEditIntent::InvokeAppOperation {
+        namespace: "fixture".into(),
+        operation: "apply-level".into(),
+        payload: serde_json::json!({ "target": target }),
+    }
+}
+
+#[test]
+fn ordinary_automation_intent_uses_the_off_actor_level_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = start_fixture_runtime(directory.path());
+    let target = runtime
+        .capture_app(|engine| {
+            engine
+                .nodes
+                .iter()
+                .find_map(|(id, node)| match node {
+                    BehaviorNode::Level(_) => Some(uuid(engine, id)),
+                    _ => None,
+                })
+                .unwrap()
+        })
+        .unwrap();
+    let history = runtime.read_model().current_snapshot().history.clone();
+    let receipt = runtime.apply_ui_transaction(automation_apply(target), None).unwrap();
+    assert!(receipt.acknowledgement.success, "{:?}", receipt.acknowledgement);
+    assert_eq!(
+        receipt.acknowledgement.result.unwrap().value,
+        serde_json::json!({
+            "implementation": IDENTITY, "requested": null, "status": "default", "output": { "value": 3.0 }
+        })
+    );
+    assert_eq!(receipt.acknowledgement.history, history);
+    assert!(receipt.events.events.is_empty());
+
+    let client = UiClientLease::new(Some("fixture-automation"));
+    let generation = runtime.current_project_generation().get();
+    let stale = runtime
+        .submit_ui_client_transaction_batch(vec![automation_apply(target)], &client, Some(generation + 1), true)
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(
+        stale.transactions[0].acknowledgement.error_code.as_deref(),
+        Some("stale_project")
+    );
+    client.close();
+    let closed = runtime
+        .submit_ui_client_transaction_batch(vec![automation_apply(target)], &client, Some(generation), true)
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(
+        closed.transactions[0].acknowledgement.error_code.as_deref(),
+        Some("cancelled")
+    );
+    let before = runtime.read_model().current_cursor();
+    assert!(
+        runtime
+            .apply_ui_transaction_batch(vec![UiEditIntent::Undo, automation_apply(target)], None, true)
+            .is_err()
+    );
+    assert_eq!(runtime.read_model().current_cursor(), before);
+}
 
 fn start_fixture_runtime(profile: &std::path::Path) -> ProductionRuntime<BehaviorNode> {
     let mut engine = create_new_project_engine::<BehaviorNode>().unwrap();
