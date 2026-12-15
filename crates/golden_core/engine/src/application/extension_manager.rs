@@ -16,14 +16,19 @@ use crate::{
     blueprints::BlueprintDecl,
     extensions::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
-        ExtensionLease, GrantSet, MAX_REGISTRATIONS, ModifierSelection, PackageArtifact, PackageId, PackageProfile,
-        PackageSelection, PackageStore, Participation, PermissionScope, PreparedAuthoredType, PublishedRoutes,
-        QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, SdkExport, WireCounter, extension_blueprint_id,
+        ExtensionLease, GrantSet, MAX_REGISTRATIONS, ModifierSelection, PackageArtifact, PackageId, PackageOrigin,
+        PackageProfile, PackageSelection, PackageStore, Participation, PermissionScope, PreparedAuthoredType,
+        PublishedRoutes, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, SdkExport, WireCounter,
+        extension_blueprint_id,
         guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
         modifier_selections, prepare_published_decisions, prepare_services, resolve_extensions, sort_diagnostics,
         validate_modifier_candidate,
     },
 };
+
+mod development;
+pub use development::ExtensionDevelopmentSession;
+use development::{DevelopmentEdit, DevelopmentRequest, DevelopmentRevisions, DevelopmentSessions, attachments};
 
 use super::{
     ProductionRuntime,
@@ -47,6 +52,7 @@ pub(super) struct ManagerState {
 
 struct Progress {
     profile: PackageProfile,
+    development: DevelopmentSessions,
     candidate: Option<ExtensionCandidateStatus>,
     retiring: Vec<RetiringExtension>,
     unsaved: Option<Unconfirmed>,
@@ -97,6 +103,7 @@ impl ManagerState {
             store,
             progress: Mutex::new(Progress {
                 profile,
+                development: DevelopmentSessions::default(),
                 candidate: None,
                 retiring: Vec::new(),
                 unsaved: None,
@@ -126,14 +133,21 @@ impl ManagerState {
         Ok(())
     }
 
-    fn begin(self: &Arc<Self>, change: Option<ExtensionChange>) -> ContractResult<Preparation> {
+    fn begin(
+        self: &Arc<Self>,
+        change: Option<ExtensionChange>,
+        development: Option<&DevelopmentRequest>,
+    ) -> ContractResult<Preparation> {
         self.ensure_open()?;
+        let mut progress = self.progress.lock().expect("extension progress poisoned");
+        if let Some(request) = development {
+            progress.development.check(request.key(), request.closing())?;
+        }
         self.pending
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 (value < MAX_PREPARATIONS).then_some(value + 1)
             })
             .map_err(|_| extension_error(DiagnosticCode::Busy, "extension preparation capacity exhausted"))?;
-        let mut progress = self.progress.lock().expect("extension progress poisoned");
         let Some(serial) = self.serial.load(Ordering::Relaxed).checked_add(1) else {
             self.pending.fetch_sub(1, Ordering::AcqRel);
             return Err(extension_error(
@@ -238,6 +252,8 @@ pub struct PreparedExtensionChange<T: ProjectLifecycle> {
     restore: bool,
     disable: bool,
     modifiers: Vec<ModifierSelection>,
+    development: DevelopmentRevisions,
+    development_edit: Option<DevelopmentEdit>,
 }
 
 /// Trusted local adapter to the one extension manager in a production runtime.
@@ -356,6 +372,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 .filter_map(|(selection, scope)| {
                     let active = base.plan()?.active.get(&selection.package)?;
                     (active.selection == *selection
+                        && active.origin == PackageOrigin::Installed
                         && active.grants.iter().any(|need| PermissionScope::from(need) == *scope))
                     .then(|| selection.package.clone())
                 })
@@ -378,8 +395,14 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let mut quarantined = quarantine?;
         let base = self.runtime.extension_registry();
         if let Some(plan) = base.plan() {
+            let development = state
+                .progress
+                .lock()
+                .expect("extension progress poisoned")
+                .development
+                .revisions();
             let roots = plan
-                .revoked_grants(&persisted, &[])
+                .revoked_grants(&persisted, &attachments(&development))
                 .into_iter()
                 .map(|grant| grant.package)
                 .collect();
@@ -535,6 +558,14 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
     }
 
     fn prepare_change(&self, change: Option<ExtensionChange>) -> ContractResult<PreparedExtensionChange<T>> {
+        self.prepare_candidate(change, None)
+    }
+
+    fn prepare_candidate(
+        &self,
+        change: Option<ExtensionChange>,
+        request: Option<DevelopmentRequest>,
+    ) -> ContractResult<PreparedExtensionChange<T>> {
         let state = self.state();
         let store = state.store()?;
         if state
@@ -549,10 +580,33 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 "confirm the current registry before applying another change",
             ));
         }
-        let admission = state.begin(change.clone())?;
-        let result = self.prepare_inner(store, &admission, change.as_ref());
+        let admission = state.begin(change.clone(), request.as_ref())?;
+        let result = (|| {
+            let (mut development, approved) = state
+                .progress
+                .lock()
+                .expect("extension progress poisoned")
+                .development
+                .snapshot(request.as_ref())?;
+            let limits = self.runtime.extension_registry().description().archive_limits;
+            let development_edit = request
+                .map(|request| request.prepare(limits, &approved, &mut development))
+                .transpose()?;
+            let parts = self.prepare_inner(
+                store,
+                &admission,
+                change.as_ref(),
+                development_edit.as_ref(),
+                &development,
+            )?;
+            Ok::<_, Box<Diagnostic>>((parts, development, development_edit))
+        })();
         match result {
-            Ok((base, next, fence, blueprints, retiring, catalog, expected, enabled, modifiers)) => {
+            Ok((
+                (base, next, fence, blueprints, retiring, catalog, expected, enabled, modifiers),
+                development,
+                development_edit,
+            )) => {
                 admission.phase(ExtensionCandidatePhase::Ready, None);
                 Ok(PreparedExtensionChange {
                     admission,
@@ -567,6 +621,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     restore: change.is_none(),
                     disable: matches!(change, Some(ExtensionChange::Disable { .. })),
                     modifiers,
+                    development,
+                    development_edit,
                 })
             }
             Err(error) => {
@@ -581,6 +637,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         store: &PackageStore,
         admission: &Preparation,
         change: Option<&ExtensionChange>,
+        development_edit: Option<&DevelopmentEdit>,
+        development: &DevelopmentRevisions,
     ) -> ContractResult<PreparedParts<T>> {
         let expected = store.profile()?;
         let grants = admission
@@ -590,6 +648,19 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .expect("extension progress poisoned")
             .effective_grants(expected.grants.clone());
         let mut enabled = expected.enabled.clone();
+        let installed_change = match change {
+            Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }) => {
+                Some(&selection.package)
+            }
+            Some(ExtensionChange::Disable { package }) => Some(package),
+            None => None,
+        };
+        if installed_change.is_some_and(|id| development.contains_key(id)) {
+            return Err(extension_error(
+                DiagnosticCode::Conflict,
+                "stop the development session before changing this installed selection",
+            ));
+        }
         match change {
             Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }) => {
                 if matches!(change, Some(ExtensionChange::Update { .. }))
@@ -617,7 +688,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             }
             None => {}
         }
-        if enabled.len() > MAX_REGISTRATIONS {
+        if enabled.len() + development.keys().filter(|id| !enabled.contains_key(*id)).count() > MAX_REGISTRATIONS {
             return Err(extension_error(
                 DiagnosticCode::Deferred,
                 "host extension registration capacity exhausted",
@@ -652,7 +723,10 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .collect();
         let mut unreadable = Vec::new();
         let mut artifacts = Vec::new();
-        for selection in &selection {
+        for selection in selection
+            .iter()
+            .filter(|entry| !development.contains_key(&entry.package))
+        {
             match store.staged(&selection.package, selection.digest) {
                 Ok(artifact) => artifacts.push(artifact),
                 Err(mut error) => {
@@ -661,6 +735,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 }
             }
         }
+        artifacts.extend(development.values().map(|revision| revision.artifact.clone()));
+        let development_attachments = attachments(development);
         let builtins: Vec<_> = base.builtin_implementations().collect();
         let (mut plan, blueprints, authored, guests, prepare, published) = loop {
             admission.check()?;
@@ -669,35 +745,45 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 installed: &artifacts,
                 enabled: &selection,
                 grants: &grants,
-                development: &[],
+                development: &development_attachments,
                 builtins: &builtins,
                 modifiers: &[],
             })?;
-            if let Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }) = change {
-                if !plan.active.contains_key(&selection.package) {
+            let activating = match (change, development_edit) {
+                (Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }), _) => {
+                    Some(&selection.package)
+                }
+                (_, Some(DevelopmentEdit::Replace(key))) => Some(&key.package),
+                _ => None,
+            };
+            if let Some(package) = activating {
+                if !plan.active.contains_key(package) {
                     return Err(Box::new(
                         plan.diagnostics
                             .iter()
                             .chain(&unreadable)
-                            .find(|diagnostic| diagnostic.package.as_ref() == Some(&selection.package))
+                            .find(|diagnostic| diagnostic.package.as_ref() == Some(package))
                             .cloned()
                             .unwrap_or_else(|| *extension_error(DiagnosticCode::Rejected, "package cannot activate")),
                     ));
                 }
                 if let Some(previous) = base.plan() {
-                    plan.check_update_from(previous, &[selection.package.clone()].into())?;
+                    plan.check_update_from(previous, &[package.clone()].into())?;
                 }
             }
             let failed_before = |package: &PackageId| {
                 !base.leases.contains_key(package)
-                    && !matches!(change, Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }) if &selection.package == package)
+                    && activating != Some(package)
+                    && !development.contains_key(package)
+                    && artifacts.iter().any(|artifact| &artifact.manifest().id == package)
             };
             let prepared: ContractResult<_> = (|| {
                 validate_modifier_candidate(
                     &mut plan,
                     base.plan(),
                     &modifiers,
-                    matches!(change, None | Some(ExtensionChange::Disable { .. })),
+                    matches!(change, Some(ExtensionChange::Disable { .. }))
+                        || (change.is_none() && development_edit.is_none_or(DevelopmentEdit::closing)),
                 )?;
                 let published = PublishedRoutes {
                     decisions: prepare_published_decisions(&base, &plan)?,
@@ -824,6 +910,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             restore,
             disable,
             modifiers,
+            development,
+            development_edit,
         } = prepared;
         let store = state.store()?;
         admission.check()?;
@@ -834,7 +922,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .effective_grants(expected.grants.clone());
         if next
             .plan()
-            .is_some_and(|plan| !plan.revoked_grants(&grants, &[]).is_empty())
+            .is_some_and(|plan| !plan.revoked_grants(&grants, &attachments(&development)).is_empty())
         {
             return Err(extension_error(
                 DiagnosticCode::PermissionDenied,
@@ -911,6 +999,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                         "catalog targets changed before publication",
                     ));
                 }
+                cutover
+                    .development
+                    .check_publication(&development, development_edit.as_ref())?;
                 for blueprint in &blueprints {
                     if state.engine.blueprint_decl(&blueprint.id).is_some() && !base.blueprints.contains(&blueprint.id)
                     {
@@ -937,6 +1028,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                         worker.cancel();
                     }
                 }
+                cutover.development.publish(development_edit, development);
                 state.engine.extension_registry = Some(next.clone());
                 published.store(next.clone());
                 cutover.retiring.extend(retired_workers);

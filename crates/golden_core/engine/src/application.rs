@@ -30,8 +30,8 @@ pub use extension_commands::{
 pub(crate) use extension_gestures::ExtensionGestureOwner;
 pub use extension_gestures::{ExtensionGesture, ExtensionGestureReceipt};
 pub use extension_manager::{
-    ExtensionCandidatePhase, ExtensionCandidateStatus, ExtensionChange, ExtensionManager, ExtensionStatus,
-    PreparedExtensionChange,
+    ExtensionCandidatePhase, ExtensionCandidateStatus, ExtensionChange, ExtensionDevelopmentSession, ExtensionManager,
+    ExtensionStatus, PreparedExtensionChange,
 };
 pub use extension_observation::{
     ExtensionObservation, ExtensionObservationBatch, ExtensionObservationCause, ExtensionObservationScope,

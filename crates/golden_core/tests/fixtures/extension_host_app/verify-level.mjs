@@ -6,9 +6,10 @@ import net from 'node:net';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [executable, evidence, lane = 'headless', surface = 'automation', compiledPackage] = process.argv.slice(2);
+const [executable, evidence, lane = 'headless', surface = 'automation', compiledPackage, scenario = 'installed'] = process.argv.slice(2);
 assert(executable && evidence && ['headless', 'desktop'].includes(lane), 'pass the Level fixture binary, a new evidence directory and a lane');
 assert(['automation', 'script'].includes(surface), 'choose the automation or script surface');
+assert(['installed', 'development'].includes(scenario), 'choose the installed or development scenario');
 const directory = path.resolve(evidence);
 await mkdir(directory);
 async function listener() {
@@ -30,7 +31,8 @@ const app = spawn(path.resolve(executable), [
 	env: {
 		...process.env, APPDATA: directory, LOCALAPPDATA: directory, XDG_DATA_HOME: directory, XDG_CONFIG_HOME: directory,
 		GC_UI_BIND: `127.0.0.1:${port}`, GOLDEN_EXTENSION_FIXTURE_GATE: directory,
-		...(compiledPackage && { GOLDEN_LEVEL_COMPILED_PACKAGE: path.resolve(compiledPackage) })
+		...(compiledPackage && { GOLDEN_LEVEL_COMPILED_PACKAGE: path.resolve(compiledPackage) }),
+		...(scenario === 'development' && { GOLDEN_LEVEL_DEVELOPMENT_FIXTURE: '1' })
 	}
 });
 const exit = once(app, 'exit');
@@ -375,10 +377,18 @@ try {
 	await undo();
 	await resume('failed-update');
 
-	await phase('disabled');
-	const disabled = await reopen(await post('snapshot'));
-	await run('disabled fallback', disabled, success(3, identity, double, 'fallback'), 'ws');
-	await resume('disabled');
+	if (scenario === 'development') {
+		await phase('disconnected');
+		const disconnected = await reopen(await post('snapshot'));
+		await run('disconnected double', disconnected, success(6, double, double, 'selected', true), 'ws');
+		await undo();
+		await resume('disconnected');
+	} else {
+		await phase('disabled');
+		const disabled = await reopen(await post('snapshot'));
+		await run('disabled fallback', disabled, success(3, identity, double, 'fallback'), 'ws');
+		await resume('disabled');
+	}
 
 	await phase('restored');
 	const restored = await run('restored triple', await post('snapshot'), success(9, double, double, 'selected', true));

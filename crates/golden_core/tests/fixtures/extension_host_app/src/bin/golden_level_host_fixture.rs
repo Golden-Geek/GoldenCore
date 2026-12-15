@@ -16,7 +16,10 @@ use golden_core::{
         DesktopHostConfig, HostServices, UiAsset, UiServerConfig, parse_launch_args_from_env, run_default_with_services,
     },
     application::ProductionRuntime,
-    extensions::{ArchiveLimits, DiagnosticCode, ExtensionChange, ExtensionLease, PackageArtifact, PackageManifest},
+    extensions::{
+        ArchiveLimits, DiagnosticCode, ExtensionChange, ExtensionLease, PackageArtifact, PackageManifest,
+        PackageOrigin, PackageSelection, PackageVersion,
+    },
 };
 
 static FRONTEND: &[UiAsset] = &[UiAsset {
@@ -102,21 +105,16 @@ fn main() -> io::Result<()> {
 fn exercise(runtime: ProductionRuntime<BehaviorNode>, directory: &Path) -> ExtensionLease {
     let manager = runtime.extensions();
     let stage = |version, source: &[u8]| {
-        let mut manifest: PackageManifest = serde_json::from_str(LEVEL_MANIFEST).unwrap();
-        manifest.version = version;
-        manifest.files.clear();
-        let artifact = PackageArtifact::pack(
-            manifest,
-            [("behavior.js".parse().unwrap(), source.to_vec())].into(),
-            ArchiveLimits::default(),
-        )
-        .unwrap();
+        let artifact = level_artifact(version, source);
         manager.stage(artifact.archive_bytes().to_vec()).unwrap()
     };
     let double = match std::env::var_os("GOLDEN_LEVEL_COMPILED_PACKAGE") {
         Some(path) => manager.stage_file(Path::new(&path)).unwrap(),
         None => stage("1.0.0".parse().unwrap(), DOUBLE),
     };
+    if std::env::var_os("GOLDEN_LEVEL_DEVELOPMENT_FIXTURE").is_some() {
+        return exercise_development(&runtime, directory, double);
+    }
     let triple = stage("1.1.0".parse().unwrap(), TRIPLE);
     let broken = stage("1.2.0".parse().unwrap(), BROKEN);
     gate(directory, "staged");
@@ -151,6 +149,84 @@ fn exercise(runtime: ProductionRuntime<BehaviorNode>, directory: &Path) -> Exten
         .unwrap();
     gate(directory, "restored");
     runtime.extension_registry().lease(&triple.package).unwrap()
+}
+
+fn exercise_development(
+    runtime: &ProductionRuntime<BehaviorNode>,
+    directory: &Path,
+    installed: PackageSelection,
+) -> ExtensionLease {
+    let manager = runtime.extensions();
+    let triple = level_artifact("1.1.0".parse().unwrap(), TRIPLE);
+    let broken = level_artifact("1.2.0".parse().unwrap(), BROKEN);
+    gate(directory, "staged");
+    manager
+        .apply(ExtensionChange::Enable {
+            selection: installed.clone(),
+        })
+        .unwrap();
+    let profile = directory.join("extensions/profile.json");
+    let durable = fs::read(&profile).unwrap();
+    let session = manager
+        .start_development(installed.package.clone(), Default::default())
+        .unwrap();
+    gate(directory, "enabled");
+    let changed = manager
+        .apply_development(&session, triple.archive_bytes().to_vec())
+        .unwrap();
+    assert_eq!(
+        changed.active[&installed.package].origin,
+        PackageOrigin::Development {
+            attachment: session.attachment()
+        }
+    );
+    gate(directory, "updated");
+    let current = runtime.extension_registry();
+    assert_eq!(
+        manager
+            .apply_development(&session, broken.archive_bytes().to_vec())
+            .unwrap_err()
+            .code,
+        DiagnosticCode::InvalidPackage,
+    );
+    assert!(std::sync::Arc::ptr_eq(&current, &runtime.extension_registry()));
+    gate(directory, "failed-update");
+    wait_for_retiring(runtime);
+    let restored = manager.stop_development(&session).unwrap();
+    assert_eq!(restored.active[&installed.package].origin, PackageOrigin::Installed);
+    assert_eq!(restored.active[&installed.package].selection, installed);
+    gate(directory, "disconnected");
+    wait_for_retiring(runtime);
+    let reopened = manager
+        .start_development(installed.package.clone(), Default::default())
+        .unwrap();
+    assert_ne!(session.attachment(), reopened.attachment());
+    manager
+        .apply_development(&reopened, triple.archive_bytes().to_vec())
+        .unwrap();
+    assert_eq!(fs::read(profile).unwrap(), durable);
+    gate(directory, "restored");
+    runtime.extension_registry().lease(&installed.package).unwrap()
+}
+
+fn wait_for_retiring(runtime: &ProductionRuntime<BehaviorNode>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !runtime.extensions().status().retiring.is_empty() {
+        assert!(Instant::now() < deadline, "the replaced fixture worker did not retire");
+        thread::yield_now();
+    }
+}
+
+fn level_artifact(version: PackageVersion, source: &[u8]) -> PackageArtifact {
+    let mut manifest: PackageManifest = serde_json::from_str(LEVEL_MANIFEST).unwrap();
+    manifest.version = version;
+    manifest.files.clear();
+    PackageArtifact::pack(
+        manifest,
+        [("behavior.js".parse().unwrap(), source.to_vec())].into(),
+        ArchiveLimits::default(),
+    )
+    .unwrap()
 }
 
 fn gate(directory: &Path, phase: &str) {
