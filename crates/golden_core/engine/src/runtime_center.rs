@@ -608,15 +608,6 @@ impl<T: Node> ProductionState<T> {
             });
         }
 
-        #[cfg(feature = "extension-operations")]
-        let engine = {
-            let mut engine = engine;
-            engine.extension_operations = self.engine.extension_operations.as_ref().map(|operations| {
-                operations.retire();
-                operations.next_project()
-            });
-            engine
-        };
         let previous = std::mem::replace(&mut self.engine, engine);
         self.ui_session_lease = None;
         self.semantic = semantic;
@@ -654,10 +645,6 @@ impl<T: Node> ProductionState<T> {
     }
 
     pub(crate) fn pause_project(&mut self, message: String) {
-        #[cfg(feature = "extension-operations")]
-        if let Some(operations) = &self.engine.extension_operations {
-            operations.retire();
-        }
         self.project_pause_error = Some(message);
     }
 

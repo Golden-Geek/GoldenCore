@@ -48,11 +48,10 @@ export function developmentContentSecurityPolicy(policy, location, backendPort =
 	const directives = policy
 		.split(';')
 		.map((part) => part.trim())
-		.filter((part) => part && !/^(?:connect-src|frame-src)\s/.test(part));
+		.filter((part) => part && !/^connect-src\s/.test(part));
 	directives.push(
 		`connect-src 'self' ${backend.origin} ${backendSocket.origin} ${frontendSocket.origin} ipc: http://ipc.localhost`
 	);
-	directives.push(`frame-src 'self' ${backend.origin}/extension-panels/`);
 	directives.push("frame-ancestors 'none'");
 	return directives.join('; ');
 }

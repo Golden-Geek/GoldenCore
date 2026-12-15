@@ -70,16 +70,15 @@ fn preset_history_republishes_the_saved_typed_cells() {
         .queue_catalog_create(manager, PRESET_GROUP_TYPE, None, None)
         .unwrap();
     engine.apply_edits().unwrap();
-    let container = |engine: &Engine<CaptureNode>, declaration: &str| {
-        engine
-            .nodes
-            .iter()
-            .find(|(_, node)| node.node_data().meta.decl_id.0 == declaration)
-            .unwrap()
-            .0
-    };
-    let members = container(&engine, "members");
-    let presets = container(&engine, "presets");
+    let tree = engine.process_tree_snapshot();
+    let group = tree
+        .child_ids_slice(manager)
+        .iter()
+        .copied()
+        .find(|&id| tree.node(id).is_some_and(|node| node.node_type == PRESET_GROUP_TYPE))
+        .unwrap();
+    let members = tree.find_child_by_decl_id(group, "members").unwrap();
+    let presets = tree.find_child_by_decl_id(group, "presets").unwrap();
     engine
         .queue_catalog_create(members, PRESET_MEMBER_TYPE, None, None)
         .unwrap();

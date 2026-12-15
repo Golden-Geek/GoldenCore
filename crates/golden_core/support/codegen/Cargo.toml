@@ -13,7 +13,6 @@ path = "src/lib.rs"
 d3d11 = ["dep:windows"]
 
 [dependencies]
-golden_extensions.workspace = true
 golden_graph = { path = "../../../golden_graph" }
 golden_protocol = { path = "../../services/protocol" }
 golden_script_contract.workspace = true

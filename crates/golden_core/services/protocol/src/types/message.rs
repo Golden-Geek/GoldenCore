@@ -1,7 +1,7 @@
 use super::*;
 
 /// Current UI protocol version.
-pub const UI_PROTOCOL_VERSION: &str = "0.16.0";
+pub const UI_PROTOCOL_VERSION: &str = "0.17.0";
 
 /// A replay boundary in one authoritative project lifetime; event clocks may repeat on replacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -331,66 +331,6 @@ pub struct UiSnapshotRequest {
     /// Whether any active grouped edit should be cancelled before snapshotting.
     #[serde(default)]
     pub cancel_active_edit_session: bool,
-}
-
-/// Run an installed extension operation in the originating project.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct UiExtensionOperationRequest {
-    /// Project generation captured when the caller gathered the input.
-    pub project_generation: u64,
-    /// Qualified package and operation ID.
-    pub operation: String,
-    /// JSON input passed to the guest as UTF-8 bytes.
-    pub input: serde_json::Value,
-}
-
-/// JSON output returned by an extension operation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-pub struct UiExtensionOperationResult {
-    /// Project generation that authorized the invocation.
-    pub project_generation: u64,
-    /// Decoded output from the guest.
-    pub value: serde_json::Value,
-}
-
-/// Typed values and nested collections for one appended extension record.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct UiExtensionRecord {
-    /// Typed declarations relative to the record root. Omitted values retain their schema defaults.
-    #[serde(default)]
-    pub values: std::collections::BTreeMap<String, ParamValue>,
-    /// Nested collections, addressed by declaration path relative to the record root.
-    #[serde(default)]
-    pub collections: std::collections::BTreeMap<String, Vec<UiExtensionRecord>>,
-}
-
-/// Payload of the Golden extension record append operation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct UiAppendExtensionRecord {
-    /// Authored extension node that owns this collection.
-    pub target: NodeUuid,
-    /// Collection declaration path relative to the extension root.
-    pub collection: String,
-    /// New row typed against the collection's installed schema.
-    pub record: UiExtensionRecord,
-}
-
-/// A dockable panel supplied by an installed extension package.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct UiExtensionPanelDescriptor {
-    /// Persistent qualified panel ID.
-    pub id: String,
-    /// Label used in the workbench panel menu and tab.
-    pub label: String,
-    /// Session-hosted sandboxed HTML entry. Layouts persist the ID instead.
-    pub path: String,
-    /// Qualified types whose authored node subtrees the panel can access.
-    pub node_types: Vec<String>,
-    /// Qualified WebAssembly operations the panel can invoke.
-    pub operations: Vec<String>,
 }
 
 /// HTTP replay request payload.

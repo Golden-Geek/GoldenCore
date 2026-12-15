@@ -10,8 +10,6 @@ mod graph_editing;
 pub use error::{ApplicationError, CommittedSave};
 pub use golden_runtime::{ControlError, ControlErrorKind};
 mod app_operations;
-#[cfg(feature = "extension-operations")]
-mod extension_operations;
 mod project_document;
 mod project_persistence;
 mod project_replacement;
@@ -19,10 +17,6 @@ mod script_operations;
 mod transactions;
 
 pub use app_operations::apply_project_intent;
-#[cfg(feature = "extension-operations")]
-pub(crate) use extension_operations::ProjectOperationScope;
-#[cfg(feature = "extension-operations")]
-pub use extension_operations::{ExtensionDispatchError, MAX_EXTENSION_OPERATION_BYTES, PendingExtensionOperation};
 pub use script_operations::service_script_app_operations;
 
 pub use crate::runtime_center::UiClientLease;
@@ -297,7 +291,6 @@ pub struct RuntimeStartRequest {
 
 struct ProductionRuntimeInner<T: ProjectLifecycle> {
     control: ControlActor<ProductionState<T>>,
-    extensions: Option<Arc<golden_extensions::ExtensionDiscovery>>,
     read_model: Arc<UiReadModel>,
     project_document: Arc<ProjectDocumentReadModel>,
     read_model_publication_hook: ReadModelPublicationHook,
@@ -332,11 +325,6 @@ impl<T: ProjectLifecycle> Clone for ProductionRuntime<T> {
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
     /// Wraps an already-created engine and seeds its immutable observation projection.
     pub fn new(mut engine: Engine<T>, project_file: UiProjectFileSpec) -> Result<Self, ApplicationError> {
-        let extensions = engine.extension_discovery().cloned();
-        #[cfg(feature = "extension-operations")]
-        {
-            engine.extension_operations = extension_operations::start_worker(extensions.as_ref())?;
-        }
         let project_was_saved = project_file.current_path.is_some();
         engine.set_project_file_path(project_file.current_path.as_deref().map(std::path::Path::new));
         let read_model = Arc::new(UiReadModel::from_engine(&engine, project_file));
@@ -347,7 +335,6 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         Ok(Self {
             inner: Arc::new(ProductionRuntimeInner {
                 control,
-                extensions,
                 read_model,
                 project_document,
                 read_model_publication_hook: ReadModelPublicationHook::default(),
@@ -369,11 +356,6 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     /// Returns the immutable observation projection used by transport read paths.
     pub fn read_model(&self) -> Arc<UiReadModel> {
         self.inner.read_model.clone()
-    }
-
-    /// The immutable installed-package snapshot shared by all projects in this host session.
-    pub fn extension_discovery(&self) -> Option<Arc<golden_extensions::ExtensionDiscovery>> {
-        self.inner.extensions.clone()
     }
 
     /// Captures app-owned immutable metadata on the authoritative control thread.

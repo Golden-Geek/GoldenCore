@@ -47,8 +47,6 @@ mod application_error;
 mod browser_previews;
 mod content_security;
 mod delivery;
-mod extension_panels;
-mod extensions;
 mod http;
 mod hub;
 pub(crate) mod oscquery;
@@ -61,7 +59,6 @@ use application_error::*;
 pub use browser_previews::{BrowserPreviewEncoding, BrowserPreviewStream, BrowserPreviews};
 use content_security::FrontendSecurity;
 use delivery::*;
-pub use extensions::ExtensionHostConfig;
 use http::*;
 use hub::*;
 use session::{Capability, SessionGrant, SessionRegistry};
@@ -154,8 +151,6 @@ pub struct UiServerConfig {
     pub preferences: Option<UiPreferencesConfig>,
     /// Optional live browser previews supplied by the application's renderer.
     pub browser_previews: Option<BrowserPreviews>,
-    /// Optional local extension package store and developer roots.
-    pub extension_host: Option<ExtensionHostConfig>,
 }
 
 /// Versioned readiness snapshot for the built-in UI host and its active UI sessions.
@@ -206,14 +201,12 @@ impl Default for UiServerConfig {
             frontend_assets: &[],
             preferences: None,
             browser_previews: None,
-            extension_host: None,
         }
     }
 }
 
 struct ServerState<T: ProjectLifecycle> {
     frontend_security: Arc<FrontendSecurity>,
-    extension_panels: Arc<extension_panels::ExtensionPanels>,
     sessions: Arc<SessionRegistry>,
     request_access: Arc<RequestAccessPolicy>,
     runtime: ProductionRuntime<T>,
@@ -229,7 +222,6 @@ impl<T: ProjectLifecycle> Clone for ServerState<T> {
     fn clone(&self) -> Self {
         Self {
             frontend_security: self.frontend_security.clone(),
-            extension_panels: self.extension_panels.clone(),
             sessions: self.sessions.clone(),
             request_access: self.request_access.clone(),
             runtime: self.runtime.clone(),
@@ -544,9 +536,6 @@ pub fn run_with_ui_server_config_and_ready<T: ProjectLifecycle + 'static, S>(
     if config.shutdown.as_ref().is_some_and(UiServerShutdown::is_requested) {
         return Ok(());
     }
-    if let Some(extensions) = &config.extension_host {
-        extensions.attach(&mut engine);
-    }
     project_host::load_preferences_into_engine(&mut engine, config.preferences.as_ref()).map_err(Error::other)?;
     startup::prepare_engine_for_host_startup(&mut engine)?;
     apply_preferences_runtime_limits(&mut engine);
@@ -554,15 +543,7 @@ pub fn run_with_ui_server_config_and_ready<T: ProjectLifecycle + 'static, S>(
 }
 
 /// Runs the built-in HTTP and WebSocket host through the production application facade.
-pub fn run_ui_server<T: ProjectLifecycle + 'static>(
-    mut engine: Engine<T>,
-    config: UiServerConfig,
-) -> std::io::Result<()> {
-    if !config.shutdown.as_ref().is_some_and(UiServerShutdown::is_requested)
-        && let Some(extensions) = &config.extension_host
-    {
-        extensions.attach(&mut engine);
-    }
+pub fn run_ui_server<T: ProjectLifecycle + 'static>(engine: Engine<T>, config: UiServerConfig) -> std::io::Result<()> {
     run_ui_server_with_ready(engine, config, |_| Ok(()))
 }
 
@@ -583,9 +564,6 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
     )?);
     let project_file = UiProjectFileSpec::from_project_file_spec(T::project_file_spec(), None);
     let runtime = ProductionRuntime::new(engine, project_file).map_err(Error::other)?;
-    let extension_panels = Arc::new(extension_panels::ExtensionPanels::prepare(
-        runtime.extension_discovery().as_deref(),
-    )?);
     if let Some(preferences) = config.preferences.as_ref() {
         project_host::save_preferences(&runtime, preferences).map_err(Error::other)?;
     }
@@ -623,7 +601,6 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
 
     let state = ServerState {
         frontend_security,
-        extension_panels,
         sessions: Arc::new(SessionRegistry::new(config.session_capabilities)),
         request_access,
         runtime,

@@ -27,9 +27,6 @@ pub(super) enum HttpRoute {
     ProjectUploadLoad,
     Intent,
     IntentBatch,
-    ExtensionPanels,
-    #[cfg(feature = "extension-operations")]
-    ExtensionOperation,
     Unknown,
 }
 
@@ -60,10 +57,6 @@ impl HttpRoute {
             ("POST", "/api/ui/project-upload-load") => Self::ProjectUploadLoad,
             ("POST", "/api/ui/intent") => Self::Intent,
             ("POST", "/api/ui/intent/batch") => Self::IntentBatch,
-            // Same-origin browser POST supplies the Origin used at session bootstrap.
-            ("GET" | "POST", "/api/ui/extension-panels") => Self::ExtensionPanels,
-            #[cfg(feature = "extension-operations")]
-            ("POST", "/api/ui/extension-operation") => Self::ExtensionOperation,
             _ => Self::Unknown,
         }
     }
@@ -82,11 +75,8 @@ impl HttpRoute {
             | Self::ReferenceDrop
             | Self::OscAddress
             | Self::ContextCandidates
-            | Self::ParamControlInfo
-            | Self::ExtensionPanels => Some(Capability::Observe),
+            | Self::ParamControlInfo => Some(Capability::Observe),
             Self::Intent | Self::IntentBatch => Some(Capability::Author),
-            #[cfg(feature = "extension-operations")]
-            Self::ExtensionOperation => Some(Capability::Author),
             Self::ScriptState | Self::ScriptConfig | Self::ScriptReload => Some(Capability::Scripts),
             Self::ProjectNew | Self::ProjectSave | Self::ProjectLoad | Self::ProjectUploadLoad => {
                 Some(Capability::ProjectFiles)

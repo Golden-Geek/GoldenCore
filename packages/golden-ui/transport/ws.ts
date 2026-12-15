@@ -939,8 +939,6 @@ export const createWebSocketUiClient = (options: WebSocketUiClientOptions = {}):
 		checkReferenceDrop: httpClient.checkReferenceDrop,
 		browserPreview: httpClient.browserPreview,
 		presetPreview: httpClient.presetPreview,
-		extensionPanels: httpClient.extensionPanels,
-		invokeExtensionOperation: httpClient.invokeExtensionOperation,
 		oscAddress(request, signal) {
 			return httpClient.oscAddress(request, signal);
 		},

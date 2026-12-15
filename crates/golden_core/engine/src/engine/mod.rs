@@ -146,8 +146,6 @@ pub(crate) struct PendingAddedSubtreeUiBatch {
 pub struct Engine<T: Node> {
     pub(crate) pending_script_app_operations:
         std::collections::VecDeque<crate::script::app_operations::PendingScriptAppOperation>,
-    #[cfg(feature = "extension-operations")]
-    pub(crate) extension_operations: Option<crate::application::ProjectOperationScope>,
     /// Close worker ingress before node fields can enter native destruction.
     node_wakes: wake::NodeWakeQueue,
     /// Backing node store indexed by stable node ids.
@@ -172,7 +170,6 @@ pub struct Engine<T: Node> {
     pub(crate) preset_resolution_cache: std::sync::Mutex<crate::presets::PresetResolutionCache>,
     pub(crate) preset_state_index: crate::presets::PresetStateIndex,
     pub(crate) preset_runtime: crate::presets::PresetRuntime,
-    extensions: Option<Arc<golden_extensions::ExtensionDiscovery>>,
     /// User-defined lexical context scopes and resolver cache.
     user_contexts: crate::contexts::UserContextRegistry,
     /// Persistent node UUID -> runtime node id lookup maintained with node-store mutations.
@@ -307,16 +304,6 @@ pub struct Engine<T: Node> {
 }
 
 impl<T: Node> Engine<T> {
-    /// Attach the host session's package snapshot before publishing the engine.
-    pub fn set_extension_discovery(&mut self, discovery: Option<Arc<golden_extensions::ExtensionDiscovery>>) {
-        self.extensions = discovery;
-    }
-
-    /// Return the immutable package catalog available to the current project.
-    pub fn extension_discovery(&self) -> Option<&Arc<golden_extensions::ExtensionDiscovery>> {
-        self.extensions.as_ref()
-    }
-
     /// Directory of the saved project, used for relative authored file sources.
     pub fn project_directory(&self) -> Option<&std::path::Path> {
         self.project_directory.as_deref()
@@ -364,8 +351,6 @@ impl<T: Node> Engine<T> {
 
         let mut engine = Self {
             pending_script_app_operations: std::collections::VecDeque::new(),
-            #[cfg(feature = "extension-operations")]
-            extension_operations: None,
             nodes,
             root,
             project_directory: None,
@@ -385,7 +370,6 @@ impl<T: Node> Engine<T> {
             preset_resolution_cache: Default::default(),
             preset_state_index: Default::default(),
             preset_runtime: Default::default(),
-            extensions: None,
             user_contexts: crate::contexts::UserContextRegistry::new(),
             uuid_index,
             ui_event_log: Vec::new(),

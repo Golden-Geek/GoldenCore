@@ -6,15 +6,11 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[features]
-extension-operations = ["golden_engine/extension-operations"]
-
 [dependencies]
 base64.workspace = true
 dom_query = "0.27"
 getrandom = "0.4"
 golden_engine = { path = "../../engine" }
-golden_extensions.workspace = true
 golden_io.workspace = true
 golden_persistence.workspace = true
 golden_protocol = { path = "../../services/protocol" }
@@ -33,7 +29,6 @@ url = "2.5"
 
 [dev-dependencies]
 tempfile.workspace = true
-wat = "=1.263.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

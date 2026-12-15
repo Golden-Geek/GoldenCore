@@ -63,7 +63,7 @@ declare their own identities. Listener and frontend-process policy belongs to th
 workspace default remains Chataigne. MapGyver selects backend port 7011 and development UI port
 5174 without changing process environment variables.
 
-`golden_protocol` owns `UiApplicationInfoDto`, `UiDiscoveryDto` and UI protocol version `0.14.0`;
+`golden_protocol` owns `UiApplicationInfoDto`, `UiDiscoveryDto` and `UI_PROTOCOL_VERSION`.
 `golden_codegen_support` generates their TypeScript declarations. The transport exposes
 `/.well-known/golden-ui` with service `golden-ui`, application metadata and the exact protocol
 version. `ApplicationRoot` validates that discovery against the expected product before mounting

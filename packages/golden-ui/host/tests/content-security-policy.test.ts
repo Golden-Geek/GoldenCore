@@ -7,7 +7,7 @@ import {
 describe('frontend content security policy', () => {
 	it('preserves framework nonces and constrains dev backend/HMR to the selected host', () => {
 		const policy = developmentContentSecurityPolicy(
-			"script-src 'self' 'nonce-abc'; connect-src ws:; object-src 'none'",
+			"script-src 'self' 'nonce-abc'; connect-src ws:; frame-src 'self'; object-src 'none'",
 			'http://192.168.20.44:5174/path',
 			7041
 		);
@@ -15,7 +15,7 @@ describe('frontend content security policy', () => {
 		expect(policy).toContain(
 			'http://192.168.20.44:7041 ws://192.168.20.44:7041 ws://192.168.20.44:5174'
 		);
-		expect(policy).toContain("frame-src 'self' http://192.168.20.44:7041/extension-panels/");
+		expect(policy.split('; ')).toContain("frame-src 'self'");
 		expect(policy).not.toContain('connect-src ws:');
 		expect(policy).not.toContain('http://localhost:');
 		expect(policy).not.toContain('127.0.0.1');

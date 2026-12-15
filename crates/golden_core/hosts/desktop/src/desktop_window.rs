@@ -27,7 +27,6 @@ pub(super) struct WindowServices<R: Runtime> {
     pub native_presentation: Option<NativePresentation<R>>,
     pub plugins: Vec<tauri::plugin::TauriPlugin<R>>,
     pub updates: Option<DesktopUpdateConfig>,
-    pub extensions: Option<golden_transport_server::ExtensionHostConfig>,
 }
 
 pub(super) fn run_tauri<R: Runtime>(
@@ -40,7 +39,6 @@ pub(super) fn run_tauri<R: Runtime>(
         native_presentation,
         plugins,
         updates,
-        extensions,
     }: WindowServices<R>,
 ) -> io::Result<()> {
     let external_url: Url = ui_base_url.parse().map_err(|err| {
@@ -68,9 +66,8 @@ pub(super) fn run_tauri<R: Runtime>(
     validate_platform(native_preview, false)?;
     // Document-start precedes <html>, so defer the platform attribute when necessary.
     let updates_enabled = updates.is_some();
-    let extensions_enabled = extensions.is_some();
     let init_script = format!(
-        "window.__PLATFORM__ = '{os}'; window.__GOLDEN_NATIVE_PRESENTATION__ = {native_preview}; window.__GOLDEN_DESKTOP_UPDATES__ = {updates_enabled}; window.__GOLDEN_DESKTOP_EXTENSIONS__ = {extensions_enabled}; (function () {{ var apply = function () {{ document.documentElement.dataset.platform = '{os}'; }}; if (document.documentElement) {{ apply(); }} else {{ document.addEventListener('DOMContentLoaded', apply); }} }})();"
+        "window.__PLATFORM__ = '{os}'; window.__GOLDEN_NATIVE_PRESENTATION__ = {native_preview}; window.__GOLDEN_DESKTOP_UPDATES__ = {updates_enabled}; (function () {{ var apply = function () {{ document.documentElement.dataset.platform = '{os}'; }}; if (document.documentElement) {{ apply(); }} else {{ document.addEventListener('DOMContentLoaded', apply); }} }})();"
     );
     let window_state = WindowStatePersistence::new(window_state_path);
     let presentation_host = native_presentation
@@ -79,12 +76,6 @@ pub(super) fn run_tauri<R: Runtime>(
     let close_presentation = presentation_host.clone();
     let setup_presentation = presentation_host.clone();
     let mut builder = tauri::Builder::<R>::new().manage(window_state.clone());
-    if let Some(extensions) = extensions {
-        builder = builder.manage(crate::extensions::ExtensionLibrary::new(
-            extensions,
-            external_url.origin().ascii_serialization(),
-        ));
-    }
     if let Some(config) = updates {
         builder = desktop_update::attach(builder, config, &mut tauri_context, external_url.clone());
     }
@@ -150,7 +141,6 @@ pub(super) fn run_tauri<R: Runtime>(
             crate::desktop_commands::window_is_maximized,
             crate::desktop_commands::start_drag,
             crate::desktop_commands::open_file_dialog,
-            crate::extensions::extension_library,
             crate::file_explorer::file_explorer_browse,
             crate::file_explorer::file_explorer_thumbnail,
             crate::desktop_commands::save_file_dialog,

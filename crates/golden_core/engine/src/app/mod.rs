@@ -437,17 +437,7 @@ pub fn create_engine<T>() -> Result<Engine<T>, String>
 where
     T: ProjectLifecycle,
 {
-    create_configured_engine(None)
-}
-
-fn create_configured_engine<T>(
-    extensions: Option<Arc<golden_extensions::ExtensionDiscovery>>,
-) -> Result<Engine<T>, String>
-where
-    T: ProjectLifecycle,
-{
     let mut engine = Engine::new(T::create_project_root());
-    engine.set_extension_discovery(extensions);
     engine.set_lifecycle_limits(T::project_lifecycle_limits());
     T::configure_engine(&mut engine)?;
     Ok(engine)
@@ -458,17 +448,7 @@ pub fn create_new_project_engine<T>() -> Result<Engine<T>, String>
 where
     T: ProjectLifecycle,
 {
-    create_new_project_engine_with_extensions(None)
-}
-
-/// Seeds a new project with the same package catalog as the current host session.
-pub fn create_new_project_engine_with_extensions<T>(
-    extensions: Option<Arc<golden_extensions::ExtensionDiscovery>>,
-) -> Result<Engine<T>, String>
-where
-    T: ProjectLifecycle,
-{
-    let mut engine = create_configured_engine::<T>(extensions)?;
+    let mut engine = create_engine::<T>()?;
     T::initialize_new_project(&mut engine)?;
     ensure_project_settings(&mut engine);
     if T::presets_enabled() {
