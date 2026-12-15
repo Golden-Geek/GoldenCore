@@ -26,7 +26,7 @@
 	import { presetValueControl } from './preset-model';
 	import PresetLoadButtons from './PresetLoadButtons.svelte';
 	import PresetLoadProgress from './PresetLoadProgress.svelte';
-	import PresetMatrixLabel from './PresetMatrixLabel.svelte';
+	import PresetNodeLabel from './PresetNodeLabel.svelte';
 	import { presetLoadProgress } from './preset-load-progress.svelte';
 	import {
 		axisEnd,
@@ -885,7 +885,7 @@
 								<span id={`${domId}-branch-${column.index}`} hidden>{relationship}</span>
 							{/if}
 							<div class="column-header-label">
-								<PresetMatrixLabel preset={column.preset} />
+								<PresetNodeLabel node={column.preset} />
 							</div>
 							<PresetLoadButtons preset={column.preset} />
 							<PresetLoadProgress preset={column.preset.uuid} />

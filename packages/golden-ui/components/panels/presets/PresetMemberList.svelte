@@ -10,6 +10,7 @@
 	import viewIcon from '../../../style/icons/preset/preview.svg';
 	import type { UiNodeDto } from '../../../types';
 	import PresetMember from './PresetMember.svelte';
+	import PresetNodeLabel from './PresetNodeLabel.svelte';
 	import Arrow from '../../common/Arrow.svelte';
 	import NodeInspector from '../inspector/NodeInspector.svelte';
 	import {
@@ -351,18 +352,10 @@
 							<Arrow direction={open ? 'down' : 'right'} color="currentColor" />
 						</button>
 					{/if}
-					{#if mode === 'group'}
-						<button
-							class="folder-name"
-							type="button"
-							data-local-context-menu
-							data-node-id={node.node_id}
-							oncontextmenu={(event) => folderMenu(event, node)}
-							onclick={() => session?.selectNode(node.node_id, 'REPLACE')}
-							><img src={getIconURLForNode(node)} alt="" />{node.meta.label}</button>
-					{:else}<span class="folder-name">
-							<img src={getIconURLForNode(node)} alt="" />{node.meta.label}
-						</span>{/if}
+					<PresetNodeLabel
+						{node}
+						icon={getIconURLForNode(node)}
+						oncontextmenu={mode === 'group' ? (event) => folderMenu(event, node) : undefined} />
 				</div>
 			{:else if !preset || showsState(node.uuid)}
 				<PresetMember member={node} {mode} {preset} cell={cells?.get(node.uuid)} />
@@ -424,11 +417,6 @@
 		gap: 0.25rem;
 		padding: 0.2rem 0.35rem;
 		font-weight: 600;
-	}
-	.folder-name {
-		display: flex;
-		align-items: center;
-		gap: 0.35rem;
 	}
 	.folder-toggle {
 		display: inline-flex;
