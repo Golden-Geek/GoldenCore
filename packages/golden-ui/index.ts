@@ -121,6 +121,11 @@ export {
 	type NodeDragScope,
 	type NodeDragPayload
 } from './components/common/node-drag';
+export {
+	completeNodeDrop,
+	previewNodeDrop,
+	registerNodeDropHandler
+} from './components/common/node-drop';
 export { default as Viewport2D } from './components/viewport/Viewport2D.svelte';
 export { default as ViewportHandle } from './components/viewport/ViewportHandle.svelte';
 export { default as ViewportTarget } from './components/viewport/ViewportTarget.svelte';

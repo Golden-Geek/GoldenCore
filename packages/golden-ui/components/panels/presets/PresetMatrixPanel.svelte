@@ -23,6 +23,8 @@
 	import ContextMenu from '../../common/ContextMenu.svelte';
 	import type { ContextMenuAnchor, ContextMenuItem } from '../../common/context-menu';
 	import plusIcon from '../../../style/icons/preset/plus.svg';
+	import { beginNodeDrag } from '../../common/node-drag';
+	import { completeNodeDrop, previewNodeDrop } from '../../common/node-drop';
 	import { canDragOutlinerNode, type OutlinerDropZone } from '../outliner/drag-drop';
 	import { createOutlinerHierarchyDrag } from '../outliner/hierarchy-drag.svelte';
 	import { presetValueControl } from './preset-model';
@@ -431,6 +433,7 @@
 	});
 
 	type HierarchyDrag = ReturnType<typeof createOutlinerHierarchyDrag>;
+	let externalPresetDrop = $state<number | null>(null);
 
 	function startHierarchyDrag(drag: HierarchyDrag, event: DragEvent, node: UiNodeDto) {
 		endHierarchyDrag();
@@ -441,16 +444,22 @@
 			return;
 		}
 		menuOpen = false;
-		event.dataTransfer.effectAllowed = 'move';
-		event.dataTransfer.setData('text/plain', node.meta.label);
+		if (drag === presetDrag) {
+			beginNodeDrag(event, node, session);
+		} else {
+			event.dataTransfer.effectAllowed = 'move';
+			event.dataTransfer.setData('text/plain', node.meta.label);
+		}
 	}
 
 	function clearHierarchyTarget() {
+		externalPresetDrop = null;
 		memberDrag.clearTarget();
 		presetDrag.clearTarget();
 	}
 
 	function endHierarchyDrag() {
+		externalPresetDrop = null;
 		memberDrag.end();
 		presetDrag.end();
 	}
@@ -468,6 +477,18 @@
 		if (!drag.sourceIds.size) return;
 		event.stopPropagation();
 		drag.over(node, event, zone);
+	}
+
+	function overPreset(event: DragEvent, preset: UiNodeDto) {
+		const external = ready && previewNodeDrop(event, preset, session);
+		externalPresetDrop = external ? preset.node_id : null;
+		if (!external) overHierarchy(presetDrag, event, preset, dropZone(event, true, true));
+	}
+
+	function dropOnPreset(event: DragEvent, preset: UiNodeDto) {
+		externalPresetDrop = null;
+		if (ready && completeNodeDrop(event, preset, session)) return;
+		void presetDrag.drop(preset, event, dropZone(event, true, true));
 	}
 
 	$effect(() => {
@@ -1000,7 +1021,9 @@
 							class:branch-parent={branchParent}
 							class:custom-colored={!!color}
 							data-node-id={column.preset.node_id}
-							data-drop={presetDrag.target?.hoverNodeId === column.preset.node_id ? presetDrag.target.zone : undefined}
+							data-drop={externalPresetDrop === column.preset.node_id
+								? 'inside'
+								: presetDrag.target?.hoverNodeId === column.preset.node_id ? presetDrag.target.zone : undefined}
 							style:--preset-color={color}
 							class:last-loaded={lastLoaded === column.preset.uuid}
 							aria-current={lastLoaded === column.preset.uuid ? 'true' : undefined}
@@ -1015,8 +1038,15 @@
 							].filter(Boolean).join(' · ')}
 							style:left={`calc(var(--heading) + ${column.index * matrixColumnWidth + matrixColumnGap / 2 - (branchParent ? 1 : 0)}px)`}
 							style:--lead-top={branchParent ? `${4 + column.depth * railStep}px` : undefined}
-							ondragover={(event) => overHierarchy(presetDrag, event, column.preset, dropZone(event, true, true))}
-							ondrop={(event) => void presetDrag.drop(column.preset, event, dropZone(event, true, true))}
+							ondragover={(event) => overPreset(event, column.preset)}
+							ondragleave={(event) => {
+								if (
+									externalPresetDrop === column.preset.node_id &&
+									(!(event.relatedTarget instanceof Node) ||
+										!event.currentTarget.contains(event.relatedTarget))
+								) externalPresetDrop = null;
+							}}
+							ondrop={(event) => dropOnPreset(event, column.preset)}
 							use:observePresetPreview={{
 								preview: session?.presetPreview,
 								kind: 'preset',

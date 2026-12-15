@@ -13,6 +13,7 @@
 		readNodeDragPayload,
 		resolveDragNode
 	} from '../../common/node-drag';
+	import { completeNodeDrop, previewNodeDrop } from '../../common/node-drop';
 	import Arrow from '../../common/Arrow.svelte';
 	import type { OutlinerDropTarget } from './drag-drop';
 	import { resolveOutlinerRowSupplement } from './outliner-row-registry';
@@ -135,23 +136,28 @@
 	const isLastLoadedPreset = $derived(
 		node?.node_type === PRESET_TYPE && session?.lastLoadedPreset === node.uuid
 	);
-	let presetCopyTarget = $state(false);
+	let copyDropTarget = $state(false);
 	function presetDropSource(event: DragEvent) {
 		if (!presetTarget || !session) return null;
 		const source = resolveDragNode(mainGraphState, readNodeDragPayload(event), session);
 		return source && !presetAncestor(mainGraphState, source, PRESET_MANAGER_TYPE) ? source : null;
 	}
 	function dragOver(event: DragEvent, target: UiNodeDto) {
-		presetCopyTarget = !!presetDropSource(event);
-		if (presetCopyTarget) {
+		if (previewNodeDrop(event, target, session)) {
+			copyDropTarget = true;
+			return;
+		}
+		copyDropTarget = !!presetDropSource(event);
+		if (copyDropTarget) {
 			event.preventDefault();
 			if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
 		} else onNodeDragOver?.(target, event);
 	}
 	async function drop(event: DragEvent, target: UiNodeDto) {
+		copyDropTarget = false;
+		if (completeNodeDrop(event, target, session)) return;
 		const source = presetDropSource(event);
 		const owner = session;
-		presetCopyTarget = false;
 		if (!source || !owner) {
 			await onNodeDrop?.(target, event);
 			return;
@@ -486,7 +492,7 @@
 				class:custom-color={hasCustomColor}
 				class:drag-source={isDragSource}
 				class:drop-before={activeDropZone === 'before'}
-				class:drop-inside={activeDropZone === 'inside' || presetCopyTarget}
+				class:drop-inside={activeDropZone === 'inside' || copyDropTarget}
 				class:drop-after={activeDropZone === 'after'}
 				data-node-id={node.node_id}
 				class:non-selectable={!rowSelectable}
@@ -498,7 +504,7 @@
 						!(event.relatedTarget instanceof Element) ||
 						!event.currentTarget.contains(event.relatedTarget)
 					)
-						presetCopyTarget = false;
+						copyDropTarget = false;
 				}}
 				ondrop={(event) => void drop(event, node)}>
 				{#if node.node_type === PRESET_TYPE}<PresetLoadProgress preset={node.uuid} outliner />{/if}
