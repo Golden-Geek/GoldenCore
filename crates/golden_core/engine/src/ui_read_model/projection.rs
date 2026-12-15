@@ -236,6 +236,27 @@ pub(super) fn apply_events(projection: &mut ProjectionState, events: &[UiEventDt
                 if let Ok(change) =
                     serde_json::from_value::<golden_protocol::UiExtensionCatalogChanged>(payload.as_ref().clone())
                 {
+                    if !change.removed_types.is_empty() {
+                        let withdrawn: std::collections::BTreeSet<_> = change.removed_types.into_iter().collect();
+                        let affected: Vec<_> = projection
+                            .nodes
+                            .values()
+                            .filter(|node| {
+                                node.creatable_user_items
+                                    .iter()
+                                    .any(|item| withdrawn.contains(&item.node_type))
+                            })
+                            .map(|node| node.node_id)
+                            .collect();
+                        for id in affected {
+                            projection
+                                .nodes
+                                .get_mut(&id)
+                                .expect("known node")
+                                .creatable_user_items
+                                .retain(|item| !withdrawn.contains(&item.node_type));
+                        }
+                    }
                     for patch in change.catalogs {
                         if let Some(node) = projection.nodes.get_mut(&patch.node) {
                             node.creatable_user_items = patch.items;

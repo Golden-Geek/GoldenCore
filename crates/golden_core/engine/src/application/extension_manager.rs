@@ -16,9 +16,9 @@ use crate::{
     blueprints::BlueprintDecl,
     extensions::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
-        ExtensionLease, MAX_REGISTRATIONS, ModifierSelection, PackageArtifact, PackageId, PackageProfile,
-        PackageSelection, PackageStore, Participation, PreparedAuthoredType, PublishedRoutes, QualifiedId,
-        RegistrySnapshot, ResolutionInput, ResolutionPlan, WireCounter, extension_blueprint_id,
+        ExtensionLease, GrantSet, MAX_REGISTRATIONS, ModifierSelection, PackageArtifact, PackageId, PackageProfile,
+        PackageSelection, PackageStore, Participation, PermissionScope, PreparedAuthoredType, PublishedRoutes,
+        QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
         modifier_selections, prepare_published_decisions, prepare_services, resolve_extensions, sort_diagnostics,
         validate_modifier_candidate,
@@ -50,6 +50,7 @@ struct Progress {
     candidate: Option<ExtensionCandidateStatus>,
     retiring: Vec<RetiringExtension>,
     unsaved: Option<Unconfirmed>,
+    pending_revocations: BTreeSet<(PackageSelection, PermissionScope)>,
 }
 
 struct RetiringExtension {
@@ -61,6 +62,13 @@ impl Progress {
     fn prune_retired(&mut self) {
         self.retiring.retain(|entry| !entry.worker.is_retired());
     }
+
+    fn effective_grants(&self, mut grants: GrantSet) -> GrantSet {
+        for (selection, permission) in &self.pending_revocations {
+            grants.revoke(selection, permission);
+        }
+        grants
+    }
 }
 
 struct Unconfirmed {
@@ -70,6 +78,11 @@ struct Unconfirmed {
 }
 
 impl ManagerState {
+    #[cfg(test)]
+    pub(super) fn set_guest_reply_hook(&self, hook: crate::extensions::guest::GuestReplyHook) {
+        *self.guest_host.before_reply.lock().unwrap() = Some(hook);
+    }
+
     pub(super) fn reserve_request(&self, bytes: usize) -> ContractResult<QuotaPermit> {
         self.guest_host.reserve_request(bytes)
     }
@@ -87,6 +100,7 @@ impl ManagerState {
                 candidate: None,
                 retiring: Vec::new(),
                 unsaved: None,
+                pending_revocations: BTreeSet::new(),
             }),
             serial: AtomicU64::new(0),
             pending: AtomicUsize::new(0),
@@ -289,6 +303,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             active: registry
                 .leases
                 .iter()
+                .filter(|(_, lease)| lease.is_live())
                 .map(|(id, lease)| (id.clone(), lease.identity().clone()))
                 .collect(),
             candidate: progress.candidate.clone(),
@@ -307,6 +322,138 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
     pub fn apply(&self, change: ExtensionChange) -> ContractResult<ExtensionStatus> {
         let prepared = self.prepare(change)?;
         self.commit(prepared)
+    }
+
+    /// Withdraws approval for an exact local revision and fences generations
+    /// that used it before attempting any replacement.
+    pub fn revoke_grant(
+        &self,
+        selection: &PackageSelection,
+        permission: &PermissionScope,
+    ) -> ContractResult<ExtensionStatus> {
+        let state = self.state();
+        let publication = state.begin_publish()?;
+        let store = state.store()?;
+        let base = self.runtime.extension_registry();
+        let revocation = (selection.clone(), permission.clone());
+        let roots = {
+            let mut progress = state.progress.lock().expect("extension progress poisoned");
+            progress.pending_revocations.insert(revocation.clone());
+            progress
+                .pending_revocations
+                .iter()
+                .filter_map(|(selection, scope)| {
+                    let active = base.plan()?.active.get(&selection.package)?;
+                    (active.selection == *selection
+                        && active.grants.iter().any(|need| PermissionScope::from(need) == *scope))
+                    .then(|| selection.package.clone())
+                })
+                .collect()
+        };
+        let quarantine = self.quarantine_revoked(base, &roots);
+        let persisted = store.revoke_grant(selection, permission)?;
+        {
+            let mut progress = state.progress.lock().expect("extension progress poisoned");
+            if let Some(unsaved) = progress.unsaved.as_mut() {
+                let mut expected = unsaved.expected.grants.clone();
+                expected.revoke(selection, permission);
+                if expected == persisted {
+                    unsaved.expected.grants = expected;
+                }
+            }
+            progress.profile.grants = persisted.clone();
+            progress.pending_revocations.remove(&revocation);
+        }
+        let mut quarantined = quarantine?;
+        let base = self.runtime.extension_registry();
+        if let Some(plan) = base.plan() {
+            let roots = plan
+                .revoked_grants(&persisted, &[])
+                .into_iter()
+                .map(|grant| grant.package)
+                .collect();
+            quarantined |= self.quarantine_revoked(base, &roots)?;
+        }
+        drop(publication);
+        // A failed attempt to prepare reduced bindings leaves the safe graph published.
+        if quarantined && let Ok(prepared) = self.prepare_change(None) {
+            let _ = self.commit(prepared);
+        }
+        Ok(self.status())
+    }
+
+    fn quarantine_revoked(&self, base: Arc<RegistrySnapshot>, roots: &BTreeSet<PackageId>) -> ContractResult<bool> {
+        if roots.is_empty() {
+            return Ok(false);
+        }
+        let plan = base.plan().expect("revoked packages belong to a live plan");
+        let quarantine = plan.quarantine(roots);
+        let mut retiring = Vec::new();
+        for id in plan
+            .retire_order
+            .iter()
+            .filter(|id| !quarantine.active.contains_key(*id))
+        {
+            let lease = &base.leases[id];
+            lease.revoke();
+            if let Some(worker) = base.guests.get(id) {
+                worker.cancel();
+                retiring.push(RetiringExtension {
+                    identity: lease.identity().clone(),
+                    worker: worker.clone(),
+                });
+            }
+        }
+        let epoch = base
+            .epoch()
+            .get()
+            .checked_add(1)
+            .map(WireCounter::new)
+            .ok_or_else(|| extension_error(DiagnosticCode::Deferred, "extension publication counter exhausted"))?;
+        let next = Arc::new(base.without_revoked_generations(epoch, quarantine));
+        let removed: Vec<_> = base
+            .blueprints
+            .iter()
+            .filter(|id| !next.blueprints.contains(id))
+            .cloned()
+            .collect();
+        let manager = self.state().clone();
+        let published = self.runtime.inner.extensions.clone();
+        let read_model = self.runtime.inner.read_model.clone();
+        let project_document = self.runtime.inner.project_document.clone();
+        let publication_hook = self.runtime.inner.read_model_publication_hook.clone();
+        self.runtime
+            .inner
+            .control
+            .call(move |state| {
+                let before = state.engine.ui_event_log().last().map(|event| event.time);
+                for id in &removed {
+                    state.engine.unregister_blueprint(id);
+                }
+                state.engine.extension_registry = Some(next.clone());
+                published.store(next.clone());
+                {
+                    let mut progress = manager.progress.lock().expect("extension progress poisoned");
+                    progress.retiring.extend(retiring);
+                    progress.prune_retired();
+                }
+                next.announce_service_availability(&published);
+                if manager.closed.load(Ordering::Acquire) {
+                    manager.close(&next);
+                }
+                state.release_closed_ui_session();
+                extension_catalog::publish_removal(&mut state.engine, epoch, &removed);
+                let capture = read_model.collect_event_batch(&mut state.engine, before);
+                publish_event_capture(
+                    &project_document,
+                    &read_model,
+                    &publication_hook,
+                    &mut state.engine,
+                    capture,
+                );
+            })
+            .map_err(control_error)?;
+        Ok(true)
     }
 
     /// Disables a package, verifies retirement and releases its managed archives.
@@ -425,6 +572,12 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         change: Option<&ExtensionChange>,
     ) -> ContractResult<PreparedParts<T>> {
         let expected = store.profile()?;
+        let grants = admission
+            .manager
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .effective_grants(expected.grants.clone());
         let mut enabled = expected.enabled.clone();
         match change {
             Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }) => {
@@ -504,7 +657,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 host: base.description(),
                 installed: &artifacts,
                 enabled: &selection,
-                grants: &expected.grants,
+                grants: &grants,
                 development: &[],
                 builtins: &builtins,
                 modifiers: &[],
@@ -663,6 +816,20 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         } = prepared;
         let store = state.store()?;
         admission.check()?;
+        let grants = state
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .effective_grants(expected.grants.clone());
+        if next
+            .plan()
+            .is_some_and(|plan| !plan.revoked_grants(&grants, &[]).is_empty())
+        {
+            return Err(extension_error(
+                DiagnosticCode::PermissionDenied,
+                "an approval was revoked during preparation",
+            ));
+        }
         let journal: ContractResult<_> = (|| {
             let mut journal = store.publication(&expected).map_err(|mut error| {
                 if error.code == DiagnosticCode::Conflict {

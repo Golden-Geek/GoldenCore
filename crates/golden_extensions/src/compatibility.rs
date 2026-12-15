@@ -28,6 +28,15 @@ impl GrantSet {
         self.0.retain(|approval| &approval.package != package);
     }
 
+    /// Removes approval for one exact archive and scope, even when its bytes are unavailable.
+    pub fn revoke(&mut self, selection: &crate::PackageSelection, permission: &PermissionScope) -> bool {
+        self.0.remove(&Approval {
+            package: selection.package.clone(),
+            digest: selection.digest,
+            permission: permission.clone(),
+        })
+    }
+
     /// Records a local decision for one of the artifact's declared scopes.
     pub fn set(
         &mut self,

@@ -566,6 +566,16 @@ const reduceEventInPlace = (
 				requireResync();
 			} else if (event.kind.topic === 'golden.extension_catalog_changed') {
 				const change = event.kind.payload as UiExtensionCatalogChanged | null;
+				if (Array.isArray(change?.removedTypes) && change.removedTypes.length > 0) {
+					const removed = new Set(change.removedTypes);
+					for (const [id, node] of state.nodesById) {
+						const items = node.creatable_user_items.filter((item) => !removed.has(item.node_type));
+						if (items.length !== node.creatable_user_items.length) {
+							state.nodesById.set(id, { ...node, creatable_user_items: items });
+							stateChanged = true;
+						}
+					}
+				}
 				if (Array.isArray(change?.catalogs)) {
 					for (const patch of change.catalogs) {
 						const node = state.nodesById.get(patch.node);

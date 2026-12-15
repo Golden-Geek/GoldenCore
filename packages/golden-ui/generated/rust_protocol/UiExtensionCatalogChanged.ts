@@ -12,4 +12,8 @@ epoch: string,
 /**
  * Only nodes whose item list changed.
  */
-catalogs: Array<UiExtensionCatalogPatch>, };
+catalogs: Array<UiExtensionCatalogPatch>,
+/**
+ * Withdrawn blueprint types are discarded across all visible catalogs.
+ */
+removedTypes?: Array<string>, };

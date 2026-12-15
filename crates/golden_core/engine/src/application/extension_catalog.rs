@@ -12,7 +12,7 @@ use crate::{
     engine::Engine,
     extensions::{
         AUTHORED_ROW_TYPE, AuthoredTypeIdentity, ContractResult, DiagnosticCode, PackageId, RegistrySnapshot,
-        collection_row_item,
+        WireCounter, collection_row_item,
     },
     node::{Node, UserCreatableItem},
 };
@@ -191,6 +191,7 @@ pub(super) fn prepare<T: ProjectLifecycle>(
     let change = UiExtensionCatalogChanged {
         epoch: next.epoch().to_string(),
         catalogs: catalog,
+        removed_types: Vec::new(),
     };
     let bytes =
         serde_json::to_vec(&change).map_err(|error| extension_error(DiagnosticCode::Rejected, error.to_string()))?;
@@ -203,6 +204,19 @@ pub(super) fn prepare<T: ProjectLifecycle>(
     let catalog =
         serde_json::to_value(change).map_err(|error| extension_error(DiagnosticCode::Rejected, error.to_string()))?;
     Ok(CatalogPublication { catalog, presentation })
+}
+
+pub(super) fn publish_removal<T: Node>(engine: &mut Engine<T>, epoch: WireCounter, removed: &[BlueprintId]) {
+    let change = UiExtensionCatalogChanged {
+        epoch: epoch.to_string(),
+        catalogs: Vec::new(),
+        removed_types: removed.iter().map(BlueprintId::to_type_id).collect(),
+    };
+    engine.push_ui_custom_event(
+        EXTENSION_CATALOG_CHANGED_TOPIC,
+        None,
+        serde_json::to_value(change).expect("catalog removal consists of strings"),
+    );
 }
 
 fn charge(patch: &impl serde::Serialize, total: &mut usize, limit: usize) -> ContractResult<()> {

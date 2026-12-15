@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ArchiveLimits, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, GrantSet,
-    HostDescription, PackageArtifact, PackageId, PermissionScope, canonical::canonical_serialized,
+    HostDescription, PackageArtifact, PackageId, PackageSelection, PermissionScope, canonical::canonical_serialized,
     compatibility::issue, package::decode_document,
 };
 
@@ -279,6 +279,16 @@ impl PackageStore {
     pub fn grants(&self) -> ContractResult<GrantSet> {
         let _lock = self.lock()?;
         Ok(self.read_profile()?.grants)
+    }
+
+    /// Durably removes approval for the exact revision without opening its archive.
+    pub fn revoke_grant(&self, selection: &PackageSelection, permission: &PermissionScope) -> ContractResult<GrantSet> {
+        let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        if profile.grants.revoke(selection, permission) {
+            self.write_profile(&profile)?;
+        }
+        Ok(profile.grants)
     }
 
     /// Records explicit approval or revocation for an already staged archive.

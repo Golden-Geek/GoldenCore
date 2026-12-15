@@ -320,6 +320,56 @@ impl RegistrySnapshot {
         }
     }
 
+    pub(crate) fn without_revoked_generations(&self, epoch: WireCounter, plan: ResolutionPlan) -> Self {
+        let kept = |id: &PackageId| plan.active.contains_key(id);
+        Self {
+            description: self.description.clone(),
+            contracts: self.contracts.clone(),
+            published: PublishedRoutes {
+                decisions: self
+                    .published
+                    .decisions
+                    .iter()
+                    .filter(|(key, _)| plan.features.iter().any(|entry| &entry.descriptor.key == *key))
+                    .map(|(key, decision)| (key.clone(), decision.clone()))
+                    .collect(),
+                services: self
+                    .published
+                    .services
+                    .iter()
+                    .filter(|(key, _)| plan.services.iter().any(|entry| &entry.descriptor.key == *key))
+                    .map(|(key, service)| (key.clone(), service.clone()))
+                    .collect(),
+            },
+            epoch,
+            leases: self
+                .leases
+                .iter()
+                .filter(|(id, _)| kept(id))
+                .map(|(id, lease)| (id.clone(), lease.clone()))
+                .collect(),
+            blueprints: self
+                .blueprints
+                .iter()
+                .filter(|id| extension_blueprint_package(id).is_some_and(|id| kept(&id)))
+                .cloned()
+                .collect(),
+            authored: self
+                .authored
+                .iter()
+                .filter(|(id, _)| id.owner().as_str().parse::<PackageId>().is_ok_and(|id| kept(&id)))
+                .map(|(id, definition)| (id.clone(), definition.clone()))
+                .collect(),
+            guests: self
+                .guests
+                .iter()
+                .filter(|(id, _)| kept(id))
+                .map(|(id, worker)| (id.clone(), worker.clone()))
+                .collect(),
+            plan: Some(plan),
+        }
+    }
+
     /// Captures the exact native implementation keys for a resolution snapshot.
     pub fn builtin_implementations(&self) -> impl Iterator<Item = ImplementationKey> + '_ {
         self.contracts.iter().flat_map(|(contract, entry)| {

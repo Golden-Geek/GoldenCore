@@ -135,6 +135,55 @@ impl ResolutionPlan {
         revoked
     }
 
+    /// Removes the revoked generations and the consumers bound to them. A later
+    /// resolution attempt can prepare optional consumers with their reduced bindings.
+    pub fn quarantine(&self, revoked: &BTreeSet<PackageId>) -> Self {
+        let affected = graph::affected(&self.dependency_graph(false), revoked);
+        let mut plan = self.clone();
+        plan.active.retain(|id, _| !affected.contains_key(id));
+        plan.blocked.extend(affected.keys().cloned());
+        plan.prepare_order.retain(|id| !affected.contains_key(id));
+        plan.retire_order.retain(|id| !affected.contains_key(id));
+        plan.features.retain(|feature| {
+            feature
+                .publisher
+                .as_ref()
+                .is_none_or(|publisher| !affected.contains_key(&publisher.package))
+        });
+        plan.services
+            .retain(|service| !affected.contains_key(&service.publisher.package));
+        plan.contributions
+            .retain(|entry| !affected.contains_key(&entry.package.package));
+        let keys: BTreeSet<_> = plan
+            .contributions
+            .iter()
+            .map(|entry| (&entry.key.contract, &entry.key.implementation))
+            .collect();
+        plan.modifiers
+            .retain(|chain| chain.ordered.iter().all(|id| keys.contains(&(&chain.contract, id))));
+        for (id, dependency) in &affected {
+            let mut reason = if let Some(dependency) = dependency {
+                let mut reason = Diagnostic::new(
+                    DiagnosticPhase::Retire,
+                    DiagnosticCode::DependencyMissing,
+                    "a bound dependency has lost an approval",
+                );
+                reason.details.dependency_chain.extend([id.clone(), dependency.clone()]);
+                reason
+            } else {
+                Diagnostic::new(
+                    DiagnosticPhase::Retire,
+                    DiagnosticCode::PermissionDenied,
+                    "a local approval was revoked",
+                )
+            };
+            reason.package = Some(id.clone());
+            plan.diagnostics.push(reason);
+        }
+        crate::sort_diagnostics(&mut plan.diagnostics);
+        plan
+    }
+
     fn dependency_graph(&self, required_only: bool) -> graph::Graph<PackageId> {
         self.active
             .iter()

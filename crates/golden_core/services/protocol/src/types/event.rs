@@ -21,6 +21,10 @@ pub struct UiExtensionCatalogChanged {
     pub epoch: String,
     /// Only nodes whose item list changed.
     pub catalogs: Vec<UiExtensionCatalogPatch>,
+    /// Withdrawn blueprint types are discarded across all visible catalogs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub removed_types: Vec<String>,
 }
 
 /// UI-facing event kind.

@@ -31,13 +31,20 @@ pub(super) fn request_deadline(budget: FeatureBudget) -> Instant {
 pub(crate) struct GuestHost {
     workers: RetirementPool,
     requests: Arc<RequestQuota>,
+    #[cfg(test)]
+    pub(crate) before_reply: Arc<Mutex<Option<GuestReplyHook>>>,
 }
+
+#[cfg(test)]
+pub(crate) type GuestReplyHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Default for GuestHost {
     fn default() -> Self {
         Self {
             workers: RetirementPool::new(NonZeroUsize::new(MAX_RUNTIMES).unwrap()),
             requests: Arc::new(RequestQuota::new(HOST_REQUESTS, HOST_BYTES)),
+            #[cfg(test)]
+            before_reply: Default::default(),
         }
     }
 }
@@ -173,6 +180,8 @@ impl GuestWorker {
         let (ready, readiness) = mpsc::sync_channel(1);
         let availability = Arc::new(AvailabilityInbox::default());
         let inbox = availability.clone();
+        #[cfg(test)]
+        let before_reply = host.before_reply.clone();
         let worker = BoundedWorker::<Invocation, ()>::spawn(
             "golden-extension-behavior",
             &host.workers,
@@ -252,6 +261,13 @@ impl GuestWorker {
                     } else {
                         behavior.invoke(&handler, &input, maximum_output, remaining)
                     };
+                    #[cfg(test)]
+                    {
+                        let hook = before_reply.lock().unwrap().clone();
+                        if let Some(hook) = hook {
+                            hook(&handler);
+                        }
+                    }
                     let faulted = matches!(
                         result,
                         Err(BehaviorError::Timeout | BehaviorError::GuestFault | BehaviorError::Cancelled)

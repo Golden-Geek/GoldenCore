@@ -12,7 +12,10 @@ use std::{
 use golden_core::{
     app::create_new_project_engine,
     application::{ProductionRuntime, ProjectReplacement},
-    extensions::{ArchiveLimits, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionChange, PackageStore},
+    extensions::{
+        ArchiveLimits, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionChange, PackageArtifact, PackageStore,
+        PermissionScope,
+    },
     ui_sync::{UiEditIntent, UiProjectFileSpec, UiSubscriptionScope},
 };
 
@@ -155,6 +158,87 @@ fn second_consumer_preflight_failure_keeps_the_entire_live_dependency_graph() {
         active[&second.package].generation
     );
     assert_eq!(published.active[&independent.package], active[&independent.package]);
+}
+
+#[test]
+fn revocation_updates_the_live_catalog_when_recovery_preflight_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let open = || PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(open()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let mut manifest = fixture::artifact("1.0.0", "Needs local access").manifest().clone();
+    manifest.permissions = vec![
+        serde_json::from_value(serde_json::json!({
+            "kind": "projectRead", "scope": "read-project", "required": true
+        }))
+        .unwrap(),
+    ];
+    let artifact = PackageArtifact::pack(manifest, Default::default(), ArchiveLimits::default()).unwrap();
+    let permission = PermissionScope::from(&artifact.manifest().permissions[0]);
+    let selected = manager.stage(artifact.archive_bytes().to_vec()).unwrap();
+    open().set_grant(&artifact, &permission, true).unwrap();
+    let healthy_artifact = fixture::catalog_artifact("studio.healthy", "1.0.0", "Other folder", None);
+    let healthy = manager.stage(healthy_artifact.archive_bytes().to_vec()).unwrap();
+    for selection in [&selected, &healthy] {
+        manager
+            .apply(ExtensionChange::Enable {
+                selection: selection.clone(),
+            })
+            .unwrap();
+    }
+    let unaffected = manager.status().active[&healthy.package].clone();
+    let root = runtime.capture_app(|engine| engine.root).unwrap();
+    let created = runtime
+        .apply_ui_transaction(
+            UiEditIntent::CreateUserItem {
+                parent: root,
+                node_type: CATALOG_TYPE.into(),
+                label: None,
+                initial_params: Vec::new(),
+            },
+            None,
+        )
+        .unwrap();
+    assert!(created.acknowledgement.success);
+    let before = runtime.read_model().current_snapshot();
+    let status = fixture::with_preflight(
+        |_| {
+            Err(Box::new(Diagnostic::new(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::Rejected,
+                "recovery failed",
+            )))
+        },
+        || manager.revoke_grant(&selected, &permission),
+    )
+    .unwrap();
+    assert!(!open().grants().unwrap().allows(&artifact, &permission));
+    assert_eq!(status.active[&healthy.package], unaffected);
+    assert!(!status.active.contains_key(&selected.package));
+    assert_eq!(
+        status.candidate.unwrap().diagnostic.unwrap().code,
+        DiagnosticCode::Rejected
+    );
+    let after = runtime.read_model().current_snapshot();
+    assert_eq!(after.history, before.history);
+    assert_eq!(after.nodes.len(), before.nodes.len());
+    let catalog = &after
+        .nodes
+        .iter()
+        .find(|node| node.node_id == root)
+        .unwrap()
+        .creatable_user_items;
+    assert!(catalog.iter().all(|item| item.node_type != CATALOG_TYPE));
+    assert!(
+        catalog
+            .iter()
+            .any(|item| item.node_type == "blueprint::extensions::studio.healthy:folder")
+    );
 }
 
 #[test]
