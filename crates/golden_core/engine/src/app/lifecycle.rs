@@ -102,6 +102,21 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         Ok(())
     }
 
+    /// Prepares an admitted declarative contribution as an ordinary Golden blueprint.
+    /// Preparation runs off the actor and may not acquire live resources or edit a project.
+    fn prepare_extension_catalog(
+        _entry: &crate::extensions::ResolvedContribution,
+    ) -> ContractResult<crate::blueprints::BlueprintDecl<Self>>
+    where
+        Self: Sized,
+    {
+        Err(Box::new(crate::extensions::Diagnostic::new(
+            crate::extensions::DiagnosticPhase::Prepare,
+            crate::extensions::DiagnosticCode::Unsupported,
+            "application has no factory for this catalog contribution",
+        )))
+    }
+
     /// Applies runtime-only engine setup that must run on every recreation.
     fn configure_engine(_engine: &mut Engine<Self>) -> Result<(), String>
     where

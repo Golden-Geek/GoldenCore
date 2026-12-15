@@ -19,7 +19,11 @@ use crate::windows_process_job::WindowsProcessJob;
 use golden_engine::app::{ProjectLifecycle, create_new_project_engine};
 use golden_engine::application::ProductionRuntime;
 use golden_engine::engine::Engine;
-use golden_transport_server::{UiAsset, UiPreferencesConfig, UiServerConfig, run_with_ui_server_config_and_ready};
+use golden_engine::extensions::PackageSelection;
+use golden_transport_server::{
+    ExtensionLaunchOperation, UiAsset, UiPreferencesConfig, UiServerConfig, UiServerShutdown,
+    run_with_ui_server_config_and_ready,
+};
 
 const UI_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const UI_PROBE_INTERVAL: Duration = Duration::from_millis(50);
@@ -45,6 +49,8 @@ pub struct LaunchArgs {
     pub show_help: bool,
     /// Writes the offline extension host description and exits before startup.
     pub export_extension_host: Option<PathBuf>,
+    /// Explicit operations requested by the local process owner.
+    pub extension_launch: Vec<ExtensionLaunchOperation>,
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +196,46 @@ where
             "--no-frontend" => parsed.no_frontend = true,
             "--show-output" => parsed.show_output = true,
             "--no-remote" => parsed.no_remote = true,
+            "--install-extension" => {
+                let path = args
+                    .next()
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "--install-extension requires a path"))?;
+                parsed
+                    .extension_launch
+                    .push(ExtensionLaunchOperation::Install(PathBuf::from(path.as_ref())));
+            }
+            "--enable-extension" => {
+                let missing = || {
+                    Error::new(
+                        ErrorKind::InvalidInput,
+                        "--enable-extension requires a package and digest",
+                    )
+                };
+                let package = args
+                    .next()
+                    .ok_or_else(missing)?
+                    .as_ref()
+                    .parse()
+                    .map_err(Error::other)?;
+                let digest = args
+                    .next()
+                    .ok_or_else(missing)?
+                    .as_ref()
+                    .parse()
+                    .map_err(Error::other)?;
+                parsed
+                    .extension_launch
+                    .push(ExtensionLaunchOperation::Enable(PackageSelection { package, digest }));
+            }
+            "--disable-extension" => {
+                let package = args
+                    .next()
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "--disable-extension requires a package"))?
+                    .as_ref()
+                    .parse()
+                    .map_err(Error::other)?;
+                parsed.extension_launch.push(ExtensionLaunchOperation::Disable(package));
+            }
             "--export-extension-host" => {
                 let path = args
                     .next()
@@ -476,6 +522,10 @@ where
         dev_server,
     } = host_config;
     let app_data_dir = default_app_data_dir::<T>()?;
+    config
+        .extension_profile
+        .get_or_insert_with(|| app_data_dir.join("extensions"));
+    config.extension_launch.extend(args.extension_launch.iter().cloned());
     config.preferences = Some(UiPreferencesConfig {
         file_path: app_data_dir.join(T::preferences_file_name()),
         default_data_folder: app_data_dir.to_string_lossy().to_string(),
@@ -525,6 +575,9 @@ where
         return run_result.and(watched);
     }
 
+    let shutdown = config.shutdown.clone().unwrap_or_default();
+    config.shutdown = Some(shutdown.clone());
+    let _shutdown_on_exit = DesktopServerShutdown(shutdown.clone());
     let (startup_tx, startup_rx) = mpsc::channel::<std::io::Result<()>>();
     let (runtime_tx, runtime_rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -588,7 +641,20 @@ where
     );
     drop(background);
     drop(dev_server_process);
-    run_result
+    shutdown.request();
+    let server_result = startup_rx
+        .recv_timeout(UI_STARTUP_TIMEOUT)
+        .map_err(|error| Error::other(format!("UI server did not finish shutting down: {error}")))
+        .and_then(|result| result);
+    run_result.and(server_result)
+}
+
+struct DesktopServerShutdown(UiServerShutdown);
+
+impl Drop for DesktopServerShutdown {
+    fn drop(&mut self) {
+        self.0.request();
+    }
 }
 
 fn default_app_data_dir<T: ProjectLifecycle>() -> std::io::Result<PathBuf> {
@@ -632,6 +698,9 @@ fn print_usage() {
     println!("  --no-remote  Bind UI API to loopback only (blocks non-local browser access).");
     println!("  --automation-shutdown-file PATH  Stop the host when PATH appears.");
     println!("  --export-extension-host PATH  Write the supported extension contracts and exit.");
+    println!("  --install-extension PATH  Stage a local extension archive.");
+    println!("  --enable-extension PACKAGE DIGEST  Enable an exact installed extension revision.");
+    println!("  --disable-extension PACKAGE  Disable an extension.");
     if cfg!(all(target_os = "windows", debug_assertions)) {
         println!(
             "  --automation-webview-debug-port PORT  Owned loopback WebView debugging; requires --no-remote and an absolute shutdown sentinel."

@@ -15,6 +15,10 @@ pub const DEFAULT_UI_CUSTOM_EVENT_BYTES: usize = 64 * 1024 * 1024;
 const UI_EVENT_LOG_COMPACT_THRESHOLD: usize = 4096;
 
 impl<T: Node> Engine<T> {
+    pub(crate) fn catalog_graph_version(&self) -> u64 {
+        self.ui_graph_version
+    }
+
     /// Returns the retained UI event replay buffer.
     pub fn ui_event_log(&self) -> &[Event] {
         &self.ui_event_log[self.ui_event_log_start..]

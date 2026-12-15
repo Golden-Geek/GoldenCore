@@ -227,6 +227,22 @@ pub(super) fn apply_events(projection: &mut ProjectionState, events: &[UiEventDt
                     apply_event_meta_patch(&mut dto.meta, patch);
                 }
             }
+            UiEventKind::Custom {
+                topic,
+                origin: None,
+                payload,
+                ..
+            } if topic == golden_protocol::EXTENSION_CATALOG_CHANGED_TOPIC => {
+                if let Ok(change) =
+                    serde_json::from_value::<golden_protocol::UiExtensionCatalogChanged>(payload.as_ref().clone())
+                {
+                    for patch in change.catalogs {
+                        if let Some(node) = projection.nodes.get_mut(&patch.node) {
+                            node.creatable_user_items = patch.items;
+                        }
+                    }
+                }
+            }
             UiEventKind::Custom { .. } => {}
         }
     }

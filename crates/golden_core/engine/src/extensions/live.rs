@@ -1,0 +1,51 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use super::{ActiveExtension, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase};
+
+struct LiveLease {
+    identity: ActiveExtension,
+    live: AtomicBool,
+}
+
+/// An owned generation token. Keeping it alive does not keep admission open.
+#[derive(Clone)]
+pub struct ExtensionLease(Arc<LiveLease>);
+
+impl ExtensionLease {
+    pub(crate) fn new(identity: ActiveExtension) -> Self {
+        Self(Arc::new(LiveLease {
+            identity,
+            live: AtomicBool::new(true),
+        }))
+    }
+
+    /// Returns the identity of the generation that issued this lease.
+    pub fn identity(&self) -> &ActiveExtension {
+        &self.0.identity
+    }
+
+    /// Checks liveness. An effect still needs admission on its authoritative owner.
+    pub fn check(&self) -> ContractResult<()> {
+        if self.0.live.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut diagnostic = Diagnostic::new(
+            DiagnosticPhase::Invoke,
+            DiagnosticCode::StaleGeneration,
+            "extension generation has retired",
+        );
+        diagnostic.package = Some(self.identity().selection.package.clone());
+        Err(Box::new(diagnostic))
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn revoke(&self) {
+        self.0.live.store(false, Ordering::Release);
+    }
+}

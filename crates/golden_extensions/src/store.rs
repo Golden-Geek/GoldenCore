@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -20,6 +20,8 @@ const PROFILE_VERSION: u32 = 1;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Profile {
     format: u32,
+    #[serde(default)]
+    installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
     confirmed: BTreeMap<PackageId, ContentDigest>,
     grants: GrantSet,
 }
@@ -28,10 +30,19 @@ impl Default for Profile {
     fn default() -> Self {
         Self {
             format: PROFILE_VERSION,
+            installed: BTreeMap::new(),
             confirmed: BTreeMap::new(),
             grants: GrantSet::default(),
         }
     }
+}
+
+/// One profile read taken under the store's writer lock.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackageProfile {
+    pub installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
+    pub enabled: BTreeMap<PackageId, ContentDigest>,
+    pub grants: GrantSet,
 }
 
 /// The immutable archive cache and last confirmed selection for a local profile.
@@ -59,7 +70,7 @@ impl PackageStore {
         Ok(Self { root, content, limits })
     }
 
-    /// Validates a private snapshot, then publishes only digest-addressed content.
+    /// Validates a private snapshot and records its immutable content as installed.
     pub fn stage(&self, bytes: Vec<u8>) -> ContractResult<PackageArtifact> {
         let artifact = PackageArtifact::open(bytes, self.limits)?;
         let _lock = self.lock()?;
@@ -79,7 +90,60 @@ impl PackageStore {
             }
             Err(error) => return Err(store_io(error)),
         }
+        let mut profile = self.read_profile()?;
+        if profile
+            .installed
+            .entry(artifact.manifest().id.clone())
+            .or_default()
+            .insert(artifact.digest())
+        {
+            self.write_profile(&profile)?;
+        }
         Ok(artifact)
+    }
+
+    pub fn profile(&self) -> ContractResult<PackageProfile> {
+        let _lock = self.lock()?;
+        let profile = self.read_profile()?;
+        Ok(PackageProfile {
+            installed: profile.installed,
+            enabled: profile.confirmed,
+            grants: profile.grants,
+        })
+    }
+
+    /// Confirms a graph that the host has published, using the enablement and
+    /// approvals observed before preparation as its compare-and-swap boundary.
+    pub fn confirm_enabled(
+        &self,
+        expected: &PackageProfile,
+        enabled: BTreeMap<PackageId, ContentDigest>,
+    ) -> ContractResult<()> {
+        let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        if profile.confirmed != expected.enabled || profile.grants != expected.grants {
+            return Err(store_error(
+                DiagnosticCode::Conflict,
+                "local enablement or approvals changed during preparation",
+            ));
+        }
+        for (package, digest) in &enabled {
+            if profile.confirmed.get(package) != Some(digest) {
+                if !profile
+                    .installed
+                    .get(package)
+                    .is_some_and(|releases| releases.contains(digest))
+                {
+                    return Err(store_error(
+                        DiagnosticCode::Unavailable,
+                        "requested package revision is not installed",
+                    ));
+                }
+                self.open_content(package, *digest)?;
+            }
+        }
+        profile.confirmed = enabled;
+        self.write_profile(&profile)
     }
 
     /// Reopens only the profile's last confirmed immutable revision.
@@ -199,12 +263,15 @@ impl PackageStore {
             .read_to_end(&mut bytes)
             .map_err(store_io)?;
         self.check_profile_size(bytes.len())?;
-        let profile: Profile = decode_document(&bytes, "/profile")?;
+        let mut profile: Profile = decode_document(&bytes, "/profile")?;
         if profile.format != PROFILE_VERSION {
             return Err(store_error(
                 DiagnosticCode::Unsupported,
                 "unsupported local profile state version",
             ));
+        }
+        for (package, digest) in &profile.confirmed {
+            profile.installed.entry(package.clone()).or_default().insert(*digest);
         }
         Ok(profile)
     }

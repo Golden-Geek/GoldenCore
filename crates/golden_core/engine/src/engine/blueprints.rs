@@ -207,7 +207,14 @@ impl<T: Node> Engine<T> {
         const OPERATION: &str = "CreateBlueprintInstance";
 
         let blueprint_id = BlueprintId::new(blueprint_id);
-        let Some(decl) = self.blueprints.blueprint(&blueprint_id) else {
+        let declaration = self.blueprints.blueprint(&blueprint_id).filter(|_| {
+            crate::extensions::extension_blueprint_package(&blueprint_id).is_none_or(|package| {
+                self.extension_registry()
+                    .and_then(|registry| registry.lease(&package))
+                    .is_some_and(|lease| lease.check().is_ok())
+            })
+        });
+        let Some(decl) = declaration else {
             return Err(EngineEditError::UserItemTypeUnavailable {
                 edit_index,
                 operation: OPERATION,
@@ -256,7 +263,7 @@ impl<T: Node> Engine<T> {
         Ok(decl_index)
     }
 
-    fn parent_accepts_catalog_item_kind(&self, parent: NodeId, item_kind: &str) -> bool {
+    pub(crate) fn parent_accepts_catalog_item_kind(&self, parent: NodeId, item_kind: &str) -> bool {
         let Some(container_id) = self.catalog_factory_node(parent) else {
             return false;
         };

@@ -1,0 +1,13 @@
+[package]
+name = "golden_extension_host_fixture"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+golden_core = { path = "../../.." }
+serde_json.workspace = true
+tauri = "~2.12.7"
+
+[build-dependencies]
+tauri-build = "~2.7.6"

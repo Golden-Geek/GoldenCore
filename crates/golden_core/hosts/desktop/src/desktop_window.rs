@@ -195,7 +195,10 @@ pub(super) fn run_tauri<R: Runtime>(
             )));
         }
     } else {
-        app.run(|_, _| {});
+        let code = app.run_return(|_, _| {});
+        if code != 0 {
+            return Err(Error::other(format!("desktop host exited with status {code}")));
+        }
     }
     Ok(())
 }

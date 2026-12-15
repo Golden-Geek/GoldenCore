@@ -14,6 +14,7 @@ use golden_engine::app::{ProjectGeneration, ProjectLifecycle, apply_preferences_
 use golden_engine::application::{ApplicationError, AppliedUiTransaction, ProductionRuntime, UiClientLease};
 use golden_engine::engine::{Engine, EngineTime};
 use golden_engine::events::CustomEventRetention;
+use golden_engine::extensions::{PackageId, PackageSelection, PackageStore};
 use golden_engine::ui_read_model::UiReadModel;
 use golden_protocol::{
     UI_PROTOCOL_VERSION, UiAck, UiApplicationInfoDto, UiClientMessage as WsClientMessage,
@@ -125,6 +126,17 @@ pub struct UiPreferencesConfig {
     pub default_data_folder: String,
 }
 
+/// Trusted local extension operations to perform before accepting sessions.
+#[derive(Clone, Debug)]
+pub enum ExtensionLaunchOperation {
+    /// Stage a local archive without enabling it.
+    Install(PathBuf),
+    /// Enable an exact installed selection.
+    Enable(PackageSelection),
+    /// Disable a package.
+    Disable(PackageId),
+}
+
 #[derive(Clone)]
 /// Runtime settings for the built-in HTTP and WebSocket UI server.
 pub struct UiServerConfig {
@@ -149,6 +161,10 @@ pub struct UiServerConfig {
     pub frontend_assets: &'static [UiAsset],
     /// Optional app-data Preferences persistence.
     pub preferences: Option<UiPreferencesConfig>,
+    /// Optional host-local package profile.
+    pub extension_profile: Option<PathBuf>,
+    /// Local package changes requested by the process owner.
+    pub extension_launch: Vec<ExtensionLaunchOperation>,
     /// Optional live browser previews supplied by the application's renderer.
     pub browser_previews: Option<BrowserPreviews>,
 }
@@ -200,6 +216,8 @@ impl Default for UiServerConfig {
             value_flush_interval: DEFAULT_WS_VALUE_FLUSH_INTERVAL,
             frontend_assets: &[],
             preferences: None,
+            extension_profile: None,
+            extension_launch: Vec::new(),
             browser_previews: None,
         }
     }
@@ -549,7 +567,7 @@ pub fn run_ui_server<T: ProjectLifecycle + 'static>(engine: Engine<T>, config: U
 }
 
 fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
-    engine: Engine<T>,
+    mut engine: Engine<T>,
     config: UiServerConfig,
     ready: impl FnOnce(ProductionRuntime<T>) -> std::io::Result<S>,
 ) -> std::io::Result<()> {
@@ -564,7 +582,34 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
         &config.allowed_hosts,
     )?);
     let project_file = UiProjectFileSpec::from_project_file_spec(T::project_file_spec(), None);
-    let runtime = ProductionRuntime::new(engine, project_file).map_err(Error::other)?;
+    let registry = engine.prepare_extension_registry().map_err(Error::other)?;
+    let store = config
+        .extension_profile
+        .as_ref()
+        .map(|path| PackageStore::open(path, registry.description().archive_limits))
+        .transpose()
+        .map_err(Error::other)?;
+    let runtime = ProductionRuntime::with_extension_store(engine, project_file, store).map_err(Error::other)?;
+    let extensions = runtime.extensions();
+    for operation in config.extension_launch {
+        use golden_engine::application::ExtensionChange;
+        match operation {
+            ExtensionLaunchOperation::Install(path) => {
+                let selection = extensions.stage_file(&path).map_err(Error::other)?;
+                println!("Installed extension {} {}", selection.package, selection.digest);
+            }
+            ExtensionLaunchOperation::Enable(selection) => {
+                extensions
+                    .apply(ExtensionChange::Enable { selection })
+                    .map_err(Error::other)?;
+            }
+            ExtensionLaunchOperation::Disable(package) => {
+                extensions
+                    .apply(ExtensionChange::Disable { package })
+                    .map_err(Error::other)?;
+            }
+        }
+    }
     if let Some(preferences) = config.preferences.as_ref() {
         project_host::save_preferences(&runtime, preferences).map_err(Error::other)?;
     }
@@ -689,6 +734,7 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
         Ok(())
     })();
     workers.shutdown.request();
+    extensions.shutdown();
     drop(oscquery);
     drop(services);
     let drained = workers.finish(config.shutdown_timeout);

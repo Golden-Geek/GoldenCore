@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/golden_core",
+    "crates/golden_core/tests/fixtures/extension_host_app",
     "crates/golden_core/engine",
     "crates/golden_core/foundation/application",
     "crates/golden_core/foundation/context",

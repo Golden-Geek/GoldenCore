@@ -186,7 +186,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .fetch_max(generation.get(), Ordering::AcqRel);
 
         let prepare_started = Instant::now();
-        request.engine.extension_registry = Some(self.extension_registry());
+        let extension_registry = self.extension_registry();
+        let extension_epoch = extension_registry.epoch();
+        request.engine.extension_registry = Some(extension_registry);
         request
             .engine
             .set_project_file_path(request.project_file.current_path.as_deref().map(std::path::Path::new));
@@ -257,6 +259,19 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     candidate,
                     format!("project replacement generation {} was superseded", generation.get()),
                 );
+            }
+            if state
+                .engine
+                .extension_registry()
+                .is_some_and(|registry| registry.epoch() != extension_epoch)
+            {
+                return reject_project_candidate(
+                    candidate,
+                    "extension registry changed during project preparation".into(),
+                );
+            }
+            if let Err(error) = super::extension_catalog::copy_to_project(&state.engine, &mut candidate) {
+                return reject_project_candidate(candidate, error);
             }
             if let Err(error) = replacement_fault_hook.check(ProjectReplacementStage::CandidateCompilation) {
                 return reject_project_candidate(candidate, error);

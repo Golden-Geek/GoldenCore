@@ -10,6 +10,8 @@ mod graph_editing;
 pub use error::{ApplicationError, CommittedSave};
 pub use golden_runtime::{ControlError, ControlErrorKind};
 mod app_operations;
+mod extension_catalog;
+mod extension_manager;
 mod project_document;
 mod project_persistence;
 mod project_replacement;
@@ -17,6 +19,10 @@ mod script_operations;
 mod transactions;
 
 pub use app_operations::apply_project_intent;
+pub use extension_manager::{
+    ExtensionCandidatePhase, ExtensionCandidateStatus, ExtensionChange, ExtensionManager, ExtensionStatus,
+    PreparedExtensionChange,
+};
 pub use script_operations::service_script_app_operations;
 
 pub use crate::runtime_center::UiClientLease;
@@ -291,7 +297,8 @@ pub struct RuntimeStartRequest {
 
 struct ProductionRuntimeInner<T: ProjectLifecycle> {
     control: ControlActor<ProductionState<T>>,
-    extensions: Arc<crate::extensions::RegistrySnapshot>,
+    extensions: Arc<arc_swap::ArcSwap<crate::extensions::RegistrySnapshot>>,
+    extension_manager: Arc<extension_manager::ManagerState>,
     read_model: Arc<UiReadModel>,
     project_document: Arc<ProjectDocumentReadModel>,
     read_model_publication_hook: ReadModelPublicationHook,
@@ -304,6 +311,12 @@ struct ProductionRuntimeInner<T: ProjectLifecycle> {
     project_save_fault_hook: ProjectSaveFaultHook,
     #[cfg(test)]
     preferences_subtree_collection_count: Arc<AtomicUsize>,
+}
+
+impl<T: ProjectLifecycle> Drop for ProductionRuntimeInner<T> {
+    fn drop(&mut self) {
+        self.extension_manager.close(&self.extensions.load());
+    }
 }
 
 /// Current production engine connected through stable application-facing operations.
@@ -325,7 +338,16 @@ impl<T: ProjectLifecycle> Clone for ProductionRuntime<T> {
 
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
     /// Wraps an already-created engine and seeds its immutable observation projection.
-    pub fn new(mut engine: Engine<T>, project_file: UiProjectFileSpec) -> Result<Self, ApplicationError> {
+    pub fn new(engine: Engine<T>, project_file: UiProjectFileSpec) -> Result<Self, ApplicationError> {
+        Self::with_extension_store(engine, project_file, None)
+    }
+
+    /// Starts a host with one optional local extension profile.
+    pub fn with_extension_store(
+        mut engine: Engine<T>,
+        project_file: UiProjectFileSpec,
+        store: Option<crate::extensions::PackageStore>,
+    ) -> Result<Self, ApplicationError> {
         let extensions = engine
             .prepare_extension_registry()
             .map_err(ApplicationError::Extension)?;
@@ -336,10 +358,12 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         let metrics = Arc::new(RuntimeMetrics::default());
         let (state, input_port) = ProductionState::new(engine, metrics.clone(), project_was_saved)?;
         let control = ControlActor::spawn_with_metrics("golden-control", state, metrics)?;
-        Ok(Self {
+        let manager = extension_manager::ManagerState::new(store).map_err(ApplicationError::Extension)?;
+        let runtime = Self {
             inner: Arc::new(ProductionRuntimeInner {
                 control,
-                extensions,
+                extensions: Arc::new(arc_swap::ArcSwap::from(extensions)),
+                extension_manager: Arc::new(manager),
                 read_model,
                 project_document,
                 read_model_publication_hook: ReadModelPublicationHook::default(),
@@ -355,12 +379,19 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 #[cfg(test)]
                 preferences_subtree_collection_count: Arc::new(AtomicUsize::new(0)),
             }),
-        })
+        };
+        runtime.extensions().restore().map_err(ApplicationError::Extension)?;
+        Ok(runtime)
     }
 
     /// Captures the immutable extension registry for this host.
     pub fn extension_registry(&self) -> Arc<crate::extensions::RegistrySnapshot> {
-        self.inner.extensions.clone()
+        self.inner.extensions.load_full()
+    }
+
+    /// Returns the trusted local management facade for this host.
+    pub fn extensions(&self) -> ExtensionManager<T> {
+        ExtensionManager::new(self.clone())
     }
 
     /// Returns the immutable observation projection used by transport read paths.

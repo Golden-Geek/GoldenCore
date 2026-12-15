@@ -86,7 +86,6 @@ impl BlueprintInstanceMeta {
 type InstantiateBlueprintFn<T> = dyn Fn() -> T + Send + Sync;
 
 /// Blueprint declaration exposed as one dynamic node type in the unified catalog.
-#[derive(Clone)]
 pub struct BlueprintDecl<T: Node> {
     /// Stable declaration id.
     pub id: BlueprintId,
@@ -99,6 +98,19 @@ pub struct BlueprintDecl<T: Node> {
     /// Optional default values keyed by decl id.
     pub defaults: HashMap<DeclId, ParamValue>,
     instantiate: Arc<InstantiateBlueprintFn<T>>,
+}
+
+impl<T: Node> Clone for BlueprintDecl<T> {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            item_kind: self.item_kind.clone(),
+            version: self.version,
+            defaults: self.defaults.clone(),
+            instantiate: self.instantiate.clone(),
+        }
+    }
 }
 
 impl<T: Node> fmt::Debug for BlueprintDecl<T> {

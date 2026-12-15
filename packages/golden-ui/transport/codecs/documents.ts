@@ -173,7 +173,7 @@ const fromRustNodeData = (
 	return { kind: 'node', node_type: data.node_type };
 };
 
-const fromRustCreatableUserItem = (item: RustCreatableUserItem): UiCreatableUserItem => ({
+export const fromRustCreatableUserItem = (item: RustCreatableUserItem): UiCreatableUserItem => ({
 	node_type: item.node_type,
 	item_kind: item.item_kind,
 	label: item.label,

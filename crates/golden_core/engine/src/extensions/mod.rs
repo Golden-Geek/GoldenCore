@@ -11,6 +11,8 @@ use crate::{app::ProjectLifecycle, engine::Engine, node::Node};
 
 mod native_schema;
 pub use native_schema::NativeSchema;
+mod live;
+pub use live::ExtensionLease;
 
 type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
@@ -20,18 +22,59 @@ struct ContractEntry {
     advertised: HostContract,
     signature: Option<Opaque>,
     implementations: BTreeMap<QualifiedId, Opaque>,
+    catalog: bool,
 }
 
 /// The immutable host export and typed native dispatch table.
 pub struct RegistrySnapshot {
-    description: HostDescription,
-    contracts: BTreeMap<ContractKey, ContractEntry>,
+    description: Arc<HostDescription>,
+    contracts: Arc<BTreeMap<ContractKey, ContractEntry>>,
+    pub(crate) epoch: WireCounter,
+    pub(crate) plan: Option<ResolutionPlan>,
+    pub(crate) leases: BTreeMap<PackageId, ExtensionLease>,
+    pub(crate) blueprints: Vec<crate::blueprints::BlueprintId>,
 }
 
 impl RegistrySnapshot {
     /// Serializable offline description of this host configuration.
     pub fn description(&self) -> &HostDescription {
         &self.description
+    }
+
+    /// Stamp of the committed catalog and dispatch snapshot.
+    pub fn epoch(&self) -> WireCounter {
+        self.epoch
+    }
+
+    /// Admitted dependency graph of the published package generations.
+    pub fn plan(&self) -> Option<&ResolutionPlan> {
+        self.plan.as_ref()
+    }
+
+    /// Captures a generation lease from this exact snapshot.
+    pub fn lease(&self, package: &PackageId) -> Option<ExtensionLease> {
+        self.leases.get(package).cloned()
+    }
+
+    pub(crate) fn is_catalog(&self, key: &ContractKey) -> bool {
+        self.contracts.get(key).is_some_and(|entry| entry.catalog)
+    }
+
+    pub(crate) fn with_publication(
+        &self,
+        epoch: WireCounter,
+        plan: ResolutionPlan,
+        leases: BTreeMap<PackageId, ExtensionLease>,
+        blueprints: Vec<crate::blueprints::BlueprintId>,
+    ) -> Self {
+        Self {
+            description: self.description.clone(),
+            contracts: self.contracts.clone(),
+            epoch,
+            plan: Some(plan),
+            leases,
+            blueprints,
+        }
     }
 
     /// Captures the exact native implementation keys for a resolution snapshot.
@@ -167,6 +210,33 @@ pub struct ExtensionBuilder<'a> {
 }
 
 impl ExtensionBuilder<'_> {
+    /// Exposes a declarative contribution schema prepared into ordinary catalog
+    /// blueprints by the owning app.
+    pub fn catalog(&mut self, descriptor: ContractDescriptor) -> ContractResult<()> {
+        let key = descriptor.key.clone();
+        if descriptor.cardinality != Cardinality::Multiple
+            || descriptor.participation != [Participation::Contribute].into()
+            || descriptor.classes != [ExecutionClass::Rust].into()
+            || descriptor.contribution.is_none()
+            || descriptor.default_implementation.is_some()
+            || descriptor.selection != SelectionScope::None
+        {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::InvalidContract,
+                &key,
+                "declarative catalog requires a native contribution schema and no selected implementation",
+            ));
+        }
+        self.insert(descriptor, ContractAvailability::Available, None)?;
+        self.registry
+            .contracts
+            .get_mut(&key)
+            .expect("catalog was registered")
+            .catalog = true;
+        Ok(())
+    }
+
     /// Declares a pure, typed Rust decision and validates its exported shape.
     pub fn decision<I: 'static, O: 'static>(
         &mut self,
@@ -298,6 +368,7 @@ impl ExtensionBuilder<'_> {
             },
             signature,
             implementations: BTreeMap::new(),
+            catalog: false,
         });
         self.registry.registrations += 1;
         Ok(())
@@ -334,7 +405,7 @@ impl ModuleExtensions<'_> {
 /// Builds the same host export used by the live runtime without creating
 /// a project, loading preferences or executing implementations.
 pub fn describe_host<T: ProjectLifecycle>() -> ContractResult<HostDescription> {
-    Ok(compose::<T>()?.description)
+    Ok(compose::<T>()?.description.as_ref().clone())
 }
 
 pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot> {
@@ -400,9 +471,23 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         }
     }
     Ok(RegistrySnapshot {
-        description,
-        contracts: registry.contracts,
+        description: Arc::new(description),
+        contracts: Arc::new(registry.contracts),
+        epoch: WireCounter::new(0),
+        plan: None,
+        leases: BTreeMap::new(),
+        blueprints: Vec::new(),
     })
+}
+
+/// Namespace reserved in the standard blueprint catalog for package contributions.
+pub fn extension_blueprint_id(implementation: &QualifiedId) -> crate::blueprints::BlueprintId {
+    crate::blueprints::BlueprintId::new(format!("extensions::{implementation}"))
+}
+
+pub(crate) fn extension_blueprint_package(id: &crate::blueprints::BlueprintId) -> Option<PackageId> {
+    let implementation = id.as_str().strip_prefix("extensions::")?.parse::<QualifiedId>().ok()?;
+    implementation.owner().as_str().parse().ok()
 }
 
 impl<T: Node> Engine<T> {

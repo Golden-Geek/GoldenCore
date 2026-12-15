@@ -9,6 +9,8 @@ import type {
 	UiSnapshot
 } from '../types';
 import { insertChildrenIntoOrder } from './graph-child-order';
+import type { UiExtensionCatalogChanged } from '../generated/rust_protocol/UiExtensionCatalogChanged';
+import { fromRustCreatableUserItem } from '../transport/codecs/documents';
 import {
 	createIncrementalGraphEventProjection,
 	type GraphEventProjectionWork
@@ -562,6 +564,20 @@ const reduceEventInPlace = (
 					break;
 				}
 				requireResync();
+			} else if (event.kind.topic === 'golden.extension_catalog_changed') {
+				const change = event.kind.payload as UiExtensionCatalogChanged | null;
+				if (Array.isArray(change?.catalogs)) {
+					for (const patch of change.catalogs) {
+						const node = state.nodesById.get(patch.node);
+						if (node && Array.isArray(patch.items)) {
+							state.nodesById.set(patch.node, {
+								...node,
+								creatable_user_items: patch.items.map(fromRustCreatableUserItem)
+							});
+							stateChanged = true;
+						}
+					}
+				}
 			} else if (
 				event.kind.topic === 'golden.node_creatable_items_changed' &&
 				event.kind.origin !== undefined

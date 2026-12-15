@@ -1,5 +1,28 @@
 use super::*;
 
+/// Host-authored catalog updates on the ordinary event stream.
+pub const EXTENSION_CATALOG_CHANGED_TOPIC: &str = "golden.extension_catalog_changed";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Replacement catalog for one ordinary Golden node.
+pub struct UiExtensionCatalogPatch {
+    /// Catalog owner or an inheriting folder.
+    pub node: NodeId,
+    /// Complete effective item list in menu order.
+    pub items: Vec<UiCreatableUserItemDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Catalog changes published together under one registry epoch.
+pub struct UiExtensionCatalogChanged {
+    /// Host-issued decimal counter.
+    pub epoch: String,
+    /// Only nodes whose item list changed.
+    pub catalogs: Vec<UiExtensionCatalogPatch>,
+}
+
 /// UI-facing event kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]

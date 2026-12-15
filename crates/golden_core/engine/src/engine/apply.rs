@@ -640,7 +640,18 @@ impl<T: Node> Engine<T> {
                             (Ok(None), false)
                         }
                         Edit::EmitCustomEvent { event } => {
-                            if event.effective_retention() == CustomEventRetention::Transient {
+                            if event.topic == golden_protocol::EXTENSION_CATALOG_CHANGED_TOPIC {
+                                (
+                                    Err(EngineEditError::NodeMutationRejected {
+                                        edit_index,
+                                        operation: "EmitCustomEvent",
+                                        node: event.origin.unwrap_or(self.root),
+                                        node_type: "application".into(),
+                                        message: "extension catalog events belong to the production host".into(),
+                                    }),
+                                    false,
+                                )
+                            } else if event.effective_retention() == CustomEventRetention::Transient {
                                 self.emit_inbox_event(EventKind::Custom(event));
                                 (Ok(None), false)
                             } else {

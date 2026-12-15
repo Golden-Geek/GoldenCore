@@ -27,9 +27,9 @@ use crate::contexts::{UiUserContextsDto, UserContextValueType};
 use crate::engine::{Engine, EngineTime};
 use crate::node::{Node, NodeId, NodeUuid};
 use crate::ui_sync::{
-    UI_PROTOCOL_VERSION, UI_USER_CONTEXT_ENTRY_TOPIC, UI_USER_CONTEXT_SCOPE_TOPIC, UiEventBatch, UiEventDto,
-    UiEventKind, UiGraphOp, UiHistoryState, UiNodeDto, UiProjectFileSpec, UiRuntimeStatsDto, UiSchemaView, UiSnapshot,
-    UiSubscriptionScope,
+    EXTENSION_CATALOG_CHANGED_TOPIC, UI_PROTOCOL_VERSION, UI_USER_CONTEXT_ENTRY_TOPIC, UI_USER_CONTEXT_SCOPE_TOPIC,
+    UiEventBatch, UiEventDto, UiEventKind, UiExtensionCatalogChanged, UiGraphOp, UiHistoryState, UiNodeDto,
+    UiProjectFileSpec, UiRuntimeStatsDto, UiSchemaView, UiSnapshot, UiSubscriptionScope,
 };
 use projection::{
     ProjectionCapture, ProjectionState, SnapshotHeader, apply_events, nodes_to_store, parents_from_nodes,
@@ -922,6 +922,29 @@ fn event_for_scope(parents: &ParentStore, scope: &UiSubscriptionScope, event: &U
             Some(UiEventDto {
                 time: event.time,
                 kind: UiEventKind::GraphTransaction { transaction },
+            })
+        }
+        (
+            UiEventKind::Custom {
+                topic,
+                origin,
+                payload,
+                retention,
+            },
+            UiSubscriptionScope::Subtree { root, max_depth },
+        ) if topic == EXTENSION_CATALOG_CHANGED_TOPIC => {
+            let mut catalog: UiExtensionCatalogChanged = serde_json::from_value(payload.as_ref().clone()).ok()?;
+            catalog
+                .catalogs
+                .retain(|entry| node_within_subtree(parents, entry.node, *root, *max_depth));
+            Some(UiEventDto {
+                time: event.time,
+                kind: UiEventKind::Custom {
+                    topic: topic.clone(),
+                    origin: *origin,
+                    payload: Arc::new(serde_json::to_value(catalog).ok()?),
+                    retention: *retention,
+                },
             })
         }
         _ => event_matches_scope(parents, scope, event).then(|| event.clone()),

@@ -23,4 +23,5 @@ golden_transport_server = { path = "hosts/transport" }
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
 tauri = { version = "2", features = ["test"] }

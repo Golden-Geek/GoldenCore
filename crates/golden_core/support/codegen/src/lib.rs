@@ -177,6 +177,7 @@ pub fn generate_ui_protocol_bindings(out_dir: &Path) {
     export_binding::<UiDiscoveryDto>(&config, "UiDiscoveryDto");
     export_binding::<UiReplayResponse>(&config, "UiReplayResponse");
     export_binding::<UiEventBatch>(&config, "UiEventBatch");
+    export_binding::<golden_protocol::UiExtensionCatalogChanged>(&config, "UiExtensionCatalogChanged");
     export_binding::<UiClientMessage>(&config, "UiClientMessage");
     export_binding::<UiServerMessage>(&config, "UiServerMessage");
     export_binding::<UiErrorResponse>(&config, "UiErrorResponse");
@@ -238,8 +239,8 @@ pub fn generate_graph_ui_bindings(out_dir: &Path) {
 pub fn generate_extension_contract_bindings(out_dir: &Path) {
     use golden_extensions::{
         AuthoredType, AuthoredTypeIdentity, CompatibilityReport, ContractRequirement, DecisionChoice, Diagnostic,
-        HostDescription, ImplementationKey, ModifierSelection, PackageInspection, PackageVersion, ResolutionImpact,
-        ResolutionPlan, RevokedGrant, SDK_ABI, WireCounter,
+        ExtensionStatus, HostDescription, ImplementationKey, ModifierSelection, PackageInspection, PackageVersion,
+        ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI, WireCounter,
     };
 
     if out_dir.exists() {
@@ -259,6 +260,7 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<CompatibilityReport>(&config, "CompatibilityReport");
     export_binding::<ResolutionPlan>(&config, "ResolutionPlan");
     export_binding::<ResolutionImpact>(&config, "ResolutionImpact");
+    export_binding::<ExtensionStatus>(&config, "ExtensionStatus");
     export_binding::<RevokedGrant>(&config, "RevokedGrant");
     export_binding::<ModifierSelection>(&config, "ModifierSelection");
     export_binding::<DecisionChoice>(&config, "DecisionChoice");

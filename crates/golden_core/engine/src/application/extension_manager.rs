@@ -1,0 +1,708 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+};
+
+pub use crate::extensions::{ExtensionCandidatePhase, ExtensionCandidateStatus, ExtensionChange, ExtensionStatus};
+use serde_json::Value;
+
+use crate::{
+    app::ProjectLifecycle,
+    blueprints::BlueprintDecl,
+    extensions::{
+        ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease,
+        MAX_REGISTRATIONS, PackageArtifact, PackageId, PackageProfile, PackageSelection, PackageStore, Participation,
+        RegistrySnapshot, ResolutionInput, ResolvedContribution, WireCounter, extension_blueprint_id,
+        resolve_extensions, sort_diagnostics,
+    },
+};
+
+use super::{
+    ProductionRuntime,
+    extension_catalog::{self, CatalogFence},
+};
+
+const MAX_PREPARATIONS: usize = 8;
+
+pub(super) struct ManagerState {
+    store: Option<PackageStore>,
+    progress: Mutex<Progress>,
+    serial: AtomicU64,
+    pending: AtomicUsize,
+    publishing: AtomicBool,
+    closed: AtomicBool,
+}
+
+struct Progress {
+    profile: PackageProfile,
+    candidate: Option<ExtensionCandidateStatus>,
+    retiring: Vec<ActiveExtension>,
+    unsaved: Option<Unconfirmed>,
+}
+
+struct Unconfirmed {
+    expected: PackageProfile,
+    enabled: BTreeMap<PackageId, ContentDigest>,
+    failure: Diagnostic,
+}
+
+impl ManagerState {
+    pub(super) fn new(store: Option<PackageStore>) -> ContractResult<Self> {
+        let profile = store
+            .as_ref()
+            .map(PackageStore::profile)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            store,
+            progress: Mutex::new(Progress {
+                profile,
+                candidate: None,
+                retiring: Vec::new(),
+                unsaved: None,
+            }),
+            serial: AtomicU64::new(0),
+            pending: AtomicUsize::new(0),
+            publishing: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    fn store(&self) -> ContractResult<&PackageStore> {
+        self.store
+            .as_ref()
+            .ok_or_else(|| extension_error(DiagnosticCode::Unavailable, "this host has no extension profile"))
+    }
+
+    fn ensure_open(&self) -> ContractResult<()> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(extension_error(
+                DiagnosticCode::Cancelled,
+                "extension manager is shutting down",
+            ));
+        }
+        Ok(())
+    }
+
+    fn begin(self: &Arc<Self>, change: Option<ExtensionChange>) -> ContractResult<Preparation> {
+        self.ensure_open()?;
+        self.pending
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                (value < MAX_PREPARATIONS).then_some(value + 1)
+            })
+            .map_err(|_| extension_error(DiagnosticCode::Busy, "extension preparation capacity exhausted"))?;
+        let mut progress = self.progress.lock().expect("extension progress poisoned");
+        let Some(serial) = self.serial.load(Ordering::Relaxed).checked_add(1) else {
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+            return Err(extension_error(
+                DiagnosticCode::Deferred,
+                "extension generation counter exhausted",
+            ));
+        };
+        let serial = WireCounter::new(serial);
+        self.serial.store(serial.get(), Ordering::Release);
+        progress.candidate = Some(ExtensionCandidateStatus {
+            serial,
+            change,
+            phase: ExtensionCandidatePhase::Preparing,
+            diagnostic: None,
+        });
+        Ok(Preparation {
+            manager: self.clone(),
+            serial,
+        })
+    }
+
+    fn begin_publish(&self) -> ContractResult<Publication<'_>> {
+        self.ensure_open()?;
+        self.publishing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| extension_error(DiagnosticCode::Busy, "another extension publication is in progress"))?;
+        Ok(Publication(&self.publishing))
+    }
+
+    pub(super) fn close(&self, registry: &RegistrySnapshot) {
+        self.closed.store(true, Ordering::Release);
+        for lease in registry.leases.values() {
+            lease.revoke();
+        }
+    }
+}
+
+struct Publication<'a>(&'a AtomicBool);
+
+impl Drop for Publication<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct Preparation {
+    manager: Arc<ManagerState>,
+    serial: WireCounter,
+}
+
+impl Preparation {
+    fn check(&self) -> ContractResult<()> {
+        self.manager.ensure_open()?;
+        if self.manager.serial.load(Ordering::Acquire) != self.serial.get() {
+            return Err(extension_error(
+                DiagnosticCode::StaleGeneration,
+                "extension candidate was superseded",
+            ));
+        }
+        Ok(())
+    }
+
+    fn phase(&self, phase: ExtensionCandidatePhase, diagnostic: Option<Diagnostic>) {
+        let mut progress = self.manager.progress.lock().expect("extension progress poisoned");
+        if let Some(candidate) = progress
+            .candidate
+            .as_mut()
+            .filter(|candidate| candidate.serial == self.serial)
+        {
+            candidate.phase = phase;
+            candidate.diagnostic = diagnostic;
+        }
+    }
+}
+
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        let mut progress = self.manager.progress.lock().expect("extension progress poisoned");
+        if progress.candidate.as_ref().is_some_and(|candidate| {
+            candidate.serial == self.serial && candidate.phase != ExtensionCandidatePhase::Failed
+        }) {
+            progress.candidate = None;
+        }
+        self.manager.pending.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A checked candidate held privately until the host publishes it.
+pub struct PreparedExtensionChange<T: ProjectLifecycle> {
+    admission: Preparation,
+    base: Arc<RegistrySnapshot>,
+    next: Arc<RegistrySnapshot>,
+    fence: CatalogFence,
+    blueprints: Vec<BlueprintDecl<T>>,
+    retiring: Vec<ExtensionLease>,
+    catalog: Value,
+    expected: PackageProfile,
+    enabled: BTreeMap<PackageId, ContentDigest>,
+    restore: bool,
+}
+
+/// Trusted local adapter to the one extension manager in a production runtime.
+pub struct ExtensionManager<T: ProjectLifecycle> {
+    runtime: ProductionRuntime<T>,
+}
+
+impl<T: ProjectLifecycle> ExtensionManager<T> {
+    pub(super) fn new(runtime: ProductionRuntime<T>) -> Self {
+        Self { runtime }
+    }
+
+    fn state(&self) -> &Arc<ManagerState> {
+        &self.runtime.inner.extension_manager
+    }
+
+    /// Installs a checked artifact without enabling it.
+    pub fn stage(&self, bytes: Vec<u8>) -> ContractResult<PackageSelection> {
+        let state = self.state();
+        state.ensure_open()?;
+        let store = state.store()?;
+        let artifact = store.stage(bytes)?;
+        let mut progress = state.progress.lock().expect("extension progress poisoned");
+        progress
+            .profile
+            .installed
+            .entry(artifact.manifest().id.clone())
+            .or_default()
+            .insert(artifact.digest());
+        Ok(PackageSelection::from(&artifact))
+    }
+
+    /// Reads one explicitly chosen local archive under the host's limits.
+    pub fn stage_file(&self, path: &Path) -> ContractResult<PackageSelection> {
+        let file = File::open(path).map_err(|error| extension_error(DiagnosticCode::Unavailable, error.to_string()))?;
+        let artifact = PackageArtifact::read(file, self.runtime.extension_registry().description().archive_limits)?;
+        self.stage(artifact.archive_bytes().to_vec())
+    }
+
+    /// Captures the committed registrations, local selections and candidate state.
+    pub fn status(&self) -> ExtensionStatus {
+        let registry = self.runtime.extension_registry();
+        let progress = self.state().progress.lock().expect("extension progress poisoned");
+        let desired_enabled = registry
+            .plan()
+            .map(|plan| {
+                plan.desired
+                    .iter()
+                    .map(|(id, selection)| (id.clone(), selection.digest))
+                    .collect()
+            })
+            .unwrap_or_else(|| progress.profile.enabled.clone());
+        let mut diagnostics = registry.plan().map(|plan| plan.diagnostics.clone()).unwrap_or_default();
+        if let Some(unsaved) = &progress.unsaved {
+            diagnostics.push(unsaved.failure.clone());
+        }
+        ExtensionStatus {
+            epoch: registry.epoch(),
+            installed: progress.profile.installed.clone(),
+            desired_enabled,
+            active: registry
+                .leases
+                .iter()
+                .map(|(id, lease)| (id.clone(), lease.identity().clone()))
+                .collect(),
+            candidate: progress.candidate.clone(),
+            retiring: progress.retiring.clone(),
+            diagnostics,
+            active_but_unsaved: progress.unsaved.is_some(),
+        }
+    }
+
+    /// Resolves an explicit change and builds its private catalog.
+    pub fn prepare(&self, change: ExtensionChange) -> ContractResult<PreparedExtensionChange<T>> {
+        self.prepare_change(Some(change))
+    }
+
+    /// Applies a local operation through the same preparation and actor fence.
+    pub fn apply(&self, change: ExtensionChange) -> ContractResult<ExtensionStatus> {
+        let prepared = self.prepare(change)?;
+        self.commit(prepared)
+    }
+
+    pub(super) fn restore(&self) -> ContractResult<()> {
+        let has_selection = !self
+            .state()
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .profile
+            .enabled
+            .is_empty();
+        if has_selection {
+            self.commit(self.prepare_change(None)?)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_change(&self, change: Option<ExtensionChange>) -> ContractResult<PreparedExtensionChange<T>> {
+        let state = self.state();
+        let store = state.store()?;
+        if state
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .unsaved
+            .is_some()
+        {
+            return Err(extension_error(
+                DiagnosticCode::Deferred,
+                "confirm the current registry before applying another change",
+            ));
+        }
+        let admission = state.begin(change.clone())?;
+        let result = self.prepare_inner(store, &admission, change.as_ref());
+        match result {
+            Ok((base, next, fence, blueprints, retiring, catalog, expected, enabled)) => {
+                admission.phase(ExtensionCandidatePhase::Ready, None);
+                Ok(PreparedExtensionChange {
+                    admission,
+                    base,
+                    next,
+                    fence,
+                    blueprints,
+                    retiring,
+                    catalog,
+                    expected,
+                    enabled,
+                    restore: change.is_none(),
+                })
+            }
+            Err(error) => {
+                admission.phase(ExtensionCandidatePhase::Failed, Some((*error).clone()));
+                Err(error)
+            }
+        }
+    }
+
+    fn prepare_inner(
+        &self,
+        store: &PackageStore,
+        admission: &Preparation,
+        change: Option<&ExtensionChange>,
+    ) -> ContractResult<PreparedParts<T>> {
+        let expected = store.profile()?;
+        let mut enabled = expected.enabled.clone();
+        match change {
+            Some(ExtensionChange::Enable { selection }) => {
+                if !expected
+                    .installed
+                    .get(&selection.package)
+                    .is_some_and(|releases| releases.contains(&selection.digest))
+                {
+                    return Err(extension_error(
+                        DiagnosticCode::Unavailable,
+                        "requested package revision is not installed",
+                    ));
+                }
+                enabled.insert(selection.package.clone(), selection.digest);
+            }
+            Some(ExtensionChange::Disable { package }) => {
+                enabled.remove(package);
+            }
+            None => {}
+        }
+        if enabled.len() > MAX_REGISTRATIONS {
+            return Err(extension_error(
+                DiagnosticCode::Deferred,
+                "host extension registration capacity exhausted",
+            ));
+        }
+        let (base, fence) = self
+            .runtime
+            .inner
+            .control
+            .call(|state| {
+                (
+                    state
+                        .engine
+                        .extension_registry
+                        .clone()
+                        .expect("production engine has a registry"),
+                    CatalogFence {
+                        project: state.project_generation(),
+                        graph: state.engine.catalog_graph_version(),
+                    },
+                )
+            })
+            .map_err(control_error)?
+            .output;
+        let selection: Vec<_> = enabled
+            .iter()
+            .map(|(package, digest)| PackageSelection {
+                package: package.clone(),
+                digest: *digest,
+            })
+            .collect();
+        let mut unreadable = Vec::new();
+        let mut artifacts = Vec::new();
+        for selection in &selection {
+            match store.staged(&selection.package, selection.digest) {
+                Ok(artifact) => artifacts.push(artifact),
+                Err(mut error) => {
+                    error.package = Some(selection.package.clone());
+                    unreadable.push(*error);
+                }
+            }
+        }
+        let builtins: Vec<_> = base.builtin_implementations().collect();
+        let (mut plan, blueprints) = loop {
+            admission.check()?;
+            let plan = resolve_extensions(ResolutionInput {
+                host: base.description(),
+                installed: &artifacts,
+                enabled: &selection,
+                grants: &expected.grants,
+                development: &[],
+                builtins: &builtins,
+                modifiers: &[],
+            })?;
+            if let Some(ExtensionChange::Enable { selection }) = change {
+                if !plan.active.contains_key(&selection.package) {
+                    return Err(Box::new(
+                        plan.diagnostics
+                            .iter()
+                            .chain(&unreadable)
+                            .find(|diagnostic| diagnostic.package.as_ref() == Some(&selection.package))
+                            .cloned()
+                            .unwrap_or_else(|| *extension_error(DiagnosticCode::Rejected, "package cannot activate")),
+                    ));
+                }
+                if let Some(previous) = base.plan() {
+                    plan.check_update_from(previous, &[selection.package.clone()].into())?;
+                }
+            }
+            let failed_before = |package: &PackageId| {
+                !base.leases.contains_key(package)
+                    && !matches!(change, Some(ExtensionChange::Enable { selection }) if &selection.package == package)
+            };
+            match prepare_blueprints::<T>(&base, &plan.contributions) {
+                Ok(blueprints) => break (plan, blueprints),
+                Err(error) if error.package.as_ref().is_some_and(failed_before) => {
+                    artifacts.retain(|artifact| Some(&artifact.manifest().id) != error.package.as_ref());
+                    unreadable.push(*error);
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        plan.diagnostics.extend(unreadable);
+        sort_diagnostics(&mut plan.diagnostics);
+        let prepare: BTreeSet<_> = base
+            .plan()
+            .map(|previous| plan.impact_from(previous).prepare.into_iter().collect())
+            .unwrap_or_else(|| plan.active.keys().cloned().collect());
+        let leases: BTreeMap<_, _> = plan
+            .active
+            .iter()
+            .map(|(id, package)| {
+                let lease = if prepare.contains(id) {
+                    ExtensionLease::new(ActiveExtension {
+                        selection: package.selection.clone(),
+                        origin: package.origin.clone(),
+                        generation: admission.serial,
+                    })
+                } else {
+                    base.lease(id).expect("unchanged generation has a lease")
+                };
+                (id.clone(), lease)
+            })
+            .collect();
+        let retire_order = base.plan().map(|plan| plan.retire_order.as_slice()).unwrap_or_default();
+        let retiring = retire_order
+            .iter()
+            .filter_map(|id| {
+                base.lease(id)
+                    .filter(|old| !leases.get(id).is_some_and(|next| old.same(next)))
+            })
+            .collect();
+        let epoch = WireCounter::new(
+            base.epoch()
+                .get()
+                .checked_add(1)
+                .ok_or_else(|| extension_error(DiagnosticCode::Deferred, "extension registry epoch exhausted"))?,
+        );
+        let catalog = extension_catalog::prepare(&self.runtime, &base, fence, epoch, &blueprints)?;
+        let blueprint_ids = blueprints.iter().map(|blueprint| blueprint.id.clone()).collect();
+        let next = Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids));
+        Ok((base, next, fence, blueprints, retiring, catalog, expected, enabled))
+    }
+
+    /// Publishes one prepared change on the control actor, then confirms it on disk.
+    pub fn commit(&self, prepared: PreparedExtensionChange<T>) -> ContractResult<ExtensionStatus> {
+        let state = self.state();
+        if !Arc::ptr_eq(state, &prepared.admission.manager) {
+            return Err(extension_error(
+                DiagnosticCode::Rejected,
+                "prepared extension belongs to a different host",
+            ));
+        }
+        let _publication = state.begin_publish()?;
+        let PreparedExtensionChange {
+            admission,
+            base,
+            next,
+            fence,
+            blueprints,
+            retiring,
+            catalog,
+            expected,
+            enabled,
+            restore,
+        } = prepared;
+        let store = state.store()?;
+        let disk = store.profile()?;
+        if disk.enabled != expected.enabled || disk.grants != expected.grants {
+            let error = extension_error(
+                DiagnosticCode::StaleGeneration,
+                "local selections or approvals changed during preparation",
+            );
+            admission.phase(ExtensionCandidatePhase::Failed, Some((*error).clone()));
+            return Err(error);
+        }
+        let manager = state.clone();
+        let serial = admission.serial;
+        let read_model = self.runtime.inner.read_model.clone();
+        let published = self.runtime.inner.extensions.clone();
+        let retired_status: Vec<_> = retiring.iter().map(|lease| lease.identity().clone()).collect();
+        let result = self
+            .runtime
+            .inner
+            .control
+            .call(move |state| {
+                manager.ensure_open()?;
+                if manager.serial.load(Ordering::Acquire) != serial.get()
+                    || !state
+                        .engine
+                        .extension_registry
+                        .as_ref()
+                        .is_some_and(|registry| Arc::ptr_eq(registry, &base))
+                {
+                    return Err(extension_error(
+                        DiagnosticCode::StaleGeneration,
+                        "extension candidate no longer matches the live registry",
+                    ));
+                }
+                if state.project_generation() != fence.project || state.engine.catalog_graph_version() != fence.graph {
+                    return Err(extension_error(
+                        DiagnosticCode::StaleProject,
+                        "catalog targets changed before publication",
+                    ));
+                }
+                for blueprint in &blueprints {
+                    if state.engine.blueprint_decl(&blueprint.id).is_some() && !base.blueprints.contains(&blueprint.id)
+                    {
+                        return Err(extension_error(
+                            DiagnosticCode::Conflict,
+                            "extension catalog id collides with an application blueprint",
+                        ));
+                    }
+                }
+                let before = state.engine.ui_event_log().last().map(|event| event.time);
+                let retired: Vec<_> = base
+                    .blueprints
+                    .iter()
+                    .filter_map(|id| state.engine.unregister_blueprint(id))
+                    .collect();
+                for blueprint in blueprints {
+                    state.engine.register_blueprint(blueprint);
+                }
+                for lease in retiring {
+                    lease.revoke();
+                }
+                state.engine.extension_registry = Some(next.clone());
+                published.store(next.clone());
+                if manager.closed.load(Ordering::Acquire) {
+                    manager.close(&next);
+                }
+                state
+                    .engine
+                    .push_ui_custom_event(golden_protocol::EXTENSION_CATALOG_CHANGED_TOPIC, None, catalog);
+                read_model.publish_engine_events_since(&mut state.engine, before);
+                Ok((retired, base))
+            })
+            .map_err(control_error)
+            .and_then(|receipt| receipt.output);
+        let retired = match result {
+            Ok(retired) => retired,
+            Err(error) => {
+                admission.phase(ExtensionCandidatePhase::Failed, Some((*error).clone()));
+                return Err(error);
+            }
+        };
+        state.progress.lock().expect("extension progress poisoned").retiring = retired_status;
+        drop(retired);
+        state
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .retiring
+            .clear();
+        if !restore && let Err(error) = store.confirm_enabled(&expected, enabled.clone()) {
+            state.progress.lock().expect("extension progress poisoned").unsaved = Some(Unconfirmed {
+                expected,
+                enabled,
+                failure: (*error).clone(),
+            });
+            admission.phase(ExtensionCandidatePhase::Failed, Some((*error).clone()));
+            return Err(error);
+        }
+        state
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .profile
+            .enabled = enabled;
+        drop(admission);
+        Ok(self.status())
+    }
+
+    /// Retries a disk confirmation without preparing or publishing again.
+    pub fn retry_confirmation(&self) -> ContractResult<ExtensionStatus> {
+        let state = self.state();
+        let _publication = state.begin_publish()?;
+        let store = state.store()?;
+        let pending = {
+            let progress = state.progress.lock().expect("extension progress poisoned");
+            progress
+                .unsaved
+                .as_ref()
+                .map(|pending| (pending.expected.clone(), pending.enabled.clone()))
+        };
+        if let Some((expected, enabled)) = pending {
+            store.confirm_enabled(&expected, enabled.clone())?;
+            let mut progress = state.progress.lock().expect("extension progress poisoned");
+            progress.profile.enabled = enabled;
+            progress.unsaved = None;
+            if progress
+                .candidate
+                .as_ref()
+                .is_some_and(|candidate| candidate.phase == ExtensionCandidatePhase::Failed)
+            {
+                progress.candidate = None;
+            }
+        }
+        Ok(self.status())
+    }
+
+    /// Stops admitting package work as the owning host shuts down.
+    pub fn shutdown(&self) {
+        self.state().close(&self.runtime.extension_registry());
+        // An in-flight actor publication checks the same flag after installing its snapshot.
+    }
+}
+
+type PreparedParts<T> = (
+    Arc<RegistrySnapshot>,
+    Arc<RegistrySnapshot>,
+    CatalogFence,
+    Vec<BlueprintDecl<T>>,
+    Vec<ExtensionLease>,
+    Value,
+    PackageProfile,
+    BTreeMap<PackageId, ContentDigest>,
+);
+
+fn prepare_blueprints<T: ProjectLifecycle>(
+    base: &RegistrySnapshot,
+    contributions: &[ResolvedContribution],
+) -> ContractResult<Vec<BlueprintDecl<T>>> {
+    if contributions.len() > MAX_REGISTRATIONS {
+        return Err(extension_error(
+            DiagnosticCode::Deferred,
+            "host extension contribution capacity exhausted",
+        ));
+    }
+    contributions
+        .iter()
+        .map(|entry| {
+            let result = if entry.declaration.kind == Participation::Contribute
+                && entry.declaration.execution_class().is_none()
+                && base.is_catalog(&entry.key.contract)
+            {
+                T::prepare_extension_catalog(entry)
+            } else {
+                Err(extension_error(
+                    DiagnosticCode::Unsupported,
+                    "host cannot prepare this extension contribution",
+                ))
+            };
+            result
+                .map(|mut blueprint| {
+                    blueprint.id = extension_blueprint_id(&entry.key.implementation);
+                    blueprint
+                })
+                .map_err(|mut diagnostic| {
+                    diagnostic.package = Some(entry.package.package.clone());
+                    diagnostic.declaration = Some(entry.key.implementation.to_string());
+                    diagnostic
+                })
+        })
+        .collect()
+}
+
+pub(super) fn extension_error(code: DiagnosticCode, message: impl Into<String>) -> Box<Diagnostic> {
+    Box::new(Diagnostic::new(DiagnosticPhase::Prepare, code, message))
+}
+
+pub(super) fn control_error(error: crate::application::ControlError) -> Box<Diagnostic> {
+    extension_error(DiagnosticCode::Busy, error.to_string())
+}

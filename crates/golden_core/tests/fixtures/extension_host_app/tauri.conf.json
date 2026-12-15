@@ -1,0 +1,7 @@
+{
+  "productName": "Golden Extension Fixture",
+  "identifier": "com.goldengeek.golden-extension-fixture",
+  "bundle": {
+    "icon": ["icons/icon.ico", "icons/icon.png"]
+  }
+}
