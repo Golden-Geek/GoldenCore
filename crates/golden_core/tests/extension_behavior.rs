@@ -151,6 +151,15 @@ fn authorized_development_replaces_privately_and_restores_the_installed_package(
     let pending = manager
         .prepare_development(&session, triple.archive_bytes().to_vec())
         .unwrap();
+    let _newer_source = manager.advance_development(&session).unwrap();
+    assert_eq!(
+        manager.commit(pending).unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+    assert_eq!(invoke(), 9.0);
+    let pending = manager
+        .prepare_development(&session, triple.archive_bytes().to_vec())
+        .unwrap();
     let restored = manager.stop_development(&session).unwrap();
     assert_eq!(
         manager.commit(pending).unwrap_err().code,

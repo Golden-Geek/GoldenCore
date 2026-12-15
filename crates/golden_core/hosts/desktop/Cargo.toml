@@ -23,6 +23,7 @@ tauri = { version = "~2.12.7", features = ["unstable"] }
 tempfile.workspace = true
 tokio = { version = "1", features = ["macros", "sync"] }
 ts-rs.workspace = true
+uuid.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tauri-plugin-updater = { version = "=2.12.0", default-features = false, features = ["rustls-tls", "system-proxy"] }

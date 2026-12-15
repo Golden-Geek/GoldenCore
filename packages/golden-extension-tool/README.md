@@ -45,6 +45,21 @@ contribution, an input and the expected JSON. It uses a fresh guest and a fixed
 clock. The runner checks the actual input and result against the contract
 schemas and tests data-only proposals without a live project.
 
+For live development, start the desktop or headless host with
+`--show-output --extension-dev studio.levels`. Use the address printed after
+`GOLDEN_EXTENSION_DEVELOPMENT=` to attach the author tool.
+
+```sh
+golden_extension dev ./levels --connect "$DEVELOPMENT_ADDRESS"
+```
+
+The address authorizes development for the package named at host launch. The
+tool reads that host's SDK, watches the project's source files and declared
+assets, and submits each successful build with source maps. After an edit it
+waits 75 ms for additional changes. A failed build leaves the current package
+running. Ending the connection restores the installed selection. A subsequent
+connection opens a fresh development lifetime.
+
 Run `golden_extension --help` for arguments. `--json` emits reports or
 diagnostics with Golden error codes. Invalid commands and failed validation
 exit with status 2. Source diagnostics include a file, line, column and

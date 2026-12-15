@@ -18,6 +18,13 @@ pub struct ExtensionDevelopmentSession {
     key: DevelopmentKey,
 }
 
+/// One private preparation allowed by a development session's latest source revision.
+pub struct ExtensionDevelopmentCandidate {
+    host: Weak<ManagerState>,
+    key: DevelopmentKey,
+    sequence: u64,
+}
+
 impl ExtensionDevelopmentSession {
     /// Package selected by the local host for this session.
     pub fn package(&self) -> &PackageId {
@@ -60,6 +67,7 @@ struct Session {
     approvals: BTreeSet<PermissionScope>,
     revision: Option<DevelopmentRevision>,
     closing: bool,
+    sequence: u64,
 }
 
 #[derive(Clone)]
@@ -107,6 +115,7 @@ impl DevelopmentSessions {
                 approvals,
                 revision: None,
                 closing: false,
+                sequence: 0,
             },
         );
         Ok(DevelopmentKey { package, attachment })
@@ -129,6 +138,27 @@ impl DevelopmentSessions {
         Ok(())
     }
 
+    fn advance(&mut self, key: &DevelopmentKey) -> ContractResult<u64> {
+        self.check(key, false)?;
+        let session = self.0.get_mut(&key.package).expect("checked development session");
+        session.sequence = session
+            .sequence
+            .checked_add(1)
+            .ok_or_else(|| extension_error(DiagnosticCode::Deferred, "development source counter exhausted"))?;
+        Ok(session.sequence)
+    }
+
+    fn check_candidate(&self, candidate: &ExtensionDevelopmentCandidate) -> ContractResult<()> {
+        self.check(&candidate.key, false)?;
+        if self.session(&candidate.key)?.sequence != candidate.sequence {
+            return Err(extension_error(
+                DiagnosticCode::StaleGeneration,
+                "a newer development source revision arrived",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn revisions(&self) -> DevelopmentRevisions {
         self.0
             .iter()
@@ -142,7 +172,7 @@ impl DevelopmentSessions {
         request: Option<&DevelopmentRequest>,
     ) -> ContractResult<(DevelopmentRevisions, BTreeSet<PermissionScope>)> {
         let approvals = if let Some(request) = request {
-            self.check(request.key(), request.closing())?;
+            request.check(self)?;
             self.session(request.key())?.approvals.clone()
         } else {
             BTreeSet::new()
@@ -165,14 +195,17 @@ impl DevelopmentSessions {
             }
         }
         if let Some(edit) = edit {
-            self.check(edit.key(), edit.closing())?;
+            match edit {
+                DevelopmentEdit::Replace(candidate) => self.check_candidate(candidate)?,
+                DevelopmentEdit::Disconnect(key) => self.check(key, true)?,
+            }
         }
         Ok(())
     }
 
     pub fn publish(&mut self, edit: Option<DevelopmentEdit>, mut revisions: DevelopmentRevisions) {
         match edit {
-            Some(DevelopmentEdit::Replace(key)) => {
+            Some(DevelopmentEdit::Replace(ExtensionDevelopmentCandidate { key, .. })) => {
                 self.0
                     .get_mut(&key.package)
                     .expect("checked development session")
@@ -187,19 +220,23 @@ impl DevelopmentSessions {
 }
 
 pub(super) enum DevelopmentRequest {
-    Replace(DevelopmentKey, Vec<u8>),
+    Replace(ExtensionDevelopmentCandidate, Vec<u8>),
     Disconnect(DevelopmentKey),
 }
 
 impl DevelopmentRequest {
     pub fn key(&self) -> &DevelopmentKey {
         match self {
-            Self::Replace(key, _) | Self::Disconnect(key) => key,
+            Self::Replace(candidate, _) => &candidate.key,
+            Self::Disconnect(key) => key,
         }
     }
 
-    pub fn closing(&self) -> bool {
-        matches!(self, Self::Disconnect(_))
+    pub fn check(&self, sessions: &DevelopmentSessions) -> ContractResult<()> {
+        match self {
+            Self::Replace(candidate, _) => sessions.check_candidate(candidate),
+            Self::Disconnect(key) => sessions.check(key, true),
+        }
     }
 
     pub fn prepare(
@@ -209,7 +246,8 @@ impl DevelopmentRequest {
         revisions: &mut DevelopmentRevisions,
     ) -> ContractResult<DevelopmentEdit> {
         match self {
-            Self::Replace(key, bytes) => {
+            Self::Replace(candidate, bytes) => {
+                let key = &candidate.key;
                 let artifact = PackageArtifact::open(bytes, limits)?;
                 if artifact.manifest().id != key.package {
                     return Err(extension_error(
@@ -231,7 +269,7 @@ impl DevelopmentRequest {
                         grants,
                     },
                 );
-                Ok(DevelopmentEdit::Replace(key))
+                Ok(DevelopmentEdit::Replace(candidate))
             }
             Self::Disconnect(key) => Ok(DevelopmentEdit::Disconnect(key)),
         }
@@ -239,14 +277,15 @@ impl DevelopmentRequest {
 }
 
 pub(super) enum DevelopmentEdit {
-    Replace(DevelopmentKey),
+    Replace(ExtensionDevelopmentCandidate),
     Disconnect(DevelopmentKey),
 }
 
 impl DevelopmentEdit {
-    fn key(&self) -> &DevelopmentKey {
+    pub fn package(&self) -> &PackageId {
         match self {
-            Self::Replace(key) | Self::Disconnect(key) => key,
+            Self::Replace(candidate) => &candidate.key.package,
+            Self::Disconnect(key) => &key.package,
         }
     }
 
@@ -289,8 +328,43 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         session: &ExtensionDevelopmentSession,
         bytes: Vec<u8>,
     ) -> ContractResult<PreparedExtensionChange<T>> {
-        session.check_host(self.state())?;
-        self.prepare_candidate(None, Some(DevelopmentRequest::Replace(session.key.clone(), bytes)))
+        self.prepare_development_candidate(self.advance_development(session)?, bytes)
+    }
+
+    /// Marks all earlier preparations for this session obsolete, without changing its live revision.
+    pub fn advance_development(
+        &self,
+        session: &ExtensionDevelopmentSession,
+    ) -> ContractResult<ExtensionDevelopmentCandidate> {
+        let state = self.state();
+        state.ensure_open()?;
+        session.check_host(state)?;
+        let sequence = state
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .development
+            .advance(&session.key)?;
+        Ok(ExtensionDevelopmentCandidate {
+            host: session.host.clone(),
+            key: session.key.clone(),
+            sequence,
+        })
+    }
+
+    /// Prepares a built archive if its source revision still owns the session's preparation.
+    pub fn prepare_development_candidate(
+        &self,
+        candidate: ExtensionDevelopmentCandidate,
+        bytes: Vec<u8>,
+    ) -> ContractResult<PreparedExtensionChange<T>> {
+        if !candidate.host.ptr_eq(&Arc::downgrade(self.state())) {
+            return Err(extension_error(
+                DiagnosticCode::PermissionDenied,
+                "development candidate belongs to a different host",
+            ));
+        }
+        self.prepare_candidate(None, Some(DevelopmentRequest::Replace(candidate, bytes)))
     }
 
     /// Publishes a replacement through the normal registry and catalog fence.

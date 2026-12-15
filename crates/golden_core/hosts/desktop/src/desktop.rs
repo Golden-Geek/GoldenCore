@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tauri::{Runtime, Url};
 
 use crate::desktop_window::{WindowServices, run_tauri};
+use crate::extension_development::DevelopmentServer;
 use crate::host_config::{DesktopHostConfig, FrontendDevServerConfig, apply_listener_overrides};
 use crate::host_services::HostServices;
 use crate::native_presentation::NativePresentation;
@@ -19,7 +20,7 @@ use crate::windows_process_job::WindowsProcessJob;
 use golden_engine::app::{ProjectLifecycle, create_new_project_engine};
 use golden_engine::application::ProductionRuntime;
 use golden_engine::engine::Engine;
-use golden_engine::extensions::PackageSelection;
+use golden_engine::extensions::{PackageId, PackageSelection};
 use golden_transport_server::{
     ExtensionLaunchOperation, UiAsset, UiPreferencesConfig, UiServerConfig, UiServerShutdown,
     run_with_ui_server_config_and_ready,
@@ -51,6 +52,8 @@ pub struct LaunchArgs {
     pub export_extension_host: Option<PathBuf>,
     /// Writes the authoring SDK directory and exits before startup.
     pub export_extension_sdk: Option<PathBuf>,
+    /// Authorizes a local development channel for this package at startup.
+    pub extension_development: Option<PackageId>,
     /// Explicit operations requested by the local process owner.
     pub extension_launch: Vec<ExtensionLaunchOperation>,
 }
@@ -198,6 +201,15 @@ where
             "--no-frontend" => parsed.no_frontend = true,
             "--show-output" => parsed.show_output = true,
             "--no-remote" => parsed.no_remote = true,
+            "--extension-dev" => {
+                let package = args
+                    .next()
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "--extension-dev requires a package ID"))?;
+                if parsed.extension_development.is_some() {
+                    return Err(Error::new(ErrorKind::InvalidInput, "choose one development package"));
+                }
+                parsed.extension_development = Some(package.as_ref().parse().map_err(Error::other)?);
+            }
             "--install-extension" => {
                 let path = args
                     .next()
@@ -303,6 +315,14 @@ impl LaunchArgs {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "choose one extension export format",
+            ));
+        }
+        if self.extension_development.is_some()
+            && (self.export_extension_host.is_some() || self.export_extension_sdk.is_some())
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "offline SDK export and local extension development use separate launches",
             ));
         }
         Ok(())
@@ -586,6 +606,7 @@ where
         .clone()
         .unwrap_or_else(|| default_frontend_url(&endpoint, frontend_assets, args.dev, dev_server));
     configure_frontend_origin(&mut config, &args, &frontend_url, configured_frontend_url.is_some())?;
+    let development = args.extension_development;
 
     if args.headless {
         let shutdown = config.shutdown.clone().unwrap_or_default();
@@ -600,9 +621,12 @@ where
         // Headless mode renders no frontend. A requested dev server is already gated by
         // `spawn_frontend_dev_server`; bundled assets start with the UI server below.
         let run_result = run_with_ui_server_config_and_ready(engine, config, move |runtime| {
+            let development = development
+                .map(|package| DevelopmentServer::start(runtime.clone(), package))
+                .transpose()?;
             let shared = background.map(|factory| factory(runtime.clone())).transpose()?;
             let mode = headless.map(|factory| factory(runtime)).transpose()?;
-            Ok((shared, mode))
+            Ok((development, shared, mode))
         });
         drop(dev_server_process);
         let watched = watcher.map_or(Ok(()), |watcher| watcher.finish());
@@ -632,17 +656,21 @@ where
 
     wait_for_ui_server(&endpoint.connect_addr, UI_STARTUP_TIMEOUT)?;
 
-    let (background, presentation) = if background.is_some() || presentation.is_some() {
-        let runtime = runtime_rx
-            .recv_timeout(UI_STARTUP_TIMEOUT)
-            .map_err(|error| Error::other(format!("authoritative runtime was not ready: {error}")))?;
-        (
-            background.map(|factory| factory(runtime.clone())).transpose()?,
-            presentation.map(|factory| factory(runtime)).transpose()?,
-        )
-    } else {
-        (None, None)
-    };
+    let (development, background, presentation) =
+        if development.is_some() || background.is_some() || presentation.is_some() {
+            let runtime = runtime_rx
+                .recv_timeout(UI_STARTUP_TIMEOUT)
+                .map_err(|error| Error::other(format!("authoritative runtime was not ready: {error}")))?;
+            (
+                development
+                    .map(|package| DevelopmentServer::start(runtime.clone(), package))
+                    .transpose()?,
+                background.map(|factory| factory(runtime.clone())).transpose()?,
+                presentation.map(|factory| factory(runtime)).transpose()?,
+            )
+        } else {
+            (None, None, None)
+        };
 
     let dev_server_process = if args.dev && configured_frontend_url.is_none() {
         spawn_frontend_dev_server(dev_server, &frontend_url, &endpoint.connect_addr, args.show_output)?
@@ -673,6 +701,7 @@ where
             updates: desktop_updates.filter(|_| !frontend_assets.is_empty() && configured_frontend_url.is_none()),
         },
     );
+    drop(development);
     drop(background);
     drop(dev_server_process);
     shutdown.request();
@@ -733,6 +762,7 @@ fn print_usage() {
     println!("  --automation-shutdown-file PATH  Stop the host when PATH appears.");
     println!("  --export-extension-host PATH  Write the supported extension contracts and exit.");
     println!("  --export-extension-sdk DIRECTORY  Write offline contracts, declarations and examples.");
+    println!("  --extension-dev PACKAGE  Authorize a local development session for one package.");
     println!("  --install-extension PATH  Stage a local extension archive.");
     println!("  --enable-extension PACKAGE DIGEST  Enable an exact installed extension revision.");
     println!("  --update-extension PACKAGE DIGEST  Replace the enabled revision with an exact installed revision.");

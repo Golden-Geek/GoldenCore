@@ -17,11 +17,11 @@ const loaders = { '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', '.ts':
 	'.cts': 'ts', '.tsx': 'tsx', '.json': 'json' };
 
 /** Builds the project from explicit input snapshots and publishes only a checked archive. */
-export async function buildProject({ root, host, dependencies = [], output, operation, debug = false }) {
+export async function buildProject({ root, host, dependencies = [], output, operation, debug = false, scratchRoot = tmpdir() }) {
 	const inputs = new AuthorInputs(root);
 	const entry = path.join(inputs.root, 'extension.ts');
 	const metadata = extractMetadata(inputs.root, entry, inputs.source(entry));
-	const scratch = mkdtempSync(path.join(tmpdir(), 'golden-extension-'));
+	const scratch = mkdtempSync(path.join(scratchRoot, 'golden-extension-'));
 	try {
 		const hostSnapshot = path.join(scratch, 'host.json');
 		const hostSdk = path.join(scratch, 'host-sdk');
@@ -105,7 +105,7 @@ export async function buildProject({ root, host, dependencies = [], output, oper
 			mapPointer(item.diagnostic, metadata);
 		}
 		result.report.build = { typecheck: 'valid', sources: inputs.sourceFiles, debug };
-		return result;
+		return { ...result, watchFiles: [...new Set([...inputs.sourceFiles, ...assetNames])].sort() };
 	} catch (error) {
 		throw withSource(error, metadata);
 	} finally {

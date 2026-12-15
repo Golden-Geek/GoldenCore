@@ -5,6 +5,30 @@ use crate::parse_launch_args;
 use golden_transport_server::ExtensionLaunchOperation;
 
 #[test]
+fn endpoint_authorization_is_an_explicit_local_launch_flag() {
+    let parsed = parse_launch_args(["--headless", "--extension-dev", "studio.levels"]).unwrap();
+    assert_eq!(parsed.extension_development.unwrap().to_string(), "studio.levels");
+    assert!(
+        parse_launch_args(["--headless"])
+            .unwrap()
+            .extension_development
+            .is_none()
+    );
+    for args in [
+        vec!["--extension-dev"],
+        vec!["--extension-dev", "studio.levels", "--extension-dev", "studio.palette"],
+        vec![
+            "--extension-dev",
+            "studio.levels",
+            "--export-extension-host",
+            "sdk.json",
+        ],
+    ] {
+        assert_eq!(parse_launch_args(args).unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
 fn extension_update_and_remove_are_explicit_launch_operations() {
     let digest = "03".repeat(32);
     let parsed = parse_launch_args([

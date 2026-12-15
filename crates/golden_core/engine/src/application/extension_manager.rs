@@ -27,8 +27,8 @@ use crate::{
 };
 
 mod development;
-pub use development::ExtensionDevelopmentSession;
 use development::{DevelopmentEdit, DevelopmentRequest, DevelopmentRevisions, DevelopmentSessions, attachments};
+pub use development::{ExtensionDevelopmentCandidate, ExtensionDevelopmentSession};
 
 use super::{
     ProductionRuntime,
@@ -141,7 +141,7 @@ impl ManagerState {
         self.ensure_open()?;
         let mut progress = self.progress.lock().expect("extension progress poisoned");
         if let Some(request) = development {
-            progress.development.check(request.key(), request.closing())?;
+            request.check(&progress.development)?;
         }
         self.pending
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
@@ -753,7 +753,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 (Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }), _) => {
                     Some(&selection.package)
                 }
-                (_, Some(DevelopmentEdit::Replace(key))) => Some(&key.package),
+                (_, Some(edit @ DevelopmentEdit::Replace(_))) => Some(edit.package()),
                 _ => None,
             };
             if let Some(package) = activating {

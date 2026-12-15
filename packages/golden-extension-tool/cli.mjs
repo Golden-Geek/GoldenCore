@@ -7,6 +7,7 @@ import { hostOptions, native } from './native.mjs';
 const HELP = `Golden extension author tools
 
   golden_extension create PROJECT --id PACKAGE --host SDK [--starter command|level] [--json]
+  golden_extension dev PROJECT --connect LOCAL-SESSION [--dependency ARCHIVE ...] [--json]
   golden_extension test PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
   golden_extension inspect PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
   golden_extension validate PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
@@ -25,7 +26,7 @@ try {
 		process.stdout.write(HELP);
 	} else {
 		const result = await run(argv);
-		process.stdout.write(json ? JSON.stringify(result.report) + '\n' : formatReport(result.report, argv[0]));
+		if (result.report) process.stdout.write(json ? JSON.stringify(result.report) + '\n' : formatReport(result.report, argv[0]));
 		process.exitCode = result.status;
 	}
 } catch (error) {
@@ -44,10 +45,11 @@ async function run([operation, ...args]) {
 		return native(['publisher-sdk', ...files.map((file) => path.resolve(file))]);
 	}
 	const [input, ...options] = args;
-	if (!input || input.startsWith('--') || !['inspect', 'validate', 'pack', 'create', 'test'].includes(operation)) {
+	if (!input || input.startsWith('--') || !['inspect', 'validate', 'pack', 'create', 'test', 'dev'].includes(operation)) {
 		usage('Choose an operation and a project directory or archive.');
 	}
 	let host;
+	let connect;
 	let id;
 	let starter;
 	let output;
@@ -62,14 +64,15 @@ async function run([operation, ...args]) {
 		}
 		const value = options[++index];
 		if (!value || value.startsWith('--')) usage('Supply a value for ' + option + '.');
-		if (option === '--host' && !host) host = path.resolve(value);
+		if (option === '--host' && !host && operation !== 'dev') host = path.resolve(value);
+		else if (option === '--connect' && !connect && operation === 'dev') connect = value;
 		else if (option === '--id' && !id && operation === 'create') id = value;
 		else if (option === '--starter' && !starter && operation === 'create') starter = value;
 		else if (option === '--out' && !output && operation === 'pack') output = path.resolve(value);
 		else if (option === '--dependency' && operation !== 'create' && dependencies.length < 256) dependencies.push(path.resolve(value));
 		else usage('Unknown, repeated or excessive option ' + option + '.');
 	}
-	if (dependencies.length && !host) usage('Selected dependencies require --host.');
+	if (dependencies.length && !host && operation !== 'dev') usage('Selected dependencies require --host.');
 	const root = path.resolve(input);
 	if (operation === 'create') {
 		if (!host || !id) usage('Create requires --id and --host.');
@@ -77,6 +80,11 @@ async function run([operation, ...args]) {
 		return { report: createStarter({ root, id, host, starter }), status: 0 };
 	}
 	const kind = statSync(root);
+	if (operation === 'dev') {
+		if (!kind.isDirectory() || !connect) usage('Development requires a project directory and --connect.');
+		const { runDevelopment } = await import('./development.mjs');
+		return { status: await runDevelopment({ root, connect, dependencies, report: reportDevelopment }) };
+	}
 	if (kind.isDirectory()) {
 		if (!host) usage('A source project requires --host.');
 		if (operation === 'pack' && (!output || !output.toLowerCase().endsWith('.golden-extension'))) {
@@ -102,6 +110,21 @@ function formatDiagnostic(issue) {
 	const where = source ? source.file + ':' + source.line + ':' + source.column + ': ' : '';
 	const recovery = issue.details.recovery ? ' ' + issue.details.recovery : '';
 	return where + issue.message + ' [' + issue.code + ']' + recovery;
+}
+
+function reportDevelopment(event) {
+	if (json) {
+		process.stdout.write(JSON.stringify(event) + '\n');
+	} else if (event.event === 'connected') {
+		process.stdout.write('Connected for development of ' + event.package + '.\n');
+	} else if (event.event === 'applied') {
+		process.stdout.write('Applied development revision ' + event.revision + '.\n');
+	} else if (event.event === 'detached') {
+		process.stdout.write('Development session closed.\n');
+	} else {
+		const diagnostics = event.diagnostics ?? (event.diagnostic ? [event.diagnostic] : []);
+		if (diagnostics.length) process.stderr.write(diagnostics.map(formatDiagnostic).join('\n') + '\n');
+	}
 }
 
 function formatReport(report, operation) {

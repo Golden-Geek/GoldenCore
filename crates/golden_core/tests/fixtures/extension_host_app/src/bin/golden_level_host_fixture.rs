@@ -56,6 +56,20 @@ fn main() -> io::Result<()> {
             .ok_or_else(|| io::Error::other("expected a fixture runner directory"))?,
     );
     let extension_profile = directory.join("extensions");
+    if args.extension_development.is_some() {
+        return run_default_with_services::<BehaviorNode, _>(
+            context,
+            DesktopHostConfig {
+                ui_server: UiServerConfig {
+                    frontend_assets: FRONTEND,
+                    extension_profile: Some(extension_profile),
+                    ..Default::default()
+                },
+                dev_server: None,
+            },
+            HostServices::default(),
+        );
+    }
     let (page_ready, page) = mpsc::sync_channel(1);
     let (finished, outcome) = mpsc::sync_channel(1);
     let services = HostServices::default()
