@@ -4,8 +4,10 @@ import type { UiNodeDto } from '../../../../types';
 import {
 	matrixColumns,
 	matrixColumnWraps,
+	matrixFolderReveal,
 	matrixRowGeometry,
-	matrixRowHeight
+	matrixRowHeight,
+	matrixRows
 } from '../preset-matrix-model';
 
 describe('Preset Matrix column wraps', () => {
@@ -47,5 +49,36 @@ describe('Preset Matrix row geometry', () => {
 		expect(geometry.offset(last)).toBe((last - 1) * matrixRowHeight + 50);
 		expect(geometry.rowAt(geometry.totalHeight - 1)).toBe(last);
 		expect(geometry.rowAt(geometry.totalHeight)).toBe(total);
+	});
+
+	it('includes nested folders and expanded slots in their parent wraps', () => {
+		const rows = [
+			{ node_id: 1, node_type: 'folder', depth: 0 },
+			{ node_id: 2, node_type: 'folder', depth: 1 },
+			{ node_id: 3, node_type: 'preset_member', depth: 2 },
+			{ node_id: 4, node_type: 'folder', depth: 0 }
+		].map(({ depth, ...node }) => ({
+			depth,
+			node: { ...node, uuid: String(node.node_id) } as UiNodeDto
+		}));
+		const { folders, total } = matrixRows(rows, new Map([
+			['3', { preset: 'preset', total: 2, slots: new Map() }]
+		]));
+
+		expect(total).toBe(6);
+		expect([...folders.values()].map(({ start, end }) => [start, end])).toEqual([[0, 5], [1, 5], [5, 6]]);
+	});
+
+	it('clips descendants without resizing their controls or walking hidden slots', () => {
+		const geometry = matrixRowGeometry(1_000_002, new Map([[1, 50]]));
+		const folder = { start: 0, end: 1_000_001, depth: 0, node: {} as UiNodeDto };
+		const partiallyOpen = matrixFolderReveal(geometry, folder, 25 / (geometry.offset(folder.end) - matrixRowHeight));
+		expect(partiallyOpen.height(1)).toBe(50);
+		expect(partiallyOpen.offset(2)).toBe(matrixRowHeight + 25);
+		expect(partiallyOpen.offset(folder.end)).toBe(matrixRowHeight + 25);
+		expect(partiallyOpen.rowAt(matrixRowHeight + 24)).toBe(1);
+		expect(partiallyOpen.rowAt(matrixRowHeight + 25)).toBe(folder.end);
+		expect([partiallyOpen.firstHidden, partiallyOpen.endHidden]).toEqual([2, folder.end]);
+		expect(partiallyOpen.totalHeight).toBe(2 * matrixRowHeight + 25);
 	});
 });

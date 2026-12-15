@@ -19,6 +19,7 @@ export type MatrixExpansion = {
 	slots: ReadonlyMap<number, UiPresetSlotChoice>;
 };
 export type MatrixRowBlock = PresetMemberTreeRow & { start: number; expansion?: MatrixExpansion };
+export type MatrixFolderSpan = PresetMemberTreeRow & { start: number; end: number };
 export type MatrixMemberRow = {
 	index: number;
 	member: UiNodeDto;
@@ -80,13 +81,24 @@ export function matrixColumnWraps(columns: MatrixColumn[], start: number, end: n
 
 export function matrixRows(rows: PresetMemberTreeRow[], expanded: ReadonlyMap<string, MatrixExpansion>) {
 	let total = 0;
+	const folders = new Map<number, MatrixFolderSpan>();
+	const ancestors: MatrixFolderSpan[] = [];
 	const blocks = rows.map((row): MatrixRowBlock => {
 		const expansion = expanded.get(row.node.uuid);
 		const start = total;
 		total += 1 + (expansion?.total ?? 0);
+		while (ancestors.length && ancestors[ancestors.length - 1].depth >= row.depth) {
+			ancestors.pop()!.end = start;
+		}
+		if (row.node.node_type === 'folder') {
+			const folder = { ...row, start, end: total };
+			folders.set(row.node.node_id, folder);
+			ancestors.push(folder);
+		}
 		return { ...row, start, expansion };
 	});
-	return { blocks, total };
+	for (const folder of ancestors) folder.end = total;
+	return { blocks, folders, total };
 }
 
 export function matrixRowAt(blocks: MatrixRowBlock[], index: number): MatrixRow | undefined {
@@ -154,6 +166,30 @@ export function matrixRowGeometry(total: number, heights: ReadonlyMap<number, nu
 		rowAt,
 		height: (row: number) => heights.get(row) ?? matrixRowHeight,
 		totalHeight: offset(total)
+	};
+}
+
+/** Reveal a folder's descendants from the top without changing the height of their controls. */
+export function matrixFolderReveal(
+	geometry: ReturnType<typeof matrixRowGeometry>,
+	folder: MatrixFolderSpan,
+	progress: number
+) {
+	const start = geometry.offset(folder.start + 1);
+	const end = geometry.offset(folder.end);
+	const clip = start + (end - start) * progress;
+	const last = geometry.rowAt(clip);
+	const firstHidden = geometry.offset(last) < clip ? last + 1 : last;
+
+	return {
+		...geometry,
+		firstHidden,
+		endHidden: folder.end,
+		totalHeight: clip + (geometry.totalHeight - end),
+		offset: (row: number) => row >= folder.end
+			? clip + (geometry.offset(row) - end)
+			: Math.min(geometry.offset(row), clip),
+		rowAt: (position: number) => geometry.rowAt(position >= clip ? end + (position - clip) : position)
 	};
 }
 

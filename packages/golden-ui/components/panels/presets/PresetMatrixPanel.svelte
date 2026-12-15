@@ -38,6 +38,7 @@
 		matrixColumns,
 		matrixColumnWidth,
 		matrixColumnWraps,
+		matrixFolderReveal,
 		matrixLiveValueWidth,
 		matrixMemberWidth,
 		matrixQueryRow,
@@ -49,6 +50,7 @@
 		matrixRows,
 		matrixSlotPageSize,
 		type MatrixExpansion,
+		type MatrixFolderSpan,
 		type MatrixMemberRow,
 		type MatrixRow
 	} from './preset-matrix-model';
@@ -156,10 +158,14 @@
 	});
 	const folders = $derived(presetChildren(graph, group));
 	let collapsedFolders = $state.raw(new Set<string>());
+	let animatingFolder = $state.raw<UiNodeDto | null>(null);
+	const folderReveal = new Tween(1, { duration: 160, easing: cubicOut });
 	const memberRows = $derived(
 		visiblePresetMemberRows(
 			presetMemberRows(graph, folders.find((child) => child.decl_id === 'members')),
-			collapsedFolders
+			animatingFolder && collapsedFolders.has(animatingFolder.uuid)
+				? new Set([...collapsedFolders].filter((uuid) => uuid !== animatingFolder?.uuid))
+				: collapsedFolders
 		)
 	);
 	const hierarchy = $derived(
@@ -192,7 +198,7 @@
 	}>();
 	let measurementRevision = $state(0);
 	let cellObserver: ResizeObserver | undefined;
-	const rowGeometry = $derived.by(() => {
+	const measuredGeometry = $derived.by(() => {
 		measurementRevision;
 		const heights = new Map<number, number>();
 		if (!rowMeasurements.size) return matrixRowGeometry(layout.total, heights);
@@ -215,6 +221,12 @@
 		}
 		return matrixRowGeometry(layout.total, heights);
 	});
+	const animatedSpan = $derived(animatingFolder && layout.folders.get(animatingFolder.node_id));
+	const revealGeometry = $derived(
+		animatedSpan && matrixFolderReveal(measuredGeometry, animatedSpan, folderReveal.current)
+	);
+	const rowGeometry = $derived(revealGeometry || measuredGeometry);
+	const closingFolder = $derived(animatingFolder && collapsedFolders.has(animatingFolder.uuid));
 
 	$effect(() => {
 		const element = viewport;
@@ -303,11 +315,30 @@
 	const shownRows = $derived.by(() => {
 		const rows: MatrixRow[] = [];
 		for (let index = rowStart; index < rowEnd; index++) {
+			if (revealGeometry && index >= revealGeometry.firstHidden && index < revealGeometry.endHidden) {
+				index = revealGeometry.endHidden - 1;
+				continue;
+			}
 			const row = matrixRowAt(layout.blocks, index);
 			if (row) rows.push(row);
 		}
 		return rows;
 	});
+	const folderWraps = $derived.by(() => {
+		const wraps = new Map<number, MatrixFolderSpan>();
+		for (const row of shownRows) {
+			let parent = 'folder' in row ? row.folder.node_id : graph?.parentById.get(row.member.node_id);
+			while (parent !== undefined && !wraps.has(parent)) {
+				const folder = layout.folders.get(parent);
+				if (!folder) break;
+				wraps.set(parent, folder);
+				parent = graph?.parentById.get(parent);
+			}
+		}
+		return [...wraps.values()].sort((a, b) => a.start - b.start);
+	});
+	const folderInset = (depth: number) => Math.min(depth, 4) * 10 + 3;
+	const folderEndInset = (depth: number) => Math.min(depth, 4) * 4;
 	const shownColumns = $derived(columns.slice(columnStart, columnEnd));
 	const wraps = $derived(matrixColumnWraps(columns, columnStart, columnEnd));
 	type Projection = {
@@ -370,6 +401,8 @@
 		void session?.snapshotGeneration;
 		expanded = new Map();
 		collapsedFolders = new Set();
+		animatingFolder = null;
+		void folderReveal.set(1, { duration: 0 });
 		active = { row: 0, column: 0 };
 		releaseKeyboardReveal();
 		menuOpen = false;
@@ -504,11 +537,33 @@
 		}
 	});
 
+	function finishFolderAnimation() {
+		if (animatedSpan && closingFolder) {
+			const { start, end } = animatedSpan;
+			if (active.row >= end) active.row -= end - start - 1;
+			else if (active.row > start) active.row = start;
+		}
+		animatingFolder = null;
+	}
+
 	function toggleFolder(folder: UiNodeDto) {
 		if (!graph?.childrenById.get(folder.node_id)?.length) return;
+		const reducedMotion = prefersReducedMotion.current;
+		const reversing = animatingFolder?.uuid === folder.uuid;
+		if (animatingFolder && (!reversing || reducedMotion)) finishFolderAnimation();
 		const next = new Set(collapsedFolders);
-		if (!next.delete(folder.uuid)) next.add(folder.uuid);
+		const opening = next.delete(folder.uuid);
+		if (!opening) next.add(folder.uuid);
+		if (!reducedMotion) {
+			if (!reversing) void folderReveal.set(opening ? 0 : 1, { duration: 0 });
+			animatingFolder = folder;
+		}
 		collapsedFolders = next;
+		if (reducedMotion) return;
+		const target = opening ? 1 : 0;
+		void folderReveal.set(target).then(() => {
+			if (animatingFolder === folder && folderReveal.target === target) finishFolderAnimation();
+		});
 	}
 
 	function toggleMember(row: MatrixMemberRow, preset = selectedColumn?.preset.uuid) {
@@ -617,6 +672,9 @@
 
 	function gridKey(event: KeyboardEvent) {
 		if (event.target !== viewport || event.altKey || event.metaKey) return;
+		if (animatingFolder && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp'].includes(event.key)) {
+			finishFolderAnimation();
+		}
 		const { row, column } = active;
 		switch (event.key) {
 			case 'ArrowDown':
@@ -893,11 +951,15 @@
 					{/each}
 				</div>
 			{#each shownRows as row (matrixRowKey(row))}
+					{@const rowHeight = rowGeometry.height(row.index)}
+					{@const clipped = rowHeight - (rowGeometry.offset(row.index + 1) - rowGeometry.offset(row.index))}
 					<div
 						class="matrix-row"
 						role="row"
 						aria-rowindex={row.index + 2}
-						style:--row={`${rowGeometry.height(row.index)}px`}
+						inert={!!(closingFolder && animatedSpan && row.index > animatedSpan.start && row.index < animatedSpan.end)}
+						style:--row={`${rowHeight}px`}
+						style:clip-path={clipped > 0.01 ? `inset(0 0 ${clipped}px)` : undefined}
 						style:top={`${headerHeight + rowGeometry.offset(row.index)}px`}>
 					{#if 'folder' in row}
 						{@const folder = row.folder}
@@ -906,6 +968,7 @@
 							class="folder-band"
 							class:active-folder={row.index === active.row}
 							style:--folder-color={customNodeColor(folder)}
+							style:--folder-inset={`${folderInset(row.depth)}px`}
 							id={id(row.index, 0)}
 							role="rowheader"
 							aria-label={folder.meta.label}
@@ -918,7 +981,7 @@
 								event.stopPropagation();
 								openNodeContextMenu(folder.node_id, event.clientX, event.clientY);
 							}}>
-							<div class="folder-caption" style:padding-inline-start={`calc(0.45rem + ${row.depth * 0.7}rem)`}>
+							<div class="folder-caption">
 								{#if graph?.childrenById.get(folder.node_id)?.length}
 									<button
 										class="expand"
@@ -947,7 +1010,6 @@
 						{@const memberLabel = row.slotIndex === null
 							? row.member.meta.label
 							: (row.slot?.label ?? 'Loading…')}
-						{@const indent = (row.depth ? 2.3 + row.depth * 0.7 : 0) + (row.slotIndex !== null ? 0.5 : 0)}
 						<div
 							class="row-header"
 							role="rowheader"
@@ -959,7 +1021,11 @@
 								uuid: sourceUuid,
 								hover: true
 							}}>
-							<div class="member-name pinned-card" style:padding-inline-start={`calc(0.45rem + ${indent}rem)`}>
+							<div
+								class="member-name pinned-card"
+								style:margin-inline-start={row.depth ? `${folderInset(row.depth)}px` : undefined}
+								style:margin-inline-end={row.depth > 1 ? `${folderEndInset(row.depth - 1)}px` : undefined}
+								style:padding-inline-start={row.slotIndex !== null ? '0.95rem' : undefined}>
 								{#if canExpand(row, source)}
 									<button
 										type="button"
@@ -1071,6 +1137,18 @@
 					{/if}
 					</div>
 				{/each}
+			{#each folderWraps as folder (folder.node.uuid)}
+				<div
+					class="folder-wrap"
+					aria-hidden="true"
+					style:--folder-color={getContainerColorForNode(folder.node)}
+					style:--folder-inset={`${folderInset(folder.depth)}px`}
+					style:--folder-end-inset={`${folderEndInset(folder.depth)}px`}
+					style:top={`${headerHeight + rowGeometry.offset(folder.start) + 2}px`}
+					style:height={`${Math.max(0, rowGeometry.offset(folder.end) - rowGeometry.offset(folder.start) - 4)}px`}>
+					<div class="folder-frame"></div>
+				</div>
+			{/each}
 			</div>
 		</div>
 	{:else}
@@ -1240,12 +1318,13 @@
 		--folder-band-bg: color-mix(in srgb, var(--gc-color-text) 5%, var(--preset-matrix-bed));
 		block-size: calc(var(--row) - 4px);
 		margin: 2px calc(var(--column-gap) / 2);
+		margin-inline-start: calc(var(--column-gap) / 2 + var(--folder-inset));
 		border-radius: 0.36rem;
 		background-color: color-mix(in srgb, var(--folder-color, var(--folder-band-bg)) 16%, var(--folder-band-bg));
 	}
 	.folder-caption {
 		position: sticky;
-		inset-inline-start: calc(var(--column-gap) / 2);
+		inset-inline-start: calc(var(--column-gap) / 2 + var(--folder-inset));
 		box-sizing: border-box;
 		inline-size: max-content;
 		max-inline-size: max(var(--heading), 12rem);
@@ -1253,6 +1332,7 @@
 		display: flex;
 		align-items: center;
 		gap: 0.35rem;
+		padding-inline-start: 0.45rem;
 		font-weight: 600;
 	}
 	.folder-caption img {
@@ -1260,9 +1340,37 @@
 		block-size: 0.9rem;
 		flex: none;
 	}
-	.active-folder:focus-within,
-	.viewport:focus-visible .active-folder {
-		box-shadow: inset 0 0 0 1px var(--preset-matrix-rail);
+	.viewport:focus-visible .active-folder .folder-caption > span {
+		text-decoration: underline;
+		text-underline-offset: 0.16rem;
+	}
+	.folder-wrap {
+		position: absolute;
+		inset-inline: 0;
+		z-index: 2;
+		pointer-events: none;
+	}
+	.folder-frame {
+		--start-inset: calc(var(--column-gap) / 2 + var(--folder-inset));
+		position: sticky;
+		inset-inline-start: var(--start-inset);
+		margin-inline-start: var(--start-inset);
+		box-sizing: border-box;
+		inline-size: calc(var(--member-width) - var(--column-gap) - var(--folder-inset) - var(--folder-end-inset));
+		block-size: 100%;
+		border-inline-start: 2px solid color-mix(in srgb, var(--folder-color) 70%, transparent);
+		border-block-end: 1px solid color-mix(in srgb, var(--folder-color) 35%, transparent);
+		border-radius: 0.45rem;
+		background: linear-gradient(
+			to bottom,
+			color-mix(in srgb, var(--folder-color) 10%, transparent) 0 calc(var(--row) - 4px),
+			color-mix(in srgb, var(--folder-color) 6%, transparent) var(--row)
+		);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.folder-caption :global(.arrow) {
+			transition-duration: 0s;
+		}
 	}
 	.member-name > span,
 	.folder-caption > span {
