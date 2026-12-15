@@ -175,7 +175,9 @@ impl<T: Node> Engine<T> {
                     declared_description_key,
                     description_overridden,
                     tags: node_data.meta.tags.clone(),
-                    presentation: node_data.meta.presentation.clone(),
+                    presentation: self
+                        .authored_ui_presentation(node_id, self.extension_registry())
+                        .unwrap_or_else(|| node_data.meta.presentation.clone()),
                 },
                 data,
                 user_role: node_data.user_role,
@@ -560,7 +562,9 @@ impl<T: Node> Engine<T> {
                 declared_description_key: None,
                 description_overridden: false,
                 tags: node_data.meta.tags.clone(),
-                presentation: node_data.meta.presentation.clone(),
+                presentation: self
+                    .authored_ui_presentation(node_id, self.extension_registry())
+                    .unwrap_or_else(|| node_data.meta.presentation.clone()),
             },
             data,
             user_role: node_data.user_role,
@@ -647,10 +651,15 @@ impl<T: Node> Engine<T> {
                 snapshot: self.ui_node_dto_for_event(*node).map(Box::new),
             },
             EventKind::NodeDeleted { node } => UiEventKind::NodeDeleted { node: *node },
-            EventKind::MetaChanged { node, patch } => UiEventKind::MetaChanged {
-                node: *node,
-                patch: NodeMetaPatch::from(patch),
-            },
+            EventKind::MetaChanged { node, patch } => {
+                let mut patch = NodeMetaPatch::from(patch);
+                if patch.presentation.is_some()
+                    && let Some(presentation) = self.authored_ui_presentation(*node, self.extension_registry())
+                {
+                    patch.presentation = Some(presentation);
+                }
+                UiEventKind::MetaChanged { node: *node, patch }
+            }
             EventKind::GraphTransaction { transaction } => UiEventKind::GraphTransaction {
                 transaction: transaction.as_ref().clone(),
             },

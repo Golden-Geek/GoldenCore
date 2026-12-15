@@ -159,7 +159,9 @@ impl<T: Node> Engine<T> {
         })?;
 
         let container_type = container_node.get_type().to_string();
-        if container_node.user_container_accepts_item(item_type, item_kind) {
+        if container_node.user_container_accepts_item(item_type, item_kind)
+            || (item_kind == crate::extensions::AUTHORED_ROW_KIND && self.is_authored_collection(container))
+        {
             return Ok(());
         }
 

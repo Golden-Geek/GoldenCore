@@ -82,6 +82,11 @@ impl<T: Node> Engine<T> {
 
         let (old_parent, old_prev_sibling, old_next_sibling) = self.node_position(edit_index, OP, node)?;
 
+        let reparenting = old_parent != new_parent;
+        self.validate_authored_removal(edit_index, OP, node, old_parent, usize::from(reparenting))?;
+        if reparenting {
+            self.validate_authored_child(edit_index, OP, new_parent, item, 1)?;
+        }
         let detached_parent = self.detach_node(edit_index, OP, node)?;
         if let Some(new_prev_sibling) = new_prev_sibling {
             self.attach_node(edit_index, OP, node, new_parent, Some(new_prev_sibling))?;

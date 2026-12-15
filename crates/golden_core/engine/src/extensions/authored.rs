@@ -1,19 +1,70 @@
 use std::{mem::discriminant, sync::Arc};
 
+use serde::{Deserialize, Serialize};
+
 use super::{
     AuthoredDefinition, AuthoredField, AuthoredType, AuthoredTypeIdentity, ContractResult, Diagnostic, DiagnosticCode,
-    DiagnosticPhase, ExtensionLease, PackageId,
+    DiagnosticPhase, ExtensionLease, LocalId, PackageId, RegistrySnapshot, SchemaLimits, authored_constraints_match,
 };
 use crate::{
     blueprints::{BlueprintDecl, BlueprintId},
     edit::NodeTree,
-    engine::Engine,
-    node::{DeclId, Folder, Node, NodeId, NodeUserPermissions},
+    engine::{Engine, EngineEditError},
+    node::{DeclId, Folder, Node, NodeId, NodeUserPermissions, PresentationHint, UserCreatableItem, UserNodeRole},
     parameter::{ParamValue, Parameter, ParameterChangeCheck},
 };
 
 /// Item kind accepted by application containers that host generic authored extension objects.
 pub const AUTHORED_ITEM_KIND: &str = "golden.extension.authored";
+pub(crate) const AUTHORED_ROW_KIND: &str = "golden.extension.row";
+pub(crate) const AUTHORED_ROW_TYPE: &str = "golden.extension.row";
+const UNAVAILABLE_WARNING: &str = "golden.extension.unavailable";
+
+pub(crate) fn collection_row_item() -> UserCreatableItem {
+    UserCreatableItem::new(AUTHORED_ROW_TYPE, AUTHORED_ROW_KIND, "Row")
+}
+
+/// Scope within the declared schema. Row UUIDs remain ordinary node UUIDs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CollectionScope {
+    owner: AuthoredTypeIdentity,
+    path: Vec<LocalId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum AuthoredRows {
+    Collection { scope: CollectionScope, min: u32, max: u32 },
+    Row { scope: CollectionScope },
+}
+
+impl AuthoredRows {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let scope = match self {
+            Self::Collection { scope, min, max } => {
+                if *max == 0 || min > max || *max >= SchemaLimits::MAXIMUM.max_schema_fields {
+                    return Err("invalid authored collection row bounds".into());
+                }
+                scope
+            }
+            Self::Row { scope } => scope,
+        };
+        if scope.path.is_empty() || scope.path.len() > usize::from(SchemaLimits::MAXIMUM.max_schema_depth) {
+            return Err("invalid authored collection declaration path".into());
+        }
+        Ok(())
+    }
+}
+
+struct LiveCollection<'a> {
+    root: NodeId,
+    definition: &'a PreparedAuthoredType,
+    scope: CollectionScope,
+    fields: &'a [AuthoredField],
+    min: u32,
+    max: u32,
+}
 
 pub(crate) struct PreparedAuthoredType {
     definition: AuthoredType,
@@ -49,50 +100,84 @@ impl PreparedAuthoredType {
     }
 
     pub(crate) fn instantiate(&self) -> NodeTree {
-        let mut tree = NodeTree::new(self.root());
-        tree.children = self.definition.fields.iter().map(field_tree).collect();
-        tree
+        self.folder_tree(self.root(), &self.definition.fields, &mut Vec::new())
     }
 
     fn matches<T: Node>(&self, engine: &Engine<T>, root: NodeId) -> bool {
-        fields_match(engine, root, &self.definition.fields)
+        fields_match(engine, root, &self.definition.fields, &self.identity, &mut Vec::new())
     }
-}
 
-fn field_tree(field: &AuthoredField) -> NodeTree {
-    let mut tree = match &field.definition {
-        AuthoredDefinition::Parameter { default, constraints } => {
-            let mut parameter = Parameter::new(&field.label, default.clone(), ParameterChangeCheck::ValueChange);
-            parameter.constraints = constraints.clone();
-            NodeTree::new(parameter)
+    fn field_tree(&self, field: &AuthoredField, path: &mut Vec<LocalId>) -> NodeTree {
+        path.push(field.id.clone());
+        let mut tree = match &field.definition {
+            AuthoredDefinition::Parameter { default, constraints } => {
+                let mut parameter = Parameter::new(&field.label, default.clone(), ParameterChangeCheck::ValueChange);
+                parameter.constraints = constraints.clone();
+                NodeTree::new(parameter)
+            }
+            AuthoredDefinition::Folder {
+                can_be_disabled,
+                fields,
+            } => {
+                let mut folder = Folder::new_schema_owned(&field.label);
+                folder.node_data_mut().meta.can_be_disabled = *can_be_disabled;
+                self.folder_tree(folder, fields, path)
+            }
+            AuthoredDefinition::Collection {
+                min_rows,
+                max_rows,
+                fields,
+            } => {
+                let scope = self.scope(path);
+                let mut collection = NodeTree::new(Folder::new_authored_rows(
+                    &field.label,
+                    AuthoredRows::Collection {
+                        scope: scope.clone(),
+                        min: *min_rows,
+                        max: *max_rows,
+                    },
+                ));
+                collection.children = (1..=*min_rows)
+                    .map(|index| self.row_tree(&format!("Row {index}"), &scope, fields, path))
+                    .collect();
+                collection
+            }
+        };
+        let meta = &mut tree.node.node_data_mut().meta;
+        meta.decl_id = DeclId(field.id.to_string().into());
+        meta.description = description(&field.help);
+        meta.user_permissions = NodeUserPermissions::none();
+        path.pop();
+        tree
+    }
+
+    fn scope(&self, path: &[LocalId]) -> CollectionScope {
+        CollectionScope {
+            owner: self.identity.clone(),
+            path: path.to_vec(),
         }
-        AuthoredDefinition::Folder {
-            can_be_disabled,
+    }
+
+    fn folder_tree(&self, folder: Folder, fields: &[AuthoredField], path: &mut Vec<LocalId>) -> NodeTree {
+        let mut tree = NodeTree::new(folder);
+        tree.children = fields.iter().map(|field| self.field_tree(field, path)).collect();
+        tree
+    }
+
+    fn row_tree(
+        &self,
+        label: &str,
+        scope: &CollectionScope,
+        fields: &[AuthoredField],
+        path: &mut Vec<LocalId>,
+    ) -> NodeTree {
+        self.folder_tree(
+            Folder::new_authored_rows(label, AuthoredRows::Row { scope: scope.clone() }),
             fields,
-        } => {
-            let mut folder = Folder::new_schema_owned(&field.label);
-            folder.node_data_mut().meta.can_be_disabled = *can_be_disabled;
-            folder_tree(folder, fields)
-        }
-        AuthoredDefinition::Collection { min_rows, fields, .. } => {
-            let mut collection = NodeTree::new(Folder::new_schema_owned(&field.label));
-            collection.children = (1..=*min_rows)
-                .map(|index| folder_tree(Folder::new_schema_owned(format!("Row {index}")), fields))
-                .collect();
-            collection
-        }
-    };
-    let meta = &mut tree.node.node_data_mut().meta;
-    meta.decl_id = DeclId(field.id.to_string().into());
-    meta.description = description(&field.help);
-    meta.user_permissions = NodeUserPermissions::none();
-    tree
-}
-
-fn folder_tree(folder: Folder, fields: &[AuthoredField]) -> NodeTree {
-    let mut tree = NodeTree::new(folder);
-    tree.children = fields.iter().map(field_tree).collect();
-    tree
+            path,
+        )
+        .as_user_item()
+    }
 }
 
 fn description(help: &str) -> Option<String> {
@@ -129,46 +214,80 @@ fn children<T: Node>(engine: &Engine<T>, parent: NodeId) -> impl Iterator<Item =
         .filter_map(|id| engine.nodes.get(id))
 }
 
-fn fields_match<T: Node>(engine: &Engine<T>, parent: NodeId, fields: &[AuthoredField]) -> bool {
+fn fields_match<T: Node>(
+    engine: &Engine<T>,
+    parent: NodeId,
+    fields: &[AuthoredField],
+    owner: &AuthoredTypeIdentity,
+    path: &mut Vec<LocalId>,
+) -> bool {
     let mut declared = fields.iter();
     for node in children(engine, parent) {
         let id = node.node_data().meta.decl_id.0.as_str();
         let Some(field) = declared.find(|field| field.required || field.id.as_str() == id) else {
             return false;
         };
-        if field.id.as_str() != id || !field_matches(engine, node, &field.definition) {
+        path.push(field.id.clone());
+        let matched = field.id.as_str() == id && field_matches(engine, node, &field.definition, owner, path);
+        path.pop();
+        if !matched {
             return false;
         }
     }
     !declared.any(|field| field.required)
 }
 
-fn field_matches<T: Node>(engine: &Engine<T>, node: &T, definition: &AuthoredDefinition) -> bool {
+fn field_matches<T: Node>(
+    engine: &Engine<T>,
+    node: &T,
+    definition: &AuthoredDefinition,
+    owner: &AuthoredTypeIdentity,
+    path: &mut Vec<LocalId>,
+) -> bool {
     let data = node.node_data();
     match definition {
         AuthoredDefinition::Parameter { default, constraints } => {
             node.as_any().downcast_ref::<Parameter>().is_some_and(|parameter| {
-                discriminant(&parameter.value) == discriminant(default) && &parameter.constraints == constraints
+                discriminant(&parameter.value) == discriminant(default)
+                    && authored_constraints_match(&parameter.constraints, constraints)
             })
         }
         AuthoredDefinition::Folder {
             can_be_disabled,
             fields,
-        } => ordinary_group(node, Some(*can_be_disabled)) && fields_match(engine, data.id, fields),
+        } => {
+            ordinary_group(node, *can_be_disabled).is_some_and(|folder| folder.authored_rows().is_none())
+                && fields_match(engine, data.id, fields, owner, path)
+        }
         AuthoredDefinition::Collection {
             min_rows,
             max_rows,
             fields,
         } => {
-            if !ordinary_group(node, Some(false)) {
+            let Some(folder) = ordinary_group(node, false) else {
+                return false;
+            };
+            let scope_matches = |scope: &CollectionScope| scope.owner == *owner && scope.path == *path;
+            if let Some(role) = folder.authored_rows()
+                && !matches!(role, AuthoredRows::Collection { scope, min, max } if scope_matches(scope) && min == min_rows && max == max_rows)
+            {
                 return false;
             }
             let mut rows = 0;
             for row in children(engine, data.id) {
-                if rows == *max_rows
-                    || !ordinary_group(row, Some(false))
-                    || !fields_match(engine, row.node_data().id, fields)
+                if rows == *max_rows {
+                    return false;
+                }
+                let Some(row_folder) = ordinary_group(row, false) else {
+                    return false;
+                };
+                if let Some(role) = row_folder.authored_rows()
+                    && !matches!(role, AuthoredRows::Row { scope } if scope.owner == *owner && scope.path == *path
+                        && row.node_data().user_role == UserNodeRole::ItemRoot)
                 {
+                    return false;
+                }
+                if !fields_match(engine, row.node_data().id, fields, owner, path) {
                     return false;
                 }
                 rows += 1;
@@ -178,26 +297,296 @@ fn field_matches<T: Node>(engine: &Engine<T>, node: &T, definition: &AuthoredDef
     }
 }
 
-fn ordinary_group(node: &impl Node, can_be_disabled: Option<bool>) -> bool {
+fn ordinary_group(node: &impl Node, can_be_disabled: bool) -> Option<&Folder> {
     node.as_any()
         .downcast_ref::<Folder>()
-        .is_some_and(|folder| folder.authored_type().is_none())
-        && can_be_disabled.is_none_or(|expected| node.node_data().meta.can_be_disabled == expected)
+        .filter(|folder| folder.authored_type().is_none() && node.node_data().meta.can_be_disabled == can_be_disabled)
 }
 
 impl<T: Node> Engine<T> {
+    fn authored_folder(&self, node: NodeId) -> Option<&Folder> {
+        self.nodes.get(node)?.as_any().downcast_ref::<Folder>()
+    }
+
+    fn live_collection<'a>(&self, parent: NodeId, registry: &'a RegistrySnapshot) -> Option<LiveCollection<'a>> {
+        if registry.authored.is_empty() {
+            return None;
+        }
+        let mut ancestors = Vec::new();
+        let mut cursor = parent;
+        let (root, identity) = loop {
+            let folder = self.authored_folder(cursor)?;
+            if !folder.is_schema_owned() {
+                return None;
+            }
+            if let Some(identity) = folder.authored_type() {
+                break (cursor, identity);
+            }
+            // A nested collection contributes a field and one row level.
+            if ancestors.len() >= 2 * usize::from(SchemaLimits::MAXIMUM.max_schema_depth) {
+                return None;
+            }
+            ancestors.push(folder);
+            cursor = folder.node_data().parent?;
+        };
+        let definition = registry.authored.get(&identity.id)?;
+        let package = identity.id.owner().as_str().parse::<PackageId>().ok()?;
+        if definition.identity != *identity || registry.lease(&package)?.check().is_err() {
+            return None;
+        }
+        let mut fields = definition.definition.fields.as_slice();
+        let mut steps = ancestors.into_iter().rev().peekable();
+        let mut path = Vec::new();
+        while let Some(folder) = steps.next() {
+            let field = fields
+                .iter()
+                .find(|field| field.id.as_str() == folder.node_data().meta.decl_id.0.as_str())?;
+            path.push(field.id.clone());
+            match &field.definition {
+                AuthoredDefinition::Folder { fields: nested, .. } => fields = nested,
+                AuthoredDefinition::Collection {
+                    min_rows,
+                    max_rows,
+                    fields: nested,
+                } => {
+                    if steps.peek().is_none() {
+                        let scope = definition.scope(&path);
+                        let role = AuthoredRows::Collection {
+                            scope: scope.clone(),
+                            min: *min_rows,
+                            max: *max_rows,
+                        };
+                        if folder.authored_rows().is_some_and(|persisted| persisted != &role) {
+                            return None;
+                        }
+                        return Some(LiveCollection {
+                            root,
+                            definition,
+                            scope,
+                            fields: nested,
+                            min: *min_rows,
+                            max: *max_rows,
+                        });
+                    }
+                    let row = steps.next()?;
+                    let role = AuthoredRows::Row {
+                        scope: definition.scope(&path),
+                    };
+                    if row.authored_rows().is_some_and(|persisted| persisted != &role) {
+                        return None;
+                    }
+                    fields = nested;
+                }
+                AuthoredDefinition::Parameter { .. } => return None,
+            }
+        }
+        None
+    }
+
+    pub(crate) fn authored_row_catalog_available(&self, parent: NodeId, registry: &RegistrySnapshot) -> bool {
+        self.live_collection(parent, registry).is_some()
+    }
+
+    pub(crate) fn validate_queued_authored_row(
+        &self,
+        edit_index: usize,
+        operation: &'static str,
+        parent: NodeId,
+        node: &dyn Node,
+    ) -> Result<(), EngineEditError> {
+        if node.user_item_kind() == AUTHORED_ROW_KIND
+            && !self
+                .extension_registry()
+                .is_some_and(|registry| self.authored_row_catalog_available(parent, registry))
+        {
+            return Err(collection_error(
+                edit_index,
+                operation,
+                parent,
+                "the collection's extension definition is unavailable",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn create_authored_collection_row(
+        &self,
+        parent: NodeId,
+        operation: &'static str,
+    ) -> Result<NodeTree, EngineEditError> {
+        let unavailable = |reason| collection_error(0, operation, parent, reason);
+        let collection = self
+            .extension_registry()
+            .and_then(|registry| self.live_collection(parent, registry))
+            .ok_or_else(|| unavailable("the collection's extension definition is unavailable"))?;
+        if !collection.definition.matches(self, collection.root) {
+            return Err(unavailable("the current fields differ from the authored schema"));
+        }
+        if children(self, parent).take(collection.max as usize).count() >= collection.max as usize {
+            return Err(unavailable("the authored collection has reached its row limit"));
+        }
+        let mut path = collection.scope.path.clone();
+        Ok(collection
+            .definition
+            .row_tree("Row", &collection.scope, collection.fields, &mut path))
+    }
+
+    fn authored_collection_policy(&self, parent: NodeId) -> Option<(CollectionScope, u32, u32)> {
+        if let Some(AuthoredRows::Collection { scope, min, max }) = self.authored_folder(parent)?.authored_rows() {
+            return Some((scope.clone(), *min, *max));
+        }
+        // Early authored objects persisted their initial folders but had no row policy.
+        // The exact definition is sufficient to recognize those folders.
+        self.live_collection(parent, self.extension_registry()?)
+            .map(|site| (site.scope, site.min, site.max))
+    }
+
+    pub(crate) fn is_authored_collection(&self, parent: NodeId) -> bool {
+        self.authored_collection_policy(parent).is_some()
+    }
+
+    fn within_authored_folders(&self, start: NodeId) -> bool {
+        let mut current = Some(start);
+        while let Some(folder) = current.and_then(|id| self.authored_folder(id)) {
+            if !folder.is_schema_owned() {
+                return false;
+            }
+            if folder.authored_type().is_some() {
+                return true;
+            }
+            current = folder.node_data().parent;
+        }
+        false
+    }
+
+    pub(crate) fn is_authored_field(&self, node: NodeId) -> bool {
+        self.nodes
+            .get(node)
+            .and_then(|node| node.node_data().parent)
+            .is_some_and(|parent| self.within_authored_folders(parent))
+    }
+
+    pub(crate) fn validate_authored_child(
+        &self,
+        edit_index: usize,
+        operation: &'static str,
+        parent: NodeId,
+        child: &dyn Node,
+        adding: usize,
+    ) -> Result<(), EngineEditError> {
+        let row = child.as_any().downcast_ref::<Folder>().and_then(Folder::authored_rows);
+        let is_row = matches!(row, Some(AuthoredRows::Row { .. }));
+        let policy = self.authored_collection_policy(parent);
+        match (policy, row) {
+            (None, _) if !is_row && self.within_authored_folders(parent) => Err(collection_error(
+                edit_index,
+                operation,
+                parent,
+                "the fields of this folder are declared by its extension schema",
+            )),
+            (None, _)
+                if child.user_item_kind() == AUTHORED_ITEM_KIND
+                    && !self
+                        .nodes
+                        .get(parent)
+                        .is_some_and(|node| node.user_container_accepts_item(child.get_type(), AUTHORED_ITEM_KIND)) =>
+            {
+                Err(collection_error(
+                    edit_index,
+                    operation,
+                    parent,
+                    "the parent does not accept authored extension objects",
+                ))
+            }
+            (None, _) if !is_row => Ok(()),
+            (Some((expected, _, max)), Some(AuthoredRows::Row { scope })) if &expected == scope => {
+                let limit = max as usize;
+                if children(self, parent).take(limit).count().saturating_add(adding) > limit {
+                    return Err(collection_error(
+                        edit_index,
+                        operation,
+                        parent,
+                        "the authored collection has reached its row limit",
+                    ));
+                }
+                Ok(())
+            }
+            _ => Err(collection_error(
+                edit_index,
+                operation,
+                parent,
+                "the collection only accepts rows from its declared schema",
+            )),
+        }
+    }
+
+    pub(crate) fn validate_authored_removal(
+        &self,
+        edit_index: usize,
+        operation: &'static str,
+        node: NodeId,
+        parent: NodeId,
+        removing: usize,
+    ) -> Result<(), EngineEditError> {
+        if let Some((_, min, _)) = self.authored_collection_policy(parent) {
+            let required = (min as usize).saturating_add(removing);
+            if children(self, parent).take(required).count() < required {
+                return Err(collection_error(
+                    edit_index,
+                    operation,
+                    parent,
+                    "the authored collection requires its minimum row count",
+                ));
+            }
+        } else if self.within_authored_folders(parent) {
+            return Err(collection_error(
+                edit_index,
+                operation,
+                node,
+                "the field belongs to its extension schema",
+            ));
+        }
+        Ok(())
+    }
+
     /// Reads the persisted type identity of an authored extension object.
     pub fn authored_extension_type(&self, root: NodeId) -> Option<&AuthoredTypeIdentity> {
-        self.nodes.get(root)?.as_any().downcast_ref::<Folder>()?.authored_type()
+        self.authored_folder(root)?.authored_type()
     }
 
     /// Checks the exact definition and returns the live generation owning the object.
     pub fn authored_extension_lease(&self, root: NodeId) -> ContractResult<ExtensionLease> {
+        self.authored_extension_lease_in(root, self.extension_registry())
+    }
+
+    pub(crate) fn authored_ui_presentation(
+        &self,
+        root: NodeId,
+        registry: Option<&RegistrySnapshot>,
+    ) -> Option<PresentationHint> {
+        self.authored_extension_type(root)?;
+        let mut presentation = self.nodes.get(root)?.node_data().meta.presentation.clone();
+        presentation.clear_warning(Some(UNAVAILABLE_WARNING));
+        if let Err(diagnostic) = self.authored_extension_lease_in(root, registry) {
+            presentation.set_warning_message(
+                Some(UNAVAILABLE_WARNING),
+                "Extension unavailable",
+                Some(diagnostic.message.clone()),
+            );
+        }
+        Some(presentation)
+    }
+
+    fn authored_extension_lease_in(
+        &self,
+        root: NodeId,
+        registry: Option<&RegistrySnapshot>,
+    ) -> ContractResult<ExtensionLease> {
         let identity = self.authored_extension_type(root).ok_or_else(|| {
             Box::new(Diagnostic::new(
                 DiagnosticPhase::Invoke,
                 DiagnosticCode::Unavailable,
-                "target is not an authored extension object",
+                "target has no authored extension identity",
             ))
         })?;
         let package: PackageId = identity.id.owner().as_str().parse().map_err(|error| {
@@ -213,9 +602,7 @@ impl<T: Node> Engine<T> {
             diagnostic.declaration = Some(identity.id.to_string());
             Box::new(diagnostic)
         };
-        let registry = self
-            .extension_registry()
-            .ok_or_else(|| unavailable("extension registry is unavailable"))?;
+        let registry = registry.ok_or_else(|| unavailable("extension registry is unavailable"))?;
         let definition = registry
             .authored
             .get(&identity.id)
@@ -231,5 +618,15 @@ impl<T: Node> Engine<T> {
             .ok_or_else(|| unavailable("extension package is unavailable"))?;
         lease.check()?;
         Ok(lease)
+    }
+}
+
+fn collection_error(edit_index: usize, operation: &'static str, parent: NodeId, message: &str) -> EngineEditError {
+    EngineEditError::NodeMutationRejected {
+        edit_index,
+        operation,
+        node: parent,
+        node_type: crate::node::FOLDER_NODE_TYPE.into(),
+        message: message.into(),
     }
 }

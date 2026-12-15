@@ -15,7 +15,9 @@ mod live;
 pub use live::ExtensionLease;
 mod authored;
 pub use authored::AUTHORED_ITEM_KIND;
-pub(crate) use authored::PreparedAuthoredType;
+pub(crate) use authored::{
+    AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, PreparedAuthoredType, collection_row_item,
+};
 
 type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);

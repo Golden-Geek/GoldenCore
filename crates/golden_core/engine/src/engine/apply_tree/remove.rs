@@ -5,28 +5,43 @@ use std::collections::{HashMap, HashSet};
 impl<T: Node> Engine<T> {
     /// Collects disjoint removal roots in reverse request order so one destroy
     /// pass preserves the previous per-root callback ordering.
-    pub(crate) fn independent_remove_batch_nodes(&self, requests: &[EditRequest]) -> Option<Vec<NodeId>> {
+    pub(crate) fn independent_remove_batch_nodes(
+        &self,
+        requests: &[EditRequest],
+    ) -> Result<Option<Vec<NodeId>>, EngineEditError> {
         if requests.len() < 2 {
-            return None;
+            return Ok(None);
         }
         let mut roots = Vec::with_capacity(requests.len());
         for request in requests {
             let Edit::RemoveNode { node } = &request.edit else {
-                return None;
+                return Ok(None);
             };
             let node = *node;
-            let parent = self.node_position(0, "RemoveNode", node).ok()?.0;
+            let Ok((parent, _, _)) = self.node_position(0, "RemoveNode", node) else {
+                return Ok(None);
+            };
             roots.push((node, parent));
         }
         if !self.removal_roots_are_independent(&roots) {
-            return None;
+            return Ok(None);
+        }
+        let mut counts = HashMap::new();
+        for &(_, parent) in &roots {
+            *counts.entry(parent).or_insert(0) += 1;
+        }
+        for (index, &(node, parent)) in roots.iter().enumerate() {
+            self.validate_authored_removal(index, "RemoveNode", node, parent, counts[&parent])?;
         }
 
         let mut all_nodes = Vec::new();
         for (root, _) in roots.into_iter().rev() {
-            all_nodes.extend(self.collect_subtree(0, "RemoveNode", root).ok()?);
+            let Ok(nodes) = self.collect_subtree(0, "RemoveNode", root) else {
+                return Ok(None);
+            };
+            all_nodes.extend(nodes);
         }
-        Some(all_nodes)
+        Ok(Some(all_nodes))
     }
 
     /// Rejects nested roots while sharing ancestor checks across deep selections.
@@ -120,6 +135,7 @@ impl<T: Node> Engine<T> {
         }
 
         let (parent, prev_sibling, next_sibling) = self.node_position(edit_index, OP, node)?;
+        self.validate_authored_removal(edit_index, OP, node, parent, 1)?;
         let subtree = self.collect_subtree(edit_index, OP, node)?;
         let removed_ids = subtree.clone();
         if run_destroy {

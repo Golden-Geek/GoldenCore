@@ -97,6 +97,7 @@ impl<T: Node> Engine<T> {
         }
 
         let mut node = self.coerce_node_for_engine(edit_index, operation, node)?;
+        self.validate_authored_child(edit_index, operation, parent, &node, 1)?;
 
         if validate_as_user_item {
             self.ensure_item_kind_allowed(edit_index, operation, parent, node.get_type(), node.user_item_kind())?;
@@ -255,6 +256,7 @@ impl<T: Node> Engine<T> {
 
         self.reserve_lifecycle_trees([&tree])?;
         let tree = self.coerce_pending_node_tree(edit_index, OP, tree)?;
+        self.validate_authored_child(edit_index, OP, parent, &tree.node, 1)?;
         let mut inserted = Vec::new();
         let root_id = self.insert_pending_node_tree(PendingTreeInsertion {
             edit_index,
@@ -425,6 +427,8 @@ impl<T: Node> Engine<T> {
         self.reserve_lifecycle_trees([&tree])?;
         let mut tree = self.coerce_pending_node_tree(edit_index, OP, tree)?;
         self.ensure_item_kind_allowed(edit_index, OP, parent, tree.node.get_type(), tree.node.user_item_kind())?;
+        self.validate_queued_authored_row(edit_index, OP, parent, &tree.node)?;
+        self.validate_authored_child(edit_index, OP, parent, &tree.node, 1)?;
         let label = self.next_unique_child_label(parent, tree.node.node_data().meta.label.as_str());
         tree.node.node_data_mut().meta.label = label;
         let mut inserted = Vec::new();
@@ -511,6 +515,7 @@ impl<T: Node> Engine<T> {
         const OP: &str = "AddUserItemTrees";
         self.reserve_lifecycle_trees(items.iter().map(|item| &item.tree))?;
         let mut prepared = Vec::with_capacity(items.len());
+        let mut row_additions = std::collections::HashMap::<NodeId, usize>::new();
         for item in items {
             if !self.nodes.contains(item.parent) {
                 return Err(EngineEditError::ParentNotFound {
@@ -527,6 +532,13 @@ impl<T: Node> Engine<T> {
                 tree.node.get_type(),
                 tree.node.user_item_kind(),
             )?;
+            let mut adding = 1;
+            if tree.node.user_item_kind() == crate::extensions::AUTHORED_ROW_KIND {
+                let count = row_additions.entry(item.parent).or_default();
+                *count += 1;
+                adding = *count;
+            }
+            self.validate_authored_child(edit_index, OP, item.parent, &tree.node, adding)?;
             prepared.push((item.parent, tree));
         }
 

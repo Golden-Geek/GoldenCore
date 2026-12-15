@@ -9,7 +9,6 @@ use std::{
 };
 
 pub use crate::extensions::{ExtensionCandidatePhase, ExtensionCandidateStatus, ExtensionChange, ExtensionStatus};
-use serde_json::Value;
 
 use crate::{
     app::ProjectLifecycle,
@@ -24,7 +23,7 @@ use crate::{
 
 use super::{
     ProductionRuntime,
-    extension_catalog::{self, CatalogFence},
+    extension_catalog::{self, CatalogFence, CatalogPublication},
 };
 
 const MAX_PREPARATIONS: usize = 8;
@@ -192,7 +191,7 @@ pub struct PreparedExtensionChange<T: ProjectLifecycle> {
     fence: CatalogFence,
     blueprints: Vec<BlueprintDecl<T>>,
     retiring: Vec<ExtensionLease>,
-    catalog: Value,
+    catalog: CatalogPublication,
     expected: PackageProfile,
     enabled: BTreeMap<PackageId, ContentDigest>,
     restore: bool,
@@ -577,9 +576,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 if manager.closed.load(Ordering::Acquire) {
                     manager.close(&next);
                 }
-                state
-                    .engine
-                    .push_ui_custom_event(golden_protocol::EXTENSION_CATALOG_CHANGED_TOPIC, None, catalog);
+                catalog.publish(&mut state.engine);
                 read_model.publish_engine_events_since(&mut state.engine, before);
                 Ok((retired, base))
             })
@@ -660,7 +657,7 @@ type PreparedParts<T> = (
     CatalogFence,
     Vec<BlueprintDecl<T>>,
     Vec<ExtensionLease>,
-    Value,
+    CatalogPublication,
     PackageProfile,
     BTreeMap<PackageId, ContentDigest>,
 );

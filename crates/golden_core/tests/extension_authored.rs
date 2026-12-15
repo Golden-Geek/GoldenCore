@@ -8,14 +8,17 @@ use fixture::CatalogNode;
 use golden_core::{
     app::{create_new_project_engine, load_sparse_project_file},
     application::{ProductionRuntime, ProjectReplacement, ProjectSaveRequest},
-    extensions::{ArchiveLimits, DiagnosticCode, ExtensionChange, PackageArtifact, PackageStore},
-    node::{Node, NodeId, NodeReference, NodeUuid},
-    parameter::{ParamValue, ParameterEventBehaviour},
-    ui_sync::{UiEditIntent, UiNodeDataDto, UiNodeDto, UiProjectFileSpec},
+    extensions::{ArchiveLimits, AuthoredDefinition, DiagnosticCode, ExtensionChange, PackageArtifact, PackageStore},
+    node::{DeclId, Node, NodeId, NodeReference, NodeUuid, UserNodeRole},
+    parameter::{ParamValue, ParameterConstraints, ParameterEventBehaviour, RangeConstraint},
+    ui_sync::{
+        UiCreateUserItemInitialParam, UiDuplicateNodeSpec, UiEditIntent, UiNodeDataDto, UiNodeDto, UiProjectFileSpec,
+    },
 };
 use serde_json::json;
 
 const TYPE: &str = "blueprint::extensions::authored::fixture.authored:level";
+const ROW: &str = "golden.extension.row";
 
 fn artifact(version: &str, schema: u32) -> PackageArtifact {
     let manifest = serde_json::from_value(json!({
@@ -32,6 +35,13 @@ fn artifact(version: &str, schema: u32) -> PackageArtifact {
                      "default": ParamValue::Reference(NodeReference::empty())}}
                 ]}},
                 {"id": "taps", "label": "Taps", "definition": {"kind": "collection", "minRows": 1, "maxRows": 3,
+                    "fields": [
+                        {"id": "amount", "label": "Amount", "definition": {"kind":"parameter","default":{"Float": 0.5}}},
+                        {"id": "points", "label": "Points", "definition": {"kind": "collection", "maxRows": 2, "fields": [
+                            {"id": "active", "label": "Active", "definition": {"kind": "parameter", "default": {"Bool": true}}}
+                        ]}}
+                    ]}},
+                {"id": "spares", "label": "Spares", "definition": {"kind": "collection", "maxRows": 3,
                     "fields": [{"id": "amount", "label": "Amount", "definition": {"kind":"parameter","default":{"Float": 0.5}}}]}}
             ]
         }]
@@ -214,6 +224,20 @@ fn authored_shape_survives_ordinary_editing_and_reopen_without_the_definition() 
     );
 
     let wrong = manager.stage(artifact("2.0.0", 2).archive_bytes().to_vec()).unwrap();
+    let mut conflicting = artifact("1.0.1", 1).manifest().clone();
+    let AuthoredDefinition::Parameter { default, .. } = &mut conflicting.authored_types[0].fields[0].definition else {
+        panic!("expected numeric field");
+    };
+    *default = ParamValue::Int(9);
+    let conflict = PackageArtifact::pack(conflicting, BTreeMap::new(), ArchiveLimits::default()).unwrap();
+    let conflict = manager.stage(conflict.archive_bytes().to_vec()).unwrap();
+    assert_eq!(
+        manager
+            .apply(ExtensionChange::Enable { selection: conflict })
+            .unwrap_err()
+            .code,
+        DiagnosticCode::Conflict,
+    );
     assert_eq!(
         manager
             .apply(ExtensionChange::Enable {
@@ -236,6 +260,10 @@ fn authored_shape_survives_ordinary_editing_and_reopen_without_the_definition() 
             package: original.package.clone(),
         })
         .unwrap();
+    assert_eq!(
+        unavailable_warning(&runtime, "Fixture Level").as_deref(),
+        Some("extension definition is unavailable")
+    );
     runtime
         .replace_project(ProjectReplacement {
             engine: load_sparse_project_file::<CatalogNode, _>(&path).unwrap(),
@@ -259,11 +287,30 @@ fn authored_shape_survives_ordinary_editing_and_reopen_without_the_definition() 
     };
     assert_eq!(target.uuid, level.uuid);
     assert_eq!(availability(&runtime, reopened.uuid), Err(DiagnosticCode::Unavailable));
+    assert_eq!(
+        unavailable_warning(&runtime, "Fixture Level").as_deref(),
+        Some("extension definition is unavailable")
+    );
 
     manager.apply(ExtensionChange::Enable { selection: wrong }).unwrap();
     assert_eq!(availability(&runtime, reopened.uuid), Err(DiagnosticCode::Unavailable));
+    assert_eq!(
+        unavailable_warning(&runtime, "Fixture Level").as_deref(),
+        Some("the active definition has a different authored schema")
+    );
     manager.apply(ExtensionChange::Enable { selection: original }).unwrap();
     assert_eq!(availability(&runtime, reopened.uuid), Ok(()));
+    assert_eq!(unavailable_warning(&runtime, "Fixture Level"), None);
+}
+
+fn unavailable_warning(runtime: &ProductionRuntime<CatalogNode>, label: &str) -> Option<String> {
+    named(runtime, label)
+        .meta
+        .presentation
+        .warnings
+        .into_iter()
+        .find(|warning| warning.id == "golden.extension.unavailable")
+        .and_then(|warning| warning.detail)
 }
 
 fn availability(runtime: &ProductionRuntime<CatalogNode>, uuid: NodeUuid) -> Result<(), DiagnosticCode> {
@@ -276,4 +323,184 @@ fn availability(runtime: &ProductionRuntime<CatalogNode>, uuid: NodeUuid) -> Res
                 .map_err(|error| error.code)
         })
         .unwrap()
+}
+
+#[test]
+fn ordinary_row_edits_enforce_bounds_and_scope_and_survive_absence() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path().join("extensions"), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let selection = manager.stage(artifact("1.0.0", 1).archive_bytes().to_vec()).unwrap();
+    manager
+        .apply(ExtensionChange::Enable {
+            selection: selection.clone(),
+        })
+        .unwrap();
+    let project_root = runtime.capture_app(|engine| engine.root).unwrap();
+    edit(&runtime, create(project_root, TYPE, "Fixture Level"));
+    let owner = named(&runtime, "Fixture Level");
+    let taps = || child(&runtime, owner.node_id, "taps");
+    let collection = taps();
+    let spare = child(&runtime, owner.node_id, "spares");
+    assert!(
+        collection
+            .creatable_user_items
+            .iter()
+            .any(|entry| entry.node_type == ROW)
+    );
+    let initial = named(&runtime, "Row 1");
+    assert_eq!(initial.user_role, UserNodeRole::ItemRoot);
+    assert!(!initial.meta.can_be_disabled);
+    reject_without_edit(&runtime, UiEditIntent::RemoveNode { node: initial.node_id });
+
+    edit(
+        &runtime,
+        UiEditIntent::CreateUserItem {
+            parent: collection.node_id,
+            node_type: ROW.into(),
+            label: Some("Accent".into()),
+            initial_params: vec![UiCreateUserItemInitialParam {
+                decl_id: DeclId("amount".into()),
+                value: ParamValue::Float(0.75),
+            }],
+        },
+    );
+    let row = named(&runtime, "Accent");
+    let amount = child(&runtime, row.node_id, "amount");
+    assert_eq!(value(amount.clone()), ParamValue::Float(0.75));
+    let points = child(&runtime, row.node_id, "points");
+    edit(&runtime, create(points.node_id, ROW, "Emphasis"));
+    let emphasis = named(&runtime, "Emphasis");
+    assert_eq!(
+        value(child(&runtime, emphasis.node_id, "active")),
+        ParamValue::Bool(true)
+    );
+    reject_without_edit(
+        &runtime,
+        UiEditIntent::SetParamConstraints {
+            node: amount.node_id,
+            constraints: ParameterConstraints {
+                range: Some(RangeConstraint::Uniform {
+                    min: Some(0.0),
+                    max: Some(1.0),
+                }),
+                ..Default::default()
+            },
+        },
+    );
+    let duplicate = |source, new_parent| UiEditIntent::DuplicateNode {
+        source,
+        new_parent,
+        new_prev_sibling: None,
+        initial_params: Vec::new(),
+    };
+    reject_without_edit(&runtime, duplicate(row.node_id, spare.node_id));
+    reject_without_edit(
+        &runtime,
+        UiEditIntent::MoveNode {
+            node: row.node_id,
+            new_parent: spare.node_id,
+            new_prev_sibling: None,
+        },
+    );
+    reject_without_edit(
+        &runtime,
+        UiEditIntent::DuplicateNodes {
+            nodes: [initial.node_id, row.node_id]
+                .into_iter()
+                .map(|source| UiDuplicateNodeSpec {
+                    source,
+                    new_parent: collection.node_id,
+                    new_prev_sibling: None,
+                    initial_params: Vec::new(),
+                })
+                .collect(),
+            created_items: Vec::new(),
+            dependent_items: Vec::new(),
+        },
+    );
+    edit(&runtime, duplicate(row.node_id, collection.node_id));
+    assert_eq!(taps().children.len(), 3);
+    reject_without_edit(&runtime, create(collection.node_id, ROW, "Too many"));
+    reject_without_edit(&runtime, duplicate(row.node_id, collection.node_id));
+    reject_without_edit(&runtime, UiEditIntent::RemoveNodes { nodes: taps().children });
+    reject_without_edit(&runtime, UiEditIntent::RemoveNode { node: amount.node_id });
+    edit(
+        &runtime,
+        UiEditIntent::MoveNode {
+            node: row.node_id,
+            new_parent: collection.node_id,
+            new_prev_sibling: None,
+        },
+    );
+    assert_eq!(taps().children[0], row.node_id);
+    edit(&runtime, UiEditIntent::RemoveNode { node: row.node_id });
+    assert_eq!(taps().children.len(), 2);
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(taps().children[0], row.node_id);
+    assert_eq!(value(child(&runtime, row.node_id, "amount")), ParamValue::Float(0.75));
+    edit(&runtime, UiEditIntent::Redo);
+    assert_eq!(taps().children.len(), 2);
+    edit(&runtime, UiEditIntent::Undo);
+
+    let path = directory.path().join("rows.json");
+    runtime
+        .save_project(ProjectSaveRequest {
+            path: path.to_string_lossy().into(),
+            ui_state: None,
+        })
+        .unwrap();
+    manager
+        .apply(ExtensionChange::Disable {
+            package: selection.package.clone(),
+        })
+        .unwrap();
+    assert!(!taps().creatable_user_items.iter().any(|item| item.node_type == ROW));
+    runtime
+        .replace_project(ProjectReplacement {
+            engine: load_sparse_project_file::<CatalogNode, _>(&path).unwrap(),
+            project_file: UiProjectFileSpec::default(),
+            reason: "reopen bounded authored rows".into(),
+            recover: false,
+        })
+        .unwrap();
+    let reopened = named(&runtime, "Fixture Level");
+    let reopened_taps = || child(&runtime, reopened.node_id, "taps");
+    let rebound_row = named(&runtime, "Accent");
+    assert_eq!(rebound_row.uuid, row.uuid);
+    assert_eq!(reopened_taps().children[0], rebound_row.node_id);
+    assert_eq!(
+        value(child(&runtime, rebound_row.node_id, "amount")),
+        ParamValue::Float(0.75)
+    );
+    reject_without_edit(&runtime, create(reopened_taps().node_id, ROW, "Unavailable"));
+    edit(
+        &runtime,
+        UiEditIntent::RemoveNode {
+            node: rebound_row.node_id,
+        },
+    );
+    edit(&runtime, UiEditIntent::Undo);
+    manager.apply(ExtensionChange::Enable { selection }).unwrap();
+    assert_eq!(availability(&runtime, reopened.uuid), Ok(()));
+    assert!(
+        reopened_taps()
+            .creatable_user_items
+            .iter()
+            .any(|item| item.node_type == ROW)
+    );
+}
+
+fn reject_without_edit(runtime: &ProductionRuntime<CatalogNode>, intent: UiEditIntent) {
+    let before = runtime.read_model().current_snapshot();
+    let ack = runtime.apply_ui_transaction(intent, None).unwrap().acknowledgement;
+    assert!(!ack.success, "unexpected success: {ack:?}");
+    let after = runtime.read_model().current_snapshot();
+    assert_eq!(after.history, before.history);
+    assert_eq!(after.nodes, before.nodes);
 }

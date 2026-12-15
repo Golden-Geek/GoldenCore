@@ -138,6 +138,9 @@ impl<T: Node> Engine<T> {
         Decode: FnMut(&str, &serde_json::Value, &NodeMeta) -> Result<T, String>,
     {
         self.validate_persisted_subtree_destination(new_parent, new_prev_sibling, "DuplicateNode")?;
+        if let Some(parent) = self.nodes.get(source).and_then(|node| node.node_data().parent) {
+            self.validate_authored_removal(0, "DuplicateNode", source, parent, 0)?;
+        }
 
         let mut record = self.encode_node_record_with(source, &mut encode_data)?;
         let source_label = record
@@ -236,6 +239,17 @@ impl<T: Node> Engine<T> {
         let (parent, prev_sibling) = destination;
         self.validate_persisted_subtree_destination(parent, prev_sibling, operation)?;
 
+        if node_type == crate::extensions::AUTHORED_ROW_TYPE {
+            let tree = self.create_authored_collection_row(parent, operation)?;
+            return self.prepare_user_item_subtree(
+                parent,
+                prev_sibling,
+                tree,
+                resolved_label,
+                initial_params,
+                operation,
+            );
+        }
         if let Some(blueprint_id) = BlueprintRegistry::<T>::parse_type_id(node_type) {
             let declaration = self.admitted_blueprint_decl(&blueprint_id).ok_or_else(|| {
                 ProjectPersistenceError::Engine(EngineEditError::UserItemTypeUnavailable {
@@ -368,7 +382,10 @@ impl<T: Node> Engine<T> {
                 parent,
             })
         })?;
-        if parent_node.user_container_accepts_item(node.get_type(), node.user_item_kind()) {
+        self.validate_authored_child(0, operation, parent, node, 1)?;
+        if parent_node.user_container_accepts_item(node.get_type(), node.user_item_kind())
+            || (node.user_item_kind() == crate::extensions::AUTHORED_ROW_KIND && self.is_authored_collection(parent))
+        {
             return Ok(());
         }
 
@@ -654,6 +671,7 @@ impl<T: Node> Engine<T> {
                 } else {
                     prev_sibling
                 };
+                self.validate_authored_child(0, operation, parent, &tree.node, 1)?;
                 let root = self.insert_decoded_project_tree(parent, previous, tree, operation)?;
                 let effect = AddNodeEffect {
                     node: root,

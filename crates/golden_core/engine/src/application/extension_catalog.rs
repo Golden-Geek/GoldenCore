@@ -1,13 +1,19 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use golden_protocol::{UiCreatableUserItemDto, UiExtensionCatalogChanged, UiExtensionCatalogPatch};
+use golden_protocol::{
+    EXTENSION_CATALOG_CHANGED_TOPIC, UiCreatableUserItemDto, UiExtensionCatalogChanged, UiExtensionCatalogPatch,
+    UiGraphOp, UiNodeMetaPatch,
+};
 use serde_json::Value;
 
 use crate::{
     app::{ProjectGeneration, ProjectLifecycle},
     blueprints::{BLUEPRINT_TYPE_PREFIX, BlueprintDecl, BlueprintId},
     engine::Engine,
-    extensions::{AuthoredTypeIdentity, ContractResult, DiagnosticCode, PackageId, RegistrySnapshot},
+    extensions::{
+        AUTHORED_ROW_TYPE, AuthoredTypeIdentity, ContractResult, DiagnosticCode, PackageId, RegistrySnapshot,
+        collection_row_item,
+    },
     node::{Node, UserCreatableItem},
 };
 
@@ -24,16 +30,29 @@ pub(super) struct CatalogFence {
     pub graph: u64,
 }
 
+pub(super) struct CatalogPublication {
+    catalog: Value,
+    presentation: Vec<UiGraphOp>,
+}
+
+impl CatalogPublication {
+    pub(super) fn publish<T: Node>(self, engine: &mut Engine<T>) {
+        engine.push_ui_graph_transaction(self.presentation);
+        engine.push_ui_custom_event(EXTENSION_CATALOG_CHANGED_TOPIC, None, self.catalog);
+    }
+}
+
 /// Prepares the affected menu lists outside the commit turn. Admission uses the
 /// same container rules that ordinary item creation will recheck.
 pub(super) fn prepare<T: ProjectLifecycle>(
     runtime: &ProductionRuntime<T>,
     base: &RegistrySnapshot,
     fence: CatalogFence,
-    next: &RegistrySnapshot,
+    next: &Arc<RegistrySnapshot>,
     blueprints: &[BlueprintDecl<T>],
-) -> ContractResult<Value> {
+) -> ContractResult<CatalogPublication> {
     let mut catalog = Vec::new();
+    let mut presentation = Vec::new();
     let limit = base.description().limits.max_payload_bytes as usize;
     let mut catalog_bytes = 0;
     if !base.blueprints.is_empty() || !blueprints.is_empty() {
@@ -70,10 +89,12 @@ pub(super) fn prepare<T: ProjectLifecycle>(
             .collect::<Vec<_>>()
             .into();
         let snapshot = runtime.read_model().current_snapshot();
+        let collection_item = UiCreatableUserItemDto::from(collection_row_item());
         for nodes in snapshot.nodes.chunks(CATALOG_ADMISSION_BATCH) {
             let ids: Vec<_> = nodes.iter().map(|node| node.node_id).collect();
             let candidates = items.clone();
             let protected = protected.clone();
+            let registry = next.clone();
             let accepted = runtime
                 .inner
                 .control
@@ -96,7 +117,7 @@ pub(super) fn prepare<T: ProjectLifecycle>(
                     Ok(ids
                         .iter()
                         .map(|id| {
-                            candidates
+                            let items = candidates
                                 .iter()
                                 .enumerate()
                                 .filter_map(|(index, item)| {
@@ -105,27 +126,51 @@ pub(super) fn prepare<T: ProjectLifecycle>(
                                         .parent_accepts_catalog_item_kind(*id, &item.item_kind)
                                         .then_some(index)
                                 })
-                                .collect::<Vec<_>>()
+                                .collect::<Vec<_>>();
+                            (
+                                items,
+                                state.engine.authored_row_catalog_available(*id, &registry),
+                                state.engine.authored_ui_presentation(*id, Some(&registry)),
+                            )
                         })
                         .collect::<Vec<_>>())
                 })
                 .map_err(control_error)?
                 .output?;
-            for (node, accepted) in nodes.iter().zip(accepted) {
+            for (node, (accepted, collection, hints)) in nodes.iter().zip(accepted) {
+                if let Some(hints) = hints.filter(|hints| *hints != node.meta.presentation) {
+                    let patch = UiGraphOp::NodeMetaPatched {
+                        node: node.node_id,
+                        patch: UiNodeMetaPatch::from(&crate::node::NodeMetaPatch {
+                            presentation: Some(hints),
+                            ..Default::default()
+                        }),
+                    };
+                    charge(&patch, &mut catalog_bytes, limit)?;
+                    presentation.push(patch);
+                }
                 if accepted.is_empty()
+                    && !collection
                     && !node
                         .creatable_user_items
                         .iter()
-                        .any(|item| removed.contains(&item.node_type))
+                        .any(|item| removed.contains(&item.node_type) || item.node_type == AUTHORED_ROW_TYPE)
                 {
                     continue;
                 }
                 let mut next: Vec<_> = node
                     .creatable_user_items
                     .iter()
-                    .filter(|item| !removed.contains(&item.node_type))
+                    .filter(|item| !removed.contains(&item.node_type) && item.node_type != AUTHORED_ROW_TYPE)
                     .cloned()
                     .collect();
+                if collection {
+                    let position = next
+                        .iter()
+                        .position(|item| item.node_type.starts_with(BLUEPRINT_TYPE_PREFIX))
+                        .unwrap_or(next.len());
+                    next.insert(position, collection_item.clone());
+                }
                 let blueprint_start = next
                     .iter()
                     .position(|item| item.node_type.starts_with(BLUEPRINT_TYPE_PREFIX))
@@ -137,13 +182,7 @@ pub(super) fn prepare<T: ProjectLifecycle>(
                         node: node.node_id,
                         items: next,
                     };
-                    catalog_bytes += serde_json::to_vec(&patch)
-                        .map_err(|error| extension_error(DiagnosticCode::Rejected, error.to_string()))?
-                        .len()
-                        + 1;
-                    if catalog_bytes > limit {
-                        return Err(catalog_limit());
-                    }
+                    charge(&patch, &mut catalog_bytes, limit)?;
                     catalog.push(patch);
                 }
             }
@@ -155,10 +194,26 @@ pub(super) fn prepare<T: ProjectLifecycle>(
     };
     let bytes =
         serde_json::to_vec(&change).map_err(|error| extension_error(DiagnosticCode::Rejected, error.to_string()))?;
-    if bytes.len() > limit {
+    let hints_bytes = serde_json::to_vec(&presentation)
+        .map_err(|error| extension_error(DiagnosticCode::Rejected, error.to_string()))?
+        .len();
+    if bytes.len() + hints_bytes > limit {
         return Err(catalog_limit());
     }
-    serde_json::to_value(change).map_err(|error| extension_error(DiagnosticCode::Rejected, error.to_string()))
+    let catalog =
+        serde_json::to_value(change).map_err(|error| extension_error(DiagnosticCode::Rejected, error.to_string()))?;
+    Ok(CatalogPublication { catalog, presentation })
+}
+
+fn charge(patch: &impl serde::Serialize, total: &mut usize, limit: usize) -> ContractResult<()> {
+    *total += serde_json::to_vec(patch)
+        .map_err(|error| extension_error(DiagnosticCode::Rejected, error.to_string()))?
+        .len()
+        + 1;
+    if *total > limit {
+        return Err(catalog_limit());
+    }
+    Ok(())
 }
 
 fn live_schema_conflict(identity: &AuthoredTypeIdentity) -> Box<crate::extensions::Diagnostic> {

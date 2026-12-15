@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::blueprints::{BlueprintDecl, BlueprintId, BlueprintInstanceMeta, BlueprintRegistry};
 use crate::edit::Edit;
+use crate::extensions::{AUTHORED_ROW_TYPE, collection_row_item};
 use crate::node::{
     DeclId, FOLDER_NODE_TYPE, Node, NodeCreationContext, NodeId, USER_CONTEXT_NODE_TYPE, UserCreatableItem,
 };
@@ -74,6 +75,12 @@ impl<T: Node> Engine<T> {
                 items.push(item);
             }
         }
+        if self
+            .extension_registry()
+            .is_some_and(|registry| self.authored_row_catalog_available(parent, registry))
+        {
+            items.push(collection_row_item());
+        }
 
         for item in self.blueprints.creatable_items() {
             if self.parent_accepts_catalog_item_kind(parent, item.item_kind.as_str()) {
@@ -107,6 +114,12 @@ impl<T: Node> Engine<T> {
                 }
                 items.push(item);
             }
+        }
+        if self
+            .extension_registry()
+            .is_some_and(|registry| self.authored_row_catalog_available(parent, registry))
+        {
+            items.push(collection_row_item());
         }
 
         for item in self.blueprints.creatable_items().into_iter() {
@@ -187,7 +200,12 @@ impl<T: Node> Engine<T> {
 
         let lookup = |id| self.nodes.get(id).map(|node| node as &dyn Node);
         let context = crate::node::UserItemCreationContext::new(self.root, &lookup);
-        let Some(mut tree) = factory_node.create_user_item_tree_with_context(&node_type, &context) else {
+        let tree = if node_type == AUTHORED_ROW_TYPE {
+            Some(self.create_authored_collection_row(parent, "CreateCatalogItem")?)
+        } else {
+            factory_node.create_user_item_tree_with_context(&node_type, &context)
+        };
+        let Some(mut tree) = tree else {
             return Err(EngineEditError::UserItemTypeUnavailable {
                 edit_index: 0,
                 operation: "CreateCatalogItem",

@@ -3,7 +3,7 @@ use std::any::Any;
 use super::{EventPropagation, FOLDER_NODE_TYPE, Node, NodeData, UserContainerRules, UserCreatableItem};
 use crate::edit::NodeTree;
 use crate::events::{Event, EventFrame};
-use crate::extensions::{AUTHORED_ITEM_KIND, AuthoredTypeIdentity};
+use crate::extensions::{AUTHORED_ITEM_KIND, AUTHORED_ROW_KIND, AuthoredRows, AuthoredTypeIdentity};
 use crate::presets::PresetCollection;
 
 mod persistence;
@@ -14,6 +14,7 @@ pub struct Folder {
     schema_owned: bool,
     preset_collection: Option<PresetCollection>,
     authored_type: Option<AuthoredTypeIdentity>,
+    authored_rows: Option<AuthoredRows>,
 }
 
 impl Folder {
@@ -26,6 +27,7 @@ impl Folder {
             schema_owned: false,
             preset_collection: None,
             authored_type: None,
+            authored_rows: None,
         }
     }
 
@@ -56,10 +58,28 @@ impl Folder {
     pub fn authored_type(&self) -> Option<&AuthoredTypeIdentity> {
         self.authored_type.as_ref()
     }
+
+    pub(crate) fn new_authored_rows(label: &str, rows: AuthoredRows) -> Self {
+        Self {
+            authored_rows: Some(rows),
+            ..Self::new_schema_owned(label)
+        }
+    }
+
+    pub(crate) fn authored_rows(&self) -> Option<&AuthoredRows> {
+        self.authored_rows.as_ref()
+    }
+
+    pub(crate) fn is_schema_owned(&self) -> bool {
+        self.schema_owned
+    }
 }
 
 impl Node for Folder {
     fn user_container_rules(&self) -> Option<UserContainerRules> {
+        if matches!(self.authored_rows, Some(AuthoredRows::Collection { .. })) {
+            return Some(UserContainerRules::new(&[AUTHORED_ROW_KIND]));
+        }
         self.preset_collection
             .map(PresetCollection::rules)
             .or_else(|| self.schema_owned.then_some(UserContainerRules::new(&[])))
@@ -82,6 +102,8 @@ impl Node for Folder {
     fn user_item_kind(&self) -> &str {
         if self.authored_type.is_some() {
             AUTHORED_ITEM_KIND
+        } else if matches!(self.authored_rows, Some(AuthoredRows::Row { .. })) {
+            AUTHORED_ROW_KIND
         } else {
             FOLDER_NODE_TYPE
         }
@@ -99,10 +121,20 @@ impl Node for Folder {
         (node_type == FOLDER_NODE_TYPE).then(|| Self::new("Folder"))
     }
     fn project_encode_data(&self) -> Result<serde_json::Value, String> {
-        persistence::encode(self.schema_owned, self.preset_collection, self.authored_type.as_ref())
+        persistence::encode(
+            self.schema_owned,
+            self.preset_collection,
+            self.authored_type.as_ref(),
+            self.authored_rows.as_ref(),
+        )
     }
     fn project_decode_data(&mut self, data: &serde_json::Value) -> Result<(), String> {
-        (self.schema_owned, self.preset_collection, self.authored_type) = persistence::decode(data)?;
+        (
+            self.schema_owned,
+            self.preset_collection,
+            self.authored_type,
+            self.authored_rows,
+        ) = persistence::decode(data)?;
         Ok(())
     }
     fn event_propagation(&self, _: &Event, _: u32) -> EventPropagation {

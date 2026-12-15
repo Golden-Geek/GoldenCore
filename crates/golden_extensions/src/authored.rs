@@ -289,3 +289,8 @@ fn semantic_constraints(constraints: &ParameterConstraints) -> ParameterConstrai
         .collect();
     semantic
 }
+
+/// Checks live field constraints by the same rules as the authored schema fingerprint.
+pub fn authored_constraints_match(left: &ParameterConstraints, right: &ParameterConstraints) -> bool {
+    left == right || semantic_constraints(left) == semantic_constraints(right)
+}

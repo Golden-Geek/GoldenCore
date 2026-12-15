@@ -396,6 +396,17 @@ impl<T: Node> Engine<T> {
             .and_then(|target| target.as_any().downcast_ref::<Parameter>())
             .map(|parameter| parameter.constraints.clone())
             .unwrap_or_else(|| old_snapshot.constraints.clone());
+        if self.is_authored_field(node)
+            && !crate::extensions::authored_constraints_match(&constraints, &old_constraints)
+        {
+            return Err(EngineEditError::NodeMutationRejected {
+                edit_index,
+                operation: OP,
+                node,
+                node_type: self.nodes.get(node).expect("captured parameter").get_type().to_string(),
+                message: "the parameter constraints belong to its extension schema".into(),
+            });
+        }
         let old_authored = self
             .nodes
             .get(node)
@@ -529,7 +540,12 @@ impl<T: Node> Engine<T> {
             self.note_preset_value_edit(node);
         }
 
-        let ui_patch = UiNodeMetaPatch::from(&patch);
+        let mut ui_patch = UiNodeMetaPatch::from(&patch);
+        if ui_patch.presentation.is_some()
+            && let Some(presentation) = self.authored_ui_presentation(node, self.extension_registry())
+        {
+            ui_patch.presentation = Some(presentation);
+        }
         self.emit_inbox_event(EventKind::MetaChanged { node, patch });
         if !ui_patch.is_empty() {
             self.push_ui_graph_transaction(vec![UiGraphOp::NodeMetaPatched { node, patch: ui_patch }]);
