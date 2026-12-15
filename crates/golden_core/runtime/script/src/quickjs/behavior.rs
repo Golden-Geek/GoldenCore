@@ -14,6 +14,27 @@ pub use services::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceRe
 
 const MAX_PROMISE_JOBS: usize = 64;
 
+// Author tests use January 1, 2000, at midnight UTC. The deadline interrupt still
+// uses the real monotonic clock, including while guest code is suspended.
+const AUTHOR_TEST_CLOCK: &str = r#"
+    (() => {
+        const SystemDate = globalThis.Date;
+        const instant = 946684800000;
+        function Date(...args) {
+            if (!new.target) return new SystemDate(instant).toString();
+            return Reflect.construct(SystemDate, args.length ? args : [instant], new.target);
+        }
+        Date.prototype = SystemDate.prototype;
+        Object.defineProperty(Date.prototype, 'constructor', { value: Date, configurable: true, writable: true });
+        Object.defineProperties(Date, {
+            now: { value: () => instant, configurable: true, writable: true },
+            parse: Object.getOwnPropertyDescriptor(SystemDate, 'parse'),
+            UTC: Object.getOwnPropertyDescriptor(SystemDate, 'UTC')
+        });
+        globalThis.Date = Date;
+    })();
+"#;
+
 /// Failure reported by the restricted package runtime.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BehaviorError {
@@ -76,6 +97,26 @@ impl QuickJsBehavior {
         services: BTreeSet<String>,
         cancellation: WorkerCancellation,
     ) -> Result<Self, BehaviorError> {
+        Self::activate_module(source, handlers, services, cancellation, None)
+    }
+
+    /// Loads a package into a fresh bounded author-test runtime with a fixed JavaScript clock.
+    pub fn activate_for_author_test(
+        source: &[u8],
+        handlers: BTreeSet<String>,
+        services: BTreeSet<String>,
+        cancellation: WorkerCancellation,
+    ) -> Result<Self, BehaviorError> {
+        Self::activate_module(source, handlers, services, cancellation, Some(AUTHOR_TEST_CLOCK))
+    }
+
+    fn activate_module(
+        source: &[u8],
+        handlers: BTreeSet<String>,
+        services: BTreeSet<String>,
+        cancellation: WorkerCancellation,
+        bootstrap: Option<&str>,
+    ) -> Result<Self, BehaviorError> {
         let runtime = QuickJsRuntimeHandle::new().map_err(|_| BehaviorError::GuestFault)?;
         runtime.set_memory_limit(32 * 1024 * 1024);
         runtime.set_max_stack_size(SCRIPT_MAX_STACK_BYTES);
@@ -101,9 +142,12 @@ impl QuickJsBehavior {
         };
         (behavior.handlers, behavior.services, behavior.availability) =
             behavior.timed(Duration::from_millis(250), || {
-                behavior
-                    .context
-                    .with(|ctx| activate_module(ctx, source, handlers, services))
+                behavior.context.with(|ctx| {
+                    if let Some(bootstrap) = bootstrap {
+                        ctx.eval::<(), _>(bootstrap).map_err(|_| BehaviorError::GuestFault)?;
+                    }
+                    activate_module(ctx, source, handlers, services)
+                })
             })?;
         Ok(behavior)
     }

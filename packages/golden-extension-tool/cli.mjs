@@ -6,6 +6,8 @@ import { hostOptions, native } from './native.mjs';
 
 const HELP = `Golden extension author tools
 
+  golden_extension create PROJECT --id PACKAGE --host SDK [--starter command|level] [--json]
+  golden_extension test PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
   golden_extension inspect PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
   golden_extension validate PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
   golden_extension pack PROJECT --out FILE.golden-extension --host SDK [--dependency ARCHIVE ...] [--debug] [--json]
@@ -42,10 +44,12 @@ async function run([operation, ...args]) {
 		return native(['publisher-sdk', ...files.map((file) => path.resolve(file))]);
 	}
 	const [input, ...options] = args;
-	if (!input || input.startsWith('--') || !['inspect', 'validate', 'pack'].includes(operation)) {
+	if (!input || input.startsWith('--') || !['inspect', 'validate', 'pack', 'create', 'test'].includes(operation)) {
 		usage('Choose an operation and a project directory or archive.');
 	}
 	let host;
+	let id;
+	let starter;
 	let output;
 	let debug = false;
 	const dependencies = [];
@@ -59,22 +63,33 @@ async function run([operation, ...args]) {
 		const value = options[++index];
 		if (!value || value.startsWith('--')) usage('Supply a value for ' + option + '.');
 		if (option === '--host' && !host) host = path.resolve(value);
+		else if (option === '--id' && !id && operation === 'create') id = value;
+		else if (option === '--starter' && !starter && operation === 'create') starter = value;
 		else if (option === '--out' && !output && operation === 'pack') output = path.resolve(value);
-		else if (option === '--dependency' && dependencies.length < 256) dependencies.push(path.resolve(value));
+		else if (option === '--dependency' && operation !== 'create' && dependencies.length < 256) dependencies.push(path.resolve(value));
 		else usage('Unknown, repeated or excessive option ' + option + '.');
 	}
 	if (dependencies.length && !host) usage('Selected dependencies require --host.');
 	const root = path.resolve(input);
+	if (operation === 'create') {
+		if (!host || !id) usage('Create requires --id and --host.');
+		const { createStarter } = await import('./starter.mjs');
+		return { report: createStarter({ root, id, host, starter }), status: 0 };
+	}
 	const kind = statSync(root);
 	if (kind.isDirectory()) {
 		if (!host) usage('A source project requires --host.');
 		if (operation === 'pack' && (!output || !output.toLowerCase().endsWith('.golden-extension'))) {
 			usage('Pack requires --out FILE.golden-extension.');
 		}
+		if (operation === 'test') {
+			const { testProject } = await import('./author-test.mjs');
+			return testProject({ root, host, dependencies });
+		}
 		const { buildProject } = await import('./compile.mjs');
 		return buildProject({ root, operation, host, dependencies, output, debug });
 	}
-	if (operation === 'pack' || !kind.isFile()) usage('Pack requires an author project directory.');
+	if (operation === 'pack' || operation === 'test' || !kind.isFile()) usage('Choose an author project directory.');
 	return native([operation, root, ...hostOptions(host, dependencies)]);
 }
 
@@ -90,12 +105,14 @@ function formatDiagnostic(issue) {
 }
 
 function formatReport(report, operation) {
+	if (report.created) return 'Created ' + report.package + ' in ' + report.created + '\n';
 	if (!report.inspection) return 'Exported publisher SDK for ' + report.digest + '\n';
 	const { manifest, digest, archiveBytes } = report.inspection;
 	const compatibility = report.compatibility === null ? 'unverified' : report.compatibility.compatible ? 'compatible' : 'incompatible';
 	const message = [
 		manifest.id + ' ' + manifest.version + ' · ' + archiveBytes + ' bytes · ' + digest,
 		'Structure ' + report.structure + ', compatibility ' + compatibility + ', preparation ' + report.preparation,
+		...(report.authorTest ? [report.authorTest.tests.length + ' author cases passed.'] : []),
 		...(operation === 'inspect' ? [JSON.stringify({
 			manifest, selectedDependencies: report.selectedDependencies, compatibility: report.compatibility
 		}, null, 2)] : []),

@@ -246,6 +246,23 @@ pub struct PackageManifest {
 }
 
 impl PackageManifest {
+    /// Binding names expected during activation of the checked QuickJS module.
+    pub fn behavior_bindings(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+        let features = self
+            .contributes
+            .iter()
+            .filter(|entry| entry.execution_class() == Some(ExecutionClass::QuickJs))
+            .filter_map(|entry| entry.handler.as_ref().map(ToString::to_string))
+            .collect();
+        let services = self
+            .publishes_services
+            .iter()
+            .flat_map(|service| &service.methods)
+            .map(|method| method.handler.to_string())
+            .collect();
+        (features, services)
+    }
+
     pub fn check(&self, limits: SchemaLimits) -> ContractResult<()> {
         self.check_fields(limits).map_err(|mut diagnostic| {
             diagnostic.package = Some(self.id.clone());

@@ -1171,18 +1171,7 @@ fn prepare_guests(
             guests.insert(manifest.id.clone(), worker.clone());
             continue;
         }
-        let handlers = manifest
-            .contributes
-            .iter()
-            .filter(|entry| entry.execution_class() == Some(ExecutionClass::QuickJs))
-            .filter_map(|entry| entry.handler.as_ref().map(ToString::to_string))
-            .collect();
-        let services = manifest
-            .publishes_services
-            .iter()
-            .flat_map(|service| &service.methods)
-            .map(|method| method.handler.to_string())
-            .collect();
+        let (handlers, services) = manifest.behavior_bindings();
         let source = manifest
             .behavior
             .as_ref()

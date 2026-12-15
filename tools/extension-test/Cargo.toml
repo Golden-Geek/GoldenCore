@@ -1,0 +1,15 @@
+[package]
+name = "golden_extension_test"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+golden_extensions.workspace = true
+golden_io.workspace = true
+golden_script.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -17,6 +17,7 @@
 		"codegen:audio": "npm run codegen --workspace golden_audio_ui",
 		"codegen:video": "cargo run --locked -p golden_video --bin generate_preview_protocol -- packages/golden-video-ui/generated",
 		"codegen:extensions": "cargo run --locked -p golden_codegen_support --features extension-contracts --bin golden_codegen -- extension-contracts packages/golden-ui/generated/extension_contracts && cargo run --locked -p golden_codegen_support --features extension-contracts --bin golden_codegen -- extension-author-types packages/golden-sdk/generated/wire.d.ts",
+		"pack:extension-tool": "node tools/extension-tool/distribute.mjs",
 		"codegen": "npm run codegen:graph && npm run codegen:protocol && npm run codegen:audio && npm run codegen:video && npm run codegen:extensions"
 	}
 }

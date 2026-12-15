@@ -2442,6 +2442,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "golden_extension_test"
+version = "0.1.0"
+dependencies = [
+ "golden_extensions",
+ "golden_io",
+ "golden_script",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "golden_extensions"
 version = "0.1.0"
 dependencies = [

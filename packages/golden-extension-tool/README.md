@@ -4,10 +4,18 @@ Export the SDK from the host you plan to target.
 
 ```sh
 my-host --export-extension-sdk ./host-sdk
+golden_extension create levels --id studio.levels --host ./host-sdk/sdk.json --starter level
+golden_extension test ./levels --host ./host-sdk/sdk.json
 golden_extension inspect ./levels --host ./host-sdk/sdk.json
 golden_extension pack ./levels --out ./levels.golden-extension --host ./host-sdk/sdk.json
 golden_extension validate ./levels.golden-extension --host ./host-sdk/sdk.json --json
 ```
+
+The Level starter requires the Level fixture host. To start from another
+QuickJS-enabled host, omit `--starter level` for the greeting command starter.
+The generated project includes its own host declarations and an SDK tarball
+with a lockfile. Editor dependencies install with
+`npm ci --offline --ignore-scripts` from the generated project.
 
 The project entry is `extension.ts` with a default export of
 `defineExtension({ ... })` from `@golden/sdk`. Metadata accepts literal
@@ -31,6 +39,12 @@ selected host and revisions, and unverified preparation. The actual host
 prepares the package at activation. A failed build leaves an existing archive
 in place.
 
+The explicit `test` command builds in a temporary directory and runs
+`tests/cases.json` through the bounded QuickJS runtime. Each case names a
+contribution, an input and the expected JSON. It uses a fresh guest and a fixed
+clock. The runner checks the actual input and result against the contract
+schemas and tests data-only proposals without a live project.
+
 Run `golden_extension --help` for arguments. `--json` emits reports or
 diagnostics with Golden error codes. Invalid commands and failed validation
 exit with status 2. Source diagnostics include a file, line, column and
@@ -38,4 +52,5 @@ recovery action when available.
 
 The tool looks for its Golden archive backend in its `bin` directory. When
 running from the source tree, set `GOLDEN_EXTENSION_ARCHIVE` to the compiled
-`golden_extension_archive` binary for the platform.
+`golden_extension_archive` binary and `GOLDEN_EXTENSION_TEST` to the compiled
+`golden_extension_test` binary for the platform.

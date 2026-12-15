@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 const USAGE: &str = concat!(
     "Golden extension archive and SDK backend\n",
     "  host-sdk HOST OUTPUT-DIRECTORY\n",
+    "  starter-sdk HOST PACKAGE OUTPUT-DIRECTORY\n",
     "  publisher-sdk ARCHIVE OUTPUT-DIRECTORY\n",
     "  inspect ARCHIVE [--host HOST] [--dependency ARCHIVE ...]\n",
     "  validate ARCHIVE [--host HOST] [--dependency ARCHIVE ...]\n",
@@ -53,16 +54,20 @@ fn run(args: &[OsString]) -> ContractResult<(Value, bool)> {
     match (command.to_str(), rest) {
         (Some("host-sdk"), [source, output]) => {
             let host = HostDescription::read(open(source)?)?;
-            export(SdkExport::host(&host)?, output)?;
-            Ok((
-                json!({
-                    "hostDigest": host.digest()?,
-                    "sdkAbi": host.sdk_abi,
-                    "archiveLimits": ArchiveLimits::default(),
-                    "packageFormat": PackageFormat::GoldenPackage1,
-                }),
-                true,
-            ))
+            host_sdk(&host, output)
+        }
+        (Some("starter-sdk"), [source, package, output]) => {
+            let host = HostDescription::read(open(source)?)?;
+            let id: PackageId = package
+                .to_str()
+                .ok_or_else(|| usage("package ID must be UTF-8"))?
+                .parse()
+                .map_err(|error: golden_extensions::InvalidIdentity| usage(&error.to_string()))?;
+            for namespace in [&host.id, &"golden".parse().expect("valid reserved namespace")] {
+                id.check_external(namespace)
+                    .map_err(|error| diagnostic(DiagnosticCode::Conflict, error.to_string()))?;
+            }
+            host_sdk(&host, output)
         }
         (Some("publisher-sdk"), [source, output]) => {
             let artifact = PackageArtifact::read(open(source)?, ArchiveLimits::default())?;
@@ -93,6 +98,19 @@ fn run(args: &[OsString]) -> ContractResult<(Value, bool)> {
         }
         _ => Err(usage("unknown operation or arguments")),
     }
+}
+
+fn host_sdk(host: &HostDescription, output: &OsString) -> ContractResult<(Value, bool)> {
+    export(SdkExport::host(host)?, output)?;
+    Ok((
+        json!({
+            "hostDigest": host.digest()?,
+            "sdkAbi": host.sdk_abi,
+            "archiveLimits": ArchiveLimits::default(),
+            "packageFormat": PackageFormat::GoldenPackage1,
+        }),
+        true,
+    ))
 }
 
 #[derive(Default)]
