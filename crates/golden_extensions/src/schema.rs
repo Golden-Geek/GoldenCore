@@ -348,8 +348,17 @@ pub struct ReferenceUse<'a> {
 impl CompiledSchema {
     /// Decode a bounded wire payload and validate its complete structural shape.
     pub fn decode(&self, bytes: &[u8]) -> ContractResult<Value> {
+        self.decode_scoped(bytes, |_| Ok(()))
+    }
+
+    /// Decode a bounded payload and check the authority of each typed reference or resource.
+    pub fn decode_scoped(
+        &self,
+        bytes: &[u8],
+        mut admit: impl FnMut(ReferenceUse<'_>) -> Result<(), String>,
+    ) -> ContractResult<Value> {
         let value = payload::decode(bytes, self.limits)?;
-        self.value(&self.root, &value, "", &mut |_| Ok(()))?;
+        self.value(&self.root, &value, "", &mut admit)?;
         Ok(value)
     }
 

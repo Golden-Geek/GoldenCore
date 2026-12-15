@@ -1,0 +1,12 @@
+{
+  "format": "golden.package/1",
+  "sdkAbi": 1,
+  "id": "studio.blender",
+  "name": "Blender",
+  "version": "1.0.0",
+  "dependencies": [{"id":"studio.palette","range":"^1.0.0"}],
+  "requires": [{"id":"studio.palette.mix", "major":1, "minMinor":0, "owner":"studio.palette"}],
+  "contributes": [{"id":"blend", "contract":"studio.palette.mix", "major":1, "kind":"provide", "handler":"blend"}],
+  "behavior": "behavior.js",
+  "files": []
+}

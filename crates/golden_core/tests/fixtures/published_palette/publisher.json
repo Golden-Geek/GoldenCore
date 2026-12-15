@@ -1,0 +1,49 @@
+{
+  "format": "golden.package/1",
+  "sdkAbi": 1,
+  "id": "studio.palette",
+  "name": "Palette",
+  "version": "1.0.0",
+  "publishes": [{
+    "owner": "studio.palette",
+    "key": "studio.palette.mix@1",
+    "minor": 0,
+    "documentation": "Mix two color samples.",
+    "input": {
+      "root": {
+        "kind": "record",
+        "fields": [
+          {"name": "a", "schema": {"kind": "named", "id": "color"}},
+          {"name": "b", "schema": {"kind": "named", "id": "color"}},
+          {"name": "mix", "schema": {"kind": "number", "min": 0, "max": 1}}
+        ]
+      },
+      "definitions": [{
+        "id": "color",
+        "schema": {"kind": "list", "minItems": 3, "maxItems": 3, "item": {"kind": "number", "min": 0, "max": 1}}
+      }]
+    },
+    "output": {
+      "root": {
+        "kind": "record",
+        "fields": [{
+          "name": "rgb",
+          "schema": {"kind": "list", "minItems": 3, "maxItems": 3, "item": {"kind": "number", "min": 0, "max": 1}}
+        }]
+      }
+    },
+    "participation": ["provide"],
+    "cardinality": "single",
+    "selection": "project",
+    "classes": ["quickJs"],
+    "budget": {"maxInputBytes": 1024, "maxOutputBytes": 1024, "timeoutMs": 500},
+    "permissions": [],
+    "defaultImplementation": "studio.palette:original",
+    "fallback": "rejectInvocation",
+    "preparation": "prepare",
+    "retirement": "cancel"
+  }],
+  "contributes": [{"id":"original", "contract":"studio.palette.mix", "major":1, "kind":"provide", "handler":"original"}],
+  "behavior": "behavior.js",
+  "files": []
+}

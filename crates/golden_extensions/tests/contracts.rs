@@ -244,6 +244,18 @@ fn nested_payloads_enforce_value_budgets_and_shape() {
         })
         .unwrap_err();
     assert_eq!(denied.details.path, "/ref");
+    let wire = serde_json::to_vec(&reference).unwrap();
+    assert_eq!(
+        compiled
+            .decode_scoped(&wire, |checked| {
+                assert_eq!(checked.path, "/ref");
+                Err("reference is outside the live project".into())
+            })
+            .unwrap_err()
+            .details
+            .path,
+        "/ref"
+    );
     let resource = compile(json!({"root":{"kind":"resource","class":"video-frame"}})).unwrap();
     let lease = json!("43baaaea-19a4-4d61-8126-96d7507d01ef");
     resource

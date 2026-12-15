@@ -1,5 +1,6 @@
 use std::{
     any::Any,
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     marker::PhantomData,
     sync::Arc,
@@ -16,27 +17,32 @@ mod live;
 pub use live::ExtensionLease;
 mod authored;
 pub(crate) mod guest;
+mod published;
 pub use authored::AUTHORED_ITEM_KIND;
 pub(crate) use authored::{
     AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, PreparedAuthoredType, collection_row_item,
 };
+pub(crate) use published::prepare_published_decisions;
+pub use published::{PublishedDecision, PublishedDecisionDescription};
 
 type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
 type NativeHandler<I, O> = Box<dyn Fn(I) -> Result<O, String> + Send + Sync>;
+type GuestWire = (CompiledSchema, CompiledSchema);
 
 struct ContractEntry {
     advertised: HostContract,
     signature: Option<Opaque>,
     implementations: BTreeMap<QualifiedId, Opaque>,
     catalog: bool,
-    guest_wire: Option<(CompiledSchema, CompiledSchema)>,
+    guest_wire: Option<GuestWire>,
 }
 
 /// The immutable host export and typed native dispatch table.
 pub struct RegistrySnapshot {
     description: Arc<HostDescription>,
     contracts: Arc<BTreeMap<ContractKey, ContractEntry>>,
+    published_decisions: published::PublishedDecisions,
     pub(crate) epoch: WireCounter,
     pub(crate) plan: Option<ResolutionPlan>,
     pub(crate) leases: BTreeMap<PackageId, ExtensionLease>,
@@ -143,33 +149,11 @@ impl RegistrySnapshot {
             return Ok(result);
         }
         let descriptor = &feature.entry.advertised.descriptor;
-        let (binding, worker) = self.guest_binding(key, &implementation).ok_or_else(|| {
-            diagnostic(
-                DiagnosticPhase::Invoke,
-                DiagnosticCode::Unavailable,
-                key,
-                "selected extension behavior is unavailable",
-            )
-        })?;
-        let annotate_binding = |mut error: Box<Diagnostic>| {
-            error.package = Some(binding.package.package.clone());
-            error.declaration = Some(implementation.to_string());
-            error
-        };
-        let lease = self
-            .lease(&binding.package.package)
-            .expect("prepared guest has a lease");
-        lease.check().map_err(annotate_binding)?;
         feature
             .signature
             .0
             .validate(&input)
             .map_err(|error| annotate(error, descriptor, "input"))?;
-        let (input_schema, output_schema) = feature
-            .entry
-            .guest_wire
-            .as_ref()
-            .expect("prepared guest has wire schemas");
         let input = serde_json::to_vec(&input).map_err(|_| {
             diagnostic(
                 DiagnosticPhase::Invoke,
@@ -178,25 +162,17 @@ impl RegistrySnapshot {
                 "extension input could not be encoded",
             )
         })?;
-        if input.len() > descriptor.budget.max_input_bytes as usize {
-            return Err(diagnostic(
-                DiagnosticPhase::Invoke,
-                DiagnosticCode::InvalidPayload,
-                key,
-                "extension input exceeds the feature budget",
-            ));
-        }
-        input_schema.decode(&input).map_err(annotate_binding)?;
-        let handler = binding
-            .declaration
-            .handler
-            .as_ref()
-            .expect("prepared guest has a handler");
-        let output = worker.invoke(handler.as_str(), input, descriptor.budget);
-        lease.check().map_err(annotate_binding)?;
-        let output = output_schema
-            .decode(&output.map_err(annotate_binding)?)
-            .map_err(annotate_binding)?;
+        let output = self.invoke_guest_wire(
+            descriptor,
+            feature
+                .entry
+                .guest_wire
+                .as_ref()
+                .expect("prepared guest has wire schemas"),
+            &implementation,
+            Cow::Owned(input),
+            CompiledSchema::decode,
+        )?;
         let output: O = serde_json::from_value(output).map_err(|_| {
             diagnostic(
                 DiagnosticPhase::Invoke,
@@ -218,6 +194,51 @@ impl RegistrySnapshot {
         })
     }
 
+    fn invoke_guest_wire(
+        &self,
+        descriptor: &ContractDescriptor,
+        (input_schema, output_schema): &GuestWire,
+        implementation: &QualifiedId,
+        input: Cow<'_, [u8]>,
+        decode: impl Fn(&CompiledSchema, &[u8]) -> ContractResult<serde_json::Value>,
+    ) -> ContractResult<serde_json::Value> {
+        let key = &descriptor.key;
+        let (binding, worker) = self.guest_binding(key, implementation).ok_or_else(|| {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unavailable,
+                key,
+                "selected extension behavior is unavailable",
+            )
+        })?;
+        let annotate_binding = |mut error: Box<Diagnostic>| {
+            error.package = Some(binding.package.package.clone());
+            error.declaration = Some(implementation.to_string());
+            error
+        };
+        let lease = self
+            .lease(&binding.package.package)
+            .expect("prepared guest has a lease");
+        lease.check().map_err(annotate_binding)?;
+        if input.len() > descriptor.budget.max_input_bytes as usize {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::InvalidPayload,
+                key,
+                "extension input exceeds the feature budget",
+            ));
+        }
+        decode(input_schema, &input).map_err(annotate_binding)?;
+        let handler = binding
+            .declaration
+            .handler
+            .as_ref()
+            .expect("prepared guest has a handler");
+        let output = worker.invoke(handler.as_str(), input.into_owned(), descriptor.budget);
+        lease.check().map_err(annotate_binding)?;
+        decode(output_schema, &output.map_err(annotate_binding)?).map_err(annotate_binding)
+    }
+
     pub(crate) fn with_publication(
         &self,
         epoch: WireCounter,
@@ -226,10 +247,12 @@ impl RegistrySnapshot {
         blueprints: Vec<crate::blueprints::BlueprintId>,
         authored: BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
         guests: BTreeMap<PackageId, Arc<guest::GuestWorker>>,
+        published_decisions: published::PublishedDecisions,
     ) -> Self {
         Self {
             description: self.description.clone(),
             contracts: self.contracts.clone(),
+            published_decisions,
             epoch,
             plan: Some(plan),
             leases,
@@ -299,7 +322,7 @@ pub struct DecisionResult<O> {
     pub implementation: QualifiedId,
     /// Stored choice, or the key supplied by a keyed caller.
     pub requested: Option<QualifiedId>,
-    /// Route resolution before the native handler ran.
+    /// Route resolution before the handler ran.
     pub status: ChoiceStatus,
     /// Validated proposal for the caller's own domain checks and commit.
     pub output: O,
@@ -676,6 +699,7 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         blueprints: Vec::new(),
         authored: BTreeMap::new(),
         guests: BTreeMap::new(),
+        published_decisions: BTreeMap::new(),
     })
 }
 

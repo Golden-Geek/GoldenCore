@@ -17,9 +17,9 @@ use crate::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
         ExtensionLease, MAX_REGISTRATIONS, PackageArtifact, PackageId, PackageProfile, PackageSelection, PackageStore,
         Participation, PreparedAuthoredType, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan,
-        ResolvedContribution, WireCounter, extension_blueprint_id,
+        WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
-        resolve_extensions, sort_diagnostics,
+        prepare_published_decisions, resolve_extensions, sort_diagnostics,
     },
 };
 
@@ -416,7 +416,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             }
         }
         let builtins: Vec<_> = base.builtin_implementations().collect();
-        let (mut plan, blueprints, authored, guests, prepare) = loop {
+        let (mut plan, blueprints, authored, guests, prepare, published) = loop {
             admission.check()?;
             let plan = resolve_extensions(ResolutionInput {
                 host: base.description(),
@@ -446,17 +446,21 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 !base.leases.contains_key(package)
                     && !matches!(change, Some(ExtensionChange::Enable { selection }) if &selection.package == package)
             };
-            let prepared = prepare_blueprints::<T>(&base, &plan.contributions).and_then(|mut blueprints| {
+            let prepared: ContractResult<_> = (|| {
+                let published = prepare_published_decisions(&base, &plan)?;
+                let mut blueprints = prepare_blueprints::<T>(&base, &plan, |key| published.contains_key(key))?;
                 let authored = prepare_authored(&base, &plan, &artifacts, &mut blueprints)?;
                 let mut prepare: BTreeSet<_> = base
                     .plan()
                     .map(|previous| plan.impact_from(previous).prepare.into_iter().collect())
                     .unwrap_or_else(|| plan.active.keys().cloned().collect());
                 let guests = prepare_guests(&admission.manager.guest_host, &base, &plan, &artifacts, &mut prepare)?;
-                Ok((blueprints, authored, guests, prepare))
-            });
+                Ok((blueprints, authored, guests, prepare, published))
+            })();
             match prepared {
-                Ok((blueprints, authored, guests, prepare)) => break (plan, blueprints, authored, guests, prepare),
+                Ok((blueprints, authored, guests, prepare, published)) => {
+                    break (plan, blueprints, authored, guests, prepare, published);
+                }
                 Err(error) if error.package.as_ref().is_some_and(failed_before) => {
                     artifacts.retain(|artifact| Some(&artifact.manifest().id) != error.package.as_ref());
                     unreadable.push(*error);
@@ -503,7 +507,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 .ok_or_else(|| extension_error(DiagnosticCode::Deferred, "extension registry epoch exhausted"))?,
         );
         let blueprint_ids = blueprints.iter().map(|blueprint| blueprint.id.clone()).collect();
-        let next = Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids, authored, guests));
+        let next = Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids, authored, guests, published));
         let catalog = extension_catalog::prepare(&self.runtime, &base, fence, &next, &blueprints)?;
         Ok((base, next, fence, blueprints, retiring, catalog, expected, enabled))
     }
@@ -743,8 +747,10 @@ fn prepare_authored<T: ProjectLifecycle>(
 
 fn prepare_blueprints<T: ProjectLifecycle>(
     base: &RegistrySnapshot,
-    contributions: &[ResolvedContribution],
+    plan: &ResolutionPlan,
+    published: impl Fn(&crate::extensions::ContractKey) -> bool,
 ) -> ContractResult<Vec<BlueprintDecl<T>>> {
+    let contributions = &plan.contributions;
     if contributions.len() > MAX_REGISTRATIONS {
         return Err(extension_error(
             DiagnosticCode::Deferred,
@@ -756,7 +762,7 @@ fn prepare_blueprints<T: ProjectLifecycle>(
         .filter_map(|entry| {
             if entry.declaration.execution_class() == Some(ExecutionClass::QuickJs)
                 && matches!(entry.declaration.kind, Participation::Provide | Participation::Replace)
-                && base.accepts_guest_decision(&entry.key.contract)
+                && (base.accepts_guest_decision(&entry.key.contract) || published(&entry.key.contract))
             {
                 return None;
             }

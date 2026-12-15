@@ -1,0 +1,289 @@
+use super::*;
+use crate::application::ProductionRuntime;
+
+pub(crate) type PublishedDecisions = BTreeMap<ContractKey, Arc<PublishedSchema>>;
+
+pub(crate) struct PublishedSchema {
+    publisher: PackageSelection,
+    wire: GuestWire,
+}
+
+/// An admitted lookup of a package-owned decision, bound to its consumer and publisher generations.
+pub struct PublishedDecision {
+    key: ContractKey,
+    consumer: ExtensionLease,
+    publisher: ExtensionLease,
+}
+
+/// A live published descriptor and the available implementation keys at one registry epoch.
+pub struct PublishedDecisionDescription {
+    /// Validated descriptor authored by the publishing package.
+    pub descriptor: ContractDescriptor,
+    /// Currently available routes in qualified-ID order.
+    pub candidates: BTreeSet<QualifiedId>,
+}
+
+pub(crate) fn prepare_published_decisions(
+    base: &RegistrySnapshot,
+    plan: &ResolutionPlan,
+) -> ContractResult<PublishedDecisions> {
+    let mut schemas = BTreeMap::new();
+    for feature in &plan.features {
+        let Some(publisher) = &feature.publisher else { continue };
+        let descriptor = &feature.descriptor;
+        if descriptor.cardinality != Cardinality::Single
+            || descriptor
+                .participation
+                .is_disjoint(&[Participation::Provide, Participation::Replace].into())
+            || !descriptor.classes.contains(&ExecutionClass::QuickJs)
+        {
+            continue;
+        }
+        let key = &descriptor.key;
+        if schemas.len() == MAX_REGISTRATIONS {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::Deferred,
+                key,
+                "published decision capacity exhausted",
+            ));
+        }
+        if let Some(previous) = base
+            .published_decisions
+            .get(key)
+            .filter(|previous| &previous.publisher == publisher)
+        {
+            schemas.insert(key.clone(), previous.clone());
+            continue;
+        }
+        let limits = base.description().limits;
+        let compile = |schema: &SchemaDocument, field| {
+            schema.clone().compile_with_limits(limits).map_err(|error| {
+                let mut error = annotate(error, descriptor, field);
+                error.phase = DiagnosticPhase::Prepare;
+                error.package = Some(publisher.package.clone());
+                error
+            })
+        };
+        let wire = (
+            compile(&descriptor.input, "input")?,
+            compile(&descriptor.output, "output")?,
+        );
+        schemas.insert(
+            key.clone(),
+            Arc::new(PublishedSchema {
+                publisher: publisher.clone(),
+                wire,
+            }),
+        );
+    }
+    Ok(schemas)
+}
+
+impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Resolves an owned or explicitly required package decision. A declared optional binding
+    /// without an available publisher returns `None`.
+    pub fn resolve_published_decision(
+        &self,
+        consumer: &ExtensionLease,
+        key: &ContractKey,
+    ) -> ContractResult<Option<PublishedDecision>> {
+        let registry = self.extension_registry();
+        let package = registry.current_published_package(consumer, key)?;
+        let plan = registry.plan().expect("active extension lease has a resolution plan");
+        let feature = plan.feature(key);
+        let publisher = feature.and_then(|feature| feature.publisher.as_ref());
+        if publisher != Some(&package.selection) {
+            let binding = package.feature_binding(key).ok_or_else(|| {
+                published_error(
+                    key,
+                    DiagnosticCode::PermissionDenied,
+                    "package did not declare this feature",
+                )
+            })?;
+            match &binding.target {
+                None if !binding.required => return Ok(None),
+                Some(BindingTarget::Package { selection }) if Some(selection) == publisher => {}
+                _ => {
+                    return Err(published_error(
+                        key,
+                        DiagnosticCode::Unavailable,
+                        "no published feature binding is available",
+                    ));
+                }
+            }
+        }
+        let publisher = publisher.expect("verified publisher binding");
+        let publisher = registry
+            .lease(&publisher.package)
+            .expect("active feature publisher has a lease");
+        let handle = PublishedDecision {
+            key: key.clone(),
+            consumer: consumer.clone(),
+            publisher,
+        };
+        registry.published_entry(&handle)?;
+        Ok(Some(handle))
+    }
+
+    /// Captures the descriptor and currently usable candidates for an admitted lookup.
+    pub fn inspect_published_decision(
+        &self,
+        handle: &PublishedDecision,
+    ) -> ContractResult<PublishedDecisionDescription> {
+        let registry = self.extension_registry();
+        let (descriptor, _) = registry.published_entry(handle)?;
+        let candidates = registry
+            .plan()
+            .expect("live feature plan")
+            .contributions
+            .iter()
+            .filter(|binding| {
+                binding.key.contract == handle.key
+                    && registry
+                        .guest_binding(&handle.key, &binding.key.implementation)
+                        .is_some()
+            })
+            .map(|binding| binding.key.implementation.clone())
+            .collect();
+        Ok(PublishedDecisionDescription {
+            descriptor: descriptor.clone(),
+            candidates,
+        })
+    }
+
+    /// Invokes a declared package decision off the control actor through its checked wire schemas.
+    /// The caller and selected route are rechecked before releasing a successful result.
+    pub fn invoke_published_decision(
+        &self,
+        handle: &PublishedDecision,
+        request: ChoiceRequest<'_>,
+        input: &[u8],
+    ) -> ContractResult<DecisionResult<serde_json::Value>> {
+        let registry = self.extension_registry();
+        let (descriptor, schema) = registry.published_entry(handle)?;
+        let choice = registry.published_choice(descriptor, request);
+        let implementation = choice.effective.as_ref().ok_or_else(|| {
+            published_error(
+                &handle.key,
+                DiagnosticCode::Unavailable,
+                "requested published implementation is unavailable",
+            )
+        })?;
+        let (binding, _) = registry.guest_binding(&handle.key, implementation).ok_or_else(|| {
+            published_error(
+                &handle.key,
+                DiagnosticCode::Unavailable,
+                "published implementation worker stopped",
+            )
+        })?;
+        let provider = registry
+            .lease(&binding.package.package)
+            .expect("active contribution has a lease");
+        let output = registry.invoke_guest_wire(
+            descriptor,
+            &schema.wire,
+            implementation,
+            Cow::Borrowed(input),
+            decode_data,
+        );
+        let live = self.extension_registry();
+        live.current_published_package(&handle.consumer, &handle.key)?;
+        live.current_published_package(&handle.publisher, &handle.key)?;
+        live.current_published_package(&provider, &handle.key)?;
+        let output = output?;
+        let (live_descriptor, _) = live.published_entry(handle)?;
+        if live.published_choice(live_descriptor, request) != choice {
+            return Err(published_error(
+                &handle.key,
+                DiagnosticCode::StaleGeneration,
+                "published decision route changed",
+            ));
+        }
+        Ok(DecisionResult {
+            implementation: implementation.clone(),
+            requested: choice.requested,
+            status: choice.status,
+            output,
+        })
+    }
+}
+
+impl RegistrySnapshot {
+    fn current_published_package(&self, lease: &ExtensionLease, key: &ContractKey) -> ContractResult<&ResolvedPackage> {
+        lease.check()?;
+        let package = &lease.identity().selection.package;
+        if !self.leases.get(package).is_some_and(|active| active.same(lease)) {
+            return Err(published_error(
+                key,
+                DiagnosticCode::StaleGeneration,
+                "published decision lease is stale",
+            ));
+        }
+        Ok(&self.plan().expect("active extension has a resolution plan").active[package])
+    }
+
+    fn published_entry(&self, handle: &PublishedDecision) -> ContractResult<(&ContractDescriptor, &PublishedSchema)> {
+        let consumer = self.current_published_package(&handle.consumer, &handle.key)?;
+        self.current_published_package(&handle.publisher, &handle.key)?;
+        let descriptor = &self
+            .plan()
+            .and_then(|plan| plan.feature(&handle.key))
+            .ok_or_else(|| {
+                published_error(
+                    &handle.key,
+                    DiagnosticCode::Unavailable,
+                    "published feature is unavailable",
+                )
+            })?
+            .descriptor;
+        let schema = self.published_decisions.get(&handle.key).ok_or_else(|| {
+            published_error(
+                &handle.key,
+                DiagnosticCode::Unsupported,
+                "published feature has no portable decision route",
+            )
+        })?;
+        if descriptor.permissions.iter().any(|need| {
+            need.required
+                && !consumer
+                    .grants
+                    .iter()
+                    .any(|grant| grant.kind == need.kind && grant.scope == need.scope)
+        }) {
+            return Err(published_error(
+                &handle.key,
+                DiagnosticCode::PermissionDenied,
+                "caller lacks a required published feature grant",
+            ));
+        }
+        if [&handle.consumer, &handle.publisher].into_iter().any(|lease| {
+            self.guests
+                .get(&lease.identity().selection.package)
+                .is_some_and(|worker| !worker.is_live())
+        }) {
+            return Err(published_error(
+                &handle.key,
+                DiagnosticCode::Unavailable,
+                "published decision owner or caller is unavailable",
+            ));
+        }
+        Ok((descriptor, schema))
+    }
+
+    fn published_choice(&self, descriptor: &ContractDescriptor, request: ChoiceRequest<'_>) -> DecisionChoice {
+        resolve_implementation(descriptor, request, |implementation| {
+            self.guest_binding(&descriptor.key, implementation).map(|_| false)
+        })
+    }
+}
+
+fn decode_data(schema: &CompiledSchema, bytes: &[u8]) -> ContractResult<serde_json::Value> {
+    schema.decode_scoped(bytes, |_| {
+        Err("published data-only decisions do not accept project or resource handles".into())
+    })
+}
+
+fn published_error(key: &ContractKey, code: DiagnosticCode, message: &str) -> Box<Diagnostic> {
+    diagnostic(DiagnosticPhase::Invoke, code, key, message)
+}
