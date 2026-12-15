@@ -16,11 +16,12 @@ use crate::{
     blueprints::BlueprintDecl,
     extensions::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
-        ExtensionLease, MAX_REGISTRATIONS, PackageArtifact, PackageId, PackageProfile, PackageSelection, PackageStore,
-        Participation, PreparedAuthoredType, PublishedRoutes, QualifiedId, RegistrySnapshot, ResolutionInput,
-        ResolutionPlan, WireCounter, extension_blueprint_id,
+        ExtensionLease, MAX_REGISTRATIONS, ModifierSelection, PackageArtifact, PackageId, PackageProfile,
+        PackageSelection, PackageStore, Participation, PreparedAuthoredType, PublishedRoutes, QualifiedId,
+        RegistrySnapshot, ResolutionInput, ResolutionPlan, WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
-        prepare_published_decisions, prepare_services, resolve_extensions, sort_diagnostics,
+        modifier_selections, prepare_published_decisions, prepare_services, resolve_extensions, sort_diagnostics,
+        validate_modifier_candidate,
     },
 };
 
@@ -222,6 +223,7 @@ pub struct PreparedExtensionChange<T: ProjectLifecycle> {
     enabled: BTreeMap<PackageId, ContentDigest>,
     restore: bool,
     disable: bool,
+    modifiers: Vec<ModifierSelection>,
 }
 
 /// Trusted local adapter to the one extension manager in a production runtime.
@@ -392,7 +394,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let admission = state.begin(change.clone())?;
         let result = self.prepare_inner(store, &admission, change.as_ref());
         match result {
-            Ok((base, next, fence, blueprints, retiring, catalog, expected, enabled)) => {
+            Ok((base, next, fence, blueprints, retiring, catalog, expected, enabled, modifiers)) => {
                 admission.phase(ExtensionCandidatePhase::Ready, None);
                 Ok(PreparedExtensionChange {
                     admission,
@@ -406,6 +408,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     enabled,
                     restore: change.is_none(),
                     disable: matches!(change, Some(ExtensionChange::Disable { .. })),
+                    modifiers,
                 })
             }
             Err(error) => {
@@ -456,12 +459,12 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 "host extension registration capacity exhausted",
             ));
         }
-        let (base, fence) = self
+        let (base, fence, modifiers) = self
             .runtime
             .inner
             .control
             .call(|state| {
-                (
+                Ok::<_, Box<Diagnostic>>((
                     state
                         .engine
                         .extension_registry
@@ -471,10 +474,11 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                         project: state.project_generation(),
                         graph: state.engine.catalog_graph_version(),
                     },
-                )
+                    modifier_selections(&state.engine)?,
+                ))
             })
             .map_err(control_error)?
-            .output;
+            .output?;
         let selection: Vec<_> = enabled
             .iter()
             .map(|(package, digest)| PackageSelection {
@@ -496,7 +500,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let builtins: Vec<_> = base.builtin_implementations().collect();
         let (mut plan, blueprints, authored, guests, prepare, published) = loop {
             admission.check()?;
-            let plan = resolve_extensions(ResolutionInput {
+            let mut plan = resolve_extensions(ResolutionInput {
                 host: base.description(),
                 installed: &artifacts,
                 enabled: &selection,
@@ -525,6 +529,12 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     && !matches!(change, Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }) if &selection.package == package)
             };
             let prepared: ContractResult<_> = (|| {
+                validate_modifier_candidate(
+                    &mut plan,
+                    base.plan(),
+                    &modifiers,
+                    matches!(change, None | Some(ExtensionChange::Disable { .. })),
+                )?;
                 let published = PublishedRoutes {
                     decisions: prepare_published_decisions(&base, &plan)?,
                     services: prepare_services(&base, &plan)?,
@@ -610,7 +620,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let blueprint_ids = blueprints.iter().map(|blueprint| blueprint.id.clone()).collect();
         let next = Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids, authored, guests, published));
         let catalog = extension_catalog::prepare(&self.runtime, &base, fence, &next, &blueprints)?;
-        Ok((base, next, fence, blueprints, retiring, catalog, expected, enabled))
+        Ok((
+            base, next, fence, blueprints, retiring, catalog, expected, enabled, modifiers,
+        ))
     }
 
     /// Publishes one prepared change on the control actor, then confirms it on disk.
@@ -647,6 +659,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             enabled,
             restore,
             disable,
+            modifiers,
         } = prepared;
         let store = state.store()?;
         admission.check()?;
@@ -692,6 +705,12 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .inner
             .control
             .call(move |state| {
+                if modifier_selections(&state.engine)? != modifiers {
+                    return Err(extension_error(
+                        DiagnosticCode::RevisionConflict,
+                        "modifier selection changed before publication",
+                    ));
+                }
                 // Serialize the final serial check and registry swap against a
                 // newer preparation. Release before dispatching notifications.
                 let mut cutover = manager.progress.lock().expect("extension progress poisoned");
@@ -844,6 +863,7 @@ type PreparedParts<T> = (
     CatalogPublication,
     PackageProfile,
     BTreeMap<PackageId, ContentDigest>,
+    Vec<ModifierSelection>,
 );
 
 fn prepare_authored<T: ProjectLifecycle>(
@@ -907,8 +927,15 @@ fn prepare_blueprints<T: ProjectLifecycle>(
         .iter()
         .filter_map(|entry| {
             if entry.declaration.execution_class() == Some(ExecutionClass::QuickJs)
-                && matches!(entry.declaration.kind, Participation::Provide | Participation::Replace)
-                && (base.accepts_guest_decision(&entry.key.contract) || published(&entry.key.contract))
+                && match entry.declaration.kind {
+                    Participation::Provide | Participation::Replace => {
+                        base.accepts_guest_decision(&entry.key.contract) || published(&entry.key.contract)
+                    }
+                    Participation::Modify => {
+                        base.accepts_guest_modifier(&entry.key.contract) || published(&entry.key.contract)
+                    }
+                    _ => false,
+                }
             {
                 return None;
             }

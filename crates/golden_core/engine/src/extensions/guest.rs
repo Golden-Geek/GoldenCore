@@ -24,6 +24,10 @@ const HOST_REQUESTS: usize = 512;
 const HOST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RUNTIMES: usize = 16;
 
+pub(super) fn request_deadline(budget: FeatureBudget) -> Instant {
+    Instant::now() + Duration::from_millis(u64::from(budget.timeout_ms)).min(REQUEST_DEADLINE)
+}
+
 pub(crate) struct GuestHost {
     workers: RetirementPool,
     requests: Arc<RequestQuota>,
@@ -333,11 +337,16 @@ impl GuestWorker {
         self.worker.wake_notifier().notify();
     }
 
-    pub(crate) fn invoke(&self, handler: &str, input: Vec<u8>, budget: FeatureBudget) -> ContractResult<Vec<u8>> {
-        let timeout = Duration::from_millis(u64::from(budget.timeout_ms)).min(REQUEST_DEADLINE);
-        let call = self.start(handler, input, budget, Instant::now() + timeout, None)?;
+    pub(super) fn invoke_before(
+        &self,
+        handler: &str,
+        input: Vec<u8>,
+        budget: FeatureBudget,
+        deadline: Instant,
+    ) -> ContractResult<Vec<u8>> {
+        let call = self.start(handler, input, budget, deadline, None)?;
         loop {
-            if let Some(result) = call.receive(timeout) {
+            if let Some(result) = call.receive(deadline.saturating_duration_since(Instant::now())) {
                 return result;
             }
         }

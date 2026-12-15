@@ -133,18 +133,51 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         let provider = registry
             .lease(&binding.package.package)
             .expect("active contribution has a lease");
-        let output = registry.invoke_guest_wire(
-            descriptor,
-            &schema.wire,
-            implementation,
-            Cow::Borrowed(input),
-            decode_data,
-        );
+        let composed = descriptor.participation.contains(&Participation::Modify);
+        let modifiers = if composed {
+            self.capture_decision_modifiers(&registry, &handle.key)?
+        } else {
+            DecisionModifiers::default()
+        };
+        let deadline = guest::request_deadline(descriptor.budget);
+        let output = (|| {
+            let input = if modifiers.input.is_empty() {
+                Cow::Borrowed(input)
+            } else {
+                let value = registry.run_modifier_stage(
+                    descriptor,
+                    &schema.wire.0,
+                    ModifierStage::Input,
+                    &modifiers.input,
+                    Cow::Borrowed(input),
+                    deadline,
+                )?;
+                Cow::Owned(encode_data(&handle.key, &value)?)
+            };
+            let value =
+                registry.invoke_guest_wire(descriptor, &schema.wire, implementation, input, decode_data, deadline)?;
+            if modifiers.output.is_empty() {
+                return Ok(value);
+            }
+            let output = Cow::Owned(encode_data(&handle.key, &value)?);
+            registry.run_modifier_stage(
+                descriptor,
+                &schema.wire.1,
+                ModifierStage::Output,
+                &modifiers.output,
+                output,
+                deadline,
+            )
+        })();
         let live = self.extension_registry();
         live.current_published_package(&handle.consumer, &handle.key)?;
         live.current_published_package(&handle.publisher, &handle.key)?;
         live.current_published_package(&provider, &handle.key)?;
+        registry.check_modifier_generations(&live, &handle.key, &modifiers)?;
         let output = output?;
+        if composed && self.capture_decision_modifiers(&live, &handle.key)? != modifiers {
+            return Err(modifier_selection_changed(&handle.key));
+        }
         let (live_descriptor, _) = live.published_entry(handle)?;
         if live.published_choice(live_descriptor, request) != choice {
             return Err(published_error(
@@ -287,6 +320,11 @@ impl RegistrySnapshot {
             self.guest_binding(&descriptor.key, implementation).map(|_| false)
         })
     }
+}
+
+fn encode_data(key: &ContractKey, value: &serde_json::Value) -> ContractResult<Vec<u8>> {
+    serde_json::to_vec(value)
+        .map_err(|_| published_error(key, DiagnosticCode::InvalidPayload, "proposal could not be encoded"))
 }
 
 fn decode_data(schema: &CompiledSchema, bytes: &[u8]) -> ContractResult<serde_json::Value> {

@@ -1,3 +1,5 @@
+use std::{cell::RefCell, sync::mpsc, time::Duration};
+
 use golden_core::{
     app::{PROJECT_SETTINGS_DECL_ID, ProjectLifecycle, default_project_settings_tree},
     edit::{Edit, NodeTree},
@@ -39,14 +41,36 @@ golden_core::define_node_enum!(
     }
 );
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct LevelInput {
     pub value: f64,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 pub struct LevelOutput {
+    #[serde(deserialize_with = "decode_level_reply")]
     pub value: f64,
+}
+
+type ReplyPause = (mpsc::Sender<()>, mpsc::Receiver<()>);
+
+thread_local! {
+    static REPLY_PAUSE: RefCell<Option<ReplyPause>> = const { RefCell::new(None) };
+}
+
+pub fn pause_next_level_reply(entered: mpsc::Sender<()>, release: mpsc::Receiver<()>) {
+    REPLY_PAUSE.with(|pause| *pause.borrow_mut() = Some((entered, release)));
+}
+
+fn decode_level_reply<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
+    let value = <f64 as serde::Deserialize>::deserialize(input)?;
+    if let Some((entered, release)) = REPLY_PAUSE.with(|pause| pause.borrow_mut().take()) {
+        entered.send(()).map_err(serde::de::Error::custom)?;
+        release
+            .recv_timeout(Duration::from_secs(8))
+            .map_err(serde::de::Error::custom)?;
+    }
+    Ok(value)
 }
 
 pub fn key() -> ContractKey {
@@ -63,6 +87,20 @@ pub fn register_level_decision(
     duplicate: bool,
     native_double: bool,
 ) -> ContractResult<()> {
+    register_decision(builder, class, duplicate, native_double, false)
+}
+
+pub fn register_composable_level_decision(builder: &mut ExtensionBuilder<'_>) -> ContractResult<()> {
+    register_decision(builder, ExecutionClass::Rust, false, false, true)
+}
+
+fn register_decision(
+    builder: &mut ExtensionBuilder<'_>,
+    class: ExecutionClass,
+    duplicate: bool,
+    native_double: bool,
+    composable: bool,
+) -> ContractResult<()> {
     let input = NativeSchema::record_field(
         "value",
         |input: &LevelInput| &input.value,
@@ -73,37 +111,39 @@ pub fn register_level_decision(
         |output: &LevelOutput| &output.value,
         NativeSchema::number(None, None),
     );
-    let handle = builder.decision(
-        ContractDescriptor {
-            owner: "fixture".parse().unwrap(),
-            key: key(),
-            minor: 0,
-            documentation: "Derive an authored Level proposal.".into(),
-            input: input.document().clone(),
-            output: output.document().clone(),
-            contribution: None,
-            participation: [Participation::Provide].into(),
-            cardinality: Cardinality::Single,
-            selection: SelectionScope::Project,
-            classes: if class == ExecutionClass::Rust {
-                [ExecutionClass::Rust, ExecutionClass::QuickJs].into()
-            } else {
-                [class].into()
-            },
-            budget: FeatureBudget {
-                max_input_bytes: 1024,
-                max_output_bytes: 1024,
-                timeout_ms: 2_000,
-            },
-            permissions: Vec::new(),
-            default_implementation: Some(IDENTITY.parse().unwrap()),
-            fallback: FallbackPolicy::UseBuiltIn,
-            preparation: PreparationPolicy::Prepare,
-            retirement: RetirementPolicy::Cancel,
+    let mut descriptor = ContractDescriptor {
+        owner: "fixture".parse().unwrap(),
+        key: key(),
+        minor: 0,
+        documentation: "Derive an authored Level proposal.".into(),
+        input: input.document().clone(),
+        output: output.document().clone(),
+        contribution: None,
+        participation: [Participation::Provide].into(),
+        cardinality: Cardinality::Single,
+        selection: SelectionScope::Project,
+        classes: if class == ExecutionClass::Rust {
+            [ExecutionClass::Rust, ExecutionClass::QuickJs].into()
+        } else {
+            [class].into()
         },
-        input,
-        output,
-    )?;
+        budget: FeatureBudget {
+            max_input_bytes: 1024,
+            max_output_bytes: 1024,
+            timeout_ms: 2_000,
+        },
+        permissions: Vec::new(),
+        default_implementation: Some(IDENTITY.parse().unwrap()),
+        fallback: FallbackPolicy::UseBuiltIn,
+        preparation: PreparationPolicy::Prepare,
+        retirement: RetirementPolicy::Cancel,
+    };
+    let handle = if composable {
+        descriptor.participation.insert(Participation::Modify);
+        builder.composable_decision(descriptor, input, output)?
+    } else {
+        builder.decision(descriptor, input, output)?
+    };
     builder.builtin(&handle, IDENTITY.parse().unwrap(), |input| {
         Ok(LevelOutput { value: input.value })
     })?;

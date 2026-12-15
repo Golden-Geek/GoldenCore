@@ -1,14 +1,161 @@
 #[path = "fixtures/extension_catalog.rs"]
 mod fixture;
 
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
+
 use golden_core::{
     app::create_new_project_engine,
     application::{ProductionRuntime, ProjectReplacement},
-    extensions::{ArchiveLimits, DiagnosticCode, ExtensionChange, PackageStore},
+    extensions::{ArchiveLimits, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionChange, PackageStore},
     ui_sync::{UiEditIntent, UiProjectFileSpec, UiSubscriptionScope},
 };
 
 use fixture::{CATALOG_TYPE, CatalogNode};
+
+#[test]
+fn a_newer_candidate_finishes_while_older_preflight_is_suspended() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let stage = |version, label| {
+        manager
+            .stage(fixture::artifact(version, label).archive_bytes().to_vec())
+            .unwrap()
+    };
+    let a = stage("1.0.0", "A");
+    let b = stage("1.1.0", "B");
+    let c = stage("1.2.0", "C");
+    manager.apply(ExtensionChange::Enable { selection: a.clone() }).unwrap();
+    let old = runtime.extension_registry().lease(&a.package).unwrap();
+    let (entered, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let other = runtime.clone();
+    let worker = thread::spawn(move || {
+        fixture::with_preflight(
+            move |_| {
+                entered.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(8)).unwrap();
+                Ok(())
+            },
+            || other.extensions().apply(ExtensionChange::Update { selection: b }),
+        )
+    });
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(manager.status().active[&a.package].selection, a);
+    manager.apply(ExtensionChange::Update { selection: c.clone() }).unwrap();
+    let live = runtime.extension_registry();
+    release.send(()).unwrap();
+    assert_eq!(
+        worker.join().unwrap().unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+    assert!(Arc::ptr_eq(&live, &runtime.extension_registry()));
+    assert_eq!(manager.status().active[&c.package].selection, c);
+    assert!(manager.status().candidate.is_none());
+    assert_eq!(old.check().unwrap_err().code, DiagnosticCode::StaleGeneration);
+}
+
+#[test]
+fn second_consumer_preflight_failure_keeps_the_entire_live_dependency_graph() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let stage =
+        |artifact: golden_core::extensions::PackageArtifact| manager.stage(artifact.archive_bytes().to_vec()).unwrap();
+    let original = stage(fixture::artifact("1.0.0", "Publisher"));
+    let update = stage(fixture::artifact("1.1.0", "New publisher"));
+    let first = stage(fixture::catalog_artifact(
+        "studio.catalog-first",
+        "1.0.0",
+        "First consumer",
+        Some("fixture.folders"),
+    ));
+    let second = stage(fixture::catalog_artifact(
+        "studio.catalog-second",
+        "1.0.0",
+        "Second consumer",
+        Some("fixture.folders"),
+    ));
+    let independent = stage(fixture::catalog_artifact(
+        "studio.unrelated",
+        "1.0.0",
+        "Unrelated",
+        None,
+    ));
+    for selection in [&original, &first, &second, &independent] {
+        manager
+            .apply(ExtensionChange::Enable {
+                selection: selection.clone(),
+            })
+            .unwrap();
+    }
+    let live = runtime.extension_registry();
+    let active = manager.status().active;
+    let cursor = runtime.read_model().current_cursor();
+    let visited = Rc::new(RefCell::new(Vec::new()));
+    let record = visited.clone();
+    let fail = second.package.clone();
+    let failed = fixture::with_preflight(
+        move |entry| {
+            record.borrow_mut().push(entry.package.package.clone());
+            if entry.package.package == fail {
+                return Err(Box::new(Diagnostic::new(
+                    DiagnosticPhase::Prepare,
+                    DiagnosticCode::Rejected,
+                    "second consumer could not prepare",
+                )));
+            }
+            Ok(())
+        },
+        || {
+            manager.apply(ExtensionChange::Update {
+                selection: update.clone(),
+            })
+        },
+    )
+    .unwrap_err();
+    assert_eq!(failed.package, Some(second.package.clone()));
+    assert_eq!(
+        visited.borrow().as_slice(),
+        [original.package.clone(), first.package.clone(), second.package.clone()]
+    );
+    assert!(Arc::ptr_eq(&live, &runtime.extension_registry()));
+    assert_eq!(manager.status().active, active);
+    assert_eq!(runtime.read_model().current_cursor(), cursor);
+    assert_eq!(manager.status().confirmed_enabled[&original.package], original.digest);
+
+    let published = manager
+        .apply(ExtensionChange::Update {
+            selection: update.clone(),
+        })
+        .unwrap();
+    assert_eq!(published.active[&original.package].selection, update);
+    assert_ne!(
+        published.active[&first.package].generation,
+        active[&first.package].generation
+    );
+    assert_ne!(
+        published.active[&second.package].generation,
+        active[&second.package].generation
+    );
+    assert_eq!(published.active[&independent.package], active[&independent.package]);
+}
 
 #[test]
 fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {

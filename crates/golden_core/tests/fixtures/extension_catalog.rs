@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 
 use golden_core::{
     app::ProjectLifecycle,
@@ -14,6 +14,26 @@ use golden_core::{
 use serde_json::json;
 
 pub const CATALOG_TYPE: &str = "blueprint::extensions::fixture.folders:folder";
+
+type PreflightHook = Box<dyn Fn(&ResolvedContribution) -> ContractResult<()>>;
+thread_local! {
+    static PREFLIGHT: RefCell<Option<PreflightHook>> = const { RefCell::new(None) };
+}
+
+pub fn with_preflight<R>(
+    hook: impl Fn(&ResolvedContribution) -> ContractResult<()> + 'static,
+    run: impl FnOnce() -> R,
+) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PREFLIGHT.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    PREFLIGHT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    let _reset = Reset;
+    run()
+}
 
 #[golden_core::node("extension_catalog_root")]
 pub struct Root {}
@@ -80,6 +100,7 @@ impl ProjectLifecycle for CatalogNode {
     }
 
     fn prepare_extension_catalog(entry: &ResolvedContribution) -> ContractResult<BlueprintDecl<Self>> {
+        PREFLIGHT.with(|slot| slot.borrow().as_ref().map_or(Ok(()), |hook| hook(entry)))?;
         let label = entry
             .declaration
             .data
@@ -104,9 +125,18 @@ impl ProjectLifecycle for CatalogNode {
 }
 
 pub fn artifact(version: &str, label: &str) -> PackageArtifact {
+    catalog_artifact("fixture.folders", version, label, None)
+}
+
+pub fn catalog_artifact(package: &str, version: &str, label: &str, provider: Option<&str>) -> PackageArtifact {
+    let dependencies: Vec<_> = provider
+        .into_iter()
+        .map(|provider| json!({"id":provider, "range":"^1"}))
+        .collect();
     let manifest = serde_json::from_value(json!({
-        "format":"golden.package/1", "sdkAbi":1, "id":"fixture.folders",
+        "format":"golden.package/1", "sdkAbi":1, "id":package,
         "name":"Folder contribution", "version":version,
+        "dependencies": dependencies,
         "requires":[{"id":"catalog.folders.item","major":1}],
         "contributes":[{
             "id":"folder", "contract":"catalog.folders.item", "major":1,

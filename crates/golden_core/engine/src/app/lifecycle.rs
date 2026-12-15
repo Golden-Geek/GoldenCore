@@ -102,6 +102,17 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         Ok(())
     }
 
+    /// Reads the ordered, enabled modifier choices from the application's authored Golden nodes.
+    /// Called on the control actor before decision dispatch and registry publication.
+    fn extension_modifier_selections(
+        _engine: &Engine<Self>,
+    ) -> ContractResult<Vec<crate::extensions::ModifierSelection>>
+    where
+        Self: Sized,
+    {
+        Ok(Vec::new())
+    }
+
     /// Maps a locally approved observation scope to an app-owned feature, type and field allowlist.
     fn extension_observation_scope(
         _scope: &crate::extensions::LocalId,

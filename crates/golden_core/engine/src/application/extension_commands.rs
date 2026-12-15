@@ -5,8 +5,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use super::*;
 use crate::engine::{CausalBranch, EngineEditError, NodeAttachment};
 use crate::extensions::{
-    ChoiceRequest, ContractKey, DecisionChoice, DecisionResult, Diagnostic, DiagnosticCode, DiagnosticPhase,
-    QualifiedId, RegistrySnapshot, WireCounter,
+    ChoiceRequest, ContractKey, DecisionChoice, DecisionModifiers, DecisionResult, Diagnostic, DiagnosticCode,
+    DiagnosticPhase, QualifiedId, RegistrySnapshot, WireCounter, modifier_selection_changed, modifier_selections,
 };
 use crate::node::NodeUuid;
 use crate::parameter::ParameterEventBehaviour;
@@ -69,6 +69,7 @@ struct CommandTicket<I> {
     document_revision: u64,
     graph_version: u64,
     choice: DecisionChoice,
+    modifiers: DecisionModifiers,
     input: I,
     causal_branch: Option<CausalBranch>,
 }
@@ -158,6 +159,13 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 let choice = registry
                     .select_decision::<I, O>(&key, ChoiceRequest::Selected(requested.as_ref()))
                     .map_err(|error| annotate(request_id, error))?;
+                let modifiers = registry
+                    .modifiers_for(
+                        &key,
+                        Some(target_uuid),
+                        &modifier_selections(engine).map_err(|error| annotate(request_id, error))?,
+                    )
+                    .map_err(|error| annotate(request_id, error))?;
                 Ok::<_, ApplicationError>((
                     CommandTicket {
                         registry,
@@ -166,6 +174,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         document_revision: engine.current_history_state_id(),
                         graph_version: engine.catalog_graph_version(),
                         choice,
+                        modifiers,
                         input,
                         causal_branch,
                     },
@@ -181,10 +190,12 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 "command was cancelled",
             ));
         }
-        let decision =
-            ticket
-                .registry
-                .invoke_resolved::<I, O>(&command.key, ticket.choice.clone(), ticket.input.clone());
+        let decision = ticket.registry.invoke_resolved::<I, O>(
+            &command.key,
+            ticket.choice.clone(),
+            ticket.input.clone(),
+            &ticket.modifiers,
+        );
         let read_model = self.inner.read_model.clone();
         let project_document = self.inner.project_document.clone();
         let publication_hook = self.inner.read_model_publication_hook.clone();
@@ -230,6 +241,17 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     }
                     let node = ticket.target.node;
                     check_target(engine, node, request_id)?;
+                    let modifiers = ticket
+                        .registry
+                        .modifiers_for(
+                            &command.key,
+                            Some(command.target),
+                            &modifier_selections(engine).map_err(|error| annotate(request_id, error))?,
+                        )
+                        .map_err(|error| annotate(request_id, error))?;
+                    if modifiers != ticket.modifiers {
+                        return Err(annotate(request_id, modifier_selection_changed(&command.key)));
+                    }
                     if engine.current_history_state_id() != ticket.document_revision
                         || engine.catalog_graph_version() != ticket.graph_version
                     {

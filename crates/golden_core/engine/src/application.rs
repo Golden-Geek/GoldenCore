@@ -419,7 +419,14 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         input: I,
     ) -> crate::extensions::ContractResult<crate::extensions::DecisionResult<O>> {
         let registry = self.extension_registry();
-        let result = registry.invoke_deferred(key, request, input);
+        let choice = registry.select_decision::<I, O>(key, request)?;
+        let composed = registry.accepts_guest_modifier(key);
+        let modifiers = if composed {
+            self.capture_decision_modifiers(&registry, key)?
+        } else {
+            Default::default()
+        };
+        let result = registry.invoke_resolved(key, choice, input, &modifiers);
         if !Arc::ptr_eq(&registry, &self.extension_registry()) {
             use crate::extensions::{Diagnostic, DiagnosticCode, DiagnosticPhase};
             return Err(Box::new(Diagnostic::new(
@@ -428,7 +435,39 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 "extension registry changed during decision dispatch",
             )));
         }
+        if composed && result.is_ok() && self.capture_decision_modifiers(&registry, key)? != modifiers {
+            return Err(crate::extensions::modifier_selection_changed(key));
+        }
         result
+    }
+
+    pub(crate) fn capture_decision_modifiers(
+        &self,
+        registry: &Arc<crate::extensions::RegistrySnapshot>,
+        key: &crate::extensions::ContractKey,
+    ) -> crate::extensions::ContractResult<crate::extensions::DecisionModifiers> {
+        use crate::extensions::{Diagnostic, DiagnosticCode, DiagnosticPhase, modifier_selections};
+        let registry = registry.clone();
+        let key = key.clone();
+        self.inner
+            .control
+            .call(move |state| {
+                if !state
+                    .engine
+                    .extension_registry
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &registry))
+                {
+                    return Err(Box::new(Diagnostic::new(
+                        DiagnosticPhase::Invoke,
+                        DiagnosticCode::StaleGeneration,
+                        "extension registry changed during decision dispatch",
+                    )));
+                }
+                registry.modifiers_for(&key, None, &modifier_selections(&state.engine)?)
+            })
+            .map_err(extension_manager::control_error)?
+            .output
     }
 
     /// Returns the trusted local management facade for this host.

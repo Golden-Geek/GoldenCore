@@ -17,11 +17,15 @@ mod live;
 pub use live::ExtensionLease;
 mod authored;
 pub(crate) mod guest;
+mod modifiers;
 mod published;
 mod service;
 pub use authored::AUTHORED_ITEM_KIND;
 pub(crate) use authored::{
     AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, PreparedAuthoredType, collection_row_item,
+};
+pub(crate) use modifiers::{
+    DecisionModifiers, modifier_selection_changed, modifier_selections, validate_modifier_candidate,
 };
 pub(crate) use published::prepare_published_decisions;
 pub use published::{PublishedDecision, PublishedDecisionDescription};
@@ -45,6 +49,7 @@ struct ContractEntry {
     implementations: BTreeMap<QualifiedId, Opaque>,
     catalog: bool,
     guest_wire: Option<GuestWire>,
+    modifier_adapter: Option<Opaque>,
 }
 
 /// The immutable host export and typed native dispatch table.
@@ -89,6 +94,12 @@ impl RegistrySnapshot {
         self.contracts.get(key).is_some_and(|entry| entry.guest_wire.is_some())
     }
 
+    pub(crate) fn accepts_guest_modifier(&self, key: &ContractKey) -> bool {
+        self.contracts
+            .get(key)
+            .is_some_and(|entry| entry.modifier_adapter.is_some())
+    }
+
     fn guest_binding(
         &self,
         key: &ContractKey,
@@ -116,24 +127,22 @@ impl RegistrySnapshot {
         })
     }
 
-    pub(crate) fn invoke_deferred<I: Serialize + 'static, O: DeserializeOwned + 'static>(
-        &self,
-        key: &ContractKey,
-        request: ChoiceRequest<'_>,
-        input: I,
-    ) -> ContractResult<DecisionResult<O>> {
-        let feature = self.decision::<I, O>(key)?;
-        let choice = self.choose(feature.entry, request);
-        self.invoke_resolved(key, choice, input)
-    }
-
     pub(crate) fn select_decision<I: 'static, O: 'static>(
         &self,
         key: &ContractKey,
         request: ChoiceRequest<'_>,
     ) -> ContractResult<DecisionChoice> {
         let feature = self.decision::<I, O>(key)?;
-        Ok(self.choose(feature.entry, request))
+        let choice = self.choose(feature.entry, request);
+        if choice.effective.is_none() {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unavailable,
+                key,
+                "requested implementation or default is unavailable",
+            ));
+        }
+        Ok(choice)
     }
 
     pub(crate) fn invoke_resolved<I: Serialize + 'static, O: DeserializeOwned + 'static>(
@@ -141,8 +150,26 @@ impl RegistrySnapshot {
         key: &ContractKey,
         choice: DecisionChoice,
         input: I,
+        modifiers: &DecisionModifiers,
     ) -> ContractResult<DecisionResult<O>> {
         let feature = self.decision::<I, O>(key)?;
+        let descriptor = &feature.entry.advertised.descriptor;
+        let deadline = self::guest::request_deadline(descriptor.budget);
+        if modifiers.is_empty() {
+            return self.invoke_provider(feature, choice, input, deadline);
+        }
+        self.invoke_composed(feature, choice, input, modifiers, deadline)
+    }
+
+    fn invoke_provider<I: Serialize + 'static, O: DeserializeOwned + 'static>(
+        &self,
+        feature: FeatureHandle<'_, I, O>,
+        choice: DecisionChoice,
+        input: I,
+        deadline: std::time::Instant,
+    ) -> ContractResult<DecisionResult<O>> {
+        let descriptor = &feature.entry.advertised.descriptor;
+        let key = &descriptor.key;
         let implementation = choice.effective.ok_or_else(|| {
             diagnostic(
                 DiagnosticPhase::Invoke,
@@ -157,7 +184,6 @@ impl RegistrySnapshot {
             result.status = choice.status;
             return Ok(result);
         }
-        let descriptor = &feature.entry.advertised.descriptor;
         feature
             .signature
             .0
@@ -181,6 +207,7 @@ impl RegistrySnapshot {
             &implementation,
             Cow::Owned(input),
             CompiledSchema::decode,
+            deadline,
         )?;
         let output: O = serde_json::from_value(output).map_err(|_| {
             diagnostic(
@@ -210,6 +237,7 @@ impl RegistrySnapshot {
         implementation: &QualifiedId,
         input: Cow<'_, [u8]>,
         decode: impl Fn(&CompiledSchema, &[u8]) -> ContractResult<serde_json::Value>,
+        deadline: std::time::Instant,
     ) -> ContractResult<serde_json::Value> {
         let key = &descriptor.key;
         let (binding, worker) = self.guest_binding(key, implementation).ok_or_else(|| {
@@ -220,20 +248,41 @@ impl RegistrySnapshot {
                 "selected extension behavior is unavailable",
             )
         })?;
+        self.invoke_checked_guest(
+            binding,
+            worker,
+            (input_schema, output_schema),
+            input,
+            decode,
+            descriptor.budget,
+            deadline,
+        )
+    }
+
+    fn invoke_checked_guest(
+        &self,
+        binding: &ResolvedContribution,
+        worker: &guest::GuestWorker,
+        (input_schema, output_schema): (&CompiledSchema, &CompiledSchema),
+        input: Cow<'_, [u8]>,
+        decode: impl Fn(&CompiledSchema, &[u8]) -> ContractResult<serde_json::Value>,
+        budget: FeatureBudget,
+        deadline: std::time::Instant,
+    ) -> ContractResult<serde_json::Value> {
         let annotate_binding = |mut error: Box<Diagnostic>| {
             error.package = Some(binding.package.package.clone());
-            error.declaration = Some(implementation.to_string());
+            error.declaration = Some(binding.key.implementation.to_string());
             error
         };
         let lease = self
             .lease(&binding.package.package)
             .expect("prepared guest has a lease");
         lease.check().map_err(annotate_binding)?;
-        if input.len() > descriptor.budget.max_input_bytes as usize {
+        if input.len() > budget.max_input_bytes as usize {
             return Err(diagnostic(
                 DiagnosticPhase::Invoke,
                 DiagnosticCode::InvalidPayload,
-                key,
+                &binding.key.contract,
                 "extension input exceeds the feature budget",
             ));
         }
@@ -243,7 +292,7 @@ impl RegistrySnapshot {
             .handler
             .as_ref()
             .expect("prepared guest has a handler");
-        let output = worker.invoke(handler.as_str(), input.into_owned(), descriptor.budget);
+        let output = worker.invoke_before(handler.as_str(), input.into_owned(), budget, deadline);
         lease.check().map_err(annotate_binding)?;
         decode(output_schema, &output.map_err(annotate_binding)?).map_err(annotate_binding)
     }
@@ -598,6 +647,7 @@ impl ExtensionBuilder<'_> {
             implementations: BTreeMap::new(),
             catalog: false,
             guest_wire,
+            modifier_adapter: None,
         });
         self.registry.registrations += 1;
         Ok(())
