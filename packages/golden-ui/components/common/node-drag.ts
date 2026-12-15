@@ -36,25 +36,14 @@ function scopeKey(scope: NodeDragScope): string {
 	return `${owner}/${scope.snapshotGeneration}`;
 }
 
-export type NodeDragPayload =
-	| {
-			kind: 'node';
-			nodeId: NodeId;
-			uuid: string;
-			scope: string;
-			nodeType: string;
-			label: string;
-			source: 'outliner';
-	  }
-	| {
-			kind: 'parameter';
-			nodeId: NodeId;
-			uuid: string;
-			scope: string;
-			nodeType: string;
-			label: string;
-			source: 'inspector';
-	  };
+export type NodeDragPayload = {
+	nodeId: NodeId;
+	uuid: string;
+	scope: string;
+	nodeType: string;
+	label: string;
+	source: 'outliner' | 'inspector';
+} & ({ kind: 'node' } | { kind: 'parameter' });
 
 let activeNodeDragPayload: NodeDragPayload | null = null;
 
@@ -88,7 +77,8 @@ const writePayload = (event: DragEvent, payload: NodeDragPayload): void => {
 export const beginNodeDrag = (
 	event: DragEvent,
 	node: UiNodeDto,
-	scope: NodeDragScope | null
+	scope: NodeDragScope | null,
+	source: NodeDragPayload['source'] = 'outliner'
 ): void => {
 	if (!scope) return;
 	writePayload(event, {
@@ -98,14 +88,15 @@ export const beginNodeDrag = (
 		scope: scopeKey(scope),
 		nodeType: node.node_type,
 		label: node.meta.label,
-		source: 'outliner'
+		source
 	});
 };
 
 export const beginParameterDrag = (
 	event: DragEvent,
 	node: UiNodeDto,
-	scope: NodeDragScope | null
+	scope: NodeDragScope | null,
+	source: NodeDragPayload['source'] = 'inspector'
 ): void => {
 	if (!scope) return;
 	writePayload(event, {
@@ -115,9 +106,14 @@ export const beginParameterDrag = (
 		scope: scopeKey(scope),
 		nodeType: node.node_type,
 		label: node.meta.label,
-		source: 'inspector'
+		source
 	});
 };
+
+export function beginInspectorDrag(event: DragEvent, node: UiNodeDto, scope: NodeDragScope | null) {
+	if (node.data.kind === 'parameter') beginParameterDrag(event, node, scope);
+	else beginNodeDrag(event, node, scope, 'inspector');
+}
 
 export const readNodeDragPayload = (event: DragEvent): NodeDragPayload | null => {
 	const raw = event.dataTransfer?.getData(NODE_DRAG_MIME) ?? '';
@@ -141,26 +137,18 @@ export const readNodeDragPayload = (event: DragEvent): NodeDragPayload | null =>
 			return null;
 		}
 
-		if (parsed.kind === 'node') {
-			return {
-				kind: 'node',
-				nodeId: parsed.nodeId,
-				uuid: parsed.uuid,
-				scope: parsed.scope,
-				nodeType: parsed.nodeType,
-				label: parsed.label,
-				source: 'outliner'
-			};
-		}
-
 		return {
-			kind: 'parameter',
+			kind: parsed.kind,
 			nodeId: parsed.nodeId,
 			uuid: parsed.uuid,
 			scope: parsed.scope,
 			nodeType: parsed.nodeType,
 			label: parsed.label,
-			source: 'inspector'
+			source: parsed.source === 'inspector' || parsed.source === 'outliner'
+				? parsed.source
+				: parsed.kind === 'parameter'
+					? 'inspector'
+					: 'outliner'
 		};
 	} catch {
 		return null;

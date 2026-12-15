@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { beginNodeDrag, NODE_DRAG_MIME, readNodeDragPayload, resolveDragNode } from '../node-drag';
+import { beginInspectorDrag, beginNodeDrag, NODE_DRAG_MIME, readNodeDragPayload, resolveDragNode } from '../node-drag';
 import type { UiNodeDto } from '../../../types';
 import type { GraphState } from '../../../store/graph.svelte';
 
@@ -21,11 +21,24 @@ const node = {
 	node_id: 42,
 	uuid: 'original-project-object',
 	node_type: 'source',
+	data: { kind: 'node', node_type: 'source' },
 	meta: { label: 'Source' }
 } as UiNodeDto;
 const scope = { snapshotGeneration: 1 };
 
 describe('document node drag identity', () => {
+	test('an Inspector node title preserves its origin through a native drop', () => {
+		const drag = transfer();
+		beginInspectorDrag(drag.event, node, scope);
+		expect(readNodeDragPayload(drag.event)).toMatchObject({
+			kind: 'node',
+			source: 'inspector',
+			uuid: node.uuid
+		});
+		beginNodeDrag(drag.event, node, scope);
+		expect(readNodeDragPayload(drag.event)?.source).toBe('outliner');
+	});
+
 	test('protected dragover data uses the current typed drag but unrelated external data cannot', () => {
 		const drag = transfer();
 		beginNodeDrag(drag.event, node, scope);

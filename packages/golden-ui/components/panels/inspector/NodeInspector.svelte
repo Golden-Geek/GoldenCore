@@ -17,6 +17,7 @@
 	import NodeAddButton from '../../common/NodeAddButton.svelte';
 	import type { Snippet } from 'svelte';
 	import Arrow from '../../common/Arrow.svelte';
+	import { beginInspectorDrag } from '../../common/node-drag';
 	import type { NodePickerModalView } from '../../../store/node-picker-modal.svelte';
 
 	let {
@@ -341,8 +342,12 @@
 							<span
 								class="title-text"
 								bind:this={titleTextElem}
+								draggable="true"
 								role="textbox"
 								tabindex="-1"
+								ondragstart={(event) => {
+									if (node) beginInspectorDrag(event, node, session);
+								}}
 								ondblclick={(e) => {
 									if (!isNameChangeable) {
 										return;

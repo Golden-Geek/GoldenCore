@@ -68,6 +68,7 @@
 		PRESET_GROUP_TYPE
 	} from './preset-model';
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
+	import { resolvePresetDragSource } from './preset-source-drag';
 
 	let { panelId, panelApi, params }: PanelProps = $props();
 	type MatrixBinding = {
@@ -479,7 +480,23 @@
 		drag.over(node, event, zone);
 	}
 
+	function inspectorSource(event: DragEvent) {
+		const source = ready ? resolvePresetDragSource(event, session) : null;
+		return source?.fromInspector ? source.node : null;
+	}
+
+	function acceptInspectorDrop(event: DragEvent) {
+		event.preventDefault();
+		event.stopPropagation();
+		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+	}
+
 	function overPreset(event: DragEvent, preset: UiNodeDto) {
+		if (inspectorSource(event)) {
+			externalPresetDrop = pending ? null : preset.node_id;
+			if (!pending) acceptInspectorDrop(event);
+			return;
+		}
 		const external = ready && previewNodeDrop(event, preset, session);
 		externalPresetDrop = external ? preset.node_id : null;
 		if (!external) overHierarchy(presetDrag, event, preset, dropZone(event, true, true));
@@ -487,8 +504,38 @@
 
 	function dropOnPreset(event: DragEvent, preset: UiNodeDto) {
 		externalPresetDrop = null;
+		const source = inspectorSource(event);
+		if (source) {
+			acceptInspectorDrop(event);
+			void apply({ kind: 'saveSource', preset: preset.uuid, source: source.uuid, add_to_group: true });
+			return;
+		}
 		if (ready && completeNodeDrop(event, preset, session)) return;
 		void presetDrag.drop(preset, event, dropZone(event, true, true));
+	}
+
+	function overMemberHeading(event: DragEvent) {
+		if (group && inspectorSource(event)) {
+			externalPresetDrop = pending ? null : group.node_id;
+			if (!pending) acceptInspectorDrop(event);
+		} else if (rootDrop) {
+			overHierarchy(rootDrop.drag, event, rootDrop.node, 'inside');
+		}
+	}
+
+	function dropOnMemberHeading(event: DragEvent) {
+		externalPresetDrop = null;
+		const source = inspectorSource(event);
+		if (group && source) {
+			acceptInspectorDrop(event);
+			void apply({
+				kind: 'addMember',
+				source: source.uuid,
+				destination: { kind: 'existingGroup', group: group.uuid }
+			});
+		} else if (rootDrop) {
+			void rootDrop.drag.drop(rootDrop.node, event, 'inside');
+		}
 	}
 
 	$effect(() => {
@@ -922,7 +969,8 @@
 
 <section class="preset-matrix" aria-label="Preset Matrix" data-panel-id={panelId}>
 	{#if issue || readError}<p class="issue" role="status">{issue || readError}</p>{/if}
-	{#if layout.total && columns.length}
+	{#if columns.length}
+		{#if !layout.total}<p class="empty">Drag an Inspector item onto a preset to add it.</p>{/if}
 		<div
 			class="viewport"
 			role="grid"
@@ -970,14 +1018,12 @@
 						class="corner"
 						role="columnheader"
 						aria-colindex={1}
-						data-drop={rootDrop && rootDrop.drag.target?.hoverNodeId === rootDrop.node.node_id ? rootDrop.drag.target.zone : undefined}
+						data-drop={group && externalPresetDrop === group.node_id
+							? 'inside'
+							: rootDrop && rootDrop.drag.target?.hoverNodeId === rootDrop.node.node_id ? rootDrop.drag.target.zone : undefined}
 						title={rootDrop ? 'Move to the top level' : undefined}
-						ondragover={(event) => {
-							if (rootDrop) overHierarchy(rootDrop.drag, event, rootDrop.node, 'inside');
-						}}
-						ondrop={(event) => {
-							if (rootDrop) void rootDrop.drag.drop(rootDrop.node, event, 'inside');
-						}}>
+						ondragover={overMemberHeading}
+						ondrop={dropOnMemberHeading}>
 						<div class="member-heading pinned-card">
 							<span>Member</span>
 							<button

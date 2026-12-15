@@ -7,26 +7,16 @@
 	import { slide } from 'svelte/transition';
 	import NodeWarningBadge from '../../common/NodeWarningBadge.svelte';
 	import EnableButton from '../../common/EnableButton.svelte';
-	import {
-		beginNodeDrag,
-		beginParameterDrag,
-		readNodeDragPayload,
-		resolveDragNode
-	} from '../../common/node-drag';
+	import { beginNodeDrag, beginParameterDrag } from '../../common/node-drag';
 	import { completeNodeDrop, previewNodeDrop } from '../../common/node-drop';
 	import Arrow from '../../common/Arrow.svelte';
 	import type { OutlinerDropTarget } from './drag-drop';
 	import { resolveOutlinerRowSupplement } from './outliner-row-registry';
 	import NodeAddButton from '../../common/NodeAddButton.svelte';
 	import PresetLoadProgress from '../presets/PresetLoadProgress.svelte';
-	import {
-		presetAncestor,
-		presetChildren,
-		PRESET_GROUP_TYPE,
-		PRESET_MANAGER_TYPE,
-		PRESET_TYPE
-	} from '../presets/preset-model';
+	import { presetChildren, PRESET_GROUP_TYPE, PRESET_TYPE } from '../presets/preset-model';
 	import { currentPresetProject, editPreset } from '../presets/preset-operations';
+	import { resolvePresetDragSource } from '../presets/preset-source-drag';
 	import { sendPatchMetaIntent } from '../../../store/ui-intents';
 	import { nodeSelectionMode, type NodeActivation } from './node-selection';
 
@@ -137,17 +127,13 @@
 		node?.node_type === PRESET_TYPE && session?.lastLoadedPreset === node.uuid
 	);
 	let copyDropTarget = $state(false);
-	function presetDropSource(event: DragEvent) {
-		if (!presetTarget || !session) return null;
-		const source = resolveDragNode(mainGraphState, readNodeDragPayload(event), session);
-		return source && !presetAncestor(mainGraphState, source, PRESET_MANAGER_TYPE) ? source : null;
-	}
 	function dragOver(event: DragEvent, target: UiNodeDto) {
-		if (previewNodeDrop(event, target, session)) {
+		const source = presetTarget ? resolvePresetDragSource(event, session) : null;
+		if (!source?.fromInspector && previewNodeDrop(event, target, session)) {
 			copyDropTarget = true;
 			return;
 		}
-		copyDropTarget = !!presetDropSource(event);
+		copyDropTarget = !!source;
 		if (copyDropTarget) {
 			event.preventDefault();
 			if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
@@ -155,8 +141,8 @@
 	}
 	async function drop(event: DragEvent, target: UiNodeDto) {
 		copyDropTarget = false;
-		if (completeNodeDrop(event, target, session)) return;
-		const source = presetDropSource(event);
+		const source = presetTarget ? resolvePresetDragSource(event, session) : null;
+		if (!source?.fromInspector && completeNodeDrop(event, target, session)) return;
 		const owner = session;
 		if (!source || !owner) {
 			await onNodeDrop?.(target, event);
@@ -171,10 +157,10 @@
 				target.node_type === PRESET_GROUP_TYPE
 					? {
 							kind: 'addMember',
-							source: source.uuid,
+							source: source.node.uuid,
 							destination: { kind: 'existingGroup', group: target.uuid }
 						}
-					: { kind: 'saveSource', preset: target.uuid, source: source.uuid, add_to_group: true }
+					: { kind: 'saveSource', preset: target.uuid, source: source.node.uuid, add_to_group: true }
 			);
 			if (currentPresetProject(owner, generation) && result.kind === 'captured')
 				for (const warning of result.warnings)
@@ -548,7 +534,7 @@
 						disabled={!rowSelectable}
 						ondragstart={(event) => {
 							if (node.data.kind === 'parameter') {
-								beginParameterDrag(event, node, session);
+								beginParameterDrag(event, node, session, 'outliner');
 							} else {
 								beginNodeDrag(event, node, session);
 							}

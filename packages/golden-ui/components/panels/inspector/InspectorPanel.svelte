@@ -20,6 +20,7 @@
 	import type { WatcherUiSettings } from '../../common/watcher/watcher-utils';
 	import NodeAddButton from '../../common/NodeAddButton.svelte';
 	import Arrow from '../../common/Arrow.svelte';
+	import { beginInspectorDrag } from '../../common/node-drag';
 
 	let { panelApi, panelId, panelType, title, params }: PanelProps = $props();
 
@@ -499,8 +500,12 @@
 				{:else}
 					<span
 						class="title-text {isNameChangeable ? 'name-changeable' : ''}"
+						draggable="true"
 						role="textbox"
 						tabindex="-1"
+						ondragstart={(event) => {
+							if (node) beginInspectorDrag(event, node, session);
+						}}
 						ondblclick={() => {
 							startRename();
 						}}
