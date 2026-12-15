@@ -86,6 +86,20 @@ fn host_export_requires_one_output_path() {
 }
 
 #[test]
+fn sdk_export_requires_one_directory_and_is_exclusive_with_json_export() {
+    let args = parse_launch_args(["--export-extension-sdk", "level-sdk"]).unwrap();
+    assert_eq!(args.export_extension_sdk, Some(PathBuf::from("level-sdk")));
+    for args in [
+        vec!["--export-extension-sdk"],
+        vec!["--export-extension-sdk", ""],
+        vec!["--export-extension-sdk", "a", "--export-extension-sdk", "b"],
+        vec!["--export-extension-sdk", "types", "--export-extension-host", "sdk.json"],
+    ] {
+        assert_eq!(parse_launch_args(args).unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
 fn webview_automation_rejects_invalid_ports_and_incomplete_ownership() {
     for arguments in [
         vec!["--automation-webview-debug-port"],

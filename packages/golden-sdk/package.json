@@ -1,0 +1,13 @@
+{
+	"name": "@golden/sdk",
+	"version": "0.1.0",
+	"license": "GPL-3.0-only",
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./index.d.ts",
+			"default": "./index.js"
+		}
+	},
+	"files": ["index.js", "index.d.ts", "generated", "README.md"]
+}

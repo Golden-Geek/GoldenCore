@@ -18,7 +18,7 @@ use crate::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
         ExtensionLease, GrantSet, MAX_REGISTRATIONS, ModifierSelection, PackageArtifact, PackageId, PackageProfile,
         PackageSelection, PackageStore, Participation, PermissionScope, PreparedAuthoredType, PublishedRoutes,
-        QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, WireCounter, extension_blueprint_id,
+        QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, SdkExport, WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
         modifier_selections, prepare_published_decisions, prepare_services, resolve_extensions, sort_diagnostics,
         validate_modifier_candidate,
@@ -252,6 +252,17 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     fn state(&self) -> &Arc<ManagerState> {
         &self.runtime.inner.extension_manager
+    }
+
+    /// Builds the offline SDK for this host's advertised contracts.
+    pub fn host_sdk(&self) -> ContractResult<SdkExport> {
+        SdkExport::host(self.runtime.extension_registry().description())
+    }
+
+    /// Builds a publisher SDK from a checked, exact installed archive.
+    pub fn publisher_sdk(&self, selection: &PackageSelection) -> ContractResult<SdkExport> {
+        let artifact = self.state().store()?.staged(&selection.package, selection.digest)?;
+        SdkExport::publisher(&artifact)
     }
 
     /// Installs a checked artifact without enabling it.

@@ -7,7 +7,7 @@ use golden_core::{
     application::ProductionRuntime,
     extensions::{
         ArchiveLimits, ChoiceRequest, ChoiceStatus, DiagnosticCode, ExtensionChange, PackageArtifact, PackageManifest,
-        PackageSelection, PackageStore,
+        PackageSelection, PackageStore, PublisherDescription, describe_host,
     },
     parameter::{ParamValue, ParameterEventBehaviour},
     ui_sync::{UiEditIntent, UiProjectFileSpec},
@@ -29,6 +29,32 @@ fn stage(runtime: &ProductionRuntime<FixtureNode>, version: &str, source: &[u8])
     )
     .unwrap();
     runtime.extensions().stage(package.archive_bytes().to_vec()).unwrap()
+}
+
+#[test]
+fn local_sdk_exports_use_the_advertised_host_and_exact_staged_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<FixtureNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let bytes = describe_host::<FixtureNode>().unwrap().canonical_bytes().unwrap();
+    assert_eq!(manager.host_sdk().unwrap().file("sdk.json").unwrap(), bytes);
+
+    let source = b"throw new Error('SDK exports must never activate the package')";
+    let first = stage(&runtime, "1.0.0", source);
+    let second = stage(&runtime, "1.1.0", source);
+    for (selection, version) in [(&first, "1.0.0"), (&second, "1.1.0")] {
+        let sdk = manager.publisher_sdk(selection).unwrap();
+        let published: PublisherDescription = serde_json::from_slice(sdk.file("publisher.json").unwrap()).unwrap();
+        assert_eq!(published.package, selection.package);
+        assert_eq!(published.digest, selection.digest);
+        assert_eq!(published.version.to_string(), version);
+    }
+    assert!(manager.status().active.is_empty());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    io::Read,
+    io::{BufRead, Read},
     num::NonZeroU32,
     ops::Range,
     str::FromStr,
@@ -583,7 +583,74 @@ pub struct PackageInspection {
     pub archive_bytes: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuildHeader {
+    manifest: PackageManifest,
+    files: Vec<BuildFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuildFile {
+    path: PackagePath,
+    bytes: u32,
+}
+
 impl PackageArtifact {
+    /// Reads the compiler's UTF-8 JSON header and its ordered binary payloads.
+    /// The caller supplies file bytes, so this boundary cannot resolve author paths.
+    pub fn pack_compiler_output(mut input: impl BufRead, limits: ArchiveLimits) -> ContractResult<Self> {
+        limits.check()?;
+        let header_limit = u64::from(limits.max_manifest_bytes) + u64::from(limits.max_files) * 512;
+        let mut header = Vec::new();
+        (&mut input)
+            .take(header_limit + 1)
+            .read_until(b'\n', &mut header)
+            .map_err(|error| invalid_package("/build", format!("could not read compiler header: {error}")))?;
+        if header.len() as u64 > header_limit || header.last() != Some(&b'\n') {
+            return Err(invalid_package(
+                "/build",
+                "compiler header exceeds its limit or has no terminator",
+            ));
+        }
+        let BuildHeader { manifest, files } = decode_document(&header, "/build")?;
+        if files.len() >= limits.max_files as usize
+            || files.iter().map(|file| u64::from(file.bytes)).sum::<u64>() > u64::from(limits.max_payload_bytes)
+            || files
+                .iter()
+                .any(|file| file.path.as_str().eq_ignore_ascii_case(MANIFEST_PATH))
+        {
+            return Err(invalid_package(
+                "/files",
+                "compiler file table exceeds the archive budget or names a manifest",
+            ));
+        }
+        archive::validate_paths(files.iter().map(|file| &file.path))?;
+        let mut payloads = BTreeMap::new();
+        for file in files {
+            let mut bytes = vec![0; file.bytes as usize];
+            input.read_exact(&mut bytes).map_err(|error| {
+                invalid_package(
+                    "/files",
+                    format!("could not read {} from the compiler: {error}", file.path),
+                )
+            })?;
+            payloads.insert(file.path, bytes);
+        }
+        if !input
+            .fill_buf()
+            .map_err(|error| invalid_package("/files", error.to_string()))?
+            .is_empty()
+        {
+            return Err(invalid_package(
+                "/files",
+                "compiler supplied bytes beyond the file table",
+            ));
+        }
+        Self::pack(manifest, payloads, limits)
+    }
+
     /// Writes and reopens the deterministic package. An omitted file table is
     /// generated from the payloads. An explicit table must match exactly.
     pub fn pack(

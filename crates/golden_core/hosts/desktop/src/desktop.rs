@@ -49,6 +49,8 @@ pub struct LaunchArgs {
     pub show_help: bool,
     /// Writes the offline extension host description and exits before startup.
     pub export_extension_host: Option<PathBuf>,
+    /// Writes the authoring SDK directory and exits before startup.
+    pub export_extension_sdk: Option<PathBuf>,
     /// Explicit operations requested by the local process owner.
     pub extension_launch: Vec<ExtensionLaunchOperation>,
 }
@@ -250,6 +252,18 @@ where
                 }
                 parsed.export_extension_host = Some(PathBuf::from(path.as_ref()));
             }
+            "--export-extension-sdk" => {
+                let path = args.next().ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidInput, "--export-extension-sdk requires a directory")
+                })?;
+                if path.as_ref().is_empty() || parsed.export_extension_sdk.is_some() {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        "--export-extension-sdk requires one output directory",
+                    ));
+                }
+                parsed.export_extension_sdk = Some(PathBuf::from(path.as_ref()));
+            }
             "--automation-shutdown-file" => {
                 let path = args
                     .next()
@@ -279,10 +293,21 @@ where
     }
 
     parsed.validate_webview_automation()?;
+    parsed.validate_extension_export()?;
     Ok(parsed)
 }
 
 impl LaunchArgs {
+    fn validate_extension_export(&self) -> std::io::Result<()> {
+        if self.export_extension_host.is_some() && self.export_extension_sdk.is_some() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "choose one extension export format",
+            ));
+        }
+        Ok(())
+    }
+
     fn validate_webview_automation(&self) -> std::io::Result<()> {
         if self.automation_webview_debug_port.is_some()
             && (!cfg!(all(target_os = "windows", debug_assertions))
@@ -488,6 +513,13 @@ where
     R: Runtime,
 {
     args.validate_webview_automation()?;
+    args.validate_extension_export()?;
+    if let Some(directory) = &args.export_extension_sdk {
+        let description = golden_engine::extensions::describe_host::<T>().map_err(Error::other)?;
+        return golden_engine::extensions::SdkExport::host(&description)
+            .map_err(Error::other)?
+            .write_to(directory);
+    }
     if let Some(path) = &args.export_extension_host {
         let description = golden_engine::extensions::describe_host::<T>().map_err(Error::other)?;
         let bytes = description.canonical_bytes().map_err(Error::other)?;
@@ -700,6 +732,7 @@ fn print_usage() {
     println!("  --no-remote  Bind UI API to loopback only (blocks non-local browser access).");
     println!("  --automation-shutdown-file PATH  Stop the host when PATH appears.");
     println!("  --export-extension-host PATH  Write the supported extension contracts and exit.");
+    println!("  --export-extension-sdk DIRECTORY  Write offline contracts, declarations and examples.");
     println!("  --install-extension PATH  Stage a local extension archive.");
     println!("  --enable-extension PACKAGE DIGEST  Enable an exact installed extension revision.");
     println!("  --update-extension PACKAGE DIGEST  Replace the enabled revision with an exact installed revision.");

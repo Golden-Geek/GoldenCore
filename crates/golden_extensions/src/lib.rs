@@ -12,6 +12,7 @@ mod package;
 mod payload;
 mod resolution;
 mod schema;
+mod sdk;
 mod service;
 mod store;
 
@@ -26,5 +27,6 @@ pub use management::*;
 pub use package::*;
 pub use resolution::*;
 pub use schema::*;
+pub use sdk::{PublisherDescription, SdkExport};
 pub use service::*;
 pub use store::{PackageProfile, PackagePublication, PackageStore};

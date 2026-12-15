@@ -146,6 +146,26 @@ impl PackageArtifact {
         selected: &BTreeMap<PackageId, PackageRevision>,
         grants: &GrantSet,
     ) -> ContractResult<CompatibilityReport> {
+        self.check_compatibility(host, selected, Some(grants))
+    }
+
+    /// Checks the exported host and selected dependencies without consulting a local profile.
+    /// Checks permission declarations. Local approvals belong to preparation.
+    pub fn offline_compatibility(
+        &self,
+        host: &HostDescription,
+        selected: &BTreeMap<PackageId, PackageRevision>,
+    ) -> ContractResult<CompatibilityReport> {
+        host.check()?;
+        self.check_compatibility(host, selected, None)
+    }
+
+    fn check_compatibility(
+        &self,
+        host: &HostDescription,
+        selected: &BTreeMap<PackageId, PackageRevision>,
+        grants: Option<&GrantSet>,
+    ) -> ContractResult<CompatibilityReport> {
         let manifest = self.manifest();
         let mut report = CompatibilityReport {
             package: manifest.id.clone(),
@@ -322,7 +342,7 @@ impl PackageArtifact {
         let mut denied = BTreeSet::new();
         for need in &manifest.permissions {
             let permission = PermissionScope::from(need);
-            if !grants.allows(self, &permission) {
+            if grants.is_some_and(|grants| !grants.allows(self, &permission)) {
                 let mut diagnostic = issue(
                     manifest,
                     DiagnosticCode::PermissionDenied,

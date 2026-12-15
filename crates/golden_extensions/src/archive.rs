@@ -136,7 +136,7 @@ fn portable_component(part: &str) -> bool {
     )
 }
 
-fn validate_paths<'a>(paths: impl IntoIterator<Item = &'a PackagePath>) -> ContractResult<()> {
+pub(crate) fn validate_paths<'a>(paths: impl IntoIterator<Item = &'a PackagePath>) -> ContractResult<()> {
     let mut names = BTreeMap::new();
     for path in paths {
         let full = path.as_str();

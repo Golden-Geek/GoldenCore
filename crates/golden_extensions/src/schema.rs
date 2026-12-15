@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -485,10 +485,82 @@ impl CompiledSchema {
 
     /// The structural TypeScript type of this schema. Runtime checks enforce bounds.
     pub fn typescript_type(&self) -> String {
-        self.ts_type(&self.root)
+        self.ts_type(&self.root, None)
     }
 
-    fn ts_type(&self, schema: &Schema) -> String {
+    /// Keeps shared definitions in one declaration instead of expanding a schema DAG.
+    pub(crate) fn sdk_types(&self, name: &str) -> (String, String) {
+        let declaration = if self.definitions.is_empty() {
+            String::new()
+        } else {
+            let mut declaration = format!("interface {name} {{\n");
+            for (id, schema) in &self.definitions {
+                use std::fmt::Write;
+                let _ = writeln!(
+                    declaration,
+                    "    {}: {};",
+                    quoted(id.as_str()),
+                    self.ts_type(schema, Some(name)),
+                );
+            }
+            declaration.push_str("}\n");
+            declaration
+        };
+        (self.ts_type(&self.root, Some(name)), declaration)
+    }
+
+    /// A small data-only example. Authority-bearing values must come from the live host.
+    pub(crate) fn sdk_example(&self) -> Option<Value> {
+        const EXAMPLE_VALUES: u32 = 4096;
+        const EXAMPLE_BYTES: usize = 16 * 1024;
+        let mut remaining = EXAMPLE_VALUES;
+        let example = self.example(&self.root, &mut remaining)?;
+        self.validate(&example).ok()?;
+        (crate::canonical_bytes(&example).ok()?.len() <= EXAMPLE_BYTES).then_some(example)
+    }
+
+    fn example(&self, schema: &Schema, remaining: &mut u32) -> Option<Value> {
+        *remaining = remaining.checked_sub(1)?;
+        Some(match schema {
+            Schema::Boolean => Value::Bool(false),
+            Schema::Integer { min, max } => Value::from(0_i64.clamp(*min, *max)),
+            Schema::Number { min, max } => Value::Number(Number::from_f64(
+                0.0_f64.max(min.unwrap_or(f64::MIN)).min(max.unwrap_or(f64::MAX)),
+            )?),
+            Schema::String { .. } => Value::String(String::new()),
+            Schema::Enum { keys } => Value::String(keys.first()?.to_string()),
+            Schema::Uuid => Value::String(Uuid::nil().to_string()),
+            Schema::Reference { .. } | Schema::Resource { .. } => return None,
+            Schema::Record { fields } => Value::Object(self.example_fields(fields, remaining)?),
+            Schema::TaggedUnion { tag, variants } => {
+                let first = variants.first()?;
+                let mut fields = self.example_fields(&first.fields, remaining)?;
+                fields.insert(tag.clone(), Value::String(first.id.to_string()));
+                Value::Object(fields)
+            }
+            Schema::List { min_items, item, .. } => {
+                if *min_items > *remaining {
+                    return None;
+                }
+                Value::Array(
+                    (0..*min_items)
+                        .map(|_| self.example(item, remaining))
+                        .collect::<Option<_>>()?,
+                )
+            }
+            Schema::Named { id } => self.example(&self.definitions[id], remaining)?,
+        })
+    }
+
+    fn example_fields(&self, fields: &[Field], remaining: &mut u32) -> Option<Map<String, Value>> {
+        fields
+            .iter()
+            .filter(|field| field.required)
+            .map(|field| Some((field.name.clone(), self.example(&field.schema, remaining)?)))
+            .collect()
+    }
+
+    fn ts_type(&self, schema: &Schema, definitions: Option<&str>) -> String {
         match schema {
             Schema::Boolean => "boolean".into(),
             Schema::Integer { .. } | Schema::Number { .. } => "number".into(),
@@ -500,22 +572,25 @@ impl CompiledSchema {
                 .map(|key| quoted(key.as_str()))
                 .collect::<Vec<_>>()
                 .join(" | "),
-            Schema::Record { fields } => ts_record(self.ts_fields(fields)),
+            Schema::Record { fields } => ts_record(self.ts_fields(fields, definitions)),
             Schema::TaggedUnion { tag, variants } => variants
                 .iter()
                 .map(|variant| {
                     let mut fields = vec![format!("{}: {}", quoted(tag), quoted(variant.id.as_str()))];
-                    fields.extend(self.ts_fields(&variant.fields));
+                    fields.extend(self.ts_fields(&variant.fields, definitions));
                     ts_record(fields)
                 })
                 .collect::<Vec<_>>()
                 .join(" | "),
-            Schema::List { item, .. } => format!("Array<{}>", self.ts_type(item)),
-            Schema::Named { id } => self.ts_type(&self.definitions[id]),
+            Schema::List { item, .. } => format!("Array<{}>", self.ts_type(item, definitions)),
+            Schema::Named { id } => match definitions {
+                Some(name) => format!("{name}[{}]", quoted(id.as_str())),
+                None => self.ts_type(&self.definitions[id], None),
+            },
         }
     }
 
-    fn ts_fields(&self, fields: &[Field]) -> Vec<String> {
+    fn ts_fields(&self, fields: &[Field], definitions: Option<&str>) -> Vec<String> {
         fields
             .iter()
             .map(|field| {
@@ -523,7 +598,7 @@ impl CompiledSchema {
                     "{}{}: {}",
                     quoted(&field.name),
                     if field.required { "" } else { "?" },
-                    self.ts_type(&field.schema)
+                    self.ts_type(&field.schema, definitions)
                 )
             })
             .collect()

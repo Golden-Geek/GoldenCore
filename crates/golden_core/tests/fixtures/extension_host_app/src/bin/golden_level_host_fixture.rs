@@ -33,6 +33,17 @@ const BROKEN: &[u8] = b"export default {activate(){}}";
 
 fn main() -> io::Result<()> {
     let args = parse_launch_args_from_env()?;
+    let context = tauri::generate_context!();
+    if args.export_extension_host.is_some() || args.export_extension_sdk.is_some() {
+        return run_default_with_services::<BehaviorNode, _>(
+            context,
+            DesktopHostConfig {
+                ui_server: UiServerConfig::default(),
+                dev_server: None,
+            },
+            HostServices::default(),
+        );
+    }
     let headless = args.headless;
     let stop = args
         .automation_shutdown_file
@@ -69,7 +80,7 @@ fn main() -> io::Result<()> {
             })
         });
     run_default_with_services::<BehaviorNode, _>(
-        tauri::generate_context!(),
+        context,
         DesktopHostConfig {
             ui_server: UiServerConfig {
                 frontend_assets: FRONTEND,

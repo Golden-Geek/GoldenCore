@@ -240,7 +240,8 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     use golden_extensions::{
         AuthoredType, AuthoredTypeIdentity, CompatibilityReport, ContractRequirement, DecisionChoice, Diagnostic,
         ExtensionStatus, HostDescription, ImplementationKey, ModifierSelection, PackageInspection, PackageManifest,
-        PackageVersion, ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI, ServiceAvailability, WireCounter,
+        PackageVersion, PublisherDescription, ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI,
+        ServiceAvailability, WireCounter,
     };
 
     if out_dir.exists() {
@@ -258,6 +259,7 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<PackageVersion>(&config, "PackageVersion");
     export_binding::<PackageInspection>(&config, "PackageInspection");
     export_binding::<PackageManifest>(&config, "PackageManifest");
+    export_binding::<PublisherDescription>(&config, "PublisherDescription");
     export_binding::<CompatibilityReport>(&config, "CompatibilityReport");
     export_binding::<ResolutionPlan>(&config, "ResolutionPlan");
     export_binding::<ResolutionImpact>(&config, "ResolutionImpact");
@@ -275,6 +277,55 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     );
     fs::write(&path, source).unwrap_or_else(|err| panic!("failed to write {}: {}", path.display(), err));
     normalize_generated_typescript_bindings(out_dir);
+}
+
+/// Generates the wire types that ship with the standalone author SDK package.
+#[cfg(feature = "extension-contracts")]
+fn generate_extension_author_types(out_file: &Path) -> Result<(), String> {
+    use golden_extensions::{
+        Diagnostic, HostDescription, PackageManifest, PublisherDescription, SDK_ABI, ServiceAvailability,
+    };
+    use std::{collections::BTreeMap, fmt::Write};
+    use ts_rs::{Dependency, TypeVisitor};
+
+    struct Declarations {
+        config: Config,
+        types: BTreeMap<String, String>,
+    }
+
+    impl TypeVisitor for Declarations {
+        fn visit<T: TS + 'static + ?Sized>(&mut self) {
+            let Some(dependency) = Dependency::from_ty::<T>(&self.config) else {
+                return;
+            };
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.types.entry(dependency.ts_name) {
+                slot.insert(T::decl(&self.config));
+                T::visit_dependencies(self);
+            }
+        }
+    }
+
+    let mut declarations = Declarations {
+        config: Config::new().with_large_int("number"),
+        types: BTreeMap::new(),
+    };
+    declarations.visit::<PackageManifest>();
+    declarations.visit::<HostDescription>();
+    declarations.visit::<PublisherDescription>();
+    declarations.visit::<Diagnostic>();
+    declarations.visit::<ServiceAvailability>();
+    let mut output = String::from("// Generated from Golden Extensions wire types. Do not edit manually.\n");
+    let _ = writeln!(output, "export declare const SDK_ABI: {SDK_ABI};");
+    for declaration in declarations.types.values() {
+        output.push_str("export ");
+        for line in declaration.lines() {
+            let _ = writeln!(output, "{}", line.trim_end());
+        }
+    }
+    if let Some(parent) = out_file.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::write(out_file, output).map_err(|error| error.to_string())
 }
 
 /// Small command-line wrapper around the codegen helpers.
@@ -323,8 +374,17 @@ pub fn run_cli() -> Result<(), String> {
             #[cfg(not(feature = "extension-contracts"))]
             Err("`extension-contracts` requires the extension-contracts feature".to_string())
         }
+        "extension-author-types" => {
+            let Some(_out_file) = args.next() else {
+                return Err("missing <out-file> for `extension-author-types`".into());
+            };
+            #[cfg(feature = "extension-contracts")]
+            return generate_extension_author_types(Path::new(&_out_file));
+            #[cfg(not(feature = "extension-contracts"))]
+            Err("`extension-author-types` requires the extension-contracts feature".into())
+        }
         other => Err(format!(
-            "unknown command `{other}`: expected `app-nodes`, `ui-protocol`, `graph-ui`, or `extension-contracts`"
+            "unknown command `{other}`: expected `app-nodes`, `ui-protocol`, `graph-ui`, `extension-contracts`, or `extension-author-types`"
         )),
     }
 }

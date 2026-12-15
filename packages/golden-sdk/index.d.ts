@@ -1,0 +1,125 @@
+import type {
+	Contribution,
+	FeatureRequirement,
+	PackageDependency,
+	PackageManifest,
+	ServiceAvailability,
+	ServiceDescriptor,
+	ServiceRequirement
+} from './generated/wire.js';
+
+export type {
+	ContractDescriptor,
+	Diagnostic,
+	HostDescription,
+	PackageManifest,
+	PublisherDescription,
+	SchemaDocument,
+	ServiceDescriptor
+} from './generated/wire.js';
+
+/** Extended by the selected host and any imported publisher SDKs. */
+export interface FeatureContracts {}
+export interface ServiceContracts {}
+
+type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
+type WithDefaults<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
+type AuthorRequirement = WithDefaults<FeatureRequirement, 'minMinor' | 'owner'>;
+type AuthorDependency = WithDefaults<PackageDependency, 'optional'>;
+type AuthorServiceRequirement = ReadonlyData<WithDefaults<ServiceRequirement, 'minMinor' | 'optional'>>;
+type AuthorContribution = ReadonlyData<
+	Pick<Contribution, 'id' | 'contract' | 'major' | 'kind'> &
+		Partial<Omit<Contribution, 'id' | 'contract' | 'major' | 'kind'>>
+>;
+type Metadata = ReadonlyData<
+	Pick<PackageManifest, 'id' | 'name' | 'version'> &
+		Partial<Omit<PackageManifest,
+			'id' | 'name' | 'version' | 'format' | 'sdkAbi' | 'behavior' | 'files' |
+			'contributes' | 'publishesServices' | 'usesServices' | 'requires' | 'optional' | 'dependencies'
+		>> & {
+			requires?: AuthorRequirement[];
+			optional?: AuthorRequirement[];
+			dependencies?: AuthorDependency[];
+		}
+>;
+type FeatureBinding = { handler: string; kind: 'provide' | 'replace' | 'modify' };
+type FeatureHandlers<C extends readonly AuthorContribution[]> = Extract<C[number], FeatureBinding>;
+type FeatureKey<C extends AuthorContribution> = `${C['contract']}@${C['major']}`;
+type SignatureAt<M, K> = K extends keyof M ? M[K] : never;
+type In<S> = S extends { input: infer T } ? T : never;
+type Out<S> = S extends { output: infer T } ? T : never;
+type FeatureInput<C extends AuthorContribution> = C extends { kind: 'modify'; stage: 'output' }
+	? Out<SignatureAt<FeatureContracts, FeatureKey<C>>>
+	: In<SignatureAt<FeatureContracts, FeatureKey<C>>>;
+type FeatureOutput<C extends AuthorContribution> = C extends { kind: 'modify'; stage: 'input' }
+	? In<SignatureAt<FeatureContracts, FeatureKey<C>>>
+	: Out<SignatureAt<FeatureContracts, FeatureKey<C>>>;
+
+type ServiceHandler<S extends readonly ReadonlyData<ServiceDescriptor>[]> = {
+	[K in S[number] as K['key']]: K['methods'][number];
+};
+type HandlerRegistration<S extends readonly ReadonlyData<ServiceDescriptor>[]> = {
+	[K in keyof ServiceHandler<S>]: ServiceHandler<S>[K] extends infer M
+		? M extends { id: string; handler: string } ? M & { key: K } : never
+		: never;
+}[keyof ServiceHandler<S>];
+type MethodSignature<K, M> = SignatureAt<SignatureAt<ServiceContracts, K>, M>;
+type RegisteredSignature<R> = R extends { key: infer K; id: infer M } ? MethodSignature<K, M> : never;
+type RequiredMethods<U extends readonly AuthorServiceRequirement[], K> =
+	Extract<U[number], { key: K }>['methods'][number];
+type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
+	readonly features: {
+		candidates(contract: keyof FeatureContracts & string): readonly string[];
+	};
+	readonly services: {
+		resolve<K extends U[number]['key'] & keyof ServiceContracts,
+			M extends RequiredMethods<U, K> & keyof ServiceContracts[K]>(
+			service: K,
+			method: M
+		): ((input: In<MethodSignature<K, M>>) => Promise<Out<MethodSignature<K, M>>>) | null;
+	};
+};
+
+type ActivationContext<
+	C extends readonly AuthorContribution[],
+	S extends readonly ReadonlyData<ServiceDescriptor>[],
+	U extends readonly AuthorServiceRequirement[]
+> = {
+	readonly features: {
+		bind<N extends FeatureHandlers<C>['handler']>(
+			handler: N,
+			implementation: (
+				input: FeatureInput<Extract<FeatureHandlers<C>, { handler: N }>>
+			) => FeatureOutput<Extract<FeatureHandlers<C>, { handler: N }>>
+		): void;
+	};
+	readonly services: {
+		bind<N extends HandlerRegistration<S>['handler']>(
+			handler: N,
+			implementation: (
+				input: In<RegisteredSignature<Extract<HandlerRegistration<S>, { handler: N }>>>,
+				context: ServiceContext<U>
+			) => Out<RegisteredSignature<Extract<HandlerRegistration<S>, { handler: N }>>> |
+				Promise<Out<RegisteredSignature<Extract<HandlerRegistration<S>, { handler: N }>>>>
+		): void;
+		onAvailability(callback: (entries: readonly ServiceAvailability[]) => void): void;
+	};
+};
+
+type Definition<
+	C extends readonly AuthorContribution[],
+	S extends readonly ReadonlyData<ServiceDescriptor>[],
+	U extends readonly AuthorServiceRequirement[]
+> = Metadata & {
+	readonly contributes?: C;
+	readonly publishesServices?: S;
+	readonly usesServices?: U;
+	activate(context: ActivationContext<C, S, U>): void | Promise<void>;
+};
+
+/** Declares an extension whose metadata is read statically by Golden's compiler. */
+export function defineExtension<
+	const C extends readonly AuthorContribution[] = [],
+	const S extends readonly ReadonlyData<ServiceDescriptor>[] = [],
+	const U extends readonly AuthorServiceRequirement[] = []
+>(definition: Definition<C, S, U>): Definition<C, S, U>;
