@@ -3,11 +3,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use super::guest::{QuotaPermit, RequestQuota};
 use super::{ActiveExtension, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase};
 
 struct LiveLease {
     identity: ActiveExtension,
     live: AtomicBool,
+    requests: Arc<RequestQuota>,
 }
 
 /// An owned generation token. Keeping it alive does not keep admission open.
@@ -15,11 +17,16 @@ struct LiveLease {
 pub struct ExtensionLease(Arc<LiveLease>);
 
 impl ExtensionLease {
-    pub(crate) fn new(identity: ActiveExtension) -> Self {
+    pub(crate) fn new(identity: ActiveExtension, requests: Arc<RequestQuota>) -> Self {
         Self(Arc::new(LiveLease {
             identity,
             live: AtomicBool::new(true),
+            requests,
         }))
+    }
+
+    pub(crate) fn reserve_request(&self, bytes: usize) -> ContractResult<QuotaPermit> {
+        self.0.requests.reserve(bytes)
     }
 
     /// Returns the identity of the generation that issued this lease.

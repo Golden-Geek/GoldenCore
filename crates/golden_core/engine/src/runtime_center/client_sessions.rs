@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::ExtensionGestureOwner;
 use std::sync::atomic::AtomicBool;
 
 /// Lifetime of a UI connection. Hosts close it when the physical connection ends.
@@ -45,6 +46,7 @@ impl UiClientLease {
 pub(super) struct UiSessionLease {
     lease: UiClientLease,
     edit_id: String,
+    extension: Option<Arc<ExtensionGestureOwner>>,
 }
 
 impl UiSessionLease {
@@ -61,7 +63,8 @@ impl<T: Node> ProductionState<T> {
         let Some((owner, client)) = self.ui_session_lease.as_ref().zip(client) else {
             return false;
         };
-        if !Arc::ptr_eq(&owner.lease.closed, &client.closed)
+        if owner.extension.is_some()
+            || !Arc::ptr_eq(&owner.lease.closed, &client.closed)
             || owner.lease.client_instance_id() == client.client_instance_id()
         {
             return false;
@@ -78,7 +81,12 @@ impl<T: Node> ProductionState<T> {
         };
         // Live connections cost one atomic read per actor turn; compare identifiers
         // only when releasing a closed lifetime.
-        if !owner.lease.is_closed() {
+        if !owner.lease.is_closed()
+            && owner
+                .extension
+                .as_ref()
+                .is_none_or(|extension| extension.is_live(&self.engine, self.project_generation()))
+        {
             return false;
         }
         if !owner.matches(&self.engine) {
@@ -88,6 +96,40 @@ impl<T: Node> ProductionState<T> {
         let owner = self.ui_session_lease.take().expect("closed session owner");
         self.engine
             .finish_ui_edit_session(owner.lease.client_instance_id(), &owner.edit_id)
+    }
+
+    pub(crate) fn has_extension_ui_session(&self) -> bool {
+        self.ui_session_lease
+            .as_ref()
+            .is_some_and(|session| session.extension.is_some() && session.matches(&self.engine))
+    }
+
+    pub(crate) fn owns_extension_ui_session(&self, owner: &Arc<ExtensionGestureOwner>) -> bool {
+        self.ui_session_lease.as_ref().is_some_and(|session| {
+            session
+                .extension
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, owner))
+                && session.matches(&self.engine)
+        })
+    }
+
+    pub(crate) fn track_extension_ui_session(&mut self, lease: &UiClientLease, owner: Arc<ExtensionGestureOwner>) {
+        self.track_ui_session_lease(Some(lease), true);
+        self.ui_session_lease
+            .as_mut()
+            .expect("begun extension UI session")
+            .extension = Some(owner);
+    }
+
+    pub(crate) fn finish_extension_ui_session(&mut self) -> bool {
+        if self.has_extension_ui_session() {
+            let owner = self.ui_session_lease.take().expect("active extension UI session");
+            return self
+                .engine
+                .finish_ui_edit_session(owner.lease.client_instance_id(), &owner.edit_id);
+        }
+        false
     }
 
     pub(crate) fn track_ui_session_lease(&mut self, lease: Option<&UiClientLease>, began: bool) {
@@ -108,6 +150,7 @@ impl<T: Node> ProductionState<T> {
             self.ui_session_lease = Some(UiSessionLease {
                 lease: lease.clone(),
                 edit_id: edit_id.to_owned(),
+                extension: None,
             });
         }
     }

@@ -117,6 +117,13 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         std::collections::HashSet::new()
     }
 
+    /// Maps a user gesture scope to its editable target and fields.
+    fn extension_gesture_scope(
+        _scope: &crate::extensions::LocalId,
+    ) -> Option<crate::application::ExtensionProjectScope> {
+        None
+    }
+
     /// Prepares an admitted declarative contribution as an ordinary Golden blueprint.
     /// Preparation runs off the actor and may not acquire live resources or edit a project.
     fn prepare_extension_catalog(

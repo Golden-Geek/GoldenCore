@@ -173,7 +173,14 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 if client.as_ref().is_some_and(UiClientLease::is_closed) {
                     return Err(ApplicationError::Control(ControlError::cancelled()));
                 }
-                if let Some(error) = state.project_pause_error().map(str::to_string) {
+                let blocked = if state.has_extension_ui_session() {
+                    Some(("extension_gesture_active", "an extension gesture owns the active edit session".into()))
+                } else {
+                    state.project_pause_error().map(|error| {
+                        ("project_runtime_paused", format!("project runtime is paused: {error}"))
+                    })
+                };
+                if let Some((code, message)) = blocked {
                     return Ok(intents
                         .into_iter()
                         .map(|_| {
@@ -190,8 +197,8 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                                 project_generation,
                                 rejected_ack(
                                     &state.engine,
-                                    "project_runtime_paused",
-                                    format!("project runtime is paused: {error}"),
+                                    code,
+                                    message.clone(),
                                 ),
                                 events,
                                 false,

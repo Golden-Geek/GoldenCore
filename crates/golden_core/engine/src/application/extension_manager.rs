@@ -18,7 +18,7 @@ use crate::{
         ExtensionLease, MAX_REGISTRATIONS, PackageArtifact, PackageId, PackageProfile, PackageSelection, PackageStore,
         Participation, PreparedAuthoredType, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan,
         ResolvedContribution, WireCounter, extension_blueprint_id,
-        guest::{GuestHost, GuestWorker},
+        guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
         resolve_extensions, sort_diagnostics,
     },
 };
@@ -26,6 +26,7 @@ use crate::{
 use super::{
     ProductionRuntime,
     extension_catalog::{self, CatalogFence, CatalogPublication},
+    publish_event_capture,
 };
 
 const MAX_PREPARATIONS: usize = 8;
@@ -54,6 +55,10 @@ struct Unconfirmed {
 }
 
 impl ManagerState {
+    pub(super) fn reserve_request(&self, bytes: usize) -> ContractResult<QuotaPermit> {
+        self.guest_host.reserve_request(bytes)
+    }
+
     pub(super) fn new(store: Option<PackageStore>) -> ContractResult<Self> {
         let profile = store
             .as_ref()
@@ -466,11 +471,17 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .iter()
             .map(|(id, package)| {
                 let lease = if prepare.contains(id) {
-                    ExtensionLease::new(ActiveExtension {
-                        selection: package.selection.clone(),
-                        origin: package.origin.clone(),
-                        generation: admission.serial,
-                    })
+                    let requests = guests
+                        .get(id)
+                        .map_or_else(RequestQuota::package, |worker| worker.request_budget());
+                    ExtensionLease::new(
+                        ActiveExtension {
+                            selection: package.selection.clone(),
+                            origin: package.origin.clone(),
+                            generation: admission.serial,
+                        },
+                        requests,
+                    )
                 } else {
                     base.lease(id).expect("unchanged generation has a lease")
                 };
@@ -532,6 +543,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let manager = state.clone();
         let serial = admission.serial;
         let read_model = self.runtime.inner.read_model.clone();
+        let project_document = self.runtime.inner.project_document.clone();
+        let publication_hook = self.runtime.inner.read_model_publication_hook.clone();
         let published = self.runtime.inner.extensions.clone();
         let retired_status: Vec<_> = retiring.iter().map(|lease| lease.identity().clone()).collect();
         let result = self
@@ -589,8 +602,16 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 if manager.closed.load(Ordering::Acquire) {
                     manager.close(&next);
                 }
+                state.release_closed_ui_session();
                 catalog.publish(&mut state.engine);
-                read_model.publish_engine_events_since(&mut state.engine, before);
+                let capture = read_model.collect_event_batch(&mut state.engine, before);
+                publish_event_capture(
+                    &project_document,
+                    &read_model,
+                    &publication_hook,
+                    &mut state.engine,
+                    capture,
+                );
                 Ok((retired, base))
             })
             .map_err(control_error)

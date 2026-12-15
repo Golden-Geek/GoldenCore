@@ -608,6 +608,7 @@ impl<T: Node> ProductionState<T> {
             });
         }
 
+        self.finish_extension_ui_session();
         let previous = std::mem::replace(&mut self.engine, engine);
         self.ui_session_lease = None;
         self.semantic = semantic;

@@ -27,16 +27,40 @@ pub enum ExtensionObservationTarget {
     Authored(QualifiedId),
 }
 
-/// Host policy for reading and subscribing to typed fields on one live instance.
-pub struct ExtensionObservationScope {
+/// Host policy for accessing typed fields on one live instance.
+pub struct ExtensionProjectScope {
     /// Feature the package must publish or consume through an admitted binding.
     pub feature: ContractKey,
     /// Exact node type permitted by the scope.
     pub target_type: ExtensionObservationTarget,
-    /// Direct parameter declaration IDs visible in this scope.
+    /// Direct parameter declaration IDs covered by this scope.
     pub fields: HashSet<DeclId>,
 }
 
+/// Host policy for reading and subscribing to typed fields.
+pub type ExtensionObservationScope = ExtensionProjectScope;
+
+#[derive(Clone, Copy)]
+pub(super) enum ScopeUse {
+    Observe,
+    Gesture,
+}
+
+impl ScopeUse {
+    fn policy<T: ProjectLifecycle>(self, scope: &LocalId) -> Option<ExtensionProjectScope> {
+        match self {
+            Self::Observe => T::extension_observation_scope(scope),
+            Self::Gesture => T::extension_gesture_scope(scope),
+        }
+    }
+
+    fn grants(self) -> [PermissionKind; 2] {
+        match self {
+            Self::Observe => [PermissionKind::ProjectRead, PermissionKind::ProjectObserve],
+            Self::Gesture => [PermissionKind::Command, PermissionKind::ProjectWrite],
+        }
+    }
+}
 /// Scoped initial state captured together with its event replay boundary.
 pub struct ExtensionObservationSnapshot {
     /// Authored document revision represented by the snapshot.
@@ -83,7 +107,7 @@ pub struct ExtensionParameterChange {
 /// A cause received through a scoped subscription. Its owner and route are fixed by the host.
 #[derive(Clone)]
 pub struct ExtensionObservationCause {
-    binding: Arc<ObservationBinding>,
+    binding: Arc<ProjectScopeBinding>,
     branch: CausalBranch,
 }
 
@@ -121,7 +145,7 @@ impl ExtensionObservationCause {
         target: NodeUuid,
     ) -> Result<HashSet<NodeUuid>, ApplicationError> {
         let binding = &self.binding;
-        let (policy, active) = check_binding(state, binding)?;
+        let (policy, active) = check_binding(state, binding, ScopeUse::Observe)?;
         if target != binding.target_uuid || key != &policy.feature {
             return Err(reject(
                 DiagnosticCode::PermissionDenied,
@@ -169,18 +193,58 @@ pub struct ExtensionObservationBatch {
 
 /// A native host-owned subscription. The package and attachment are fixed at admission.
 pub struct ExtensionObservation {
-    binding: Arc<ObservationBinding>,
+    binding: Arc<ProjectScopeBinding>,
     watermark: Option<EngineTime>,
 }
 
 #[derive(Clone)]
-struct ObservationBinding {
+pub(super) struct ProjectScopeBinding {
     owner: ExtensionLease,
     scope: LocalId,
     project_generation: ProjectGeneration,
     target_uuid: NodeUuid,
-    target: NodeAttachment,
+    pub(super) target: NodeAttachment,
     fields: Vec<ObservedField>,
+}
+
+impl ProjectScopeBinding {
+    pub(super) fn reserve_request(
+        &self,
+        bytes: usize,
+    ) -> Result<crate::extensions::guest::QuotaPermit, ApplicationError> {
+        self.owner.reserve_request(bytes).map_err(ApplicationError::Extension)
+    }
+
+    pub(super) fn permits_field(&self, uuid: NodeUuid) -> bool {
+        self.fields.iter().any(|field| field.uuid == uuid)
+    }
+
+    pub(super) fn is_live<T: Node>(&self, engine: &Engine<T>, generation: ProjectGeneration) -> bool {
+        if self.project_generation != generation || self.owner.check().is_err() || !self.is_attached(engine) {
+            return false;
+        }
+        if engine.authored_extension_type(self.target.node).is_some()
+            && engine.authored_extension_lease(self.target.node).is_err()
+        {
+            return false;
+        }
+        let package = &self.owner.identity().selection.package;
+        engine.extension_registry().is_some_and(|registry| {
+            registry.lease(package).is_some_and(|active| active.same(&self.owner))
+                && registry.guests.get(package).is_none_or(|worker| worker.is_live())
+        })
+    }
+
+    pub(super) fn is_attached<T: Node>(&self, engine: &Engine<T>) -> bool {
+        engine.node_attachment(self.target_uuid) == Some(self.target)
+            && self.fields.iter().all(|field| {
+                engine.node_attachment(field.uuid) == Some(field.attachment)
+                    && engine.nodes.get(field.attachment.node).is_some_and(|node| {
+                        let data = node.node_data();
+                        data.parent == Some(self.target.node) && data.meta.decl_id == field.name
+                    })
+            })
+    }
 }
 
 #[derive(Clone)]
@@ -200,35 +264,13 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         target_uuid: NodeUuid,
         fields: Vec<DeclId>,
     ) -> Result<(ExtensionObservation, ExtensionObservationSnapshot), ApplicationError> {
-        if fields.is_empty() || fields.len() > MAX_FIELDS || fields.iter().any(|field| field.0.len() > 128) {
-            return Err(reject(DiagnosticCode::InvalidPayload, "invalid observation fields"));
-        }
-        let fields = fields.into_iter().collect::<HashSet<_>>();
+        let fields = scope_fields(fields)?;
         let owner = owner.clone();
         self.inner
             .control
             .handle()
             .call(move |state| {
-                let (policy, _) = authorize(state, &owner, &scope, target_uuid)?;
-                if !fields.is_subset(&policy.fields) {
-                    return Err(reject(
-                        DiagnosticCode::PermissionDenied,
-                        "scope does not grant these fields",
-                    ));
-                }
-                let target = state
-                    .engine
-                    .node_attachment(target_uuid)
-                    .expect("authorized target exists");
-                let fields = bind_fields(&state.engine, target, &fields)?;
-                let binding = ObservationBinding {
-                    owner,
-                    scope,
-                    project_generation: state.project_generation(),
-                    target_uuid,
-                    target,
-                    fields,
-                };
+                let binding = bind_scope(state, owner, scope, target_uuid, fields, ScopeUse::Observe)?;
                 let snapshot = snapshot(state, &binding)?;
                 Ok((
                     ExtensionObservation {
@@ -253,7 +295,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .control
             .handle()
             .call(move |state| {
-                check_binding(state, &binding)?;
+                check_binding(state, &binding, ScopeUse::Observe)?;
                 replay(&mut state.engine, &binding, from)
             })?
             .output?;
@@ -272,7 +314,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .control
             .handle()
             .call(move |state| {
-                check_binding(state, &binding)?;
+                check_binding(state, &binding, ScopeUse::Observe)?;
                 snapshot(state, &binding)
             })?
             .output?;
@@ -281,12 +323,50 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     }
 }
 
+pub(super) fn scope_fields(fields: Vec<DeclId>) -> Result<HashSet<DeclId>, ApplicationError> {
+    if fields.is_empty() || fields.len() > MAX_FIELDS || fields.iter().any(|field| field.0.len() > 128) {
+        return Err(reject(DiagnosticCode::InvalidPayload, "invalid scoped fields"));
+    }
+    Ok(fields.into_iter().collect())
+}
+
+pub(super) fn bind_scope<T: ProjectLifecycle>(
+    state: &ProductionState<T>,
+    owner: ExtensionLease,
+    scope: LocalId,
+    target_uuid: NodeUuid,
+    fields: HashSet<DeclId>,
+    use_scope: ScopeUse,
+) -> Result<ProjectScopeBinding, ApplicationError> {
+    let (policy, _) = authorize(state, &owner, &scope, target_uuid, use_scope)?;
+    if !fields.is_subset(&policy.fields) {
+        return Err(reject(
+            DiagnosticCode::PermissionDenied,
+            "scope does not grant these fields",
+        ));
+    }
+    let target = state
+        .engine
+        .node_attachment(target_uuid)
+        .expect("authorized target exists");
+    let fields = bind_fields(&state.engine, target, &fields)?;
+    Ok(ProjectScopeBinding {
+        owner,
+        scope,
+        target_uuid,
+        target,
+        fields,
+        project_generation: state.project_generation(),
+    })
+}
+
 fn authorize<'a, T: ProjectLifecycle>(
     state: &'a ProductionState<T>,
     owner: &ExtensionLease,
     scope: &LocalId,
     target_uuid: NodeUuid,
-) -> Result<(ExtensionObservationScope, &'a ResolvedPackage), ApplicationError> {
+    use_scope: ScopeUse,
+) -> Result<(ExtensionProjectScope, &'a ResolvedPackage), ApplicationError> {
     owner.check().map_err(ApplicationError::Extension)?;
     let engine = &state.engine;
     let package = &owner.identity().selection.package;
@@ -294,22 +374,19 @@ fn authorize<'a, T: ProjectLifecycle>(
         .extension_registry()
         .ok_or_else(|| reject(DiagnosticCode::Unavailable, "no extension registry"))?;
     if !registry.lease(package).is_some_and(|active| active.same(owner)) {
-        return Err(reject(DiagnosticCode::StaleGeneration, "observation owner has retired"));
+        return Err(reject(DiagnosticCode::StaleGeneration, "scope owner has retired"));
     }
     if registry.guests.get(package).is_some_and(|worker| !worker.is_live()) {
         return Err(reject(
             DiagnosticCode::Unavailable,
-            "observation owner's behavior is unavailable",
+            "scope owner's behavior is unavailable",
         ));
     }
     let plan = registry.plan().expect("active extension lease has a resolution plan");
     let active = plan.active.get(package).expect("active extension lease has a package");
-    let policy = T::extension_observation_scope(scope).ok_or_else(|| {
-        reject(
-            DiagnosticCode::PermissionDenied,
-            "host does not provide this observation scope",
-        )
-    })?;
+    let policy = use_scope
+        .policy::<T>(scope)
+        .ok_or_else(|| reject(DiagnosticCode::PermissionDenied, "host does not provide this scope"))?;
     let owns_feature = plan
         .feature(&policy.feature)
         .is_some_and(|feature| feature.publisher.as_ref() == Some(&active.selection));
@@ -317,12 +394,14 @@ fn authorize<'a, T: ProjectLifecycle>(
         .feature_binding(&policy.feature)
         .is_some_and(|binding| binding.target.is_some());
     if !(owns_feature || bound_feature)
-        || !has_grant(active, scope, PermissionKind::ProjectRead)
-        || !has_grant(active, scope, PermissionKind::ProjectObserve)
+        || !use_scope
+            .grants()
+            .into_iter()
+            .all(|kind| has_grant(active, scope, kind))
     {
         return Err(reject(
             DiagnosticCode::PermissionDenied,
-            "package lacks the feature binding or observation grants",
+            "package lacks the feature binding or scoped grants",
         ));
     }
     if state.project_pause_error().is_some() {
@@ -331,7 +410,7 @@ fn authorize<'a, T: ProjectLifecycle>(
     let node = engine
         .node_id_by_uuid(target_uuid)
         .filter(|node| engine.is_descendant_of(*node, engine.root) && engine.is_effectively_enabled(*node))
-        .ok_or_else(|| reject(DiagnosticCode::StaleTarget, "observation target is absent or inactive"))?;
+        .ok_or_else(|| reject(DiagnosticCode::StaleTarget, "scoped target is absent or inactive"))?;
     let authored = engine.authored_extension_type(node);
     let matches_type = match &policy.target_type {
         ExtensionObservationTarget::Native(expected) => {
@@ -409,17 +488,20 @@ fn bind_fields<T: Node>(
     Ok(bound)
 }
 
-fn check_binding<'a, T: ProjectLifecycle>(
+pub(super) fn check_binding<'a, T: ProjectLifecycle>(
     state: &'a ProductionState<T>,
-    binding: &ObservationBinding,
-) -> Result<(ExtensionObservationScope, &'a ResolvedPackage), ApplicationError> {
+    binding: &ProjectScopeBinding,
+    use_scope: ScopeUse,
+) -> Result<(ExtensionProjectScope, &'a ResolvedPackage), ApplicationError> {
     if state.project_generation() != binding.project_generation {
-        return Err(reject(DiagnosticCode::StaleProject, "observation project was replaced"));
+        return Err(reject(DiagnosticCode::StaleProject, "scoped project was replaced"));
     }
-    let (policy, active) = authorize(state, &binding.owner, &binding.scope, binding.target_uuid)?;
-    let engine = &state.engine;
-    if engine.node_attachment(binding.target_uuid) != Some(binding.target) {
-        return Err(reject(DiagnosticCode::StaleTarget, "observation target was reattached"));
+    let (policy, active) = authorize(state, &binding.owner, &binding.scope, binding.target_uuid, use_scope)?;
+    if !binding.is_attached(&state.engine) {
+        return Err(reject(
+            DiagnosticCode::StaleTarget,
+            "scoped target or fields were detached or moved",
+        ));
     }
     for field in &binding.fields {
         if !policy.fields.contains(&field.name) {
@@ -428,24 +510,13 @@ fn check_binding<'a, T: ProjectLifecycle>(
                 "scope no longer grants this field",
             ));
         }
-        let attached = engine.node_attachment(field.uuid) == Some(field.attachment)
-            && engine.nodes.get(field.attachment.node).is_some_and(|node| {
-                let data = node.node_data();
-                data.parent == Some(binding.target.node) && data.meta.decl_id == field.name
-            });
-        if !attached {
-            return Err(reject(
-                DiagnosticCode::StaleTarget,
-                "observation field was detached or moved",
-            ));
-        }
     }
     Ok((policy, active))
 }
 
 fn snapshot<T: ProjectLifecycle>(
     state: &ProductionState<T>,
-    binding: &ObservationBinding,
+    binding: &ProjectScopeBinding,
 ) -> Result<ExtensionObservationSnapshot, ApplicationError> {
     let engine = &state.engine;
     let mut bytes = 0usize;
@@ -486,7 +557,7 @@ fn snapshot<T: ProjectLifecycle>(
 
 fn replay<T: Node>(
     engine: &mut Engine<T>,
-    binding: &Arc<ObservationBinding>,
+    binding: &Arc<ProjectScopeBinding>,
     from: Option<EngineTime>,
 ) -> Result<ExtensionObservationBatch, ApplicationError> {
     if engine

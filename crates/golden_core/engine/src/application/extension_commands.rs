@@ -23,7 +23,7 @@ impl ExtensionCommandCancellation {
         self.0.store(true, Ordering::Release);
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 }
@@ -361,62 +361,7 @@ fn apply_writes<T: ProjectLifecycle>(
     if writes.is_empty() {
         return Ok(());
     }
-    let reject = |node, message| EngineEditError::NodeMutationRejected {
-        edit_index: 0,
-        operation: "ApplyExtensionDecision",
-        node,
-        node_type: "application".into(),
-        message,
-    };
-    let apply = |engine: &mut Engine<T>| {
-        let mut changed = false;
-        for write in writes {
-            let node = engine
-                .node_id_by_uuid(write.target)
-                .filter(|node| engine.is_descendant_of(*node, target) && engine.is_effectively_enabled(*node))
-                .ok_or_else(|| reject(target, "command write target is outside the active subtree".into()))?;
-            let current = engine
-                .nodes
-                .get(node)
-                .and_then(Node::engine_param_snapshot)
-                .ok_or_else(|| reject(node, "command write target must be a parameter".into()))?;
-            if current.read_only {
-                return Err(reject(node, "parameter is read-only".into()));
-            }
-            let normalized = current
-                .constraints
-                .normalize_ref(&write.value)
-                .map_err(|message| reject(node, message))?;
-            if normalized.as_ref() != &write.value
-                || engine.prepare_set_param_value(0, node, write.value.clone())? != write.value
-            {
-                return Err(reject(node, "command proposal requires normalization".into()));
-            }
-            let unchanged = current.value == write.value;
-            let intent = UiEditIntent::SetParam {
-                node,
-                value: write.value,
-                behaviour: ParameterEventBehaviour::Append,
-            };
-            T::validate_ui_intent(engine, &intent).map_err(|message| reject(node, message))?;
-            if !unchanged {
-                let acknowledgement = engine.apply_ui_intent_from_client(intent, None);
-                if !acknowledgement.success {
-                    return Err(reject(
-                        node,
-                        acknowledgement
-                            .error_message
-                            .unwrap_or_else(|| "parameter edit rejected".into()),
-                    ));
-                }
-                changed = true;
-            }
-        }
-        if changed {
-            T::settle_pending_operations(engine).map_err(|message| reject(target, message))?;
-        }
-        Ok(())
-    };
+    let apply = |engine: &mut Engine<T>| write_extension_parameters(engine, target, writes);
     let changes = engine.apply_implicit_ui_edit_session(label, "__extension-command", None, |engine| {
         if let Some(branch) = causal_branch {
             engine
@@ -431,6 +376,67 @@ fn apply_writes<T: ProjectLifecycle>(
     })?;
     if let Some(changes) = changes {
         engine.publish_causal_changes(changes);
+    }
+    Ok(())
+}
+
+pub(super) fn write_extension_parameters<T: ProjectLifecycle>(
+    engine: &mut Engine<T>,
+    target: NodeId,
+    writes: Vec<ExtensionParameterWrite>,
+) -> Result<(), EngineEditError> {
+    let reject = |node, message| EngineEditError::NodeMutationRejected {
+        edit_index: 0,
+        operation: "ApplyExtensionDecision",
+        node,
+        node_type: "application".into(),
+        message,
+    };
+    let mut changed = false;
+    for write in writes {
+        let node = engine
+            .node_id_by_uuid(write.target)
+            .filter(|node| engine.is_descendant_of(*node, target) && engine.is_effectively_enabled(*node))
+            .ok_or_else(|| reject(target, "command write target is outside the active subtree".into()))?;
+        let current = engine
+            .nodes
+            .get(node)
+            .and_then(Node::engine_param_snapshot)
+            .ok_or_else(|| reject(node, "command write target must be a parameter".into()))?;
+        if current.read_only {
+            return Err(reject(node, "parameter is read-only".into()));
+        }
+        let normalized = current
+            .constraints
+            .normalize_ref(&write.value)
+            .map_err(|message| reject(node, message))?;
+        if normalized.as_ref() != &write.value
+            || engine.prepare_set_param_value(0, node, write.value.clone())? != write.value
+        {
+            return Err(reject(node, "command proposal requires normalization".into()));
+        }
+        let unchanged = current.value == write.value;
+        let intent = UiEditIntent::SetParam {
+            node,
+            value: write.value,
+            behaviour: ParameterEventBehaviour::Append,
+        };
+        T::validate_ui_intent(engine, &intent).map_err(|message| reject(node, message))?;
+        if !unchanged {
+            let acknowledgement = engine.apply_ui_intent_from_client(intent, None);
+            if !acknowledgement.success {
+                return Err(reject(
+                    node,
+                    acknowledgement
+                        .error_message
+                        .unwrap_or_else(|| "parameter edit rejected".into()),
+                ));
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        T::settle_pending_operations(engine).map_err(|message| reject(target, message))?;
     }
     Ok(())
 }

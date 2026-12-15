@@ -12,6 +12,7 @@ pub use golden_runtime::{ControlError, ControlErrorKind};
 mod app_operations;
 mod extension_catalog;
 mod extension_commands;
+mod extension_gestures;
 mod extension_manager;
 mod extension_observation;
 mod project_document;
@@ -24,6 +25,8 @@ pub use app_operations::apply_project_intent;
 pub use extension_commands::{
     ExtensionCommandCancellation, ExtensionDecisionCommand, ExtensionDecisionReceipt, ExtensionParameterWrite,
 };
+pub(crate) use extension_gestures::ExtensionGestureOwner;
+pub use extension_gestures::{ExtensionGesture, ExtensionGestureReceipt};
 pub use extension_manager::{
     ExtensionCandidatePhase, ExtensionCandidateStatus, ExtensionChange, ExtensionManager, ExtensionStatus,
     PreparedExtensionChange,
@@ -31,6 +34,7 @@ pub use extension_manager::{
 pub use extension_observation::{
     ExtensionObservation, ExtensionObservationBatch, ExtensionObservationCause, ExtensionObservationScope,
     ExtensionObservationSnapshot, ExtensionObservationSource, ExtensionObservationTarget, ExtensionParameterChange,
+    ExtensionProjectScope,
 };
 pub use script_operations::service_script_app_operations;
 
@@ -491,9 +495,13 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         let read_model = self.inner.read_model.clone();
         let project_document = self.inner.project_document.clone();
         let publication_hook = self.inner.read_model_publication_hook.clone();
-        self.call_engine(move |engine| {
+        self.call_state(move |state| {
+            let gesture_is_active = state.has_extension_ui_session();
+            let engine = &mut state.engine;
             let before = engine.ui_event_log().last().map(|event| event.time);
-            let _ = engine.cancel_active_ui_edit_session_for_client(&ui_client_instance_id);
+            if !gesture_is_active {
+                engine.cancel_active_ui_edit_session_for_client(&ui_client_instance_id);
+            }
             let capture = read_model.collect_event_batch(engine, before);
             publish_event_capture(&project_document, &read_model, &publication_hook, engine, capture)
         })
@@ -513,7 +521,10 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 let outcome = state.run_tick(elapsed).and_then(|()| {
                     T::settle_pending_operations(&mut state.engine)
                         .map_err(|message| EngineRuntimeError::AppOperation { message })?;
-                    service_script_app_operations(&mut state.engine).map_err(Into::into)
+                    if !state.has_extension_ui_session() {
+                        service_script_app_operations(&mut state.engine)?;
+                    }
+                    Ok(())
                 });
                 let engine = &mut state.engine;
                 let capture = read_model.collect_tick_event_batch(engine, before);
@@ -658,6 +669,16 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     where
         R: Send + 'static,
     {
+        self.call_state(move |state| operation(&mut state.engine))
+    }
+
+    fn call_state<R>(
+        &self,
+        operation: impl FnOnce(&mut ProductionState<T>) -> R + Send + 'static,
+    ) -> Result<R, ApplicationError>
+    where
+        R: Send + 'static,
+    {
         let read_model = self.inner.read_model.clone();
         let project_document = self.inner.project_document.clone();
         let publication_hook = self.inner.read_model_publication_hook.clone();
@@ -675,7 +696,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         capture,
                     );
                 }
-                operation(&mut state.engine)
+                operation(state)
             })
             .map(|receipt| receipt.output)
             .map_err(Into::into)
@@ -805,7 +826,17 @@ impl<T: ProjectLifecycle> HostLifecycle for ProductionRuntime<T> {
     }
 
     fn stop(&self, _request: Self::StopRequest) -> Result<Self::StopResult, Self::Error> {
-        self.call_engine(shutdown_engine_for_runtime)
+        let project_document = self.inner.project_document.clone();
+        let read_model = self.inner.read_model.clone();
+        let hook = self.inner.read_model_publication_hook.clone();
+        self.call_state(move |state| {
+            let before = state.engine.ui_event_log().last().map(|event| event.time);
+            if state.finish_extension_ui_session() {
+                let capture = read_model.collect_event_batch(&mut state.engine, before);
+                publish_event_capture(&project_document, &read_model, &hook, &mut state.engine, capture);
+            }
+            shutdown_engine_for_runtime(&mut state.engine);
+        })
     }
 }
 

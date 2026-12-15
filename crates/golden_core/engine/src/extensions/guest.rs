@@ -35,7 +35,13 @@ impl Default for GuestHost {
     }
 }
 
-struct RequestQuota {
+impl GuestHost {
+    pub(crate) fn reserve_request(&self, bytes: usize) -> ContractResult<QuotaPermit> {
+        self.requests.reserve(bytes)
+    }
+}
+
+pub(crate) struct RequestQuota {
     admitted: Mutex<(usize, usize)>,
     items: usize,
     bytes: usize,
@@ -50,7 +56,11 @@ impl RequestQuota {
         }
     }
 
-    fn reserve(self: &Arc<Self>, weight: usize) -> ContractResult<QuotaPermit> {
+    pub(crate) fn package() -> Arc<Self> {
+        Arc::new(Self::new(PACKAGE_REQUESTS, PACKAGE_BYTES))
+    }
+
+    pub(crate) fn reserve(self: &Arc<Self>, weight: usize) -> ContractResult<QuotaPermit> {
         let mut admitted = self.admitted.lock().expect("guest quota poisoned");
         if admitted.0 >= self.items || weight > self.bytes - admitted.1 {
             return Err(invoke_error(
@@ -67,7 +77,7 @@ impl RequestQuota {
     }
 }
 
-struct QuotaPermit {
+pub(crate) struct QuotaPermit {
     quota: Arc<RequestQuota>,
     weight: usize,
 }
@@ -186,8 +196,12 @@ impl GuestWorker {
         Ok(Self {
             worker,
             host_requests: host.requests.clone(),
-            requests: Arc::new(RequestQuota::new(PACKAGE_REQUESTS, PACKAGE_BYTES)),
+            requests: RequestQuota::package(),
         })
+    }
+
+    pub(crate) fn request_budget(&self) -> Arc<RequestQuota> {
+        self.requests.clone()
     }
 
     pub(crate) fn is_live(&self) -> bool {

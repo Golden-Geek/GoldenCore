@@ -10,7 +10,7 @@ use golden_core::{
     application::{
         ApplicationError, ExtensionCommandCancellation, ExtensionDecisionCommand, ExtensionDecisionReceipt,
         ExtensionObservation, ExtensionObservationCause, ExtensionObservationScope, ExtensionObservationSource,
-        ExtensionObservationTarget, ExtensionParameterWrite, ProductionRuntime, ProjectReplacement,
+        ExtensionObservationTarget, ExtensionParameterWrite, ProductionRuntime, ProjectReplacement, UiClientLease,
     },
     edit::Edit,
     engine::Engine,
@@ -46,6 +46,10 @@ impl ProjectLifecycle for WatchNode {
             target_type: ExtensionObservationTarget::Native("level".into()),
             fields: [DeclId("value".into())].into(),
         })
+    }
+
+    fn extension_gesture_scope(scope: &LocalId) -> Option<golden_core::application::ExtensionProjectScope> {
+        Self::extension_observation_scope(scope)
     }
 
     fn extension_reaction_fields(scope: &LocalId) -> HashSet<DeclId> {
@@ -102,12 +106,7 @@ fn stage_reactor(
     package: &str,
     may_write: bool,
 ) -> PackageSelection {
-    let mut manifest: PackageManifest = serde_json::from_str(include_str!(
-        "../../golden_extensions/tests/fixtures/level-package/manifest.json"
-    ))
-    .unwrap();
-    manifest.id = package.parse().unwrap();
-    manifest.permissions = [
+    let grants = [
         PermissionKind::ProjectRead,
         PermissionKind::ProjectObserve,
         PermissionKind::ProjectWrite,
@@ -115,13 +114,29 @@ fn stage_reactor(
         PermissionKind::AutonomousBehavior,
     ]
     .into_iter()
-    .filter(|kind| may_write || matches!(kind, PermissionKind::ProjectRead | PermissionKind::ProjectObserve))
-    .map(|kind| PermissionNeed {
-        kind,
-        scope: "levels".parse().unwrap(),
-        required: false,
-    })
-    .collect();
+    .filter(|kind| may_write || matches!(kind, PermissionKind::ProjectRead | PermissionKind::ProjectObserve));
+    stage_scoped_package(runtime, store, package, grants)
+}
+
+fn stage_scoped_package(
+    runtime: &ProductionRuntime<WatchNode>,
+    store: &PackageStore,
+    package: &str,
+    grants: impl IntoIterator<Item = PermissionKind>,
+) -> PackageSelection {
+    let mut manifest: PackageManifest = serde_json::from_str(include_str!(
+        "../../golden_extensions/tests/fixtures/level-package/manifest.json"
+    ))
+    .unwrap();
+    manifest.id = package.parse().unwrap();
+    manifest.permissions = grants
+        .into_iter()
+        .map(|kind| PermissionNeed {
+            kind,
+            scope: "levels".parse().unwrap(),
+            required: false,
+        })
+        .collect();
     let grants = manifest.permissions.clone();
     let archive = PackageArtifact::pack(
         manifest,
@@ -460,6 +475,169 @@ fn different_packages_share_the_same_eight_hop_limit() {
         runtime.capture_app(move |engine| level::value(engine, value)).unwrap(),
         ParamValue::Float(9.0),
     );
+}
+
+#[test]
+fn scoped_gestures_keep_only_the_accepted_prefix_on_disconnect_and_retirement() {
+    let profile = tempfile::tempdir().unwrap();
+    let (runtime, store, target, value) = reactor_fixture(profile.path());
+    let field_uuid = runtime
+        .capture_app(move |engine| engine.nodes.get(value).unwrap().node_data().meta.uuid)
+        .unwrap();
+    let editor = stage_scoped_package(
+        &runtime,
+        &store,
+        "studio.editor",
+        [PermissionKind::Command, PermissionKind::ProjectWrite],
+    );
+    let passive = stage_reactor(&runtime, &store, "studio.passive", false);
+    let registry = runtime.extension_registry();
+    let owner = registry.lease(&editor.package).unwrap();
+    let reader = registry.lease(&passive.package).unwrap();
+    let panel = UiClientLease::new(Some("level-panel"));
+    let begin = |owner: &_, panel: &_| {
+        runtime.begin_extension_gesture(
+            owner,
+            panel,
+            "levels".parse().unwrap(),
+            target,
+            vec![DeclId("value".into())],
+            "Adjust Level".into(),
+        )
+    };
+    let write = |v| ExtensionParameterWrite {
+        target: field_uuid,
+        value: ParamValue::Float(v),
+    };
+    assert_eq!(
+        error_code(begin(&reader, &panel).err().unwrap()),
+        DiagnosticCode::PermissionDenied
+    );
+    let initial_history = runtime.history_state().unwrap();
+    let (old, opened) = begin(&owner, &panel).unwrap();
+    assert!(opened.acknowledgement.history.active_edit_session);
+    assert!(runtime.history_state().unwrap().active_edit_session);
+    assert!(
+        runtime
+            .update_extension_gesture(&old, vec![write(4.0)])
+            .unwrap()
+            .acknowledgement
+            .success
+    );
+    let cursor = runtime.read_model().current_cursor();
+    let oversized = runtime.update_extension_gesture(
+        &old,
+        vec![ExtensionParameterWrite {
+            target: field_uuid,
+            value: ParamValue::Bytes(vec![0; 256 * 1024]),
+        }],
+    );
+    assert_eq!(error_code(oversized.err().unwrap()), DiagnosticCode::InvalidPayload);
+    let bad_suffix = runtime.update_extension_gesture(&old, vec![write(5.0), write(12.0)]);
+    assert_eq!(error_code(bad_suffix.err().unwrap()), DiagnosticCode::Rejected);
+    assert_eq!(runtime.read_model().current_cursor(), cursor);
+    let forged = ExtensionParameterWrite {
+        target,
+        value: ParamValue::Float(5.0),
+    };
+    assert_eq!(
+        error_code(runtime.update_extension_gesture(&old, vec![forged]).err().unwrap()),
+        DiagnosticCode::PermissionDenied
+    );
+    let competing = runtime
+        .apply_ui_transaction(
+            UiEditIntent::SetParam {
+                node: value,
+                value: ParamValue::Float(8.0),
+                behaviour: ParameterEventBehaviour::Append,
+            },
+            Some("level-panel"),
+        )
+        .unwrap();
+    assert!(!competing.acknowledgement.success);
+    assert_eq!(runtime.read_model().current_cursor(), cursor);
+
+    panel.close();
+    assert_eq!(
+        error_code(runtime.update_extension_gesture(&old, vec![write(6.0)]).err().unwrap()),
+        DiagnosticCode::Cancelled
+    );
+    let ended = runtime.history_state().unwrap();
+    assert!(!ended.active_edit_session);
+    assert_eq!(ended.undo_len, initial_history.undo_len + 1);
+    assert_eq!(
+        runtime.capture_app(move |engine| level::value(engine, value)).unwrap(),
+        ParamValue::Float(4.0)
+    );
+
+    let replacement = UiClientLease::new(Some("level-panel"));
+    let (next, _) = begin(&owner, &replacement).unwrap();
+    assert!(runtime.end_extension_gesture(&old).is_err());
+    runtime.cancel_ui_edit_session("level-panel").unwrap();
+    assert!(runtime.history_state().unwrap().active_edit_session);
+    assert!(
+        runtime
+            .update_extension_gesture(&next, vec![write(7.0)])
+            .unwrap()
+            .acknowledgement
+            .success
+    );
+    assert!(
+        runtime
+            .update_extension_gesture(&next, vec![write(6.0)])
+            .unwrap()
+            .acknowledgement
+            .success
+    );
+
+    runtime
+        .extensions()
+        .apply(ExtensionChange::Disable {
+            package: editor.package.clone(),
+        })
+        .unwrap();
+    assert!(!runtime.read_model().current_snapshot().history.active_edit_session);
+    assert_eq!(runtime.history_state().unwrap().undo_len, initial_history.undo_len + 2);
+    assert!(runtime.update_extension_gesture(&next, vec![write(9.0)]).is_err());
+    assert_eq!(
+        runtime.capture_app(move |engine| level::value(engine, value)).unwrap(),
+        ParamValue::Float(6.0)
+    );
+    for expected in [4.0, 3.0] {
+        assert!(
+            runtime
+                .apply_ui_transaction(UiEditIntent::Undo, None)
+                .unwrap()
+                .acknowledgement
+                .success
+        );
+        assert_eq!(
+            runtime.capture_app(move |engine| level::value(engine, value)).unwrap(),
+            ParamValue::Float(expected)
+        );
+    }
+
+    runtime
+        .extensions()
+        .apply(ExtensionChange::Enable {
+            selection: editor.clone(),
+        })
+        .unwrap();
+    let owner = runtime.extension_registry().lease(&editor.package).unwrap();
+    let (done, _) = begin(&owner, &replacement).unwrap();
+    runtime.update_extension_gesture(&done, vec![write(5.0)]).unwrap();
+    let final_receipt = runtime.end_extension_gesture(&done).unwrap();
+    assert_eq!(
+        final_receipt.acknowledgement.history.undo_len,
+        initial_history.undo_len + 1
+    );
+    assert!(!final_receipt.acknowledgement.history.active_edit_session);
+    let (unstarted, _) = begin(&owner, &replacement).unwrap();
+    drop(unstarted);
+    runtime.run_tick(Duration::from_millis(1)).unwrap();
+    let history = &runtime.read_model().current_snapshot().history;
+    assert!(!history.active_edit_session);
+    assert_eq!(history.undo_len, initial_history.undo_len + 1);
 }
 
 fn set_level(runtime: &ProductionRuntime<WatchNode>, node: NodeId, value: f64) {
