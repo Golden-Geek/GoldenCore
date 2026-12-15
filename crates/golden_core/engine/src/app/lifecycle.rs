@@ -102,6 +102,13 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         Ok(())
     }
 
+    /// Maps a locally approved observation scope to an app-owned feature, type and field allowlist.
+    fn extension_observation_scope(
+        _scope: &crate::extensions::LocalId,
+    ) -> Option<crate::application::ExtensionObservationScope> {
+        None
+    }
+
     /// Prepares an admitted declarative contribution as an ordinary Golden blueprint.
     /// Preparation runs off the actor and may not acquire live resources or edit a project.
     fn prepare_extension_catalog(

@@ -354,7 +354,7 @@ impl<T: Node> Engine<T> {
                             });
                         }
                         for uuid in requested {
-                            if let Some(target) = self.uuid_index.get(&uuid).copied()
+                            if let Some(target) = self.node_id_by_uuid(uuid)
                                 && let Some(value) = self
                                     .nodes
                                     .get(target)

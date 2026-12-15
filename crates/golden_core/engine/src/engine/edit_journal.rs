@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::history::{HistoryStep, HistoryTransaction};
-use super::{Engine, EngineEditError};
+use super::{Engine, EngineEditError, NodeAttachment};
 use crate::edit::{CompletionToken, EditRequest};
 use crate::node::{Node, NodeId, NodeUuid};
 use crate::presets::{ActivePresetRecall, PresetOutput};
@@ -13,6 +13,7 @@ pub(super) struct EditJournal<T: Node> {
     entries: Vec<(u64, HistoryStep<T>)>,
     next_order: u64,
     added_nodes: HashSet<NodeId>,
+    previous_attachments: HashMap<NodeUuid, Option<NodeAttachment>>,
     authored_dirty: bool,
     completions: Vec<CompletionToken>,
     replay_feedback: Vec<EditRequest>,
@@ -53,6 +54,7 @@ impl<T: Node> Engine<T> {
             entries: Vec::new(),
             next_order: 0,
             added_nodes: HashSet::new(),
+            previous_attachments: HashMap::new(),
             authored_dirty: false,
             completions: Vec::new(),
             replay_feedback: Vec::new(),
@@ -61,6 +63,14 @@ impl<T: Node> Engine<T> {
             preset_interruptions: HashMap::new(),
             preset_generations: Vec::new(),
         });
+    }
+
+    pub(super) fn capture_attachment_change(&mut self, uuid: NodeUuid, previous: Option<NodeAttachment>) {
+        if let Some(journal) = &mut self.edit_journal
+            && journal.original_nodes.is_some()
+        {
+            journal.previous_attachments.entry(uuid).or_insert(previous);
+        }
     }
 
     /// Reserve order before executing a request: its callbacks can execute nested
@@ -267,6 +277,15 @@ impl<T: Node> Engine<T> {
             && failure.is_none()
         {
             failure = Some(error);
+        }
+        // An unpublished detach/reattach does not revoke a live attachment.
+        // Keep the new serials spent so later attachments can never reuse them.
+        for (uuid, previous) in journal.previous_attachments {
+            if let Some(previous) = previous
+                && self.node_id_by_uuid(uuid) == Some(previous.node)
+            {
+                self.uuid_index.insert(uuid, previous);
+            }
         }
         match failure {
             Some(error) => Err(error),

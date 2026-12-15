@@ -13,6 +13,7 @@ mod app_operations;
 mod extension_catalog;
 mod extension_commands;
 mod extension_manager;
+mod extension_observation;
 mod project_document;
 mod project_persistence;
 mod project_replacement;
@@ -26,6 +27,10 @@ pub use extension_commands::{
 pub use extension_manager::{
     ExtensionCandidatePhase, ExtensionCandidateStatus, ExtensionChange, ExtensionManager, ExtensionStatus,
     PreparedExtensionChange,
+};
+pub use extension_observation::{
+    ExtensionObservation, ExtensionObservationBatch, ExtensionObservationScope, ExtensionObservationSnapshot,
+    ExtensionObservationSource, ExtensionObservationTarget, ExtensionParameterChange,
 };
 pub use script_operations::service_script_app_operations;
 

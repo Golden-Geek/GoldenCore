@@ -59,6 +59,7 @@ mod persistence;
 mod process_snapshot;
 /// UUID reference cache helpers.
 mod refs;
+pub(crate) use refs::NodeAttachment;
 /// Runtime resolve/scheduling and ticking orchestration.
 mod runtime;
 #[cfg(test)]
@@ -174,11 +175,13 @@ pub struct Engine<T: Node> {
     /// User-defined lexical context scopes and resolver cache.
     user_contexts: crate::contexts::UserContextRegistry,
     /// Persistent node UUID -> runtime node id lookup maintained with node-store mutations.
-    uuid_index: HashMap<NodeUuid, NodeId>,
+    uuid_index: HashMap<NodeUuid, NodeAttachment>,
+    next_attachment: u64,
     /// UI-facing append-only event log used for replay/subscription.
     ui_event_log: Vec<crate::events::Event>,
     /// Start index of retained events inside `ui_event_log`.
     ui_event_log_start: usize,
+    ui_event_log_evicted_through: Option<EngineTime>,
     /// Maximum number of events retained in `ui_event_log`.
     ui_event_log_capacity: usize,
     /// Old events may be evicted during a production tick, but its new batch must reach the read model.
@@ -340,7 +343,7 @@ impl<T: Node> Engine<T> {
         let root = nodes.insert(root);
         let mut uuid_index = HashMap::new();
         if let Some(node) = nodes.get(root) {
-            uuid_index.insert(node.node_data().meta.uuid, root);
+            uuid_index.insert(node.node_data().meta.uuid, NodeAttachment { node: root, serial: 1 });
         }
         let mut parameter_values_cache = ParameterValueStore::default();
         if let Some(snapshot) = nodes.get(root).and_then(Node::engine_param_snapshot) {
@@ -374,8 +377,10 @@ impl<T: Node> Engine<T> {
             preset_runtime: Default::default(),
             user_contexts: crate::contexts::UserContextRegistry::new(),
             uuid_index,
+            next_attachment: 2,
             ui_event_log: Vec::new(),
             ui_event_log_start: 0,
+            ui_event_log_evicted_through: None,
             ui_event_log_capacity: ui::DEFAULT_UI_EVENT_LOG_CAPACITY,
             ui_tick_capture_start: None,
             ui_event_log_custom_bytes: 0,
@@ -818,7 +823,10 @@ impl<T: Node> Engine<T> {
                 continue;
             };
 
-            node.node_data_mut().effective_enabled = *enabled;
+            if node.node_data().effective_enabled != *enabled {
+                node.node_data_mut().effective_enabled = *enabled;
+                self.renew_node_attachment(*node_id);
+            }
         }
 
         if self.rollback_replay {

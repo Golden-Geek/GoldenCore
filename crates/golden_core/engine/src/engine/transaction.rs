@@ -24,6 +24,7 @@ pub(crate) struct EditCheckpoint {
     inbox: crate::events::Inbox,
     ui_event_log: Vec<crate::events::Event>,
     ui_event_log_start: usize,
+    ui_event_log_evicted_through: Option<EngineTime>,
     ui_latest_event_times: HashMap<(String, Option<NodeId>), EngineTime>,
     ui_pending_param_event_times: HashMap<NodeId, EngineTime>,
     ui_epoch: u64,
@@ -110,6 +111,7 @@ impl<T: Node> Engine<T> {
             inbox: std::mem::take(&mut self.inbox),
             ui_event_log: self.ui_event_log.clone(),
             ui_event_log_start: self.ui_event_log_start,
+            ui_event_log_evicted_through: self.ui_event_log_evicted_through,
             ui_latest_event_times: self.ui_latest_event_times.clone(),
             ui_pending_param_event_times: self.ui_pending_param_event_times.clone(),
             ui_epoch: self.ui_epoch,
@@ -175,6 +177,7 @@ impl<T: Node> Engine<T> {
         self.edits.pending = checkpoint.pending_edits;
         self.ui_event_log = checkpoint.ui_event_log;
         self.ui_event_log_start = checkpoint.ui_event_log_start;
+        self.ui_event_log_evicted_through = checkpoint.ui_event_log_evicted_through;
         self.ui_latest_event_times = checkpoint.ui_latest_event_times;
         self.ui_pending_param_event_times = checkpoint.ui_pending_param_event_times;
         self.ui_epoch = checkpoint.ui_epoch;

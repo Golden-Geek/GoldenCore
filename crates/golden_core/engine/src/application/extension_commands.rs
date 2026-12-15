@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::*;
-use crate::engine::EngineEditError;
+use crate::engine::{EngineEditError, NodeAttachment};
 use crate::extensions::{
     ChoiceRequest, ContractKey, DecisionChoice, DecisionResult, Diagnostic, DiagnosticCode, DiagnosticPhase,
     QualifiedId, RegistrySnapshot, WireCounter,
@@ -65,7 +65,7 @@ pub struct ExtensionDecisionReceipt<O> {
 struct CommandTicket<I> {
     registry: Arc<RegistrySnapshot>,
     project_generation: ProjectGeneration,
-    target: NodeId,
+    target: NodeAttachment,
     document_revision: u64,
     graph_version: u64,
     choice: DecisionChoice,
@@ -105,9 +105,10 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .call(move |state| {
                 check_admission(state, request_id, &cancellation)?;
                 let engine = &state.engine;
-                let node = engine.node_id_by_uuid(target).ok_or_else(|| {
+                let target = engine.node_attachment(target).ok_or_else(|| {
                     command_error(request_id, DiagnosticCode::StaleTarget, "command target is absent")
                 })?;
+                let node = target.node;
                 check_target(engine, node, request_id)?;
                 let registry = engine.extension_registry.clone().ok_or_else(|| {
                     command_error(
@@ -124,7 +125,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 Ok::<_, ApplicationError>((
                     CommandTicket {
                         registry,
-                        target: node,
+                        target,
                         project_generation: state.project_generation(),
                         document_revision: engine.current_history_state_id(),
                         graph_version: engine.catalog_graph_version(),
@@ -171,14 +172,14 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                             "extension registry changed",
                         ));
                     }
-                    let node = ticket.target;
-                    if engine.node_id_by_uuid(command.target) != Some(node) {
+                    if engine.node_attachment(command.target) != Some(ticket.target) {
                         return Err(command_error(
                             request_id,
                             DiagnosticCode::StaleTarget,
                             "command target changed",
                         ));
                     }
+                    let node = ticket.target.node;
                     check_target(engine, node, request_id)?;
                     if engine.current_history_state_id() != ticket.document_revision
                         || engine.catalog_graph_version() != ticket.graph_version

@@ -822,6 +822,7 @@ impl<T: Node> Engine<T> {
                     .entry(*node)
                     .or_insert(self.runtime_elapsed);
             }
+            EventKind::ChildMoved { child, .. } => self.renew_node_attachment(*child),
             EventKind::NodeDeleted { node } => {
                 self.node_wakes.source.close(*node);
                 self.purge_event_listeners_for_node(*node);

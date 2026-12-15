@@ -13,27 +13,68 @@ use super::Engine;
 
 pub(crate) const MISSING_REFERENCE_WARNING_ID: &str = "missing-reference";
 
+/// Identity of one attachment within a project generation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NodeAttachment {
+    pub(crate) node: NodeId,
+    pub(super) serial: u64,
+}
+
 impl<T: Node> Engine<T> {
     /// Builds a runtime lookup map from persistent UUID to current node id.
     pub fn uuid_to_node_id_map(&self) -> HashMap<NodeUuid, NodeId> {
-        self.uuid_index.clone()
+        self.uuid_index
+            .iter()
+            .map(|(uuid, attachment)| (*uuid, attachment.node))
+            .collect()
     }
 
     /// Returns the current runtime node id for a persistent UUID, when present.
     pub fn node_id_by_uuid(&self, uuid: NodeUuid) -> Option<NodeId> {
+        self.node_attachment(uuid).map(|attachment| attachment.node)
+    }
+
+    pub(crate) fn node_attachment(&self, uuid: NodeUuid) -> Option<NodeAttachment> {
         self.uuid_index.get(&uuid).copied()
     }
 
     pub(crate) fn register_node_uuid(&mut self, node_id: NodeId) {
         if let Some(node) = self.nodes.get(node_id) {
             let uuid = node.node_data().meta.uuid;
-            if self.uuid_index.insert(uuid, node_id) != Some(node_id) {
+            let previous = self.node_attachment(uuid);
+            if previous.is_none_or(|attachment| attachment.node != node_id) {
+                self.assign_node_attachment(node_id, uuid, previous);
                 self.invalidate_preset_dependency(PresetDependency::Identity(uuid));
                 self.invalidate_preset_dependency(PresetDependency::Node(node_id));
                 self.invalidate_preset_dependency(PresetDependency::Structure(node_id));
                 self.invalidate_preset_dependency(PresetDependency::Placement(node_id));
             }
             self.update_preset_state_index(node_id);
+        }
+    }
+
+    fn assign_node_attachment(&mut self, node: NodeId, uuid: NodeUuid, previous: Option<NodeAttachment>) {
+        self.capture_attachment_change(uuid, previous);
+        self.uuid_index.insert(
+            uuid,
+            NodeAttachment {
+                node,
+                serial: self.next_attachment,
+            },
+        );
+        self.next_attachment = self
+            .next_attachment
+            .checked_add(1)
+            .expect("node attachment identity exhausted");
+    }
+
+    /// Renew the lifetime when ownership or effective enablement changes.
+    pub(super) fn renew_node_attachment(&mut self, node: NodeId) {
+        if !self.rollback_replay
+            && let Some(uuid) = self.nodes.get(node).map(|node| node.node_data().meta.uuid)
+            && let Some(previous) = self.node_attachment(uuid).filter(|attachment| attachment.node == node)
+        {
+            self.assign_node_attachment(node, uuid, Some(previous));
         }
     }
 
@@ -44,7 +85,11 @@ impl<T: Node> Engine<T> {
     }
 
     pub(crate) fn unregister_node_uuid_value(&mut self, node_id: NodeId, uuid: NodeUuid) {
-        if self.uuid_index.get(&uuid).copied() == Some(node_id) {
+        if let Some(attachment) = self
+            .node_attachment(uuid)
+            .filter(|attachment| attachment.node == node_id)
+        {
+            self.capture_attachment_change(uuid, Some(attachment));
             self.note_preset_target_loss(uuid);
             if !self.rollback_replay && self.preset_output(node_id).is_some() {
                 self.replace_preset_output(node_id, None);
@@ -103,7 +148,7 @@ impl<T: Node> Engine<T> {
             let mut resolutions = VecDeque::new();
             if let Some(node) = self.nodes.get(node_id) {
                 node.engine_visit_references(&mut |reference| {
-                    let resolved = self.uuid_index.get(&reference.uuid()).copied();
+                    let resolved = self.node_id_by_uuid(reference.uuid());
                     let cached_name = resolved
                         .and_then(|id| self.nodes.get(id))
                         .map(|node| node.node_data().meta.label.clone());

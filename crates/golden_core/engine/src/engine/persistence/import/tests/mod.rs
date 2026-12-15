@@ -68,8 +68,8 @@ fn forest_import_remaps_cross_root_references_preserves_external_uuids_and_input
         prev_sibling: None,
     });
     engine.apply_edits().unwrap();
-    let a = engine.uuid_index[&a_uuid];
-    let b = engine.uuid_index[&b_uuid];
+    let a = engine.node_id_by_uuid(a_uuid).unwrap();
+    let b = engine.node_id_by_uuid(b_uuid).unwrap();
     let docs = [a, b]
         .into_iter()
         .map(|node| {
@@ -262,7 +262,7 @@ fn root_placement_initializer_cannot_target_a_nested_curve_position() {
     });
     source.apply_edits().unwrap();
     let document = source
-        .capture_project_subtree_with(source.uuid_index[&uuid], Node::project_encode_data)
+        .capture_project_subtree_with(source.node_id_by_uuid(uuid).unwrap(), Node::project_encode_data)
         .unwrap();
     let mut destination = Engine::<ImportNode>::new(Folder::new("destination").into());
     let result = destination

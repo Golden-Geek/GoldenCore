@@ -57,8 +57,14 @@ impl<T: Node> Engine<T> {
     /// been captured. Byte trimming is deferred until this boundary so a mutation
     /// turn cannot evict its own newly published events before live forwarding.
     pub fn finish_ui_event_capture(&mut self) {
+        // Runtime observers can replay this committed batch before the next tick.
+        self.ui_pending_param_event_times.clear();
         self.ui_tick_capture_start = None;
         self.trim_ui_event_log(true);
+    }
+
+    pub(crate) fn ui_event_log_evicted_through(&self) -> Option<EngineTime> {
+        self.ui_event_log_evicted_through
     }
 
     pub(crate) fn begin_ui_tick_capture(&mut self) {
@@ -84,6 +90,9 @@ impl<T: Node> Engine<T> {
 
     /// Clears the UI replay buffer.
     pub fn clear_ui_event_log(&mut self) {
+        if let Some(event) = self.ui_event_log().last() {
+            self.ui_event_log_evicted_through = Some(event.time);
+        }
         self.ui_event_log.clear();
         self.ui_event_log_start = 0;
         self.ui_event_log_custom_bytes = 0;
@@ -384,6 +393,7 @@ impl<T: Node> Engine<T> {
             eviction_end += 1;
         }
         if eviction_end > self.ui_event_log_start {
+            self.ui_event_log_evicted_through = Some(self.ui_event_log[eviction_end - 1].time);
             for index in self.ui_event_log_start..eviction_end {
                 let event = &self.ui_event_log[index];
                 let time = event.time;

@@ -145,9 +145,7 @@ impl<T: Node> Engine<T> {
                 .into_iter()
                 .map(|(source_uuid, uuid)| {
                     let node = engine
-                        .uuid_index
-                        .get(&uuid)
-                        .copied()
+                        .node_id_by_uuid(uuid)
                         .ok_or_else(|| ProjectPersistenceError::Codec {
                             node_type: "import".into(),
                             message: format!("import lifecycle retired identity {}", source_uuid.0),
