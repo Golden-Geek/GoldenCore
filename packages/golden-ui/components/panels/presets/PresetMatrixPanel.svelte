@@ -170,8 +170,8 @@
 	);
 	const columns = $derived(hierarchy.columns);
 	const railStep = 5;
-	const customPresetColor = (preset: UiNodeDto) =>
-		preset.meta.presentation?.color ? getContainerColorForNode(preset) : undefined;
+	const customNodeColor = (node: UiNodeDto) =>
+		node.meta.presentation?.color ? getContainerColorForNode(node) : undefined;
 	const railInset = $derived(hierarchy.branchLevels ? 2 + hierarchy.branchLevels * railStep : 0);
 	const headerHeight = $derived(matrixRowHeight + 2 * railInset);
 	let expanded = $state.raw(new Map<string, MatrixExpansion>());
@@ -843,7 +843,7 @@
 							data-preset-branch={branch.preset.uuid}
 							data-depth={branch.depth}
 							style:--branch-inset={`${2 + branch.depth * railStep}px`}
-							style:--preset-color={customPresetColor(branch.preset)}
+							style:--preset-color={customNodeColor(branch.preset)}
 							style:left={`calc(var(--heading) + ${branch.index * matrixColumnWidth + 3}px)`}
 							style:width={`${(branch.end - branch.index) * matrixColumnWidth - 6}px`}>
 						</div>
@@ -854,7 +854,7 @@
 							: columns[column.parentIndex].preset.meta.label}
 						{@const relationship = parentLabel ? `Child of ${parentLabel}` : undefined}
 						{@const branchParent = column.end > column.index + 1}
-						{@const color = customPresetColor(column.preset)}
+						{@const color = customNodeColor(column.preset)}
 						<div
 							class="column-header"
 							class:branch-parent={branchParent}
@@ -905,6 +905,7 @@
 						<div
 							class="folder-band"
 							class:active-folder={row.index === active.row}
+							style:--folder-color={customNodeColor(folder)}
 							id={id(row.index, 0)}
 							role="rowheader"
 							aria-label={folder.meta.label}
@@ -1236,10 +1237,11 @@
 		gap: 0.2rem;
 	}
 	.folder-band {
+		--folder-band-bg: color-mix(in srgb, var(--gc-color-text) 5%, var(--preset-matrix-bed));
 		block-size: calc(var(--row) - 4px);
 		margin: 2px calc(var(--column-gap) / 2);
 		border-radius: 0.36rem;
-		background: color-mix(in srgb, var(--gc-color-text) 5%, var(--preset-matrix-bed));
+		background-color: color-mix(in srgb, var(--folder-color, var(--folder-band-bg)) 16%, var(--folder-band-bg));
 	}
 	.folder-caption {
 		position: sticky;

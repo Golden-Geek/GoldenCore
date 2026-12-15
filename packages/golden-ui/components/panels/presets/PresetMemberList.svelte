@@ -19,7 +19,7 @@
 		resolveOutlinerDropTarget,
 		type OutlinerDropTarget
 	} from '../outliner/drag-drop';
-	import { getIconURLForNode } from '../../../store/node-types';
+	import { getContainerColorForNode, getIconURLForNode } from '../../../store/node-types';
 	import {
 		isPresetMember,
 		presetAncestor,
@@ -340,7 +340,9 @@
 			ondragover={(event) => dragOver(event, node)}
 			ondrop={(event) => void drop(event, node)}>
 			{#if node.node_type === 'folder'}
-				<div class="folder">
+				<div
+					class="folder"
+					style:--folder-color={node.meta.presentation?.color ? getContainerColorForNode(node) : undefined}>
 					{#if graph?.childrenById.get(node.node_id)?.length}
 						{@const open = !collapsedFolders.has(node.uuid)}
 						<button
@@ -416,6 +418,8 @@
 		align-items: center;
 		gap: 0.25rem;
 		padding: 0.2rem 0.35rem;
+		border-radius: 0.35rem;
+		background-color: color-mix(in srgb, var(--folder-color, transparent) 16%, transparent);
 		font-weight: 600;
 	}
 	.folder-toggle {
