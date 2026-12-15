@@ -40,6 +40,7 @@ struct WakeState {
 struct WakeVersion {
     version: u64,
     cancelled: bool,
+    finished: bool,
 }
 
 impl WorkerCancellation {
@@ -61,6 +62,13 @@ impl WorkerCancellation {
     fn cancel(&self) {
         let mut state = self.0.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.cancelled = true;
+        drop(state);
+        self.notify_waiters();
+    }
+
+    fn finish(&self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.finished = true;
         drop(state);
         self.notify_waiters();
     }
@@ -110,6 +118,14 @@ impl WorkerCancellation {
                 })
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
+    }
+}
+
+struct WorkerExit(WorkerCancellation);
+
+impl Drop for WorkerExit {
+    fn drop(&mut self) {
+        self.0.finish();
     }
 }
 
@@ -229,6 +245,7 @@ impl<C: Send + 'static, E: Send + 'static> BoundedWorker<C, E> {
             None => bounded_pending_channel(limits.event_items, limits.event_weight),
         };
         let cancellation = WorkerCancellation::default();
+        let exit = WorkerExit(cancellation.clone());
         let context = WorkerContext {
             commands: command_rx,
             events: event_tx,
@@ -240,6 +257,7 @@ impl<C: Send + 'static, E: Send + 'static> BoundedWorker<C, E> {
         thread::Builder::new()
             .name(name.into())
             .spawn(move || {
+                let _exit = exit;
                 let _lifetime = permit;
                 run(context);
             })
@@ -300,6 +318,22 @@ impl<C: Send + 'static, E: Send + 'static> BoundedWorker<C, E> {
     /// Cancels this lifetime, including retry and capacity waits, without waiting for native I/O.
     pub fn cancel(&self) {
         self.cancellation.cancel();
+    }
+
+    /// True after worker-owned resources have been dropped and its lifetime slot released.
+    pub fn is_finished(&self) -> bool {
+        self.cancellation.snapshot().finished
+    }
+
+    /// Waits outside the owner actor for the worker and its cleanup to finish.
+    pub fn wait_for_exit(&self, timeout: Duration) -> bool {
+        let wake = &self.cancellation.0;
+        let state = wake.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (state, _) = wake
+            .changed
+            .wait_timeout_while(state, timeout, |state| !state.finished)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.finished
     }
 
     /// Wakes the worker's command/deadline wait without consuming mailbox capacity.

@@ -133,8 +133,12 @@ pub enum ExtensionLaunchOperation {
     Install(PathBuf),
     /// Enable an exact installed selection.
     Enable(PackageSelection),
+    /// Replace the selected revision of an enabled package.
+    Update(PackageSelection),
     /// Disable a package.
     Disable(PackageId),
+    /// Remove installed revisions after disabling the package and retiring its workers.
+    Remove(PackageId),
 }
 
 #[derive(Clone)]
@@ -603,10 +607,18 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
                     .apply(ExtensionChange::Enable { selection })
                     .map_err(Error::other)?;
             }
+            ExtensionLaunchOperation::Update(selection) => {
+                extensions
+                    .apply(ExtensionChange::Update { selection })
+                    .map_err(Error::other)?;
+            }
             ExtensionLaunchOperation::Disable(package) => {
                 extensions
                     .apply(ExtensionChange::Disable { package })
                     .map_err(Error::other)?;
+            }
+            ExtensionLaunchOperation::Remove(package) => {
+                extensions.remove(&package).map_err(Error::other)?;
             }
         }
     }

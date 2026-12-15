@@ -27,4 +27,4 @@ pub use package::*;
 pub use resolution::*;
 pub use schema::*;
 pub use service::*;
-pub use store::{PackageProfile, PackageStore};
+pub use store::{PackageProfile, PackagePublication, PackageStore};

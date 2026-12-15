@@ -32,6 +32,79 @@ fn stage(runtime: &ProductionRuntime<FixtureNode>, version: &str, source: &[u8])
 }
 
 #[test]
+fn removing_an_updated_quickjs_package_releases_managed_archives_and_keeps_author_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let open = || {
+        ProductionRuntime::with_extension_store(
+            create_new_project_engine::<FixtureNode>().unwrap(),
+            UiProjectFileSpec::default(),
+            Some(PackageStore::open(&profile, ArchiveLimits::default()).unwrap()),
+        )
+        .unwrap()
+    };
+    let runtime = open();
+    let manager = runtime.extensions();
+    let original = stage(&runtime, "1.0.0", DOUBLE);
+    let updated = stage(
+        &runtime,
+        "1.1.0",
+        b"export default {activate(ctx){ctx.features.bind('double',({value})=>({value:value*3}))}}",
+    );
+    let archive_path = |selection: &PackageSelection| {
+        profile
+            .join("content")
+            .join(format!("{}.golden-extension", selection.digest))
+    };
+    let author_file = directory.path().join("author.golden-extension");
+    let original_bytes = std::fs::read(archive_path(&original)).unwrap();
+    std::fs::write(&author_file, &original_bytes).unwrap();
+    manager
+        .apply(ExtensionChange::Enable {
+            selection: original.clone(),
+        })
+        .unwrap();
+    manager
+        .apply(ExtensionChange::Update {
+            selection: updated.clone(),
+        })
+        .unwrap();
+    assert!(archive_path(&original).is_file());
+    let before = runtime.current_project_generation();
+    let history = runtime.read_model().current_snapshot().history.clone();
+    let lease = runtime.extension_registry().lease(&updated.package).unwrap();
+    let selected = DOUBLE_ID.parse().unwrap();
+    let invoke = || {
+        runtime
+            .invoke_extension_decision::<_, LevelOutput>(
+                &level::key(),
+                ChoiceRequest::Selected(Some(&selected)),
+                LevelInput { value: 3.0 },
+            )
+            .unwrap()
+    };
+    assert_eq!(invoke().output.value, 9.0);
+
+    let removed = manager.remove(&updated.package).unwrap();
+    assert!(!removed.installed.contains_key(&updated.package));
+    assert!(!removed.confirmed_enabled.contains_key(&updated.package));
+    assert!(
+        removed
+            .retiring
+            .iter()
+            .all(|entry| entry.selection.package != updated.package)
+    );
+    assert_eq!(lease.check().unwrap_err().code, DiagnosticCode::StaleGeneration);
+    assert_eq!(invoke().output.value, 3.0);
+    assert_eq!(runtime.current_project_generation(), before);
+    assert_eq!(runtime.read_model().current_snapshot().history, history);
+    assert!(!archive_path(&original).exists() && !archive_path(&updated).exists());
+    assert_eq!(std::fs::read(&author_file).unwrap(), original_bytes);
+    let restarted = open();
+    assert!(!restarted.extensions().status().active.contains_key(&updated.package));
+}
+
+#[test]
 fn published_quickjs_decision_uses_the_plan_package_and_preserves_a_working_generation() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = ProductionRuntime::with_extension_store(

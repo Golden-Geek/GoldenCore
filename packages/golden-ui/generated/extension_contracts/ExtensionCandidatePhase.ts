@@ -3,4 +3,4 @@
 /**
  * Preparation state of the most recently accepted candidate.
  */
-export type ExtensionCandidatePhase = "preparing" | "ready" | "failed";
+export type ExtensionCandidatePhase = "preparing" | "ready" | "confirming" | "failed";

@@ -24,6 +24,10 @@ struct Approval {
 pub struct GrantSet(BTreeSet<Approval>);
 
 impl GrantSet {
+    pub(crate) fn remove_package(&mut self, package: &PackageId) {
+        self.0.retain(|approval| &approval.package != package);
+    }
+
     /// Records a local decision for one of the artifact's declared scopes.
     pub fn set(
         &mut self,

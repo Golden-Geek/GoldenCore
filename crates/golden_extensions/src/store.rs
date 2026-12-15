@@ -24,6 +24,17 @@ struct Profile {
     installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
     confirmed: BTreeMap<PackageId, ContentDigest>,
     grants: GrantSet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<SelectionJournal>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    garbage: BTreeSet<ContentDigest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SelectionJournal {
+    enabled: BTreeMap<PackageId, ContentDigest>,
+    disable: bool,
 }
 
 impl Default for Profile {
@@ -33,6 +44,21 @@ impl Default for Profile {
             installed: BTreeMap::new(),
             confirmed: BTreeMap::new(),
             grants: GrantSet::default(),
+            pending: None,
+            garbage: BTreeSet::new(),
+        }
+    }
+}
+
+impl Profile {
+    fn recover(&mut self) {
+        if let Some(journal) = self.pending.take()
+            && journal.disable
+        {
+            // Only confirmed revisions can survive a disable. Never promote
+            // an unconfirmed revision during crash recovery.
+            self.confirmed
+                .retain(|id, digest| journal.enabled.get(id) == Some(digest));
         }
     }
 }
@@ -51,6 +77,14 @@ pub struct PackageStore {
     root: PathBuf,
     content: PathBuf,
     limits: ArchiveLimits,
+}
+
+/// A serialized profile writer reserved across an extension publication fence.
+/// Only the owning host advances the journal after the actor confirms cutover.
+pub struct PackagePublication<'a> {
+    store: &'a PackageStore,
+    _lock: File,
+    profile: Profile,
 }
 
 impl PackageStore {
@@ -91,25 +125,110 @@ impl PackageStore {
             Err(error) => return Err(store_io(error)),
         }
         let mut profile = self.read_profile()?;
-        if profile
+        let installed = profile
             .installed
             .entry(artifact.manifest().id.clone())
             .or_default()
-            .insert(artifact.digest())
-        {
+            .insert(artifact.digest());
+        if profile.garbage.remove(&artifact.digest()) || installed {
             self.write_profile(&profile)?;
         }
         Ok(artifact)
     }
 
+    /// Removes a durably disabled package after the host verifies worker retirement.
+    /// Failed file collection leaves a durable digest reservation for the next retry.
+    pub fn remove_disabled(&self, package: &PackageId) -> ContractResult<()> {
+        let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        if profile.confirmed.contains_key(package)
+            || profile
+                .pending
+                .as_ref()
+                .is_some_and(|journal| journal.enabled.contains_key(package))
+        {
+            return Err(store_error(
+                DiagnosticCode::Conflict,
+                "confirm the package is disabled before removing it",
+            ));
+        }
+        if let Some(revisions) = profile.installed.remove(package) {
+            profile.grants.remove_package(package);
+            profile.garbage.extend(revisions);
+            self.write_profile(&profile)?;
+        }
+        if profile.garbage.is_empty() {
+            return Ok(());
+        }
+        if self.content.canonicalize().map_err(store_io)? != self.content {
+            return Err(store_error(
+                DiagnosticCode::Rejected,
+                "package content directory must stay in the local profile",
+            ));
+        }
+        for digest in &profile.garbage {
+            let referenced = profile.installed.values().any(|revisions| revisions.contains(digest))
+                || profile.confirmed.values().any(|confirmed| confirmed == digest)
+                || profile
+                    .pending
+                    .as_ref()
+                    .is_some_and(|journal| journal.enabled.values().any(|selected| selected == digest));
+            if !referenced {
+                match fs::remove_file(self.content_path(*digest)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(store_io(error)),
+                }
+            }
+        }
+        profile.garbage.clear();
+        self.write_profile(&profile)
+    }
+
     pub fn profile(&self) -> ContractResult<PackageProfile> {
         let _lock = self.lock()?;
-        let profile = self.read_profile()?;
+        let mut profile = self.read_profile()?;
+        profile.recover();
         Ok(PackageProfile {
             installed: profile.installed,
             enabled: profile.confirmed,
             grants: profile.grants,
         })
+    }
+
+    /// Validates the actor candidate's baseline and fences concurrent profile writers.
+    pub fn publication(&self, expected: &PackageProfile) -> ContractResult<PackagePublication<'_>> {
+        let lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        profile.recover();
+        check_publication_base(&profile, expected)?;
+        Ok(PackagePublication {
+            store: self,
+            _lock: lock,
+            profile,
+        })
+    }
+
+    /// Retries confirmation of the journal left by an already-published candidate.
+    pub fn retry_publication(
+        &self,
+        expected: &PackageProfile,
+        enabled: &BTreeMap<PackageId, ContentDigest>,
+    ) -> ContractResult<()> {
+        let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        if profile.pending.is_none() && &profile.confirmed == enabled && profile.grants == expected.grants {
+            return Ok(());
+        }
+        check_publication_base(&profile, expected)?;
+        let journal = profile
+            .pending
+            .take()
+            .filter(|journal| &journal.enabled == enabled)
+            .ok_or_else(|| store_error(DiagnosticCode::Conflict, "the pending extension selection changed"))?;
+        self.check_selections(&profile, &journal.enabled)?;
+        profile.confirmed = journal.enabled;
+        self.write_profile(&profile)
     }
 
     /// Confirms a graph that the host has published, using the enablement and
@@ -121,35 +240,28 @@ impl PackageStore {
     ) -> ContractResult<()> {
         let _lock = self.lock()?;
         let mut profile = self.read_profile()?;
-        if profile.confirmed != expected.enabled || profile.grants != expected.grants {
-            return Err(store_error(
-                DiagnosticCode::Conflict,
-                "local enablement or approvals changed during preparation",
-            ));
-        }
-        for (package, digest) in &enabled {
+        profile.recover();
+        check_publication_base(&profile, expected)?;
+        self.check_selections(&profile, &enabled)?;
+        profile.confirmed = enabled;
+        self.write_profile(&profile)
+    }
+
+    fn check_selections(&self, profile: &Profile, enabled: &BTreeMap<PackageId, ContentDigest>) -> ContractResult<()> {
+        for (package, digest) in enabled {
             if profile.confirmed.get(package) != Some(digest) {
-                if !profile
-                    .installed
-                    .get(package)
-                    .is_some_and(|releases| releases.contains(digest))
-                {
-                    return Err(store_error(
-                        DiagnosticCode::Unavailable,
-                        "requested package revision is not installed",
-                    ));
-                }
+                check_installed(profile, package, *digest)?;
                 self.open_content(package, *digest)?;
             }
         }
-        profile.confirmed = enabled;
-        self.write_profile(&profile)
+        Ok(())
     }
 
     /// Reopens only the profile's last confirmed immutable revision.
     pub fn confirmed(&self, package: &PackageId) -> ContractResult<Option<PackageArtifact>> {
         let _lock = self.lock()?;
-        let profile = self.read_profile()?;
+        let mut profile = self.read_profile()?;
+        profile.recover();
         profile
             .confirmed
             .get(package)
@@ -160,6 +272,7 @@ impl PackageStore {
     /// Reopens one exact staged revision without changing the confirmed selection.
     pub fn staged(&self, package: &PackageId, digest: ContentDigest) -> ContractResult<PackageArtifact> {
         let _lock = self.lock()?;
+        check_installed(&self.read_profile()?, package, digest)?;
         self.open_content(package, digest)
     }
 
@@ -178,6 +291,7 @@ impl PackageStore {
         let _lock = self.lock()?;
         let mut profile = self.read_profile()?;
         if approved {
+            check_installed(&profile, &artifact.manifest().id, artifact.digest())?;
             self.open_content(&artifact.manifest().id, artifact.digest())?;
         }
         profile.grants.set(artifact, permission, approved)?;
@@ -195,6 +309,7 @@ impl PackageStore {
         let _lock = self.lock()?;
         let mut profile = self.read_profile()?;
         let manifest = artifact.manifest();
+        profile.recover();
         let current = profile.confirmed.get(&manifest.id).copied();
         if current != expected {
             let mut diagnostic = issue(
@@ -208,6 +323,7 @@ impl PackageStore {
             diagnostic.details.actual = current.map(|digest| digest.to_string());
             return Err(Box::new(diagnostic));
         }
+        check_installed(&profile, &manifest.id, artifact.digest())?;
         let staged = self.open_content(&manifest.id, artifact.digest())?;
         let mut dependencies = BTreeMap::new();
         for requirement in &manifest.dependencies {
@@ -295,6 +411,78 @@ impl PackageStore {
     }
 }
 
+impl PackagePublication<'_> {
+    /// Journals the proposed selection before cutover. A disable record is
+    /// recovered fail-closed if the host exits before it can abort or confirm.
+    pub fn record(&mut self, enabled: BTreeMap<PackageId, ContentDigest>, disable: bool) -> ContractResult<()> {
+        if enabled == self.profile.confirmed {
+            return Ok(());
+        }
+        if disable
+            && enabled
+                .iter()
+                .any(|(id, digest)| self.profile.confirmed.get(id) != Some(digest))
+        {
+            return Err(store_error(
+                DiagnosticCode::InvalidPackage,
+                "a disable journal may only remove a confirmed selection",
+            ));
+        }
+        self.store.check_selections(&self.profile, &enabled)?;
+        self.profile.pending = Some(SelectionJournal { enabled, disable });
+        if let Err(mut error) = self.store.write_profile(&self.profile) {
+            self.profile.pending = None;
+            if self.store.write_profile(&self.profile).is_err() {
+                error.details.recovery =
+                    Some("Repair the profile storage before attempting another publication.".into());
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Confirms a journal after the new selection is authoritative in memory.
+    pub fn confirm(mut self) -> ContractResult<()> {
+        if let Some(journal) = self.profile.pending.take() {
+            self.profile.confirmed = journal.enabled;
+            self.store.write_profile(&self.profile)?;
+        }
+        Ok(())
+    }
+
+    /// Rolls back the journal after a pre-cutover rejection.
+    pub fn abort(mut self) -> ContractResult<()> {
+        if self.profile.pending.take().is_some() {
+            self.store.write_profile(&self.profile)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_publication_base(profile: &Profile, expected: &PackageProfile) -> ContractResult<()> {
+    if profile.confirmed != expected.enabled || profile.grants != expected.grants {
+        return Err(store_error(
+            DiagnosticCode::Conflict,
+            "local enablement or approvals changed during preparation",
+        ));
+    }
+    Ok(())
+}
+
+fn check_installed(profile: &Profile, package: &PackageId, digest: ContentDigest) -> ContractResult<()> {
+    if !profile
+        .installed
+        .get(package)
+        .is_some_and(|releases| releases.contains(&digest))
+    {
+        return Err(store_error(
+            DiagnosticCode::Unavailable,
+            "requested package revision is not installed",
+        ));
+    }
+    Ok(())
+}
+
 fn read_regular(path: &Path) -> io::Result<File> {
     if !path.symlink_metadata()?.file_type().is_file() {
         return Err(io::Error::new(
@@ -310,11 +498,14 @@ fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
-    if replace {
-        temporary.persist(path).map_err(|error| error.error)?;
+    let published = if replace {
+        temporary.persist(path).map_err(|error| error.error)?
     } else {
-        temporary.persist_noclobber(path).map_err(|error| error.error)?;
-    }
+        temporary.persist_noclobber(path).map_err(|error| error.error)?
+    };
+    published.sync_all()?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
     Ok(())
 }
 

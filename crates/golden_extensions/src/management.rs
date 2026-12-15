@@ -20,6 +20,8 @@ pub struct ActiveExtension {
 pub enum ExtensionChange {
     /// Activate the selected installed revision.
     Enable { selection: PackageSelection },
+    /// Replace the selected revision of an enabled package.
+    Update { selection: PackageSelection },
     /// Stop this package and its required dependents.
     Disable { package: PackageId },
 }
@@ -32,6 +34,8 @@ pub enum ExtensionCandidatePhase {
     Preparing,
     /// Ready for revalidation on the actor.
     Ready,
+    /// The new registry is live and its profile confirmation is in progress.
+    Confirming,
     /// Preparation or admission rejected the candidate.
     Failed,
 }
@@ -53,6 +57,7 @@ pub struct ExtensionStatus {
     pub epoch: WireCounter,
     pub installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
     pub desired_enabled: BTreeMap<PackageId, ContentDigest>,
+    pub confirmed_enabled: BTreeMap<PackageId, ContentDigest>,
     pub active: BTreeMap<PackageId, ActiveExtension>,
     pub candidate: Option<ExtensionCandidateStatus>,
     pub retiring: Vec<ActiveExtension>,

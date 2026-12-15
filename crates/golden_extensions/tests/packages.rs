@@ -322,6 +322,72 @@ fn denied_or_invalid_candidates_leave_the_confirmed_revision_intact_after_reopen
 }
 
 #[test]
+fn selection_journal_recovers_the_last_confirmed_revision_and_honors_interrupted_disable() {
+    let root = tempfile::tempdir().unwrap();
+    let open = || PackageStore::open(root.path(), ArchiveLimits::default()).unwrap();
+    let store = open();
+    let installed = store.stage(pack(manifest(), files()).archive_bytes().to_vec()).unwrap();
+    let id = installed.manifest().id.clone();
+    store.confirm(&installed, None, &host()).unwrap();
+    let before = store.profile().unwrap();
+    let mut revision = manifest();
+    revision.version = "2.0.0".parse().unwrap();
+    let update = store.stage(pack(revision, files()).archive_bytes().to_vec()).unwrap();
+    let enabled = [(id.clone(), update.digest())].into();
+
+    let mut transaction = store.publication(&before).unwrap();
+    transaction.record(enabled, false).unwrap();
+    drop(transaction);
+    assert_eq!(open().confirmed(&id).unwrap().unwrap().digest(), installed.digest());
+
+    let mut rejected = store.publication(&before).unwrap();
+    rejected.record(BTreeMap::new(), true).unwrap();
+    rejected.abort().unwrap();
+    assert_eq!(open().confirmed(&id).unwrap().unwrap().digest(), installed.digest());
+
+    let mut interrupted = store.publication(&before).unwrap();
+    interrupted.record(BTreeMap::new(), true).unwrap();
+    drop(interrupted);
+    let recovered = open();
+    assert!(recovered.confirmed(&id).unwrap().is_none());
+    assert!(recovered.profile().unwrap().enabled.is_empty());
+    assert_eq!(recovered.profile().unwrap().installed[&id].len(), 2);
+    assert!(recovered.staged(&id, installed.digest()).is_ok());
+}
+
+#[test]
+fn archive_collection_can_retry_after_the_package_is_removed_from_the_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let open = || PackageStore::open(root.path(), ArchiveLimits::default()).unwrap();
+    let store = open();
+    let artifact = store.stage(pack(manifest(), files()).archive_bytes().to_vec()).unwrap();
+    let id = artifact.manifest().id.clone();
+    let path = root
+        .path()
+        .join("content")
+        .join(format!("{}.golden-extension", artifact.digest()));
+    let saved = root.path().join("stored-archive-backup");
+    store.confirm(&artifact, None, &host()).unwrap();
+    assert_eq!(store.remove_disabled(&id).unwrap_err().code, DiagnosticCode::Conflict);
+    store
+        .confirm_enabled(&store.profile().unwrap(), BTreeMap::new())
+        .unwrap();
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(store.remove_disabled(&id).unwrap_err().code, DiagnosticCode::Rejected);
+    assert!(!open().profile().unwrap().installed.contains_key(&id));
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&saved, &path).unwrap();
+    assert!(path.exists());
+    assert_eq!(
+        store.staged(&id, artifact.digest()).err().unwrap().code,
+        DiagnosticCode::Unavailable
+    );
+    open().remove_disabled(&id).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
 fn offline_report_checks_platform_variants_and_host_archive_limits() {
     let mut definition = manifest();
     definition.behavior = None;

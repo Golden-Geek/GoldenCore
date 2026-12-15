@@ -204,13 +204,8 @@ where
                     .extension_launch
                     .push(ExtensionLaunchOperation::Install(PathBuf::from(path.as_ref())));
             }
-            "--enable-extension" => {
-                let missing = || {
-                    Error::new(
-                        ErrorKind::InvalidInput,
-                        "--enable-extension requires a package and digest",
-                    )
-                };
+            flag @ ("--enable-extension" | "--update-extension") => {
+                let missing = || Error::new(ErrorKind::InvalidInput, format!("{flag} requires a package and digest"));
                 let package = args
                     .next()
                     .ok_or_else(missing)?
@@ -223,18 +218,25 @@ where
                     .as_ref()
                     .parse()
                     .map_err(Error::other)?;
-                parsed
-                    .extension_launch
-                    .push(ExtensionLaunchOperation::Enable(PackageSelection { package, digest }));
+                let selection = PackageSelection { package, digest };
+                parsed.extension_launch.push(if flag == "--enable-extension" {
+                    ExtensionLaunchOperation::Enable(selection)
+                } else {
+                    ExtensionLaunchOperation::Update(selection)
+                });
             }
-            "--disable-extension" => {
+            flag @ ("--disable-extension" | "--remove-extension") => {
                 let package = args
                     .next()
-                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "--disable-extension requires a package"))?
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, format!("{flag} requires a package")))?
                     .as_ref()
                     .parse()
                     .map_err(Error::other)?;
-                parsed.extension_launch.push(ExtensionLaunchOperation::Disable(package));
+                parsed.extension_launch.push(if flag == "--disable-extension" {
+                    ExtensionLaunchOperation::Disable(package)
+                } else {
+                    ExtensionLaunchOperation::Remove(package)
+                });
             }
             "--export-extension-host" => {
                 let path = args
@@ -700,7 +702,9 @@ fn print_usage() {
     println!("  --export-extension-host PATH  Write the supported extension contracts and exit.");
     println!("  --install-extension PATH  Stage a local extension archive.");
     println!("  --enable-extension PACKAGE DIGEST  Enable an exact installed extension revision.");
+    println!("  --update-extension PACKAGE DIGEST  Replace the enabled revision with an exact installed revision.");
     println!("  --disable-extension PACKAGE  Disable an extension.");
+    println!("  --remove-extension PACKAGE  Disable an extension and remove its managed archives.");
     if cfg!(all(target_os = "windows", debug_assertions)) {
         println!(
             "  --automation-webview-debug-port PORT  Owned loopback WebView debugging; requires --no-remote and an absolute shutdown sentinel."

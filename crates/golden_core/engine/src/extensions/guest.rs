@@ -311,6 +311,14 @@ impl GuestWorker {
         self.worker.cancel();
     }
 
+    pub(crate) fn is_retired(&self) -> bool {
+        self.worker.is_finished()
+    }
+
+    pub(crate) fn wait_for_retirement(&self, timeout: Duration) -> bool {
+        self.worker.wait_for_exit(timeout)
+    }
+
     pub(super) fn watch_services(&self, watch: ServiceWatch) {
         self.availability
             .watch

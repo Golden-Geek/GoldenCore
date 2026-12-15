@@ -5,4 +5,4 @@ import type { PackageSelection } from "./PackageSelection";
 /**
  * Explicit local enablement change.
  */
-export type ExtensionChange = { "kind": "enable", selection: PackageSelection, } | { "kind": "disable", package: PackageId, };
+export type ExtensionChange = { "kind": "enable", selection: PackageSelection, } | { "kind": "update", selection: PackageSelection, } | { "kind": "disable", package: PackageId, };

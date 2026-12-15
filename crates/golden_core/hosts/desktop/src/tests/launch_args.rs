@@ -2,6 +2,40 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use crate::parse_launch_args;
+use golden_transport_server::ExtensionLaunchOperation;
+
+#[test]
+fn extension_update_and_remove_are_explicit_launch_operations() {
+    let digest = "03".repeat(32);
+    let parsed = parse_launch_args([
+        "--headless",
+        "--update-extension",
+        "studio.levels",
+        &digest,
+        "--remove-extension",
+        "studio.levels",
+    ])
+    .unwrap();
+    let [
+        ExtensionLaunchOperation::Update(selection),
+        ExtensionLaunchOperation::Remove(removed),
+    ] = parsed.extension_launch.as_slice()
+    else {
+        panic!("expected update followed by removal");
+    };
+    assert_eq!(&selection.package, removed);
+    assert_eq!(selection.digest.to_string(), digest);
+    assert_eq!(
+        parse_launch_args(["--update-extension", "studio.levels"])
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        parse_launch_args(["--remove-extension"]).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+}
 
 #[test]
 fn automation_shutdown_file_is_parsed_with_standard_launch_flags() {
