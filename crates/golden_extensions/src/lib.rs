@@ -9,6 +9,7 @@ mod diagnostic;
 mod identity;
 mod package;
 mod payload;
+mod resolution;
 mod schema;
 mod store;
 
@@ -20,5 +21,6 @@ pub use descriptor::*;
 pub use diagnostic::*;
 pub use identity::*;
 pub use package::*;
+pub use resolution::*;
 pub use schema::*;
 pub use store::PackageStore;

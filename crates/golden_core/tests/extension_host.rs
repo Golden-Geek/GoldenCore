@@ -10,7 +10,10 @@ use std::{
 use golden_core::{
     app::{ProjectLifecycle, create_new_project_engine},
     application::{ProductionRuntime, ProjectReplacement},
-    extensions::{ContractResult, DiagnosticCode, ExecutionClass, ExtensionBuilder, HostDescription, describe_host},
+    extensions::{
+        ChoiceRequest, ChoiceStatus, ContractResult, DiagnosticCode, ExecutionClass, ExtensionBuilder, GrantSet,
+        HostDescription, ResolutionInput, describe_host, resolve_extensions,
+    },
     parameter::{ParamValue, ParameterEventBehaviour},
     transport::{UiServerConfig, UiServerShutdown, run_with_ui_server_config_and_ready},
     ui_sync::{UiEditIntent, UiEventKind, UiProjectFileSpec},
@@ -149,6 +152,32 @@ fn level_uses_both_rust_proposals_through_the_real_headless_apply_operation() {
         [DOUBLE, IDENTITY]
     );
     assert!(registry.decision::<f64, f64>(&level::key()).is_err());
+    let builtins: Vec<_> = registry.builtin_implementations().collect();
+    let plan = resolve_extensions(ResolutionInput {
+        host: registry.description(),
+        installed: &[],
+        enabled: &[],
+        grants: &GrantSet::default(),
+        development: &[],
+        builtins: &builtins,
+        modifiers: &[],
+    })
+    .unwrap();
+    let missing = "studio.levels:removed".parse().unwrap();
+    let projected = plan.choice(&level::key(), ChoiceRequest::Selected(Some(&missing)));
+    let native = decision.invoke(Some(&missing), LevelInput { value: 3.0 }).unwrap();
+    assert_eq!(native.requested, Some(missing.clone()));
+    assert_eq!(native.status, ChoiceStatus::Fallback);
+    assert_eq!(projected.effective, Some(native.implementation));
+    assert_eq!(native.output.value, 3.0);
+    assert_eq!(
+        decision
+            .invoke_keyed(&missing, LevelInput { value: 3.0 })
+            .err()
+            .unwrap()
+            .code,
+        DiagnosticCode::Unavailable
+    );
     assert_eq!(
         decision.invoke(None, LevelInput { value: 3.0 }).unwrap().output.value,
         3.0

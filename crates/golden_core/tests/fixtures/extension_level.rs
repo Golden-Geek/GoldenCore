@@ -77,7 +77,7 @@ pub fn register(builder: &mut ExtensionBuilder<'_>, class: ExecutionClass, dupli
             },
             permissions: Vec::new(),
             default_implementation: Some(IDENTITY.parse().unwrap()),
-            fallback: FallbackPolicy::RejectInvocation,
+            fallback: FallbackPolicy::UseBuiltIn,
             preparation: PreparationPolicy::Prepare,
             retirement: RetirementPolicy::Cancel,
         },

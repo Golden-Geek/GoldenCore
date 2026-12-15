@@ -176,10 +176,10 @@ impl ContractDescriptor {
                 "contract requires a participation mode and an execution class",
             ));
         }
-        if matches!(self.fallback, FallbackPolicy::UseBuiltIn) && self.default_implementation.is_none() {
+        if matches!(self.fallback, FallbackPolicy::UseBuiltIn) && !self.allows_builtin_fallback() {
             return Err(invalid_contract(
                 "/fallback",
-                "built-in fallback requires an explicit default implementation",
+                "built-in fallback requires a selected pure decision with an explicit default implementation",
             ));
         }
         if self
@@ -237,6 +237,22 @@ impl ContractDescriptor {
 
     pub fn satisfies(&self, requirement: &ContractRequirement) -> bool {
         self.key.id() == &requirement.id && self.key.major() == requirement.major && self.minor >= requirement.min_minor
+    }
+
+    pub(crate) fn allows_builtin_fallback(&self) -> bool {
+        self.fallback == FallbackPolicy::UseBuiltIn
+            && self.default_implementation.is_some()
+            && self.selection != SelectionScope::None
+            && self.cardinality == Cardinality::Single
+            && !self.classes.contains(&ExecutionClass::NativeHelper)
+            && self
+                .participation
+                .iter()
+                .any(|mode| matches!(mode, Participation::Provide | Participation::Replace))
+            && self
+                .permissions
+                .iter()
+                .all(|need| matches!(need.kind, PermissionKind::ProjectRead | PermissionKind::ProjectObserve))
     }
 
     pub fn canonical_bytes(&self) -> ContractResult<Vec<u8>> {

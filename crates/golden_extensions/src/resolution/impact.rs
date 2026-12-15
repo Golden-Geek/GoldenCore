@@ -1,0 +1,155 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+use ts_rs::TS;
+
+use crate::{ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, GrantSet, PackageId, PermissionScope};
+
+use super::{BindingTarget, DevelopmentAttachment, PackageOrigin, ResolutionPlan, graph};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolutionImpact {
+    /// Dependencies precede consumers whose live bindings will change.
+    pub prepare: Vec<PackageId>,
+    /// Consumers precede dependencies when their previous generations retire.
+    pub retire: Vec<PackageId>,
+    pub deactivate: Vec<PackageId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RevokedGrant {
+    pub package: PackageId,
+    pub permission: PermissionScope,
+    pub required: bool,
+}
+
+impl ResolutionPlan {
+    /// Validates an enable or update before replacing a live plan. Startup and
+    /// explicit disable operations use their own isolation and closure policy.
+    pub fn check_update_from(&self, previous: &Self, changing: &BTreeSet<PackageId>) -> ContractResult<()> {
+        let Some(unavailable) = changing
+            .iter()
+            .chain(previous.active.keys())
+            .find(|id| !self.active.contains_key(*id))
+        else {
+            return Ok(());
+        };
+        let mut diagnostic = Diagnostic::new(
+            DiagnosticPhase::Resolve,
+            DiagnosticCode::Rejected,
+            format!("candidate would leave {unavailable} unavailable"),
+        )
+        .at("/active");
+        diagnostic.package = Some(unavailable.clone());
+        if let Some(cause) = self
+            .diagnostics
+            .iter()
+            .find(|entry| entry.package.as_ref() == Some(unavailable))
+        {
+            diagnostic.declaration = cause.declaration.clone();
+            diagnostic.details = cause.details.clone();
+        }
+        Err(Box::new(diagnostic))
+    }
+
+    /// Compares the candidate with the live plan. Changes propagate only through
+    /// bindings that existed in at least one of the two snapshots.
+    pub fn impact_from(&self, previous: &Self) -> ResolutionImpact {
+        let changed: BTreeSet<_> = self
+            .active
+            .keys()
+            .chain(previous.active.keys())
+            .filter(|id| self.active.get(*id) != previous.active.get(*id))
+            .cloned()
+            .collect();
+        let current = graph::affected(&self.dependency_graph(false), &changed);
+        let prior = graph::affected(&previous.dependency_graph(false), &changed);
+        let affected: BTreeSet<_> = current.into_keys().chain(prior.into_keys()).collect();
+        ResolutionImpact {
+            prepare: self
+                .prepare_order
+                .iter()
+                .filter(|id| affected.contains(*id))
+                .cloned()
+                .collect(),
+            retire: previous
+                .retire_order
+                .iter()
+                .filter(|id| affected.contains(*id))
+                .cloned()
+                .collect(),
+            deactivate: previous
+                .retire_order
+                .iter()
+                .filter(|id| !self.active.contains_key(*id))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Orders an explicit disable and the live required dependents it will stop.
+    /// Desired selections remain available for the next resolution attempt.
+    pub fn required_disable(&self, requested: &BTreeSet<PackageId>) -> Vec<PackageId> {
+        let affected = graph::affected(&self.dependency_graph(true), requested);
+        self.retire_order
+            .iter()
+            .filter(|id| affected.contains_key(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// Finds scopes to revoke on this live snapshot even when a candidate fails.
+    pub fn revoked_grants(&self, grants: &GrantSet, development: &[DevelopmentAttachment<'_>]) -> Vec<RevokedGrant> {
+        let mut revoked = Vec::new();
+        for (id, package) in &self.active {
+            let digest = package.selection.digest;
+            let approvals = match package.origin {
+                PackageOrigin::Installed => Some(grants),
+                PackageOrigin::Development { attachment } => {
+                    let mut matching = development
+                        .iter()
+                        .filter(|root| root.attachment == attachment || &root.artifact.manifest().id == id);
+                    matching
+                        .next()
+                        .filter(|root| {
+                            matching.next().is_none()
+                                && root.attachment == attachment
+                                && &root.artifact.manifest().id == id
+                        })
+                        .map(|root| root.grants)
+                }
+            };
+            for need in &package.grants {
+                let permission = PermissionScope::from(need);
+                if !approvals.is_some_and(|grants| grants.allows_revision(id, digest, &permission)) {
+                    revoked.push(RevokedGrant {
+                        package: id.clone(),
+                        permission,
+                        required: need.required,
+                    });
+                }
+            }
+        }
+        revoked
+    }
+
+    fn dependency_graph(&self, required_only: bool) -> graph::Graph<PackageId> {
+        self.active
+            .iter()
+            .map(|(id, package)| {
+                let dependencies = package
+                    .bindings
+                    .iter()
+                    .filter(|binding| !required_only || binding.required)
+                    .filter_map(|binding| match &binding.target {
+                        Some(BindingTarget::Package { selection }) => Some(selection.package.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                (id.clone(), dependencies)
+            })
+            .collect::<BTreeMap<_, _>>()
+    }
+}

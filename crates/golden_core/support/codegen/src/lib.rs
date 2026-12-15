@@ -237,8 +237,9 @@ pub fn generate_graph_ui_bindings(out_dir: &Path) {
 #[cfg(feature = "extension-contracts")]
 pub fn generate_extension_contract_bindings(out_dir: &Path) {
     use golden_extensions::{
-        AuthoredType, AuthoredTypeIdentity, CompatibilityReport, ContractRequirement, Diagnostic, HostDescription,
-        ImplementationKey, PackageInspection, PackageVersion, SDK_ABI, WireCounter,
+        AuthoredType, AuthoredTypeIdentity, CompatibilityReport, ContractRequirement, DecisionChoice, Diagnostic,
+        HostDescription, ImplementationKey, ModifierSelection, PackageInspection, PackageVersion, ResolutionImpact,
+        ResolutionPlan, RevokedGrant, SDK_ABI, WireCounter,
     };
 
     if out_dir.exists() {
@@ -256,6 +257,11 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<PackageVersion>(&config, "PackageVersion");
     export_binding::<PackageInspection>(&config, "PackageInspection");
     export_binding::<CompatibilityReport>(&config, "CompatibilityReport");
+    export_binding::<ResolutionPlan>(&config, "ResolutionPlan");
+    export_binding::<ResolutionImpact>(&config, "ResolutionImpact");
+    export_binding::<RevokedGrant>(&config, "RevokedGrant");
+    export_binding::<ModifierSelection>(&config, "ModifierSelection");
+    export_binding::<DecisionChoice>(&config, "DecisionChoice");
     export_binding::<WireCounter>(&config, "WireCounter");
 
     let path = out_dir.join("sdk-abi.ts");

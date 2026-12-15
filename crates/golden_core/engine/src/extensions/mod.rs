@@ -34,6 +34,19 @@ impl RegistrySnapshot {
         &self.description
     }
 
+    /// Captures the exact native implementation keys for a resolution snapshot.
+    pub fn builtin_implementations(&self) -> impl Iterator<Item = ImplementationKey> + '_ {
+        self.contracts.iter().flat_map(|(contract, entry)| {
+            entry
+                .implementations
+                .keys()
+                .map(move |implementation| ImplementationKey {
+                    contract: contract.clone(),
+                    implementation: implementation.clone(),
+                })
+        })
+    }
+
     /// Looks up a decision and checks the caller's Rust input and output types
     /// against its registered signature. The handle borrows this exact snapshot.
     pub fn decision<I: 'static, O: 'static>(&self, key: &ContractKey) -> ContractResult<FeatureHandle<'_, I, O>> {
@@ -74,6 +87,10 @@ pub struct FeatureHandle<'a, I, O> {
 pub struct DecisionResult<O> {
     /// Effective implementation key within this decision.
     pub implementation: QualifiedId,
+    /// Stored choice, or the key supplied by a keyed caller.
+    pub requested: Option<QualifiedId>,
+    /// Route resolution before the native handler ran.
+    pub status: ChoiceStatus,
     /// Validated proposal for the caller's own domain checks and commit.
     pub output: O,
 }
@@ -87,18 +104,28 @@ impl<I: 'static, O: 'static> FeatureHandle<'_, I, O> {
     /// Evaluates the requested implementation or the declared default.
     /// The caller still owns domain validation and any subsequent edit.
     pub fn invoke(&self, requested: Option<&QualifiedId>, input: I) -> ContractResult<DecisionResult<O>> {
+        self.invoke_choice(ChoiceRequest::Selected(requested), input)
+    }
+
+    /// Evaluates an explicit key, returning unavailable if that key is absent.
+    pub fn invoke_keyed(&self, implementation: &QualifiedId, input: I) -> ContractResult<DecisionResult<O>> {
+        self.invoke_choice(ChoiceRequest::Keyed(implementation), input)
+    }
+
+    fn invoke_choice(&self, request: ChoiceRequest<'_>, input: I) -> ContractResult<DecisionResult<O>> {
         let descriptor = &self.entry.advertised.descriptor;
-        let (implementation, handler) = requested
-            .or(descriptor.default_implementation.as_ref())
-            .and_then(|id| self.entry.implementations.get_key_value(id))
-            .ok_or_else(|| {
-                diagnostic(
-                    DiagnosticPhase::Invoke,
-                    DiagnosticCode::Unavailable,
-                    &descriptor.key,
-                    "requested implementation or default is unavailable",
-                )
-            })?;
+        let choice = resolve_implementation(descriptor, request, |id| {
+            self.entry.implementations.contains_key(id).then_some(true)
+        });
+        let implementation = choice.effective.ok_or_else(|| {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unavailable,
+                &descriptor.key,
+                "requested implementation or default is unavailable",
+            )
+        })?;
+        let handler = &self.entry.implementations[&implementation];
         let Some(handler) = handler.downcast_ref::<NativeHandler<I, O>>() else {
             return Err(wrong_signature(DiagnosticPhase::Invoke, &descriptor.key));
         };
@@ -118,7 +145,9 @@ impl<I: 'static, O: 'static> FeatureHandle<'_, I, O> {
             .validate(&output)
             .map_err(|error| annotate(error, descriptor, "output"))?;
         Ok(DecisionResult {
-            implementation: implementation.clone(),
+            implementation,
+            requested: choice.requested,
+            status: choice.status,
             output,
         })
     }

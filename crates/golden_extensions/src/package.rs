@@ -119,6 +119,21 @@ pub struct PermissionScope {
     pub scope: LocalId,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ModifierStage {
+    Input,
+    Output,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModifierReference {
+    pub implementation: crate::QualifiedId,
+    #[serde(default)]
+    pub optional: bool,
+}
+
 impl PermissionScope {
     pub(crate) fn matches(&self, need: &PermissionNeed) -> bool {
         self.kind == need.kind && self.scope == need.scope
@@ -141,6 +156,15 @@ pub struct Contribution {
     pub contract: ContractId,
     pub major: NonZeroU32,
     pub kind: Participation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stage: Option<ModifierStage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ModifierReference>>", optional)]
+    pub before: Vec<ModifierReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ModifierReference>>", optional)]
+    pub after: Vec<ModifierReference>,
     #[serde(default)]
     pub handler: Option<LocalId>,
     #[serde(default)]
@@ -258,12 +282,6 @@ impl PackageManifest {
         }
 
         let dependencies = index_unique("/dependencies", &self.dependencies, |entry| &entry.id)?;
-        if dependencies.contains_key(&self.id) {
-            return Err(invalid_package(
-                "/dependencies",
-                "package dependency refers to the package itself",
-            ));
-        }
         let mut requirements = BTreeMap::new();
         let mut optional = BTreeSet::new();
         for (is_optional, entries) in [(false, &self.requires), (true, &self.optional)] {
@@ -380,6 +398,7 @@ impl PackageManifest {
         for entry in &self.contributes {
             let key = entry.key();
             let path = format!("/contributes/{}", entry.id);
+            check_modifier_order(entry, &path)?;
             if !requirements.contains_key(&key) && !published.contains_key(&key) {
                 return Err(invalid_package(
                     &path,
@@ -409,6 +428,23 @@ impl PackageManifest {
         }
         Ok(())
     }
+}
+
+fn check_modifier_order(entry: &Contribution, path: &str) -> ContractResult<()> {
+    if entry.kind == Participation::Modify {
+        if entry.stage.is_none() {
+            return Err(invalid_package(path, "modifier must declare its input or output stage"));
+        }
+        for references in [&entry.before, &entry.after] {
+            if references.len() > MAX_REGISTRATIONS {
+                return Err(invalid_package(path, "modifier exceeds its ordering declaration limit"));
+            }
+            index_unique(path, references, |reference| &reference.implementation)?;
+        }
+    } else if entry.stage.is_some() || !entry.before.is_empty() || !entry.after.is_empty() {
+        return Err(invalid_package(path, "only modifiers can declare ordering or a stage"));
+    }
+    Ok(())
 }
 
 fn check_contribution_binding(

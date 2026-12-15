@@ -57,9 +57,18 @@ impl GrantSet {
     }
 
     pub fn allows(&self, artifact: &PackageArtifact, permission: &PermissionScope) -> bool {
+        self.allows_revision(&artifact.manifest().id, artifact.digest(), permission)
+    }
+
+    pub(crate) fn allows_revision(
+        &self,
+        package: &PackageId,
+        digest: ContentDigest,
+        permission: &PermissionScope,
+    ) -> bool {
         self.0.contains(&Approval {
-            package: artifact.manifest().id.clone(),
-            digest: artifact.digest(),
+            package: package.clone(),
+            digest,
             permission: permission.clone(),
         })
     }
@@ -110,6 +119,15 @@ impl PackageArtifact {
         grants: &GrantSet,
     ) -> ContractResult<CompatibilityReport> {
         host.check()?;
+        self.compatibility_checked_host(host, selected, grants)
+    }
+
+    pub(crate) fn compatibility_checked_host(
+        &self,
+        host: &HostDescription,
+        selected: &BTreeMap<PackageId, PackageRevision>,
+        grants: &GrantSet,
+    ) -> ContractResult<CompatibilityReport> {
         let manifest = self.manifest();
         let mut report = CompatibilityReport {
             package: manifest.id.clone(),
@@ -165,6 +183,21 @@ impl PackageArtifact {
 
         let mut dependencies = BTreeMap::new();
         for requirement in &manifest.dependencies {
+            if requirement.id == manifest.id {
+                let mut diagnostic = issue(
+                    manifest,
+                    DiagnosticCode::Cycle,
+                    "/dependencies",
+                    "dependency refers to the package itself",
+                );
+                diagnostic.declaration = Some(manifest.id.to_string());
+                diagnostic.details.dependency_chain = vec![manifest.id.clone(), manifest.id.clone()];
+                report.add(diagnostic, !requirement.optional);
+                if requirement.optional {
+                    report.missing_optional_packages.push(manifest.id.clone());
+                }
+                continue;
+            }
             let selected = selected
                 .get(&requirement.id)
                 .map(PackageRevision::manifest)
@@ -276,7 +309,7 @@ impl PackageArtifact {
             let path = format!("/contributes/{}", entry.id);
             if let Err(error) = check_binding(manifest, host, entry, descriptor, &path) {
                 report.unavailable_contributions.push(entry.id.clone());
-                let blocking = entry.gated_by.is_none() || error.code != DiagnosticCode::Unsupported;
+                let blocking = entry.gated_by.is_none();
                 report.add(*error, blocking);
             }
         }
