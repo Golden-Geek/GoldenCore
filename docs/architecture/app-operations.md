@@ -17,11 +17,18 @@ App request/result DTOs should generate their TypeScript declarations from Rust.
 the payload without interpreting domain fields. Namespace and operation names each require
 1–128 bytes; payload/fragment admission remains the owning app schema's responsibility.
 
-The production application invokes the hook on its authoritative control thread. Native/headless
+The production application invokes the query and mutation hooks on its authoritative control thread. Native/headless
 code with exclusive engine access uses `golden_core::application::apply_project_intent`. The bare
 engine's generic UI entrypoint rejects app operations because it lacks the project lifecycle.
 The default project hook rejects unsupported operations; a transport acknowledgement never
 invents support for an app namespace.
+
+An app can also recognize an operation with `ProjectLifecycle::extension_app_operation`.
+The hook decodes the request and returns a typed decision command. Production hosts capture
+its input on the actor, evaluate the decision on a bounded worker and return to the actor to
+validate and commit the proposed writes. Submit this operation as a single UI intent. Its
+ordinary acknowledgement includes the requested and effective implementation, selection
+status and typed output. A project script receives the same value in its result callback.
 
 A query receives `&Engine` after pending engine edits settle, without an atomic checkpoint or
 history session. `None` means mutation dispatch; `Some(Err(..))` rejects a recognized query
@@ -84,7 +91,7 @@ restoration rejects authored requests after replay rather than silently losing t
 The input/response lifetime pool has 64 slots and a 512 MiB ceiling. Every request admits both
 input and response capacity before JSON parsing; each envelope is limited to 32 MiB, two million
 JSON values and 128 levels. Result admission leaves room for its callback envelope and occurs
-inside the atomic journal, so an oversized result rejects the mutation before commit. Payloads
+before authored changes commit, so an oversized result rejects the mutation. Payloads
 retain one background disposal owner. VM instruction, wall-time and memory budgets still apply;
 transport packet limits are independent of this local script boundary.
 

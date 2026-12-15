@@ -24,6 +24,7 @@ struct RequestData {
 pub struct ScriptAppOperationRequest {
     data: RetainedPayload<RequestData>,
     reply: PayloadReservation,
+    retained_bytes: usize,
 }
 
 /// Immutable result admitted before the application commits its mutation.
@@ -93,6 +94,11 @@ impl ScriptAppOperationRequest {
     /// Protected immutable input. The application owns decoding its domain DTO.
     pub fn payload(&self) -> &Value {
         &self.data.payload
+    }
+
+    /// Storage charged for the admitted request, including its envelope.
+    pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes
     }
 
     /// Check response admission inside the application's rollback boundary, before commit.
@@ -179,6 +185,7 @@ impl ScriptAppOperationReservation {
         Ok(ScriptAppOperationRequest {
             data: self.input.retain(data, weight).expect("request fits its reservation"),
             reply: self.reply,
+            retained_bytes: weight,
         })
     }
 }

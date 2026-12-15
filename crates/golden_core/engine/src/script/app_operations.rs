@@ -1,12 +1,14 @@
 //! Deferred application work admitted by a node callback, with its originating edit receipt.
 
 use crate::{
+    application::ApplicationError,
     edit::{Edit, EditCompletion},
     node::NodeId,
     process_ctx::ProcessCtx,
     script::ScriptAppOperationRequest,
 };
-use std::sync::{Arc, OnceLock, Weak};
+use golden_io::SharedPayload;
+use std::sync::{Arc, OnceLock, Weak, mpsc};
 
 /// Topic delivered directly to an app request's source node after atomic application.
 /// The shared payload uses the standard `onAppOperationResult` callback envelope.
@@ -16,8 +18,15 @@ pub const APP_OPERATION_RESULT_TOPIC: &str = "golden.script.appOperation";
 pub struct PendingScriptAppOperation {
     pub(crate) source: NodeId,
     pub(crate) owner: Weak<()>,
-    pub(crate) request: ScriptAppOperationRequest,
-    pub(crate) fence: Arc<OnceLock<EditCompletion>>,
+    pub(crate) state: ScriptAppOperationState,
+}
+
+pub(crate) enum ScriptAppOperationState {
+    Queued {
+        request: ScriptAppOperationRequest,
+        fence: Arc<OnceLock<EditCompletion>>,
+    },
+    Running(mpsc::Receiver<Result<SharedPayload<serde_json::Value>, ApplicationError>>),
 }
 
 impl ProcessCtx {
@@ -31,8 +40,10 @@ impl ProcessCtx {
         let pending = PendingScriptAppOperation {
             source,
             owner,
-            request,
-            fence: Arc::new(OnceLock::new()),
+            state: ScriptAppOperationState::Queued {
+                request,
+                fence: Arc::new(OnceLock::new()),
+            },
         };
         // Register requests before a later failing edit can discard the queue suffix.
         // Their receipt still covers the entire originating callback batch.
@@ -56,7 +67,13 @@ impl<T: crate::node::Node> crate::engine::Engine<T> {
             .pending
             .iter()
             .filter_map(|edit| match &edit.edit {
-                Edit::RequestAppOperation { pending } if pending.fence.get().is_none() => Some(pending.fence.clone()),
+                Edit::RequestAppOperation {
+                    pending:
+                        PendingScriptAppOperation {
+                            state: ScriptAppOperationState::Queued { fence, .. },
+                            ..
+                        },
+                } if fence.get().is_none() => Some(fence.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>();

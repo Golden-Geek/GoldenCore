@@ -16,11 +16,14 @@ use golden_core::{
     },
     node::{DeclId, Folder, Node, NodeId, NodeUuid},
     parameter::{ParamValue, Parameter, ParameterChangeCheck},
+    script::{ScriptNode, ScriptNodeConfig, ScriptSource},
     ui_sync::UiEditIntent,
 };
 use level::{Level, LevelInput, LevelOutput};
 
 pub const DOUBLE: &str = "studio.levels:double";
+pub const LEVEL_DRIVER: &str = "level_driver";
+pub const LEVEL_REPLY: &str = "fixture-level-reply";
 const MODIFIER_ROWS: [&str; 2] = ["plus-one", "times-two"];
 
 golden_core::define_node_enum!(
@@ -91,6 +94,18 @@ impl ProjectLifecycle for BehaviorNode {
 
     fn initialize_new_project(engine: &mut Engine<Self>) -> Result<(), String> {
         engine.add_node(Level::new().into(), Some(engine.root));
+        let mut script = ScriptNode::new(
+            "Level driver",
+            ScriptNodeConfig {
+                source: ScriptSource::Inline {
+                    text: include_str!("level_driver.js").into(),
+                },
+            },
+        );
+        script.node_data_mut().meta.decl_id = DeclId(LEVEL_DRIVER.into());
+        script.budgets.max_wall_time_us_per_load = 1_000_000;
+        script.budgets.max_wall_time_us_per_callback = 1_000_000;
+        engine.add_node(script.into(), Some(engine.root));
         engine.apply_edits().map_err(|error| error.to_string())
     }
 

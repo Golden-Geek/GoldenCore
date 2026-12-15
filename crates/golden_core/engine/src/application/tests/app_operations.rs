@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 mod queries;
 mod script;
+mod script_extension;
 
 #[crate::node("operation_ready_failure")]
 struct ReadyFailure {}

@@ -1,4 +1,7 @@
-use super::extension_app_operations::{ExtensionOperationGuard, extension_app_operation, operation_rejection};
+use super::extension_app_operations::{
+    ExtensionOperationGuard, ExtensionOperationOwner, ExtensionOperationWorkers, extension_app_operation,
+    finish_ui_operation,
+};
 use super::*;
 use golden_protocol::UiNodeMetaDto;
 use golden_runtime::PendingControl;
@@ -197,35 +200,26 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 node_meta: None,
             });
             let bytes = serde_json::to_vec(&intent).map_err(|error| error.to_string())?.len();
-            let permit = self
-                .inner
-                .extension_app_requests
-                .reserve(bytes)
-                .map_err(ApplicationError::Extension)?;
-            let guard = ExtensionOperationGuard {
-                project: expected.generation,
-                expected_meta: expected.node_meta,
-                client,
-                intent,
-            };
-            let runtime = self.clone();
-            let (send, receive) = mpsc::sync_channel(1);
-            std::thread::Builder::new()
-                .name("golden-extension-app-operation".into())
-                .spawn(move || {
-                    let result = operation
-                        .map_err(ApplicationError::Operation)
-                        .and_then(|operation| operation.invoke(&runtime, guard))
-                        .or_else(|error| operation_rejection(&runtime, error));
-                    let _ = send.send(result);
-                    drop(permit);
-                })?;
+            let receive = ExtensionOperationWorkers::new(self).submit(
+                operation,
+                bytes,
+                || ExtensionOperationGuard {
+                    project: expected.generation,
+                    owner: ExtensionOperationOwner::Ui {
+                        expected_meta: expected.node_meta,
+                        client,
+                    },
+                    intent,
+                },
+                finish_ui_operation,
+            )?;
             return Ok(PendingUiTransactionBatch {
                 pending: PendingTransactions::Extension(receive),
             });
         }
         let ui_client_instance_id = ui_client_instance_id.map(str::to_owned);
         let read_model = self.inner.read_model.clone();
+        let extension_operations = ExtensionOperationWorkers::new(self);
         let project_document = self.inner.project_document.clone();
         let publication_hook = self.inner.read_model_publication_hook.clone();
         #[cfg(test)]
@@ -348,7 +342,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                             error,
                         );
                     }
-                    if let Err(error) = service_script_app_operations(&mut state.engine) {
+                    if let Err(error) = script_operations::service_runtime_script_app_operations(state, &extension_operations) {
                         eprintln!("[golden] script app-operation callback delivery failed: {error}");
                     }
                     let apply = apply_started.elapsed();

@@ -20,6 +20,7 @@ use golden_core::{
     ui_sync::{UiEditIntent, UiEventKind, UiProjectFileSpec},
 };
 use level::{IDENTITY, LevelInput, LevelOutput};
+use serde_json::{Value, json};
 
 const PACKAGE_DIGEST: &str = "48029c1b3d276c2d9037e081d4364d0d5985c7c28a7b61a4dfbcc503dabc4210";
 
@@ -43,6 +44,67 @@ fn automation_apply(target: NodeUuid) -> UiEditIntent {
         operation: "apply-level".into(),
         payload: serde_json::json!({ "target": target }),
     }
+}
+
+#[test]
+fn project_script_receives_the_level_command_result_without_a_view() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = start_fixture_runtime(directory.path());
+    let (target, driver) = runtime
+        .capture_app(|engine| {
+            let target = engine
+                .nodes
+                .iter()
+                .find_map(|(id, node)| match node {
+                    BehaviorNode::Level(_) => Some(uuid(engine, id)),
+                    _ => None,
+                })
+                .unwrap();
+            let driver = engine
+                .nodes
+                .iter()
+                .find_map(|(id, node)| (node.node_data().meta.decl_id.0 == fixture::LEVEL_DRIVER).then_some(id))
+                .unwrap();
+            (target, driver)
+        })
+        .unwrap();
+    let baseline = runtime.history_state().unwrap();
+    let receipt = runtime
+        .apply_ui_transaction(
+            UiEditIntent::SendNodeEvent {
+                node: driver,
+                topic: "fixture-level-apply".into(),
+                payload: json!({"callback":"applyLevel","args":["identity",target]}),
+            },
+            None,
+        )
+        .unwrap();
+    assert!(receipt.acknowledgement.success);
+    let find_reply = |events: &[golden_core::ui_sync::UiEventDto]| -> Option<Value> {
+        events.iter().find_map(|event| match &event.kind {
+            UiEventKind::Custom {
+                topic, origin, payload, ..
+            } if topic == fixture::LEVEL_REPLY && *origin == Some(driver) => Some((**payload).clone()),
+            _ => None,
+        })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut reply = find_reply(&receipt.events.events);
+    while reply.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "script never received the Level reply"
+        );
+        reply = find_reply(&runtime.run_tick(Duration::from_millis(10)).unwrap().events.events);
+    }
+    assert_eq!(
+        reply.unwrap(),
+        json!({
+            "request_id":"identity", "status":"applied",
+            "value":{"implementation":IDENTITY,"requested":null,"status":"default","output":{"value":3}}
+        })
+    );
+    assert_eq!(runtime.history_state().unwrap(), baseline);
 }
 
 #[test]

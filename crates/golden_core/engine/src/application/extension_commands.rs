@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::extension_app_operations::ExtensionOperationGuard;
+use super::extension_app_operations::{ExtensionAppOperationReceipt, ExtensionOperationGuard, ExtensionOperationReply};
 use super::*;
 use crate::engine::{CausalBranch, EngineEditError, NodeAttachment};
 use crate::extensions::{
@@ -79,6 +79,7 @@ struct CommandTicket<I> {
 struct CommandCompletion<O> {
     receipt: ExtensionDecisionReceipt<O>,
     preferences_changed: bool,
+    operation_reply: Option<ExtensionOperationReply>,
 }
 
 type EncodeReply<O> = fn(&DecisionResult<O>) -> Result<serde_json::Value, serde_json::Error>;
@@ -144,7 +145,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         command: ExtensionDecisionCommand,
         observe: impl Fn(&Engine<T>, NodeId) -> Result<(Option<QualifiedId>, I), String> + Send + 'static,
         propose: impl FnOnce(&Engine<T>, NodeId, &O) -> Result<Vec<ExtensionParameterWrite>, String> + Send + 'static,
-    ) -> Result<AppliedUiTransaction, ApplicationError>
+    ) -> Result<ExtensionAppOperationReceipt, ApplicationError>
     where
         I: Clone + PartialEq + Serialize + Send + 'static,
         O: DeserializeOwned + Serialize + Send + 'static,
@@ -157,17 +158,24 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             observe,
             propose,
         )?;
+        let value = match done.operation_reply.expect("app operation admitted its reply") {
+            ExtensionOperationReply::Ui(value) => value,
+            ExtensionOperationReply::Script(reply) => return Ok(ExtensionAppOperationReceipt::Script(reply)),
+        };
         let receipt = done.receipt;
-        Ok(AppliedUiTransaction {
+        Ok(ExtensionAppOperationReceipt::Ui(Box::new(AppliedUiTransaction {
             project_generation: receipt.project_generation,
-            acknowledgement: receipt.acknowledgement,
+            acknowledgement: UiAck {
+                result: Some(UiAppOperationResult { value }),
+                ..receipt.acknowledgement
+            },
             events: receipt.events,
             preferences_changed: done.preferences_changed,
             timing: ApplicationTransactionTiming {
                 total: started.elapsed(),
                 ..Default::default()
             },
-        })
+        })))
     }
 
     fn apply_extension_decision_inner<I, O>(
@@ -356,11 +364,12 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     }
                     let reply = operation
                         .as_ref()
-                        .map(|(_, encode)| encode(&decision))
+                        .map(|(guard, encode)| {
+                            let value = encode(&decision).map_err(|error| error.to_string())?;
+                            guard.admit_reply(value)
+                        })
                         .transpose()
-                        .map_err(|error| {
-                            command_error(request_id, DiagnosticCode::InvalidPayload, error.to_string())
-                        })?;
+                        .map_err(|error| command_error(request_id, DiagnosticCode::InvalidPayload, error))?;
                     let writes = propose(engine, node, &decision.output)
                         .map_err(|message| command_error(request_id, DiagnosticCode::Rejected, message))?;
                     if writes.len() > MAX_COMMAND_WRITES {
@@ -402,13 +411,11 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         request_id,
                         decision,
                         project_generation,
-                        acknowledgement: UiAck {
-                            result: reply.map(|value| UiAppOperationResult { value }),
-                            ..acknowledgement
-                        },
+                        acknowledgement,
                         events,
                     },
                     preferences_changed,
+                    operation_reply: reply,
                 })
             })?
             .output

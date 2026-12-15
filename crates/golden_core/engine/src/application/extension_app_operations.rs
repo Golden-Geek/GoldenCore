@@ -1,12 +1,25 @@
 use serde::{Serialize, de::DeserializeOwned};
+use std::sync::{Weak, mpsc};
 
 use super::*;
-use crate::extensions::{DiagnosticCode, QualifiedId};
+use crate::extensions::{DiagnosticCode, QualifiedId, guest::RequestQuota};
 use golden_protocol::UiNodeMetaDto;
+use golden_script::{ScriptAppOperationRequest, ScriptAppOperationResult};
 
 type Invoke<T> = Box<
-    dyn FnOnce(&ProductionRuntime<T>, ExtensionOperationGuard) -> Result<AppliedUiTransaction, ApplicationError> + Send,
+    dyn FnOnce(&ProductionRuntime<T>, ExtensionOperationGuard) -> Result<ExtensionAppOperationReceipt, ApplicationError>
+        + Send,
 >;
+
+pub(super) enum ExtensionAppOperationReceipt {
+    Ui(Box<AppliedUiTransaction>),
+    Script(ScriptAppOperationResult),
+}
+
+pub(super) enum ExtensionOperationReply {
+    Ui(serde_json::Value),
+    Script(ScriptAppOperationResult),
+}
 
 /// One app-owned operation backed by a typed extension decision. The host evaluates the
 /// decision off the control actor and returns the ordinary application operation receipt.
@@ -28,20 +41,100 @@ impl<T: ProjectLifecycle> ExtensionAppOperation<T> {
             runtime.apply_extension_app_decision(guard, command, observe, propose)
         }))
     }
+}
 
-    pub(super) fn invoke(
-        self,
-        runtime: &ProductionRuntime<T>,
-        guard: ExtensionOperationGuard,
-    ) -> Result<AppliedUiTransaction, ApplicationError> {
-        (self.0)(runtime, guard)
+pub(super) struct ExtensionOperationWorkers<T: ProjectLifecycle> {
+    runtime: Weak<ProductionRuntimeInner<T>>,
+    requests: Arc<RequestQuota>,
+}
+
+impl<T: ProjectLifecycle> ExtensionOperationWorkers<T> {
+    pub(super) fn new(runtime: &ProductionRuntime<T>) -> Self {
+        Self {
+            runtime: Arc::downgrade(&runtime.inner),
+            requests: runtime.inner.extension_app_requests.clone(),
+        }
+    }
+
+    pub(super) fn submit<R: Send + 'static>(
+        &self,
+        operation: Result<ExtensionAppOperation<T>, String>,
+        bytes: usize,
+        guard: impl FnOnce() -> ExtensionOperationGuard,
+        complete: impl FnOnce(
+            &ProductionRuntime<T>,
+            Result<ExtensionAppOperationReceipt, ApplicationError>,
+        ) -> Result<R, ApplicationError>
+        + Send
+        + 'static,
+    ) -> Result<mpsc::Receiver<Result<R, ApplicationError>>, ApplicationError> {
+        let permit = self.requests.reserve(bytes).map_err(ApplicationError::Extension)?;
+        let guard = guard();
+        let runtime = self.runtime.clone();
+        let (send, receive) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("golden-extension-app-operation".into())
+            .spawn(move || {
+                let _permit = permit;
+                let Some(inner) = runtime.upgrade() else {
+                    let _ = send.send(Err(ApplicationError::Control(ControlError::cancelled())));
+                    return;
+                };
+                let runtime = ProductionRuntime { inner };
+                let result = operation
+                    .map_err(ApplicationError::Operation)
+                    .and_then(|operation| (operation.0)(&runtime, guard));
+                let _ = send.send(complete(&runtime, result));
+            })?;
+        Ok(receive)
+    }
+}
+
+pub(super) enum ExtensionOperationOwner {
+    Ui {
+        expected_meta: Option<(NodeId, Box<UiNodeMetaDto>)>,
+        client: Option<UiClientLease>,
+    },
+    Script {
+        source: NodeId,
+        owner: Weak<()>,
+    },
+}
+
+impl ExtensionOperationOwner {
+    fn check<T: ProjectLifecycle>(&self, state: &ProductionState<T>) -> Result<(), (DiagnosticCode, String)> {
+        match self {
+            Self::Ui { expected_meta, client } => {
+                if client.as_ref().is_some_and(UiClientLease::is_closed) {
+                    return Err((DiagnosticCode::Cancelled, "UI connection closed".into()));
+                }
+                if let Some((id, meta)) = expected_meta
+                    && state
+                        .engine
+                        .ui_node_dto_for_event_without_catalog_snapshot(*id)
+                        .as_ref()
+                        .map(|node| &node.meta)
+                        != Some(meta.as_ref())
+                {
+                    return Err((DiagnosticCode::StaleTarget, "command target metadata changed".into()));
+                }
+            }
+            Self::Script { source, owner } => {
+                if owner.strong_count() == 0 || !state.engine.is_effectively_enabled(*source) {
+                    return Err((
+                        DiagnosticCode::Cancelled,
+                        "requesting script is no longer active".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
 pub(super) struct ExtensionOperationGuard {
     pub project: ProjectGeneration,
-    pub expected_meta: Option<(NodeId, Box<UiNodeMetaDto>)>,
-    pub client: Option<UiClientLease>,
+    pub owner: ExtensionOperationOwner,
     pub intent: UiEditIntent,
 }
 
@@ -53,20 +146,17 @@ impl ExtensionOperationGuard {
         if self.project != state.project_generation() {
             return Err((DiagnosticCode::StaleProject, "project changed".into()));
         }
-        if self.client.as_ref().is_some_and(UiClientLease::is_closed) {
-            return Err((DiagnosticCode::Cancelled, "UI connection closed".into()));
-        }
-        if let Some((id, meta)) = &self.expected_meta
-            && state
-                .engine
-                .ui_node_dto_for_event_without_catalog_snapshot(*id)
-                .as_ref()
-                .map(|node| &node.meta)
-                != Some(meta.as_ref())
-        {
-            return Err((DiagnosticCode::StaleTarget, "command target metadata changed".into()));
-        }
+        self.owner.check(state)?;
         T::validate_ui_intent(&state.engine, &self.intent).map_err(|message| (DiagnosticCode::Rejected, message))
+    }
+
+    pub(super) fn admit_reply(&self, value: serde_json::Value) -> Result<ExtensionOperationReply, String> {
+        match self.owner {
+            ExtensionOperationOwner::Ui { .. } => Ok(ExtensionOperationReply::Ui(value)),
+            ExtensionOperationOwner::Script { .. } => {
+                ScriptAppOperationRequest::admit_result(value).map(ExtensionOperationReply::Script)
+            }
+        }
     }
 }
 
@@ -81,6 +171,14 @@ pub(super) fn extension_app_operation<T: ProjectLifecycle>(
     else {
         return None;
     };
+    find_extension_app_operation::<T>(namespace, operation, payload)
+}
+
+pub(super) fn find_extension_app_operation<T: ProjectLifecycle>(
+    namespace: &str,
+    operation: &str,
+    payload: &serde_json::Value,
+) -> Option<Result<ExtensionAppOperation<T>, String>> {
     if !app_operations::valid_names(namespace, operation)
         || (T::presets_enabled() && namespace == golden_protocol::PRESET_OPERATION_NAMESPACE)
     {
@@ -89,10 +187,15 @@ pub(super) fn extension_app_operation<T: ProjectLifecycle>(
     T::extension_app_operation(namespace, operation, payload)
 }
 
-pub(super) fn operation_rejection<T: ProjectLifecycle>(
+pub(super) fn finish_ui_operation<T: ProjectLifecycle>(
     runtime: &ProductionRuntime<T>,
-    error: ApplicationError,
+    result: Result<ExtensionAppOperationReceipt, ApplicationError>,
 ) -> Result<AppliedUiTransaction, ApplicationError> {
+    let error = match result {
+        Ok(ExtensionAppOperationReceipt::Ui(transaction)) => return Ok(*transaction),
+        Ok(ExtensionAppOperationReceipt::Script(_)) => unreachable!("UI request produced a script receipt"),
+        Err(error) => error,
+    };
     let (code, message) = match error {
         ApplicationError::Extension(diagnostic) => (
             serde_json::to_value(diagnostic.code)

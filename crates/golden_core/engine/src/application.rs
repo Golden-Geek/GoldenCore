@@ -561,6 +561,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         let read_model = self.inner.read_model.clone();
         let project_document = self.inner.project_document.clone();
         let publication_hook = self.inner.read_model_publication_hook.clone();
+        let extension_operations = extension_app_operations::ExtensionOperationWorkers::new(self);
         let (events, next_interval) = self
             .inner
             .control
@@ -571,7 +572,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     T::settle_pending_operations(&mut state.engine)
                         .map_err(|message| EngineRuntimeError::AppOperation { message })?;
                     if !state.has_extension_ui_session() {
-                        service_script_app_operations(&mut state.engine)?;
+                        script_operations::service_runtime_script_app_operations(state, &extension_operations)?;
                     }
                     Ok(())
                 });

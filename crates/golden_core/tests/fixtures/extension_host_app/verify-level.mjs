@@ -1,22 +1,30 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [executable, evidence, lane = 'headless'] = process.argv.slice(2);
+const [executable, evidence, lane = 'headless', surface = 'automation'] = process.argv.slice(2);
 assert(executable && evidence && ['headless', 'desktop'].includes(lane), 'pass the Level fixture binary, a new evidence directory and a lane');
+assert(['automation', 'script'].includes(surface), 'choose the automation or script surface');
 const directory = path.resolve(evidence);
 await mkdir(directory);
-const listener = net.createServer().listen(0, '127.0.0.1');
-await once(listener, 'listening');
-const { port } = listener.address();
-await new Promise((resolve) => listener.close(resolve));
+async function listener() {
+	const socket = net.createServer().listen(0, '127.0.0.1');
+	await once(socket, 'listening');
+	return socket;
+}
+const host = await listener();
+const debuggerListener = lane === 'desktop' ? await listener() : null;
+const { port } = host.address();
+const debugPort = debuggerListener?.address().port;
+await Promise.all([host, debuggerListener].filter(Boolean).map((socket) => new Promise((resolve) => socket.close(resolve))));
 const stop = path.join(directory, 'stop');
 const app = spawn(path.resolve(executable), [
-	...(lane === 'headless' ? ['--headless'] : []), '--no-remote', '--automation-shutdown-file', stop
+	...(lane === 'headless' ? ['--headless'] : ['--automation-webview-debug-port', String(debugPort)]),
+	'--no-remote', '--automation-shutdown-file', stop
 ], {
 	windowsHide: true,
 	env: {
@@ -30,9 +38,11 @@ let log = '';
 for (const pipe of [app.stdout, app.stderr]) pipe.on('data', (data) => (log += data));
 const base = `http://127.0.0.1:${port}/api/ui`;
 const trace = [];
+const scriptReceipts = [];
 const identity = 'fixture.core:identity';
 const double = 'studio.levels:double';
 let socket;
+let webview;
 let token;
 let requestId = 0;
 
@@ -48,19 +58,138 @@ async function phase(name) {
 const resume = (name) => writeFile(path.join(directory, `${name}.resume`), '');
 
 async function post(route, body = {}) {
-	const response = await fetch(`${base}/${route}`, {
+	const url = `${base}/${route}`;
+	const options = {
 		method: 'POST',
 		headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
-		body: JSON.stringify(body),
-		signal: AbortSignal.timeout(6000)
+		body: JSON.stringify(body)
+	};
+	if (webview) {
+		const result = await evaluate(`(async () => {
+			const response = await fetch(${JSON.stringify(url)}, ${JSON.stringify(options)});
+			return { status: response.status, ok: response.ok, value: await response.json() };
+		})()`);
+		assert(result.ok, `${route} ${result.status} ${JSON.stringify(result.value)}`);
+		return result.value;
+	}
+	const response = await fetch(url, { ...options, signal: AbortSignal.timeout(6000) });
+	const value = await response.json();
+	assert(response.ok, `${route} ${response.status} ${JSON.stringify(value)}`);
+	return value;
+}
+
+async function connectDesktop() {
+	const deadline = Date.now() + 15000;
+	const endpoint = `http://127.0.0.1:${debugPort}/json/list`;
+	while (Date.now() < deadline) {
+		const targets = await fetch(endpoint, { signal: AbortSignal.timeout(800) })
+			.then((response) => response.json()).catch(() => []);
+		const page = targets.find((target) =>
+			target.type === 'page' && new URL(target.url).origin === new URL(base).origin
+		);
+		if (!page) {
+			await delay(40);
+			continue;
+		}
+		const address = new URL(page.webSocketDebuggerUrl);
+		assert.equal(address.port, String(debugPort));
+		assert(['127.0.0.1', 'localhost'].includes(address.hostname));
+		webview = new WebSocket(address);
+		await waitForOpen(webview, 'WebView debugger');
+		const pageState = await evaluate('({ title: document.title, origin: location.origin, state: document.visibilityState })');
+		assert.deepEqual(pageState, { title: 'Golden Level Fixture', origin: new URL(base).origin, state: 'visible' });
+		await writeFile(path.join(directory, 'webview.json'), JSON.stringify(pageState, null, 2));
+		return;
+	}
+	assert.fail(`owned desktop WebView did not become available\n${log}`);
+}
+
+function waitForOpen(connection, name) {
+	return new Promise((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error(`${name} connection timed out`)), 6000);
+		connection.addEventListener('open', () => {
+			clearTimeout(timer);
+			resolve();
+		}, { once: true });
+		connection.addEventListener('error', () => {
+			clearTimeout(timer);
+			reject(new Error(`${name} connection failed`));
+		}, { once: true });
 	});
-	const result = await response.json();
-	assert(response.ok, `${route} ${response.status} ${JSON.stringify(result)}`);
-	return result;
+}
+
+async function openTransport(session) {
+	const url = base.replace('http:', 'ws:') + '/ws';
+	const hello = { kind: 'hello', protocol_version: session.protocol_version };
+	if (webview) {
+		await evaluate(`new Promise((resolve, reject) => {
+			const connection = new WebSocket(${JSON.stringify(url)}, ${JSON.stringify(session.websocket_protocols)});
+			const timer = setTimeout(() => reject(new Error('WebView UI socket timed out')), 5000);
+			connection.addEventListener('open', () => {
+				clearTimeout(timer);
+				globalThis.levelFixtureSocket = connection;
+				connection.send(${JSON.stringify(JSON.stringify(hello))});
+				resolve(true);
+			}, { once: true });
+			connection.addEventListener('error', () => {
+				clearTimeout(timer);
+				reject(new Error('WebView UI socket failed to connect'));
+			}, { once: true });
+		})`);
+	} else {
+		socket = new WebSocket(url, session.websocket_protocols);
+		await waitForOpen(socket, 'headless UI socket');
+		socket.send(JSON.stringify(hello));
+	}
+}
+
+function evaluate(expression) {
+	const id = ++requestId;
+	return new Promise((resolve, reject) => {
+		const timer = setTimeout(() => {
+			webview.removeEventListener('message', receive);
+			reject(new Error('WebView evaluation timed out'));
+		}, 6000);
+		function receive({ data }) {
+			const frame = JSON.parse(data);
+			if (frame.id !== id) return;
+			clearTimeout(timer);
+			webview.removeEventListener('message', receive);
+			const failure = frame.error ?? frame.result.exceptionDetails;
+			if (failure) reject(new Error(JSON.stringify(failure)));
+			else resolve(frame.result.result.value);
+		}
+		webview.addEventListener('message', receive);
+		webview.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+	});
 }
 
 function wsRequest(request, resultFromFrame) {
 	const id = `level-${++requestId}`;
+	const outbound = JSON.stringify({ ...request, request_id: id });
+	if (webview) {
+		return evaluate(`new Promise((resolve, reject) => {
+			const connection = globalThis.levelFixtureSocket;
+			const requestId = ${JSON.stringify(id)};
+			const extract = ${resultFromFrame.toString()};
+			const timer = setTimeout(() => {
+				connection.removeEventListener('message', receive);
+				reject(new Error('WebView UI request timed out'));
+			}, 5000);
+			function receive({ data }) {
+				const frame = JSON.parse(data);
+				const result = extract(frame, requestId);
+				const error = frame.kind === 'error' && frame.request_id === requestId;
+				if (!result && !error) return;
+				clearTimeout(timer);
+				connection.removeEventListener('message', receive);
+				if (error) reject(new Error(frame.message));
+				else resolve(result);
+			}
+			connection.addEventListener('message', receive);
+			connection.send(${JSON.stringify(outbound)});
+		})`);
+	}
 	return new Promise((resolve, reject) => {
 		const timer = setTimeout(() => {
 			socket.removeEventListener('message', receive);
@@ -77,7 +206,7 @@ function wsRequest(request, resultFromFrame) {
 			else resolve(result);
 		}
 		socket.addEventListener('message', receive);
-		socket.send(JSON.stringify({ ...request, request_id: id }));
+		socket.send(outbound);
 	});
 }
 
@@ -101,26 +230,65 @@ function level(snapshot) {
 const apply = (target) => ({ kind: 'invokeAppOperation', namespace: 'fixture', operation: 'apply-level', payload: { target } });
 const getValue = (snapshot) => level(snapshot).value.data.param.value.Float;
 
-async function changesSince(snapshot) {
+async function eventsSince(snapshot) {
 	const { batch: { events } } = await post('replay', {
 		scope: 'wholeGraph', from: { project_generation: snapshot.project_generation, at: snapshot.at }
 	});
-	return events.filter((event) => event.kind === 'paramChanged' && event.param === level(snapshot).value.node_id);
+	return events;
+}
+
+const scriptDriver = (snapshot) => snapshot.nodes.find((node) => node.decl_id === 'level_driver');
+const scriptIntent = (snapshot, id) => ({
+	kind: 'sendNodeEvent',
+	node: scriptDriver(snapshot).node_id,
+	topic: 'fixture-level-apply',
+	payload: { callback: 'applyLevel', args: [id, level(snapshot).root.uuid] }
+});
+
+async function applyScript(snapshot, expectedCode) {
+	const id = `script-${++requestId}`;
+	const driver = scriptDriver(snapshot);
+	assert(driver, 'authored script missing');
+	assert((await post('intent', scriptIntent(snapshot, id))).success);
+	const deadline = Date.now() + 6000;
+	while (Date.now() < deadline) {
+		const event = (await eventsSince(snapshot)).find((candidate) =>
+			candidate.topic === 'fixture-level-reply' && candidate.origin === driver.node_id && candidate.payload.request_id === id
+		);
+		if (!event) {
+			await delay(20);
+			continue;
+		}
+		const reply = event.payload;
+		scriptReceipts.push(reply);
+		if (reply.status === 'applied') return { success: true, result: { value: reply.value } };
+		assert.equal(reply.status, 'rejected');
+		assert.match(reply.message, expectedCode === 'stale_generation'
+			? /^StaleGeneration: extension registry changed/
+			: /value 12 is higher than max 10/i);
+		return { success: false, error_code: expectedCode };
+	}
+	assert.fail(`script did not deliver the committed result for ${id}\n${log}`);
 }
 
 async function run(label, before, expected, route = 'http') {
 	const intent = apply(level(before).root.uuid);
-	const ack = route === 'http' ? await post('intent', intent) : await wsIntent(intent, before.project_generation);
+	const via = surface === 'script' ? 'script' : route;
+	const ack = via === 'script' ? await applyScript(before, expected.code)
+		: via === 'http' ? await post('intent', intent)
+		: await wsIntent(intent, before.project_generation);
 	const after = await post('snapshot');
-	const events = await changesSince(before);
+	const events = (await eventsSince(before)).filter((event) =>
+		event.kind === 'paramChanged' && event.param === level(before).value.node_id
+	);
 	const entry = {
-		label, route, success: ack.success, code: ack.error_code, result: ack.result?.value,
+		label, route: via, success: ack.success, code: ack.error_code, result: ack.result?.value,
 		value: getValue(after), undoDelta: after.history.undo_len - before.history.undo_len,
 		valueEvents: events.map((event) => event.new_value.Float)
 	};
 	trace.push(entry);
-	assert.deepEqual(entry, { label, route, code: undefined, ...expected });
-	assert.deepEqual(ack.history, after.history);
+	assert.deepEqual(entry, { label, route: via, code: undefined, ...expected });
+	if (via !== 'script') assert.deepEqual(ack.history, after.history);
 	assert.equal(after.project_generation, before.project_generation);
 	assert.equal(level(after).root.uuid, level(before).root.uuid);
 	if (entry.undoDelta === 0) assert.equal(after.history.current_history_state_id, before.history.current_history_state_id);
@@ -132,6 +300,10 @@ function success(value, implementation, requested, status, changed = false) {
 		success: true, result: { implementation, requested, status, output: { value } },
 		value, undoDelta: Number(changed), valueEvents: changed ? [value] : []
 	};
+}
+
+function rejection(value, code) {
+	return { success: false, code, result: undefined, value, undoDelta: 0, valueEvents: [] };
 }
 
 async function undo() {
@@ -155,6 +327,7 @@ async function reopen(snapshot) {
 
 try {
 	await phase('staged');
+	if (lane === 'desktop') await connectDesktop();
 	const session = await post('session');
 	token = session.token;
 	const staged = await post('snapshot');
@@ -162,9 +335,7 @@ try {
 	await resume('staged');
 
 	await phase('enabled');
-	socket = new WebSocket(base.replace('http:', 'ws:') + '/ws', session.websocket_protocols);
-	await once(socket, 'open');
-	socket.send(JSON.stringify({ kind: 'hello', protocol_version: session.protocol_version }));
+	await openTransport(session);
 	const defaultResult = await run('enabled default', await post('snapshot'), success(3, identity, null, 'default'), 'ws');
 	const selection = await post('intent', {
 		kind: 'setParam', node: level(defaultResult).choice.node_id, value: { Enum: double }, behaviour: 'Append'
@@ -173,7 +344,7 @@ try {
 	assert.equal(selection.history.undo_len, defaultResult.history.undo_len + 1);
 	const selected = await post('snapshot');
 	const doubled = await run('double', selected, success(6, double, double, 'selected', true));
-	await run('reject 12', doubled, { success: false, code: 'rejected', result: undefined, value: 6, undoDelta: 0, valueEvents: [] });
+	await run('reject 12', doubled, rejection(6, 'rejected'));
 	const saved = await reopen(await undo());
 	await writeFile(path.join(directory, 'reply.arm'), '');
 	const pending = run('reopened double', saved, success(6, double, double, 'selected', true), 'ws');
@@ -182,10 +353,18 @@ try {
 	assert.equal(getValue(await wsSnapshot()), 3, 'WebSocket snapshot should complete before the parked decision');
 	await resume('reply');
 	await pending;
-	await undo();
+	const beforeUpdate = await undo();
+	await unlink(path.join(directory, 'reply.ready'));
+	await unlink(path.join(directory, 'reply.resume'));
+	await writeFile(path.join(directory, 'reply.arm'), '');
+	const stale = run('reject old reply after update', beforeUpdate, rejection(3, 'stale_generation'), 'ws');
+	stale.catch(() => {});
+	await phase('reply');
 	await resume('enabled');
 
 	await phase('updated');
+	await resume('reply');
+	await stale;
 	await run('triple', await post('snapshot'), success(9, double, double, 'selected', true), 'ws');
 	await undo();
 	await resume('updated');
@@ -202,14 +381,20 @@ try {
 
 	await phase('restored');
 	const restored = await run('restored triple', await post('snapshot'), success(9, double, double, 'selected', true));
-	await reopen(restored);
-	socket.close();
+	const reopened = await reopen(restored);
+	await writeFile(path.join(directory, 'saved-values.json'), JSON.stringify({
+		value: getValue(reopened),
+		selection: level(reopened).choice.data.param.value.Enum
+	}, null, 2));
+	if (webview) await evaluate('(globalThis.levelFixtureSocket.close(), true)');
+	else socket?.close();
 	await resume('restored');
 	const [code] = await exit;
 	assert.equal(code, 0, log);
-	console.log(JSON.stringify({ lane, trace }));
+	console.log(JSON.stringify({ lane, surface, trace }));
 } finally {
 	socket?.close();
+	webview?.close();
 	if (app.exitCode === null) {
 		await writeFile(stop, 'automation finished');
 		await Promise.race([exit, delay(5000)]);
@@ -217,4 +402,9 @@ try {
 	}
 	await writeFile(path.join(directory, 'host.log'), log);
 	await writeFile(path.join(directory, 'trace.json'), JSON.stringify(trace, null, 2));
+	const semantics = trace.map(({ route, ...entry }) => entry);
+	await writeFile(path.join(directory, 'semantics.json'), JSON.stringify(semantics, null, 2));
+	if (surface === 'script') {
+		await writeFile(path.join(directory, 'script-receipts.json'), JSON.stringify(scriptReceipts, null, 2));
+	}
 }
