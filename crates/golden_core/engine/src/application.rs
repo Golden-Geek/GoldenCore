@@ -11,6 +11,7 @@ pub use error::{ApplicationError, CommittedSave};
 pub use golden_runtime::{ControlError, ControlErrorKind};
 mod app_operations;
 mod extension_catalog;
+mod extension_commands;
 mod extension_manager;
 mod project_document;
 mod project_persistence;
@@ -19,6 +20,9 @@ mod script_operations;
 mod transactions;
 
 pub use app_operations::apply_project_intent;
+pub use extension_commands::{
+    ExtensionCommandCancellation, ExtensionDecisionCommand, ExtensionDecisionReceipt, ExtensionParameterWrite,
+};
 pub use extension_manager::{
     ExtensionCandidatePhase, ExtensionCandidateStatus, ExtensionChange, ExtensionManager, ExtensionStatus,
     PreparedExtensionChange,
@@ -304,6 +308,7 @@ struct ProductionRuntimeInner<T: ProjectLifecycle> {
     read_model_publication_hook: ReadModelPublicationHook,
     input_port: ProductionInputPort,
     next_project_generation: AtomicU64,
+    next_extension_command: AtomicU64,
     latest_requested_project_generation: Arc<AtomicU64>,
     project_replacement_fault_hook: ProjectReplacementFaultHook,
     project_retirements: RetirementPool,
@@ -369,6 +374,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 read_model_publication_hook: ReadModelPublicationHook::default(),
                 input_port,
                 next_project_generation: AtomicU64::new(ProjectGeneration::INITIAL.get() + 1),
+                next_extension_command: AtomicU64::new(1),
                 latest_requested_project_generation: Arc::new(AtomicU64::new(ProjectGeneration::INITIAL.get())),
                 project_replacement_fault_hook: ProjectReplacementFaultHook::default(),
                 project_retirements: RetirementPool::new(

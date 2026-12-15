@@ -21,7 +21,7 @@ pub enum ApplicationError {
     Runtime(EngineRuntimeError),
     /// A domain operation returned its actionable diagnostic.
     Operation(String),
-    /// Host extension configuration failed validation before runtime startup.
+    /// Structured rejection from the host extension system.
     Extension(Box<golden_extensions::Diagnostic>),
     /// Starting an owned runtime service failed.
     Io(std::io::Error),

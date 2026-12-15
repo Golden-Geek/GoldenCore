@@ -109,6 +109,25 @@ impl RegistrySnapshot {
     ) -> ContractResult<DecisionResult<O>> {
         let feature = self.decision::<I, O>(key)?;
         let choice = self.choose(feature.entry, request);
+        self.invoke_resolved(key, choice, input)
+    }
+
+    pub(crate) fn select_decision<I: 'static, O: 'static>(
+        &self,
+        key: &ContractKey,
+        request: ChoiceRequest<'_>,
+    ) -> ContractResult<DecisionChoice> {
+        let feature = self.decision::<I, O>(key)?;
+        Ok(self.choose(feature.entry, request))
+    }
+
+    pub(crate) fn invoke_resolved<I: Serialize + 'static, O: DeserializeOwned + 'static>(
+        &self,
+        key: &ContractKey,
+        choice: DecisionChoice,
+        input: I,
+    ) -> ContractResult<DecisionResult<O>> {
+        let feature = self.decision::<I, O>(key)?;
         let implementation = choice.effective.ok_or_else(|| {
             diagnostic(
                 DiagnosticPhase::Invoke,
@@ -290,6 +309,22 @@ impl<I: 'static, O: 'static> FeatureHandle<'_, I, O> {
     /// Available native implementations in stable key order.
     pub fn candidates(&self) -> impl Iterator<Item = &QualifiedId> {
         self.entry.implementations.keys()
+    }
+
+    /// Currently available routes, including guest routes requiring deferred invocation.
+    pub fn available_candidates(&self) -> BTreeSet<&QualifiedId> {
+        let key = &self.entry.advertised.descriptor.key;
+        self.candidates()
+            .chain(self.registry.plan().into_iter().flat_map(|plan| {
+                plan.contributions
+                    .iter()
+                    .filter(|binding| {
+                        &binding.key.contract == key
+                            && self.registry.guest_binding(key, &binding.key.implementation).is_some()
+                    })
+                    .map(|binding| &binding.key.implementation)
+            }))
+            .collect()
     }
 
     /// Evaluates the requested implementation or the declared default.

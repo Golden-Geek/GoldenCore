@@ -1,0 +1,370 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Serialize, de::DeserializeOwned};
+
+use super::*;
+use crate::engine::EngineEditError;
+use crate::extensions::{
+    ChoiceRequest, ContractKey, DecisionChoice, DecisionResult, Diagnostic, DiagnosticCode, DiagnosticPhase,
+    QualifiedId, RegistrySnapshot, WireCounter,
+};
+use crate::node::NodeUuid;
+use crate::parameter::ParameterEventBehaviour;
+
+const MAX_COMMAND_WRITES: usize = 64;
+
+/// Cancellation owned by the native caller. Once commit begins, the actor owns the outcome.
+#[derive(Clone, Default)]
+pub struct ExtensionCommandCancellation(Arc<AtomicBool>);
+
+impl ExtensionCommandCancellation {
+    /// Marks the command cancelled before its commit admission.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// A native app command that consumes one pure extension decision.
+pub struct ExtensionDecisionCommand {
+    /// User-facing edit label.
+    pub label: String,
+    /// Typed decision registered by the owner.
+    pub key: ContractKey,
+    /// Persistent identity of the command's target.
+    pub target: NodeUuid,
+    /// The caller can cancel up to the actor's commit admission.
+    pub cancellation: ExtensionCommandCancellation,
+}
+
+/// An exact typed value proposed by the native app owner for its target subtree.
+pub struct ExtensionParameterWrite {
+    /// Persistent identity of the parameter.
+    pub target: NodeUuid,
+    /// Exact authored value, subject to the live parameter domain.
+    pub value: ParamValue,
+}
+
+/// The authoritative result from the command's committing actor turn.
+pub struct ExtensionDecisionReceipt<O> {
+    /// Host-issued identity also carried in command diagnostics.
+    pub request_id: WireCounter,
+    /// Validated result and the route that produced it.
+    pub decision: DecisionResult<O>,
+    /// Project lifetime in which the decision was committed.
+    pub project_generation: ProjectGeneration,
+    /// History state and event bounds after committing the command.
+    pub acknowledgement: UiAck,
+    /// Published observation delta from the same actor turn.
+    pub events: UiEventBatch,
+}
+
+struct CommandTicket<I> {
+    registry: Arc<RegistrySnapshot>,
+    project_generation: ProjectGeneration,
+    target: NodeId,
+    document_revision: u64,
+    graph_version: u64,
+    choice: DecisionChoice,
+    input: I,
+}
+
+impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Runs a native app-owned command from a host thread. The actor captures the input, the
+    /// selected pure decision runs off the actor, and a second actor turn validates and commits.
+    ///
+    /// The callbacks must be bounded and read-only. `observe` is called again at completion
+    /// to guard the exact inputs, including values that can change without advancing history.
+    /// Only the trusted app owner can supply writes. Guest code receives decision data only.
+    pub fn apply_extension_decision<I, O>(
+        &self,
+        command: ExtensionDecisionCommand,
+        observe: impl Fn(&Engine<T>, NodeId) -> Result<(Option<QualifiedId>, I), String> + Send + 'static,
+        propose: impl FnOnce(&Engine<T>, NodeId, &O) -> Result<Vec<ExtensionParameterWrite>, String> + Send + 'static,
+    ) -> Result<ExtensionDecisionReceipt<O>, ApplicationError>
+    where
+        I: Clone + PartialEq + Serialize + Send + 'static,
+        O: DeserializeOwned + Send + 'static,
+    {
+        let request_id = WireCounter::new(self.inner.next_extension_command.fetch_add(1, Ordering::Relaxed));
+        if command.label.trim().is_empty() || command.label.len() > 128 {
+            return Err(command_error(
+                request_id,
+                DiagnosticCode::InvalidPayload,
+                "invalid command label",
+            ));
+        }
+        let key = command.key.clone();
+        let target = command.target;
+        let cancellation = command.cancellation.clone();
+        let control = self.inner.control.handle();
+        let (ticket, observe) = control
+            .call(move |state| {
+                check_admission(state, request_id, &cancellation)?;
+                let engine = &state.engine;
+                let node = engine.node_id_by_uuid(target).ok_or_else(|| {
+                    command_error(request_id, DiagnosticCode::StaleTarget, "command target is absent")
+                })?;
+                check_target(engine, node, request_id)?;
+                let registry = engine.extension_registry.clone().ok_or_else(|| {
+                    command_error(
+                        request_id,
+                        DiagnosticCode::Unavailable,
+                        "extension registry is unavailable",
+                    )
+                })?;
+                let (requested, input) = observe(engine, node)
+                    .map_err(|message| command_error(request_id, DiagnosticCode::Rejected, message))?;
+                let choice = registry
+                    .select_decision::<I, O>(&key, ChoiceRequest::Selected(requested.as_ref()))
+                    .map_err(|error| annotate(request_id, error))?;
+                Ok::<_, ApplicationError>((
+                    CommandTicket {
+                        registry,
+                        target: node,
+                        project_generation: state.project_generation(),
+                        document_revision: engine.current_history_state_id(),
+                        graph_version: engine.catalog_graph_version(),
+                        choice,
+                        input,
+                    },
+                    observe,
+                ))
+            })?
+            .output?;
+
+        let decision =
+            ticket
+                .registry
+                .invoke_resolved::<I, O>(&command.key, ticket.choice.clone(), ticket.input.clone());
+        let read_model = self.inner.read_model.clone();
+        let project_document = self.inner.project_document.clone();
+        let publication_hook = self.inner.read_model_publication_hook.clone();
+        control
+            .call(move |state| {
+                check_admission(state, request_id, &command.cancellation)?;
+                let project_generation = state.project_generation();
+                let engine = &mut state.engine;
+                let before = engine.ui_event_log().last().map(|event| event.time);
+                let result = (|| {
+                    engine
+                        .settle_edit_notifications(16)
+                        .map_err(|error| command_error(request_id, DiagnosticCode::Rejected, error.to_string()))?;
+                    if project_generation != ticket.project_generation {
+                        return Err(command_error(
+                            request_id,
+                            DiagnosticCode::StaleProject,
+                            "project changed",
+                        ));
+                    }
+                    if !engine
+                        .extension_registry
+                        .as_ref()
+                        .is_some_and(|registry| Arc::ptr_eq(registry, &ticket.registry))
+                    {
+                        return Err(command_error(
+                            request_id,
+                            DiagnosticCode::StaleGeneration,
+                            "extension registry changed",
+                        ));
+                    }
+                    let node = ticket.target;
+                    if engine.node_id_by_uuid(command.target) != Some(node) {
+                        return Err(command_error(
+                            request_id,
+                            DiagnosticCode::StaleTarget,
+                            "command target changed",
+                        ));
+                    }
+                    check_target(engine, node, request_id)?;
+                    if engine.current_history_state_id() != ticket.document_revision
+                        || engine.catalog_graph_version() != ticket.graph_version
+                    {
+                        return Err(command_error(
+                            request_id,
+                            DiagnosticCode::RevisionConflict,
+                            "project changed during the decision",
+                        ));
+                    }
+                    let (requested, input) = observe(engine, node)
+                        .map_err(|message| command_error(request_id, DiagnosticCode::Rejected, message))?;
+                    if requested != ticket.choice.requested || input != ticket.input {
+                        return Err(command_error(
+                            request_id,
+                            DiagnosticCode::RevisionConflict,
+                            "decision inputs changed",
+                        ));
+                    }
+                    let decision = decision.map_err(|error| annotate(request_id, error))?;
+                    let live_route = ticket
+                        .registry
+                        .select_decision::<I, O>(&command.key, ChoiceRequest::Selected(requested.as_ref()))
+                        .map_err(|error| annotate(request_id, error))?;
+                    if live_route != ticket.choice {
+                        return Err(command_error(
+                            request_id,
+                            DiagnosticCode::StaleGeneration,
+                            "decision route changed",
+                        ));
+                    }
+                    let writes = propose(engine, node, &decision.output)
+                        .map_err(|message| command_error(request_id, DiagnosticCode::Rejected, message))?;
+                    if writes.len() > MAX_COMMAND_WRITES {
+                        return Err(command_error(
+                            request_id,
+                            DiagnosticCode::InvalidPayload,
+                            "command exceeded the parameter write limit",
+                        ));
+                    }
+                    if command.cancellation.is_cancelled() {
+                        return Err(command_error(
+                            request_id,
+                            DiagnosticCode::Cancelled,
+                            "command was cancelled",
+                        ));
+                    }
+                    apply_writes(engine, node, &command.label, writes)
+                        .map_err(|error| command_error(request_id, DiagnosticCode::Rejected, error.to_string()))?;
+                    Ok(decision)
+                })();
+                let acknowledgement = applied_ack_since(engine, before);
+                let capture = read_model.collect_event_batch(engine, before);
+                let events = publish_event_capture(&project_document, &read_model, &publication_hook, engine, capture);
+                result.map(|decision| ExtensionDecisionReceipt {
+                    request_id,
+                    decision,
+                    project_generation,
+                    acknowledgement,
+                    events,
+                })
+            })?
+            .output
+    }
+}
+
+fn check_admission<T: ProjectLifecycle>(
+    state: &ProductionState<T>,
+    request_id: WireCounter,
+    cancellation: &ExtensionCommandCancellation,
+) -> Result<(), ApplicationError> {
+    if cancellation.is_cancelled() {
+        return Err(command_error(
+            request_id,
+            DiagnosticCode::Cancelled,
+            "command was cancelled",
+        ));
+    }
+    if let Some(reason) = state.project_pause_error() {
+        return Err(command_error(request_id, DiagnosticCode::Unavailable, reason));
+    }
+    if state.engine.has_active_edit_session() {
+        return Err(command_error(
+            request_id,
+            DiagnosticCode::Busy,
+            "an edit session is active",
+        ));
+    }
+    Ok(())
+}
+
+fn check_target<T: ProjectLifecycle>(
+    engine: &Engine<T>,
+    target: NodeId,
+    request_id: WireCounter,
+) -> Result<(), ApplicationError> {
+    if !engine.is_descendant_of(target, engine.root) || !engine.is_effectively_enabled(target) {
+        return Err(command_error(
+            request_id,
+            DiagnosticCode::StaleTarget,
+            "command target is not active",
+        ));
+    }
+    if engine.authored_extension_type(target).is_some() {
+        engine
+            .authored_extension_lease(target)
+            .map_err(|error| annotate(request_id, error))?;
+    }
+    Ok(())
+}
+
+fn apply_writes<T: ProjectLifecycle>(
+    engine: &mut Engine<T>,
+    target: NodeId,
+    label: &str,
+    writes: Vec<ExtensionParameterWrite>,
+) -> Result<(), EngineEditError> {
+    if writes.is_empty() {
+        return Ok(());
+    }
+    let reject = |node, message| EngineEditError::NodeMutationRejected {
+        edit_index: 0,
+        operation: "ApplyExtensionDecision",
+        node,
+        node_type: "application".into(),
+        message,
+    };
+    engine.apply_implicit_ui_edit_session(label, "__extension-command", None, |engine| {
+        let mut changed = false;
+        for write in writes {
+            let node = engine
+                .node_id_by_uuid(write.target)
+                .filter(|node| engine.is_descendant_of(*node, target) && engine.is_effectively_enabled(*node))
+                .ok_or_else(|| reject(target, "command write target is outside the active subtree".into()))?;
+            let current = engine
+                .nodes
+                .get(node)
+                .and_then(Node::engine_param_snapshot)
+                .ok_or_else(|| reject(node, "command write target must be a parameter".into()))?;
+            if current.read_only {
+                return Err(reject(node, "parameter is read-only".into()));
+            }
+            let normalized = current
+                .constraints
+                .normalize_ref(&write.value)
+                .map_err(|message| reject(node, message))?;
+            if normalized.as_ref() != &write.value
+                || engine.prepare_set_param_value(0, node, write.value.clone())? != write.value
+            {
+                return Err(reject(node, "command proposal requires normalization".into()));
+            }
+            let unchanged = current.value == write.value;
+            let intent = UiEditIntent::SetParam {
+                node,
+                value: write.value,
+                behaviour: ParameterEventBehaviour::Append,
+            };
+            T::validate_ui_intent(engine, &intent).map_err(|message| reject(node, message))?;
+            if !unchanged {
+                let acknowledgement = engine.apply_ui_intent_from_client(intent, None);
+                if !acknowledgement.success {
+                    return Err(reject(
+                        node,
+                        acknowledgement
+                            .error_message
+                            .unwrap_or_else(|| "parameter edit rejected".into()),
+                    ));
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            T::settle_pending_operations(engine).map_err(|message| reject(target, message))?;
+        }
+        Ok(())
+    })
+}
+
+fn command_error(request_id: WireCounter, code: DiagnosticCode, message: impl Into<String>) -> ApplicationError {
+    annotate(
+        request_id,
+        Box::new(Diagnostic::new(DiagnosticPhase::Invoke, code, message)),
+    )
+}
+
+fn annotate(request_id: WireCounter, mut diagnostic: Box<Diagnostic>) -> ApplicationError {
+    diagnostic.request_id = Some(request_id);
+    ApplicationError::Extension(diagnostic)
+}
