@@ -125,13 +125,30 @@ impl<T: Node> Engine<T> {
         mode: PresetRecallMode,
         scope: PresetRecallScope<'_>,
     ) -> Result<PreparedPresetRecall, String> {
+        self.prepare_preset_recall_with_timing(preset, mode, scope, None)
+    }
+
+    pub(super) fn prepare_preset_recall_with_timing(
+        &self,
+        preset: NodeId,
+        mode: PresetRecallMode,
+        scope: PresetRecallScope<'_>,
+        override_timing: Option<PresetRecallTransition<'_>>,
+    ) -> Result<PreparedPresetRecall, String> {
         let branch = PresetBranch::read(self, preset)?;
         let resolution = self.resolve_preset(preset)?;
         let mut transition = self.resolve_preset_transition(preset)?;
-        if mode == PresetRecallMode::Immediate {
+        if let Some(timing) = override_timing {
+            transition.duration = timing.duration;
+            transition.curve = None;
+        } else if mode == PresetRecallMode::Immediate {
             transition.duration = Duration::ZERO;
         }
-        let curve = if let Some(uuid) = transition.curve.filter(|_| !transition.duration.is_zero()) {
+        let curve = if transition.duration.is_zero() {
+            None
+        } else if let Some(timing) = override_timing {
+            timing.curve.cloned()
+        } else if let Some(uuid) = transition.curve {
             let node = self
                 .node_id_by_uuid(uuid)
                 .ok_or("preset transition Curve is unavailable")?;

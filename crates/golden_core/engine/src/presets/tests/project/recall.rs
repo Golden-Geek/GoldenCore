@@ -5,14 +5,16 @@ use std::time::Duration;
 use crate::presets::{
     PresetAction, PresetActionKey, PresetActionTime, PresetCapture, PresetContext, PresetDeclaration,
     PresetMemberOption, PresetParameterControl, PresetParameterState, PresetPreparation, PresetProvider,
-    PresetRecallMode, PresetRecallScope, PresetRecallTiming, PresetRecallWarningKind, PresetUnresolvedReason,
+    PresetRecallMode, PresetRecallScope, PresetRecallTiming, PresetRecallTransition, PresetRecallWarningKind,
+    PresetUnresolvedReason,
 };
 use crate::{
     engine::EngineEditError,
     node::{
-        PARAMETER_ANIMATION_CONTROL_DECL_ID, PARAMETER_ANIMATION_CURVE_DECL_ID, PARAMETER_ANIMATION_EASING_DECL_ID,
-        PARAMETER_ANIMATION_EASING_KIND_DECL_ID, PARAMETER_ANIMATION_FREQUENCY_DECL_ID,
-        PARAMETER_ANIMATION_KEY_NODE_TYPE, PARAMETER_ANIMATION_KEY_VALUE_DECL_ID, PARAMETER_ANIMATION_WAVEFORM_DECL_ID,
+        Curve, CurveEasing, CurveKey, PARAMETER_ANIMATION_CONTROL_DECL_ID, PARAMETER_ANIMATION_CURVE_DECL_ID,
+        PARAMETER_ANIMATION_EASING_DECL_ID, PARAMETER_ANIMATION_EASING_KIND_DECL_ID,
+        PARAMETER_ANIMATION_FREQUENCY_DECL_ID, PARAMETER_ANIMATION_KEY_NODE_TYPE,
+        PARAMETER_ANIMATION_KEY_VALUE_DECL_ID, PARAMETER_ANIMATION_WAVEFORM_DECL_ID,
         PARAMETER_CONTROL_REFERENCE_DECL_ID, PARAMETER_EXPRESSION_SOURCE_DECL_ID,
     },
     parameter::{ParameterControlMode, ParameterControlSpec, ParameterControlState},
@@ -67,6 +69,43 @@ fn duration(engine: &mut Engine<TestNode>, group: NodeId, seconds: f64) {
     let transition = child(engine, group, "Transition");
     let duration = child(engine, transition, "Duration");
     set(engine, duration, ParamValue::Float(seconds));
+}
+
+#[test]
+fn supplied_transition_controls_the_load_and_preserves_authored_timing() {
+    let Document {
+        mut engine,
+        group,
+        member,
+        presets,
+        ..
+    } = document();
+    let numeric = live_parameter(&mut engine, "Numeric");
+    bind(&mut engine, member, numeric);
+    duration(&mut engine, group, 2.0);
+    let preset = add(&mut engine, presets, PRESET_TYPE, "Scene");
+    let slot = key(&engine, member, numeric);
+    write(&mut engine, preset, vec![(slot, local(100))]);
+    let timing = engine.resolve_preset_transition(preset).unwrap();
+    let linear = Curve::new(vec![
+        CurveKey::new(0.0, 0.0, CurveEasing::Linear),
+        CurveKey::new(1.0, 1.0, CurveEasing::Linear),
+    ]);
+    engine
+        .recall_preset_with_transition(
+            preset,
+            PresetRecallScope::All,
+            PresetRecallTransition {
+                duration: Duration::from_secs(1),
+                curve: Some(&linear),
+            },
+        )
+        .unwrap();
+    engine.run_tick(Duration::from_millis(250)).unwrap();
+    assert_eq!(live_value(&engine, numeric), ParamValue::Int(25));
+    engine.run_tick(Duration::from_millis(750)).unwrap();
+    assert_eq!(live_value(&engine, numeric), ParamValue::Int(100));
+    assert_eq!(engine.resolve_preset_transition(preset).unwrap(), timing);
 }
 
 #[test]

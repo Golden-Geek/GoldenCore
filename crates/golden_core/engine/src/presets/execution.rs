@@ -6,7 +6,8 @@ use crate::{
 };
 
 use super::{
-    ActivePresetRecall, PreparedPresetRecall, PresetActionKey, PresetRecallMode, PresetRecallScope, PresetRecallWarning,
+    ActivePresetRecall, PreparedPresetRecall, PresetActionKey, PresetRecallMode, PresetRecallScope,
+    PresetRecallTransition, PresetRecallWarning,
 };
 
 /// A provider runtime action was rejected after the authored recall committed.
@@ -50,7 +51,28 @@ impl<T: Node> Engine<T> {
         scope: PresetRecallScope<'_>,
     ) -> Result<PresetRecallReport, String> {
         self.apply_edits().map_err(|error| error.to_string())?;
-        let mut plan = self.prepare_preset_recall(preset, mode, scope)?;
+        let plan = self.prepare_preset_recall(preset, mode, scope)?;
+        self.execute_prepared_preset_recall(plan, scope)
+    }
+
+    /// Recalls a preset with caller-supplied duration and easing for this load.
+    /// The caller's timing also applies to provider actions and leaves stored settings intact.
+    pub fn recall_preset_with_transition(
+        &mut self,
+        preset: NodeId,
+        scope: PresetRecallScope<'_>,
+        transition: PresetRecallTransition<'_>,
+    ) -> Result<PresetRecallReport, String> {
+        self.apply_edits().map_err(|error| error.to_string())?;
+        let plan = self.prepare_preset_recall_with_timing(preset, PresetRecallMode::Timed, scope, Some(transition))?;
+        self.execute_prepared_preset_recall(plan, scope)
+    }
+
+    fn execute_prepared_preset_recall(
+        &mut self,
+        mut plan: PreparedPresetRecall,
+        scope: PresetRecallScope<'_>,
+    ) -> Result<PresetRecallReport, String> {
         let mut recall = self.prepare_preset_runtime(&mut plan);
         recall.whole_preset = matches!(scope, PresetRecallScope::All);
         self.commit_recalled_destinations(&mut plan, &recall)
