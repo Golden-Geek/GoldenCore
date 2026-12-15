@@ -58,6 +58,7 @@
 		referencePickerViews = [],
 		valueReadOnly = false,
 		showValue = true,
+		showControlMode = true,
 		actions
 	} = $props<{
 		node: UiNodeDto;
@@ -71,6 +72,7 @@
 		referencePickerViews?: NodePickerModalView[];
 		valueReadOnly?: boolean;
 		showValue?: boolean;
+		showControlMode?: boolean;
 		actions?: Snippet;
 	}>();
 
@@ -813,7 +815,7 @@
 						{#if AdornmentComponent}<AdornmentComponent
 								node={liveNode}
 								readOnly={valueEditorReadOnly || !enabled} />{/if}
-						{#if !readOnly && !onlyOneAvailableControlMode && !isControlNode}
+						{#if showControlMode && !readOnly && !onlyOneAvailableControlMode && !isControlNode}
 							<div class="control-mode-menu">
 								<button
 									bind:this={controlMenuTrigger}
@@ -837,7 +839,7 @@
 									zIndex={50}
 									menuClassName="control-mode-context-menu" />
 							</div>
-						{:else if !actions}
+						{:else if showControlMode && !actions}
 							<div class="control-mode-placeholder"></div>
 						{/if}
 						{@render actions?.()}

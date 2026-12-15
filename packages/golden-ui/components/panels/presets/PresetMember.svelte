@@ -215,6 +215,7 @@
 			density="compact"
 			labelOverride={member.meta.label}
 			valueReadOnly={mode === 'preview' || inherited}
+			showControlMode={false}
 			{actions} />
 	{:else if mode === 'group' && sourceParam}
 		<ParameterInspector
