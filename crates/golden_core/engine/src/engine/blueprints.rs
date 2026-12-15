@@ -27,6 +27,16 @@ impl<T: Node> Engine<T> {
         self.blueprints.blueprint(blueprint_id)
     }
 
+    pub(crate) fn admitted_blueprint_decl(&self, blueprint_id: &BlueprintId) -> Option<&BlueprintDecl<T>> {
+        self.blueprint_decl(blueprint_id).filter(|_| {
+            crate::extensions::extension_blueprint_package(blueprint_id).is_none_or(|package| {
+                self.extension_registry()
+                    .and_then(|registry| registry.lease(&package))
+                    .is_some_and(|lease| lease.check().is_ok())
+            })
+        })
+    }
+
     /// Returns runtime metadata for one blueprint instance root.
     pub fn blueprint_instance_meta(&self, root: NodeId) -> Option<&BlueprintInstanceMeta> {
         self.blueprints.instance_meta(root)
@@ -157,7 +167,7 @@ impl<T: Node> Engine<T> {
         let resolved_label = self.next_unique_child_label(parent, preferred_label.as_str());
 
         if let Some(blueprint_id) = BlueprintRegistry::<T>::parse_type_id(node_type.as_str()) {
-            if self.blueprints.blueprint(&blueprint_id).is_none() {
+            if self.admitted_blueprint_decl(&blueprint_id).is_none() {
                 return Err(EngineEditError::UserItemTypeUnavailable {
                     edit_index: 0,
                     operation: "CreateCatalogItem",
@@ -207,14 +217,7 @@ impl<T: Node> Engine<T> {
         const OPERATION: &str = "CreateBlueprintInstance";
 
         let blueprint_id = BlueprintId::new(blueprint_id);
-        let declaration = self.blueprints.blueprint(&blueprint_id).filter(|_| {
-            crate::extensions::extension_blueprint_package(&blueprint_id).is_none_or(|package| {
-                self.extension_registry()
-                    .and_then(|registry| registry.lease(&package))
-                    .is_some_and(|lease| lease.check().is_ok())
-            })
-        });
-        let Some(decl) = declaration else {
+        let Some(decl) = self.admitted_blueprint_decl(&blueprint_id) else {
             return Err(EngineEditError::UserItemTypeUnavailable {
                 edit_index,
                 operation: OPERATION,
@@ -226,6 +229,11 @@ impl<T: Node> Engine<T> {
         let blueprint_version = decl.version;
         let preferred_label = label.unwrap_or_else(|| decl.label.clone());
         let resolved_label = self.next_unique_child_label(parent, preferred_label.as_str());
+        if let Some(definition) = &decl.authored {
+            let mut tree = definition.instantiate();
+            tree.node.node_data_mut().meta.label = resolved_label;
+            return self.apply_add_user_item_tree(edit_index, tree, parent, prev_sibling, creation_context);
+        }
         let mut node = decl.instantiate();
         node.node_data_mut().meta.label = resolved_label;
         let tag = format!("blueprint:{}", blueprint_id.as_str());

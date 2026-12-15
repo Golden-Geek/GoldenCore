@@ -237,7 +237,7 @@ impl<T: Node> Engine<T> {
         self.validate_persisted_subtree_destination(parent, prev_sibling, operation)?;
 
         if let Some(blueprint_id) = BlueprintRegistry::<T>::parse_type_id(node_type) {
-            let declaration = self.blueprints.blueprint(&blueprint_id).ok_or_else(|| {
+            let declaration = self.admitted_blueprint_decl(&blueprint_id).ok_or_else(|| {
                 ProjectPersistenceError::Engine(EngineEditError::UserItemTypeUnavailable {
                     edit_index: 0,
                     operation,
@@ -245,6 +245,16 @@ impl<T: Node> Engine<T> {
                     node_type: node_type.to_string(),
                 })
             })?;
+            if let Some(definition) = &declaration.authored {
+                return self.prepare_user_item_subtree(
+                    parent,
+                    prev_sibling,
+                    definition.instantiate(),
+                    resolved_label,
+                    initial_params,
+                    operation,
+                );
+            }
             let blueprint_version = declaration.version;
             let mut node = declaration.instantiate();
             node.node_data_mut().meta.label = resolved_label;

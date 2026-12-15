@@ -98,6 +98,7 @@ pub struct BlueprintDecl<T: Node> {
     /// Optional default values keyed by decl id.
     pub defaults: HashMap<DeclId, ParamValue>,
     instantiate: Arc<InstantiateBlueprintFn<T>>,
+    pub(crate) authored: Option<Arc<crate::extensions::PreparedAuthoredType>>,
 }
 
 impl<T: Node> Clone for BlueprintDecl<T> {
@@ -109,6 +110,7 @@ impl<T: Node> Clone for BlueprintDecl<T> {
             version: self.version,
             defaults: self.defaults.clone(),
             instantiate: self.instantiate.clone(),
+            authored: self.authored.clone(),
         }
     }
 }
@@ -140,6 +142,7 @@ impl<T: Node> BlueprintDecl<T> {
             version: 1,
             defaults: HashMap::new(),
             instantiate: Arc::new(instantiate),
+            authored: None,
         }
     }
 

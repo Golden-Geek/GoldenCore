@@ -13,6 +13,9 @@ mod native_schema;
 pub use native_schema::NativeSchema;
 mod live;
 pub use live::ExtensionLease;
+mod authored;
+pub use authored::AUTHORED_ITEM_KIND;
+pub(crate) use authored::PreparedAuthoredType;
 
 type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
@@ -33,6 +36,7 @@ pub struct RegistrySnapshot {
     pub(crate) plan: Option<ResolutionPlan>,
     pub(crate) leases: BTreeMap<PackageId, ExtensionLease>,
     pub(crate) blueprints: Vec<crate::blueprints::BlueprintId>,
+    pub(crate) authored: BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
 }
 
 impl RegistrySnapshot {
@@ -66,6 +70,7 @@ impl RegistrySnapshot {
         plan: ResolutionPlan,
         leases: BTreeMap<PackageId, ExtensionLease>,
         blueprints: Vec<crate::blueprints::BlueprintId>,
+        authored: BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
     ) -> Self {
         Self {
             description: self.description.clone(),
@@ -74,6 +79,7 @@ impl RegistrySnapshot {
             plan: Some(plan),
             leases,
             blueprints,
+            authored,
         }
     }
 
@@ -477,6 +483,7 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         plan: None,
         leases: BTreeMap::new(),
         blueprints: Vec::new(),
+        authored: BTreeMap::new(),
     })
 }
 
@@ -486,7 +493,12 @@ pub fn extension_blueprint_id(implementation: &QualifiedId) -> crate::blueprints
 }
 
 pub(crate) fn extension_blueprint_package(id: &crate::blueprints::BlueprintId) -> Option<PackageId> {
-    let implementation = id.as_str().strip_prefix("extensions::")?.parse::<QualifiedId>().ok()?;
+    let extension = id.as_str().strip_prefix("extensions::")?;
+    let implementation = extension
+        .strip_prefix("authored::")
+        .unwrap_or(extension)
+        .parse::<QualifiedId>()
+        .ok()?;
     implementation.owner().as_str().parse().ok()
 }
 

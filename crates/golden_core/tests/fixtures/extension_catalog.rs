@@ -4,10 +4,10 @@ use golden_core::{
     app::ProjectLifecycle,
     blueprints::BlueprintDecl,
     extensions::{
-        ArchiveLimits, Cardinality, ContractDescriptor, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase,
-        ExecutionClass, ExtensionBuilder, FallbackPolicy, FeatureBudget, Field, PackageArtifact, Participation,
-        PreparationPolicy, ResolvedContribution, RetirementPolicy, Schema, SchemaDocument, SelectionScope,
-        extension_blueprint_id,
+        AUTHORED_ITEM_KIND, ArchiveLimits, Cardinality, ContractDescriptor, ContractResult, Diagnostic, DiagnosticCode,
+        DiagnosticPhase, ExecutionClass, ExtensionBuilder, FallbackPolicy, FeatureBudget, Field, PackageArtifact,
+        Participation, PreparationPolicy, ResolvedContribution, RetirementPolicy, Schema, SchemaDocument,
+        SelectionScope, extension_blueprint_id,
     },
     node::{Folder, Node, UserContainerRules},
 };
@@ -21,7 +21,7 @@ pub struct Root {}
 #[golden_core::node("extension_catalog_root", from_struct)]
 impl Node for Root {
     fn user_container_rules(&self) -> Option<UserContainerRules> {
-        Some(UserContainerRules::new(&["folder"]))
+        Some(UserContainerRules::new(&["folder", AUTHORED_ITEM_KIND]))
     }
 }
 

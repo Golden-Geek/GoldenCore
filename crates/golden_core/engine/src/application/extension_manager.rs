@@ -17,8 +17,8 @@ use crate::{
     extensions::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease,
         MAX_REGISTRATIONS, PackageArtifact, PackageId, PackageProfile, PackageSelection, PackageStore, Participation,
-        RegistrySnapshot, ResolutionInput, ResolvedContribution, WireCounter, extension_blueprint_id,
-        resolve_extensions, sort_diagnostics,
+        PreparedAuthoredType, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, ResolvedContribution,
+        WireCounter, extension_blueprint_id, resolve_extensions, sort_diagnostics,
     },
 };
 
@@ -405,7 +405,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             }
         }
         let builtins: Vec<_> = base.builtin_implementations().collect();
-        let (mut plan, blueprints) = loop {
+        let (mut plan, blueprints, authored) = loop {
             admission.check()?;
             let plan = resolve_extensions(ResolutionInput {
                 host: base.description(),
@@ -435,8 +435,12 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 !base.leases.contains_key(package)
                     && !matches!(change, Some(ExtensionChange::Enable { selection }) if &selection.package == package)
             };
-            match prepare_blueprints::<T>(&base, &plan.contributions) {
-                Ok(blueprints) => break (plan, blueprints),
+            let prepared = prepare_blueprints::<T>(&base, &plan.contributions).and_then(|mut blueprints| {
+                let authored = prepare_authored(&base, &plan, &artifacts, &mut blueprints)?;
+                Ok((blueprints, authored))
+            });
+            match prepared {
+                Ok((blueprints, authored)) => break (plan, blueprints, authored),
                 Err(error) if error.package.as_ref().is_some_and(failed_before) => {
                     artifacts.retain(|artifact| Some(&artifact.manifest().id) != error.package.as_ref());
                     unreadable.push(*error);
@@ -480,9 +484,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 .checked_add(1)
                 .ok_or_else(|| extension_error(DiagnosticCode::Deferred, "extension registry epoch exhausted"))?,
         );
-        let catalog = extension_catalog::prepare(&self.runtime, &base, fence, epoch, &blueprints)?;
         let blueprint_ids = blueprints.iter().map(|blueprint| blueprint.id.clone()).collect();
-        let next = Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids));
+        let next = Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids, authored));
+        let catalog = extension_catalog::prepare(&self.runtime, &base, fence, &next, &blueprints)?;
         Ok((base, next, fence, blueprints, retiring, catalog, expected, enabled))
     }
 
@@ -660,6 +664,51 @@ type PreparedParts<T> = (
     PackageProfile,
     BTreeMap<PackageId, ContentDigest>,
 );
+
+fn prepare_authored<T: ProjectLifecycle>(
+    base: &RegistrySnapshot,
+    plan: &ResolutionPlan,
+    artifacts: &[PackageArtifact],
+    blueprints: &mut Vec<BlueprintDecl<T>>,
+) -> ContractResult<BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>> {
+    let mut authored = BTreeMap::new();
+    for artifact in artifacts {
+        let manifest = artifact.manifest();
+        if !plan
+            .active
+            .get(&manifest.id)
+            .is_some_and(|active| active.selection.digest == artifact.digest())
+        {
+            continue;
+        }
+        for definition in &manifest.authored_types {
+            if blueprints.len() == MAX_REGISTRATIONS {
+                return Err(extension_error(
+                    DiagnosticCode::Deferred,
+                    "host extension catalog capacity exhausted",
+                ));
+            }
+            let prepared = Arc::new(PreparedAuthoredType::new(definition).map_err(|mut diagnostic| {
+                diagnostic.package = Some(manifest.id.clone());
+                diagnostic
+            })?);
+            if base.authored.get(&definition.id).is_some_and(|previous| {
+                previous.identity.schema == prepared.identity.schema && previous.identity != prepared.identity
+            }) {
+                let mut diagnostic = extension_error(
+                    DiagnosticCode::Conflict,
+                    "the authored shape changed without a new schema identity",
+                );
+                diagnostic.package = Some(manifest.id.clone());
+                diagnostic.declaration = Some(definition.id.to_string());
+                return Err(diagnostic);
+            }
+            blueprints.push(prepared.catalog_entry());
+            authored.insert(definition.id.clone(), prepared);
+        }
+    }
+    Ok(authored)
+}
 
 fn prepare_blueprints<T: ProjectLifecycle>(
     base: &RegistrySnapshot,

@@ -7,7 +7,7 @@ use crate::{
     app::{ProjectGeneration, ProjectLifecycle},
     blueprints::{BLUEPRINT_TYPE_PREFIX, BlueprintDecl, BlueprintId},
     engine::Engine,
-    extensions::{ContractResult, DiagnosticCode, RegistrySnapshot, WireCounter},
+    extensions::{AuthoredTypeIdentity, ContractResult, DiagnosticCode, PackageId, RegistrySnapshot},
     node::{Node, UserCreatableItem},
 };
 
@@ -30,13 +30,33 @@ pub(super) fn prepare<T: ProjectLifecycle>(
     runtime: &ProductionRuntime<T>,
     base: &RegistrySnapshot,
     fence: CatalogFence,
-    epoch: WireCounter,
+    next: &RegistrySnapshot,
     blueprints: &[BlueprintDecl<T>],
 ) -> ContractResult<Value> {
     let mut catalog = Vec::new();
     let limit = base.description().limits.max_payload_bytes as usize;
     let mut catalog_bytes = 0;
     if !base.blueprints.is_empty() || !blueprints.is_empty() {
+        let protected: Arc<BTreeSet<_>> = Arc::new(
+            base.authored
+                .values()
+                .map(|definition| &definition.identity)
+                .filter(|identity| {
+                    let owner = identity
+                        .id
+                        .owner()
+                        .as_str()
+                        .parse::<PackageId>()
+                        .expect("validated authored owner");
+                    next.leases.contains_key(&owner)
+                        && next
+                            .authored
+                            .get(&identity.id)
+                            .is_none_or(|updated| updated.identity != **identity)
+                })
+                .cloned()
+                .collect(),
+        );
         let removed: BTreeSet<_> = base.blueprints.iter().map(BlueprintId::to_type_id).collect();
         let items: Arc<[_]> = blueprints
             .iter()
@@ -53,6 +73,7 @@ pub(super) fn prepare<T: ProjectLifecycle>(
         for nodes in snapshot.nodes.chunks(CATALOG_ADMISSION_BATCH) {
             let ids: Vec<_> = nodes.iter().map(|node| node.node_id).collect();
             let candidates = items.clone();
+            let protected = protected.clone();
             let accepted = runtime
                 .inner
                 .control
@@ -64,6 +85,13 @@ pub(super) fn prepare<T: ProjectLifecycle>(
                             DiagnosticCode::StaleProject,
                             "catalog targets changed during preparation",
                         ));
+                    }
+                    for id in &ids {
+                        if let Some(identity) = state.engine.authored_extension_type(*id)
+                            && protected.contains(identity)
+                        {
+                            return Err(live_schema_conflict(identity));
+                        }
                     }
                     Ok(ids
                         .iter()
@@ -122,7 +150,7 @@ pub(super) fn prepare<T: ProjectLifecycle>(
         }
     }
     let change = UiExtensionCatalogChanged {
-        epoch: epoch.to_string(),
+        epoch: next.epoch().to_string(),
         catalogs: catalog,
     };
     let bytes =
@@ -131,6 +159,16 @@ pub(super) fn prepare<T: ProjectLifecycle>(
         return Err(catalog_limit());
     }
     serde_json::to_value(change).map_err(|error| extension_error(DiagnosticCode::Rejected, error.to_string()))
+}
+
+fn live_schema_conflict(identity: &AuthoredTypeIdentity) -> Box<crate::extensions::Diagnostic> {
+    let mut diagnostic = extension_error(
+        DiagnosticCode::Deferred,
+        "the current project still contains objects of the previous authored schema",
+    );
+    diagnostic.package = identity.id.owner().as_str().parse().ok();
+    diagnostic.declaration = Some(identity.id.to_string());
+    diagnostic
 }
 
 fn catalog_limit() -> Box<crate::extensions::Diagnostic> {

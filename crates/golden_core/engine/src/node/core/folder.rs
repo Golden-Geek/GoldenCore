@@ -3,6 +3,7 @@ use std::any::Any;
 use super::{EventPropagation, FOLDER_NODE_TYPE, Node, NodeData, UserContainerRules, UserCreatableItem};
 use crate::edit::NodeTree;
 use crate::events::{Event, EventFrame};
+use crate::extensions::{AUTHORED_ITEM_KIND, AuthoredTypeIdentity};
 use crate::presets::PresetCollection;
 
 mod persistence;
@@ -12,6 +13,7 @@ pub struct Folder {
     node_data: NodeData,
     schema_owned: bool,
     preset_collection: Option<PresetCollection>,
+    authored_type: Option<AuthoredTypeIdentity>,
 }
 
 impl Folder {
@@ -23,6 +25,7 @@ impl Folder {
             node_data,
             schema_owned: false,
             preset_collection: None,
+            authored_type: None,
         }
     }
 
@@ -40,6 +43,18 @@ impl Folder {
             preset_collection: Some(contents),
             ..Self::new_schema_owned(label)
         }
+    }
+
+    pub(crate) fn new_authored(label: &str, identity: AuthoredTypeIdentity) -> Self {
+        Self {
+            authored_type: Some(identity),
+            ..Self::new_schema_owned(label)
+        }
+    }
+
+    /// Persistent type identity on a generic extension-authored root folder.
+    pub fn authored_type(&self) -> Option<&AuthoredTypeIdentity> {
+        self.authored_type.as_ref()
     }
 }
 
@@ -64,6 +79,13 @@ impl Node for Folder {
     fn get_type(&self) -> &str {
         FOLDER_NODE_TYPE
     }
+    fn user_item_kind(&self) -> &str {
+        if self.authored_type.is_some() {
+            AUTHORED_ITEM_KIND
+        } else {
+            FOLDER_NODE_TYPE
+        }
+    }
     fn type_description(&self) -> Option<&str> {
         Some("Organizational folder; schema-owned folders have a closed user-item catalog.")
     }
@@ -77,10 +99,10 @@ impl Node for Folder {
         (node_type == FOLDER_NODE_TYPE).then(|| Self::new("Folder"))
     }
     fn project_encode_data(&self) -> Result<serde_json::Value, String> {
-        persistence::encode(self.schema_owned, self.preset_collection)
+        persistence::encode(self.schema_owned, self.preset_collection, self.authored_type.as_ref())
     }
     fn project_decode_data(&mut self, data: &serde_json::Value) -> Result<(), String> {
-        (self.schema_owned, self.preset_collection) = persistence::decode(data)?;
+        (self.schema_owned, self.preset_collection, self.authored_type) = persistence::decode(data)?;
         Ok(())
     }
     fn event_propagation(&self, _: &Event, _: u32) -> EventPropagation {

@@ -295,6 +295,32 @@ fn authored_schema_hashes_ordinary_golden_data_and_structure_only() {
 }
 
 #[test]
+fn nested_authored_collections_reserve_space_for_the_declared_maxima() {
+    let mut definition: AuthoredType = serde_json::from_value(json!({
+        "id":"studio.levels:meters", "schema":1, "label":"Meters", "fields":[
+            {"id":"banks", "label":"Banks","definition":{"kind":"collection","maxRows":64,"fields":[
+                {"id":"levels", "label":"Levels","definition":{"kind":"collection","maxRows":64,"fields":[
+                    {"id":"value", "label":"Level","definition":{"kind":"parameter","default":{"Float":3.0}}}
+                ]}}
+            ]}}
+        ]
+    }))
+    .unwrap();
+    assert!(
+        definition
+            .identity()
+            .unwrap_err()
+            .message
+            .contains("expanded authored tree")
+    );
+    let AuthoredDefinition::Collection { max_rows, .. } = &mut definition.fields[0].definition else {
+        unreachable!()
+    };
+    *max_rows = 8;
+    assert!(definition.identity().is_ok());
+}
+
+#[test]
 fn diagnostics_are_sorted_by_stable_structural_fields() {
     let first = Diagnostic::new(
         DiagnosticPhase::Resolve,
