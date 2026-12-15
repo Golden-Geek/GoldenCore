@@ -2,7 +2,7 @@ import type { UiPresetMatrixRow } from '../../../generated/rust_protocol/UiPrese
 import type { UiPresetSlotChoice } from '../../../generated/rust_protocol/UiPresetSlotChoice';
 import type { GraphState } from '../../../store/graph.svelte';
 import type { UiNodeDto } from '../../../types';
-import { isPresetNode, presetChildren } from './preset-model';
+import { isPresetNode, presetChildren, type PresetMemberTreeRow } from './preset-model';
 
 export const matrixRowHeight = 32;
 export const matrixColumnWidth = 192;
@@ -18,13 +18,15 @@ export type MatrixExpansion = {
 	total: number;
 	slots: ReadonlyMap<number, UiPresetSlotChoice>;
 };
-export type MatrixRowBlock = { member: UiNodeDto; start: number; expansion?: MatrixExpansion };
-export type MatrixRow = {
+export type MatrixRowBlock = PresetMemberTreeRow & { start: number; expansion?: MatrixExpansion };
+export type MatrixMemberRow = {
 	index: number;
 	member: UiNodeDto;
+	depth: number;
 	slotIndex: number | null;
 	slot?: UiPresetSlotChoice;
 };
+export type MatrixRow = MatrixMemberRow | { index: number; folder: UiNodeDto; depth: number };
 
 export type MatrixColumn = {
 	preset: UiNodeDto;
@@ -76,13 +78,13 @@ export function matrixColumnWraps(columns: MatrixColumn[], start: number, end: n
 	return wraps;
 }
 
-export function matrixRows(members: UiNodeDto[], expanded: ReadonlyMap<string, MatrixExpansion>) {
+export function matrixRows(rows: PresetMemberTreeRow[], expanded: ReadonlyMap<string, MatrixExpansion>) {
 	let total = 0;
-	const blocks = members.map((member): MatrixRowBlock => {
-		const expansion = expanded.get(member.uuid);
+	const blocks = rows.map((row): MatrixRowBlock => {
+		const expansion = expanded.get(row.node.uuid);
 		const start = total;
 		total += 1 + (expansion?.total ?? 0);
-		return { member, start, expansion };
+		return { ...row, start, expansion };
 	});
 	return { blocks, total };
 }
@@ -96,15 +98,67 @@ export function matrixRowAt(blocks: MatrixRowBlock[], index: number): MatrixRow 
 		if (blocks[middle].start > index) high = middle;
 		else low = middle;
 	}
-	const { member, start, expansion } = blocks[low];
-	if (index === start) return { index, member, slotIndex: null };
+	const { node, depth, start, expansion } = blocks[low];
+	if (index === start) {
+		if (node.node_type === 'folder') return { index, folder: node, depth };
+		return { index, member: node, depth, slotIndex: null };
+	}
 	const slotIndex = index - start - 1;
 	if (!expansion || slotIndex >= expansion.total) return undefined;
-	return { index, member, slotIndex, slot: expansion.slots.get(slotIndex) };
+	return { index, member: node, depth, slotIndex, slot: expansion.slots.get(slotIndex) };
+}
+
+export function matrixRowKey(row: MatrixRow) {
+	if ('folder' in row) return row.folder.uuid;
+	return JSON.stringify([
+		row.member.uuid,
+		row.slotIndex,
+		row.slot?.target.node,
+		row.slot?.target.aspect
+	]);
+}
+
+/** Keep offsets sparse because an expanded member can report slots that have not been loaded. */
+export function matrixRowGeometry(total: number, heights: ReadonlyMap<number, number>) {
+	let extra = 0;
+	const adjustments = [...heights].sort(([a], [b]) => a - b).map(([row, height]) => {
+		extra += height - matrixRowHeight;
+		return { row, extra };
+	});
+
+	function offset(row: number) {
+		let low = 0;
+		let high = adjustments.length;
+		while (low < high) {
+			const middle = Math.floor((low + high) / 2);
+			if (adjustments[middle].row < row) low = middle + 1;
+			else high = middle;
+		}
+		return row * matrixRowHeight + (adjustments[low - 1]?.extra ?? 0);
+	}
+
+	function rowAt(position: number) {
+		if (!adjustments.length) return Math.min(total, Math.max(0, Math.floor(position / matrixRowHeight)));
+		let low = 0;
+		let high = total;
+		while (low < high) {
+			const middle = Math.floor((low + high) / 2);
+			if (offset(middle + 1) <= position) low = middle + 1;
+			else high = middle;
+		}
+		return low;
+	}
+
+	return {
+		offset,
+		rowAt,
+		height: (row: number) => heights.get(row) ?? matrixRowHeight,
+		totalHeight: offset(total)
+	};
 }
 
 export function matrixQueryRow(row: MatrixRow): UiPresetMatrixRow | undefined {
-	if (row.slotIndex !== null && !row.slot) return undefined;
+	if ('folder' in row || (row.slotIndex !== null && !row.slot)) return undefined;
 	return { member: row.member.uuid, target: row.slot?.target ?? null };
 }
 

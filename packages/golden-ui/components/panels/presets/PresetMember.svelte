@@ -75,6 +75,7 @@
 	);
 	const value = $derived(mode === 'preview' ? (cell?.resolvedValue ?? cell?.value) : cell?.value);
 	const visibleValue = $derived(value ? formatParamValue(fromRustParamValue(value)) : '');
+	const valueCount = $derived(cell?.valueSlots ?? cell?.destinations ?? 0);
 	let issue = $state('');
 	let expanded = $state(false);
 	let showOptions = $state(false);
@@ -110,6 +111,10 @@
 				limit: 32
 			});
 			if (disposed || !currentPresetProject(owner, generation)) return;
+			if (start > 0 && start >= choices.total) {
+				offset = Math.max(0, Math.floor((choices.total - 1) / 32) * 32);
+				return;
+			}
 			const values = await inspectPreset(owner, {
 				kind: 'matrixCells',
 				group,
@@ -243,14 +248,15 @@
 									excluded: false
 								})}>Restore inheritance</button>
 					{/if}
-				{:else if cell?.declared && !cell.target}
+				{:else if cell?.declared && !cell.target && cell.valueSlots !== 0}
 					<button
+						class="value-count"
 						type="button"
 						aria-expanded={expanded}
 						onclick={() => {
 							expanded = !expanded;
 						}}>
-						{cell.destinations ? cell.destinations + ' values' : 'Values'}
+						{valueCount ? valueCount + (valueCount === 1 ? ' value' : ' values') : 'Values'}
 					</button>
 				{:else if visibleValue}<span>{visibleValue}</span>{/if}
 			</div>
@@ -320,7 +326,7 @@
 		</div>
 	{/each}
 {/if}
-{#if expanded && mode !== 'group'}
+{#if expanded && mode !== 'group' && cell?.valueSlots !== 0}
 	{#each slots as slot, index (JSON.stringify(slot.target))}
 		{@const state = slotCells[index]}
 		{@const owner = state?.origin?.preset ? graph?.nodesById.getByUuid(state.origin.preset) : null}
@@ -328,13 +334,33 @@
 			owner && !slot.target.aspect
 				? presetValueControl(graph, owner, member.uuid, slot.target.node)
 				: null}
-		{#if state?.state}
+		{@const canSave = mode === 'preset' && cell?.valueSlots != null && state?.declared && !state.state}
+		{#if state?.state || canSave}
 			<div class="detail">
 				<span>{slot.label}</span>
 				{#if editor}<PresetValueControl
 						node={editor}
 						readOnly={mode === 'preview' || !state.local} />
 				{:else if state.value}<span>{formatParamValue(fromRustParamValue(state.value))}</span>{/if}
+				{#if preset && canSave}
+					<button
+						class="icon"
+						type="button"
+						aria-label={'Save ' + slot.label}
+						title={'Save ' + slot.label}
+						onclick={() =>
+							void edit({
+								kind: 'capture',
+								preset: preset!.uuid,
+								mode: {
+									kind: 'manualSelection',
+									members: [],
+									slots: [{ member: member.uuid, target: slot.target }]
+								}
+							})}>
+						<img src={plusIcon} alt="" />
+					</button>
+				{/if}
 				{#if preset && state.value && !state.local}
 					<button
 						class="icon"
@@ -425,6 +451,13 @@
 		flex: 1;
 		min-width: 0;
 		max-width: 50%;
+	}
+	.value:has(.value-count) {
+		flex: none;
+		max-width: none;
+	}
+	.value-count {
+		white-space: nowrap;
 	}
 	.detail {
 		margin-inline-start: 0.7rem;

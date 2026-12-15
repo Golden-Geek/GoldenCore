@@ -294,7 +294,7 @@ pub struct UiPresetMatrixRow {
 }
 
 /// One displayed Matrix cell.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct UiPresetMatrixCell {
     /// Slot address for target cells, including direct parameter member rows.
@@ -309,6 +309,8 @@ pub struct UiPresetMatrixCell {
     pub origin: Option<UiPresetOrigin>,
     /// Number of this cell's winning live destinations.
     pub destinations: u32,
+    /// Number of exposed value-editor slots for an aggregate with a provider-selected list.
+    pub value_slots: Option<u32>,
     /// A target or provider is unavailable.
     pub missing: bool,
     /// Winning origin of a destination claimed by competing memberships.

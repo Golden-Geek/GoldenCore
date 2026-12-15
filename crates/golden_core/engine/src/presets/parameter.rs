@@ -51,7 +51,7 @@ impl PresetProvider for ParameterPresetProvider {
                 label: parameter.node_data().meta.label.clone(),
                 default: Some(default.into()),
             }],
-            options: Vec::new(),
+            ..Default::default()
         })
     }
 

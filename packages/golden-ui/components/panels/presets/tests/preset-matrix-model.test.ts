@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createGraphStore } from '../../../../store/graph.svelte';
 import type { UiNodeDto } from '../../../../types';
-import { matrixColumns, matrixColumnWraps } from '../preset-matrix-model';
+import {
+	matrixColumns,
+	matrixColumnWraps,
+	matrixRowGeometry,
+	matrixRowHeight
+} from '../preset-matrix-model';
 
 describe('Preset Matrix column wraps', () => {
 	it('keeps the correct ancestor wraps when their headers scroll out of the window', () => {
@@ -27,5 +32,20 @@ describe('Preset Matrix column wraps', () => {
 		expect(spans(4, 5)).toEqual([[0, 6], [1, 5]]);
 		expect(spans(5, 7)).toEqual([[0, 6]]);
 		expect(spans(6, 7)).toEqual([]);
+	});
+});
+
+describe('Preset Matrix row geometry', () => {
+	it('accounts for taller rows without expanding unmeasured slots', () => {
+		const total = 1_000_000;
+		const last = total - 1;
+		const geometry = matrixRowGeometry(total, new Map([[last, 80], [1, 50]]));
+		expect(geometry.height(0)).toBe(matrixRowHeight);
+		expect(geometry.offset(2)).toBe(matrixRowHeight + 50);
+		expect(geometry.rowAt(matrixRowHeight + 49)).toBe(1);
+		expect(geometry.rowAt(matrixRowHeight + 50)).toBe(2);
+		expect(geometry.offset(last)).toBe((last - 1) * matrixRowHeight + 50);
+		expect(geometry.rowAt(geometry.totalHeight - 1)).toBe(last);
+		expect(geometry.rowAt(geometry.totalHeight)).toBe(total);
 	});
 });

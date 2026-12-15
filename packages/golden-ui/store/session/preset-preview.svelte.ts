@@ -229,7 +229,7 @@ export function createPresetPreviewStore(options: PresetPreviewOptions) {
 
 export type WorkbenchPresetPreview = ReturnType<typeof createPresetPreviewStore>;
 
-/** Registers a control or row while it intersects the workbench viewport. */
+/** Registers a preview receiver while visible and optionally starts previews on hover. */
 export function observePresetPreview(
 	element: Element,
 	input: {
@@ -237,10 +237,11 @@ export function observePresetPreview(
 		kind: VisibleKind;
 		uuid: string;
 		hover?: boolean;
+		receive?: boolean;
 	}
 ) {
 	let current = input;
-	let release = current.preview?.observe(element, current.kind, current.uuid);
+	let release = current.receive === false ? undefined : current.preview?.observe(element, current.kind, current.uuid);
 	const token = Symbol('preset preview control');
 	let over = false;
 	function enter() {
@@ -259,13 +260,14 @@ export function observePresetPreview(
 				next.preview === current.preview &&
 				next.kind === current.kind &&
 				next.uuid === current.uuid &&
-				next.hover === current.hover
+				next.hover === current.hover &&
+				next.receive === current.receive
 			)
 				return;
 			current.preview?.clearHover(token);
 			release?.();
 			current = next;
-			release = next.preview?.observe(element, next.kind, next.uuid);
+			release = next.receive === false ? undefined : next.preview?.observe(element, next.kind, next.uuid);
 			if (over && next.hover) next.preview?.setHover(token, next.kind, next.uuid);
 		},
 		destroy() {

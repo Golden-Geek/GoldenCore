@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -132,6 +132,9 @@ pub struct PresetDeclaration {
     pub explicit_parameter: bool,
     /// State slots available from this member.
     pub targets: Vec<PresetTargetDeclaration>,
+    /// Optional subset of declared targets to show in the Matrix and shared member value editors.
+    /// When absent, the editors show declared and previously stored slots. This does not affect save or load.
+    pub value_editor_targets: Option<HashSet<PresetTarget>>,
     /// Additional typed member settings.
     pub options: Vec<PresetOption>,
 }

@@ -4,12 +4,20 @@
 	import { openNodeContextMenu } from '../../../store/node-context-menu.svelte';
 	import { openNodePickerModal } from '../../../store/node-picker-modal.svelte';
 	import { appState } from '../../../store/workbench.svelte';
-	import { sendMoveNodeIntent } from '../../../store/ui-intents';
+	import { sendCreateUserItemIntent, sendMoveNodeIntent } from '../../../store/ui-intents';
+	import addFolderIcon from '../../../style/icons/preset/add-folder.svg';
 	import plusIcon from '../../../style/icons/preset/plus.svg';
 	import viewIcon from '../../../style/icons/preset/preview.svg';
 	import type { UiNodeDto } from '../../../types';
 	import PresetMember from './PresetMember.svelte';
+	import Arrow from '../../common/Arrow.svelte';
 	import NodeInspector from '../inspector/NodeInspector.svelte';
+	import {
+		canDragOutlinerNode,
+		outlinerRowDropZone,
+		resolveOutlinerDropTarget,
+		type OutlinerDropTarget
+	} from '../outliner/drag-drop';
 	import { getIconURLForNode } from '../../../store/node-types';
 	import {
 		isPresetMember,
@@ -17,6 +25,7 @@
 		presetChildren,
 		presetMemberRows,
 		presetMemberContainer,
+		visiblePresetMemberRows,
 		PRESET_MANAGER_TYPE
 	} from './preset-model';
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
@@ -35,6 +44,7 @@
 	const session = $derived(appState.session);
 	const graph = $derived(session?.graph.state ?? null);
 	const allRows = $derived(presetMemberRows(graph, root));
+	let collapsedFolders = $state.raw(new Set<string>());
 	const localMembers = $derived.by(() => {
 		const members = new Map<string, boolean>();
 		for (const row of presetChildren(graph, container)) {
@@ -52,7 +62,7 @@
 		}
 		return members;
 	});
-	const rows = $derived.by(() => {
+	const matchingRows = $derived.by(() => {
 		if (!preset || showInherited) return allRows;
 		const visible = new Set<number>();
 		for (const { node } of allRows) {
@@ -66,6 +76,7 @@
 		}
 		return allRows.filter(({ node }) => visible.has(node.node_id));
 	});
+	const rows = $derived(visiblePresetMemberRows(matchingRows, collapsedFolders));
 	const pageSize = 48;
 	let page = $state(1);
 	const visibleRows = $derived(rows.slice((page - 1) * pageSize, page * pageSize));
@@ -85,8 +96,19 @@
 	let error = $state('');
 	let addButton = $state<HTMLButtonElement>();
 	let busy = $state(false);
-	let dragging = $state<UiNodeDto | null>(null);
-	let dropOn = $state<string | null>(null);
+	let addingFolder = $state(false);
+	const folderItem = $derived(
+		mode === 'group' ? root.creatable_user_items.find((item) => item.node_type === 'folder') : undefined
+	);
+	let dragging = $state.raw<{ node: number; generation: number } | null>(null);
+	let dropTarget = $state.raw<OutlinerDropTarget | null>(null);
+
+	$effect(() => {
+		void root.uuid;
+		void session?.snapshotGeneration;
+		collapsedFolders = new Set();
+		endDrag();
+	});
 
 	$effect(() => {
 		void root.uuid;
@@ -176,60 +198,62 @@
 		return localMembers.get(uuid) || (!!cell?.state && (showInherited || cell.local));
 	}
 
-	const populatedFolders = $derived.by(() => {
-		const folders = new Set<number>();
-		for (const { node } of visibleRows) {
-			if (!showsState(node.uuid)) continue;
-			let parent = graph?.parentById.get(node.node_id);
-			while (parent !== undefined && parent !== root.node_id && !folders.has(parent)) {
-				folders.add(parent);
-				parent = graph?.parentById.get(parent);
-			}
+	async function addFolder() {
+		if (!ready || !folderItem || addingFolder) return;
+		addingFolder = true;
+		try {
+			await sendCreateUserItemIntent(root.node_id, folderItem);
+		} finally {
+			addingFolder = false;
 		}
-		return folders;
-	});
+	}
+
+	function toggleFolder(uuid: string) {
+		const next = new Set(collapsedFolders);
+		if (!next.delete(uuid)) next.add(uuid);
+		collapsedFolders = next;
+	}
 
 	function startDrag(event: DragEvent, node: UiNodeDto) {
-		if (mode !== 'group' || !event.dataTransfer) return;
-		dragging = node;
+		if (mode !== 'group' || !session || !event.dataTransfer || !canDragOutlinerNode(graph, node)) return;
+		dragging = { node: node.node_id, generation: session.snapshotGeneration };
 		event.dataTransfer.effectAllowed = 'move';
 		event.dataTransfer.setData('text/plain', node.meta.label);
 	}
 	function endDrag() {
 		dragging = null;
-		dropOn = null;
+		dropTarget = null;
+	}
+	function resolveDrop(event: DragEvent, node: UiNodeDto) {
+		if (!dragging || mode !== 'group' || dragging.generation !== session?.snapshotGeneration) return null;
+		let zone = node.node_id === root.node_id ? 'inside' : outlinerRowDropZone(event);
+		if (zone === 'inside' && node.node_type !== 'folder') {
+			const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+			zone = event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after';
+		}
+		return resolveOutlinerDropTarget(graph, dragging.node, node.node_id, zone);
 	}
 	function dragOver(event: DragEvent, node: UiNodeDto) {
-		if (!dragging || dragging.uuid === node.uuid || mode !== 'group') return;
+		if (!dragging) return;
+		event.stopPropagation();
+		dropTarget = resolveDrop(event, node);
+		if (!dropTarget) return;
 		event.preventDefault();
 		if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-		dropOn = node.uuid;
 	}
 	async function drop(event: DragEvent, target: UiNodeDto) {
 		const source = dragging;
+		if (!source) return;
+		event.stopPropagation();
+		const destination = resolveDrop(event, target);
 		endDrag();
-		if (!graph || !source || source.uuid === target.uuid) return;
+		if (!destination) return;
 		event.preventDefault();
-		const destination =
-			target.node_type === 'folder' ? target.node_id : graph.parentById.get(target.node_id);
-		if (destination === undefined) return;
-		const siblings = graph.childrenById.get(destination) ?? [];
-		const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
-		const precedes = event.clientY < bounds.top + bounds.height / 2;
-		const after =
-			target.node_type === 'folder'
-				? siblings.filter((id) => id !== source.node_id).at(-1)
-				: precedes
-					? siblings
-							.slice(0, siblings.indexOf(target.node_id))
-							.filter((id) => id !== source.node_id)
-							.at(-1)
-					: target.node_id;
-		try {
-			await sendMoveNodeIntent(source.node_id, destination, after);
-		} catch (issue) {
-			error = String(issue);
-		}
+		await sendMoveNodeIntent(
+			source.node,
+			destination.newParentId,
+			destination.newPrevSiblingId ?? undefined
+		);
 	}
 
 	function folderMenu(event: MouseEvent, node: UiNodeDto) {
@@ -242,9 +266,14 @@
 <section
 	class="member-list"
 	aria-label="Preset Member List"
-	class:drop-on={dropOn === root.uuid}
+	class:drop-on={dropTarget?.hoverNodeId === root.node_id}
 	ondragover={(event) => {
 		if (!event.defaultPrevented) dragOver(event, root);
+	}}
+	ondragleave={(event) => {
+		if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+			dropTarget = null;
+		}
 	}}
 	ondrop={(event) => {
 		if (!event.defaultPrevented) void drop(event, root);
@@ -274,6 +303,15 @@
 				<img src={viewIcon} alt="" />
 			</button>
 		{/if}
+		{#if folderItem}
+			<button
+				class="icon"
+				type="button"
+				aria-label="Add folder"
+				title="Add folder"
+				disabled={!ready || addingFolder}
+				onclick={() => void addFolder()}><img src={addFolderIcon} alt="" /></button>
+		{/if}
 		<button
 			class="icon"
 			bind:this={addButton}
@@ -287,30 +325,45 @@
 
 {#snippet memberRows()}
 	{#each visibleRows as { node, depth } (node.uuid)}
+		{@const dropZone = dropTarget?.hoverNodeId === node.node_id ? dropTarget.zone : undefined}
 		<div
 			role="group"
-			style:padding-inline-start={depth * 0.7 + 'rem'}
-			draggable={mode === 'group'}
-			class:drop-on={dropOn === node.uuid}
+			data-member-node={node.node_id}
+			style:padding-inline-start={`${depth * 0.7 + (depth > 0 && node.node_type !== 'folder' ? 1.9 : 0)}rem`}
+			draggable={mode === 'group' && canDragOutlinerNode(graph, node)}
+			class:drop-on={dropZone === 'inside'}
+			class:drop-before={dropZone === 'before'}
+			class:drop-after={dropZone === 'after'}
 			ondragstart={(event) => startDrag(event, node)}
 			ondragend={endDrag}
 			ondragover={(event) => dragOver(event, node)}
 			ondrop={(event) => void drop(event, node)}>
 			{#if node.node_type === 'folder'}
-				{#if mode === 'group' || mode === 'preview' || populatedFolders.has(node.node_id)}
+				<div class="folder">
+					{#if graph?.childrenById.get(node.node_id)?.length}
+						{@const open = !collapsedFolders.has(node.uuid)}
+						<button
+							class="folder-toggle"
+							type="button"
+							aria-expanded={open}
+							aria-label={`${open ? 'Collapse' : 'Expand'} ${node.meta.label}`}
+							onclick={() => toggleFolder(node.uuid)}>
+							<Arrow direction={open ? 'down' : 'right'} color="currentColor" />
+						</button>
+					{/if}
 					{#if mode === 'group'}
 						<button
-							class="folder"
+							class="folder-name"
 							type="button"
 							data-local-context-menu
 							data-node-id={node.node_id}
 							oncontextmenu={(event) => folderMenu(event, node)}
 							onclick={() => session?.selectNode(node.node_id, 'REPLACE')}
 							><img src={getIconURLForNode(node)} alt="" />{node.meta.label}</button>
-					{:else}<div class="folder">
+					{:else}<span class="folder-name">
 							<img src={getIconURLForNode(node)} alt="" />{node.meta.label}
-						</div>{/if}
-				{/if}
+						</span>{/if}
+				</div>
 			{:else if !preset || showsState(node.uuid)}
 				<PresetMember member={node} {mode} {preset} cell={cells?.get(node.uuid)} />
 			{/if}
@@ -359,11 +412,28 @@
 	.drop-on {
 		outline: 1px solid var(--gc-preset-preview-local, #65d6e1);
 	}
+	.drop-before {
+		box-shadow: inset 0 2px var(--gc-preset-preview-local, #65d6e1);
+	}
+	.drop-after {
+		box-shadow: inset 0 -2px var(--gc-preset-preview-local, #65d6e1);
+	}
 	.folder {
 		display: flex;
 		align-items: center;
 		gap: 0.25rem;
 		padding: 0.2rem 0.35rem;
 		font-weight: 600;
+	}
+	.folder-name {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+	}
+	.folder-toggle {
+		display: inline-flex;
+		padding: 0;
+		border: 0;
+		background: transparent;
 	}
 </style>

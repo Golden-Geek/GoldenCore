@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { type Color, ColorUtil } from './Color.svelte';
-	import { slide } from 'svelte/transition';
 	import IconButton from './IconButton.svelte';
+	import { clampNumber, computePointAnchoredMenuPlacement, remToPx } from './floating-panel';
 	import pipetteIcon from '../../style/icons/parameter/pipette.svg';
 
 	type EyeDropperConstructor = new () => {
@@ -18,7 +18,6 @@
 		onchange = undefined,
 		onStartEdit = undefined,
 		onEndEdit = undefined,
-		onExpanded = undefined as (() => void) | undefined,
 		previewIsSwitch = false,
 		forceExpanded = false,
 		showHex = true,
@@ -27,10 +26,55 @@
 		screenPickTarget = null as object | null
 	} = $props();
 
-	let isSwitch = $derived(previewIsSwitch);
-	let userPreviewOnly = $state(true);
-	let previewOnly = $derived(forceExpanded ? false : isSwitch ? userPreviewOnly : true);
+	const inputId = $props.id();
+	let pickerOpen = $state(false);
+	let switcher = $state<HTMLButtonElement>();
+	let popup = $state<HTMLDivElement>();
+	let pickerAnimation: Animation | undefined;
+	let closing = false;
+	let previewOnly = $derived(!forceExpanded && !pickerOpen);
 	let screenPick = $state.raw<{ target: object; controller: AbortController } | null>(null);
+
+	$effect(() => {
+		const panel = popup;
+		const anchor = switcher;
+		if (!panel || !anchor) return;
+		const position = () => positionPicker(panel, anchor);
+		const onOutsidePointer = (event: PointerEvent) => {
+			const path = event.composedPath();
+			if (!path.includes(panel) && !path.includes(anchor)) dismissPicker();
+		};
+		const onEscape = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape' || closing || screenPick) return;
+			event.preventDefault();
+			event.stopPropagation();
+			dismissPicker(true);
+		};
+		panel.showPopover();
+		position();
+		panel.querySelector('button')?.focus({ preventScroll: true });
+		animatePicker(panel, true);
+
+		const sizes = new ResizeObserver(position);
+		sizes.observe(panel);
+		window.addEventListener('resize', position);
+		window.addEventListener('scroll', position, true);
+		window.addEventListener('pointerdown', onOutsidePointer, true);
+		window.addEventListener('keydown', onEscape, true);
+		return () => {
+			pickerAnimation?.cancel();
+			closing = false;
+			sizes.disconnect();
+			window.removeEventListener('resize', position);
+			window.removeEventListener('scroll', position, true);
+			window.removeEventListener('pointerdown', onOutsidePointer, true);
+			window.removeEventListener('keydown', onEscape, true);
+		};
+	});
+
+	$effect(() => {
+		if (!previewIsSwitch && popup) untrack(dismissPicker);
+	});
 
 	$effect(() => {
 		if (screenPick && (previewOnly || screenPick.target !== screenPickTarget)) {
@@ -48,7 +92,6 @@
 	let dragAreaX = $state(0);
 	let dragAreaY = $state(0);
 	let dragSliderVal = $state(0);
-	let animTime = 200;
 
 	// --- Derived State for UI (single source of truth: `color`) ---
 	let current = $derived(ColorUtil.fromAny(color));
@@ -106,6 +149,7 @@
 	}
 
 	function setColor(next: Color, singleEdit = false): void {
+		if (closing) return;
 		const prev = ColorUtil.fromAny(color);
 		const normalized = normalizeColor(next);
 		if (next.a === prev.a) normalized.a = prev.a;
@@ -137,9 +181,78 @@
 		onEndEdit && onEndEdit();
 	}
 
+	function finishDrag(): void {
+		if (dragTarget === null) return;
+		dragging = false;
+		dragTarget = null;
+		notifyEndEdit();
+	}
+
+	function positionPicker(panel: HTMLElement, anchor: HTMLButtonElement): void {
+		const { clientWidth: width, clientHeight: height } = document.documentElement;
+		const rect = anchor.getBoundingClientRect();
+		const gap = remToPx(0.375);
+		const marginRem = 0.5;
+		const margin = remToPx(marginRem);
+		const menuWidth = panel.offsetWidth;
+		const menuHeight = panel.offsetHeight;
+		const below = height - margin - rect.bottom - gap;
+		const above = rect.top - gap - margin;
+		const openBelow = menuHeight <= below || below >= above;
+		const { left, top } = computePointAnchoredMenuPlacement({
+			bounds: { left: 0, top: 0, right: width, bottom: height, width, height },
+			anchorX: rect.left,
+			anchorY: openBelow ? rect.bottom + gap : rect.top - gap - menuHeight,
+			menuWidth,
+			menuHeight,
+			marginRem
+		});
+		const originX = clampNumber(rect.left + rect.width / 2 - left, 0, menuWidth);
+		const originY = clampNumber(rect.top + rect.height / 2 - top, 0, menuHeight);
+		panel.style.left = `${left}px`;
+		panel.style.top = `${top}px`;
+		panel.style.transformOrigin = `${originX}px ${originY}px`;
+	}
+
+	function animatePicker(panel: HTMLElement, opening: boolean): Animation | undefined {
+		const computed = getComputedStyle(panel);
+		const from = opening
+			? { opacity: '0', transform: 'scale(0.96)' }
+			: { opacity: computed.opacity, transform: computed.transform };
+		pickerAnimation?.cancel();
+		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+		pickerAnimation = panel.animate(
+			[
+				from,
+				opening ? { opacity: 1, transform: 'none' } : { opacity: 0, transform: 'scale(0.96)' }
+			],
+			{ duration: opening ? 150 : 110, easing: opening ? 'ease-out' : 'ease-in', fill: 'both' }
+		);
+		return pickerAnimation;
+	}
+
+	function dismissPicker(restoreFocus = false): void {
+		const panel = popup;
+		if (!panel || closing) return;
+		closing = true;
+		screenPick?.controller.abort();
+		finishDrag();
+		const focused = document.activeElement;
+		if (restoreFocus) switcher?.focus({ preventScroll: true });
+		else if (focused instanceof HTMLElement && panel.contains(focused)) focused.blur();
+		panel.inert = true;
+		const hide = () => {
+			panel.hidePopover();
+			pickerOpen = false;
+		};
+		const animation = animatePicker(panel, false);
+		if (animation) void animation.finished.then(hide, () => {});
+		else hide();
+	}
+
 	async function pickScreenColor(): Promise<void> {
 		const target = screenPickTarget;
-		if (!EyeDropper || !target || previewOnly || screenPick) return;
+		if (!EyeDropper || !target || previewOnly || screenPick || closing) return;
 		const controller = new AbortController();
 		screenPick = { target, controller };
 		let hex: string;
@@ -285,49 +398,52 @@
 	}
 </script>
 
-<div
-	class="cp-container"
-	class:expanded={!previewOnly}
-	class:widget-layout={layoutMode === 'widget'}>
-	<div class="cp-header">
-		{#if !previewOnly}
-			<div class="cp-modes" transition:slide={{ duration: animTime }}>
-				<button class:active={mode === 0} onclick={() => (mode = 0)} title="Saturation-Brightness"
-					>SB</button>
-				<button class:active={mode === 1} onclick={() => (mode = 1)} title="Hue-Brightness"
-					>HB</button>
-				<button class:active={mode === 2} onclick={() => (mode = 2)} title="Hue-Saturation"
-					>HS</button>
-			</div>
-		{/if}
-		<div class="cp-preview-actions">
-			{#if !previewOnly && EyeDropper && screenPickTarget}
-				<IconButton
-					icon={pipetteIcon}
-					label="Pick screen color"
-					title="Pick screen color (pipette)"
-					disabled={screenPick !== null}
-					onclick={pickScreenColor} />
-			{/if}
-			<button
-				class="cp-preview"
-				style="--color: {ColorUtil.toCSSRGBA(current)};
-			--alpha: {a}; 
-			--checker-color: rgba(220,220,220, {1 - a});"
-				onclick={() => {
-					if (previewIsSwitch) userPreviewOnly = !userPreviewOnly;
-				}}
-				title={previewOnly ? 'Switch to Full Picker' : 'Switch to Preview Only'}></button>
-		</div>
-	</div>
+{#snippet swatch()}
+	{@const checkerColor = `rgba(220,220,220, ${1 - a})`}
+	<span
+		class="cp-swatch"
+		style:--color={ColorUtil.toCSSRGBA(current)}
+		style:--checker-color={checkerColor}></span>
+{/snippet}
 
-	{#if !previewOnly}
-		<div
-			class="color-picker-content"
-			transition:slide={{ duration: animTime }}
-			onintroend={() => {
-				if (previewIsSwitch && !forceExpanded) onExpanded?.();
-			}}>
+{#snippet picker(inWidget: boolean)}
+	<div class="cp-container expanded" class:widget-layout={inWidget}>
+		<div class="cp-header">
+			<div class="cp-modes">
+				<button
+					type="button"
+					class:active={mode === 0}
+					onclick={() => (mode = 0)}
+					title="Saturation-Brightness">SB</button>
+				<button
+					type="button"
+					class:active={mode === 1}
+					onclick={() => (mode = 1)}
+					title="Hue-Brightness">HB</button>
+				<button
+					type="button"
+					class:active={mode === 2}
+					onclick={() => (mode = 2)}
+					title="Hue-Saturation">HS</button>
+			</div>
+			<div class="cp-preview-actions">
+				{#if EyeDropper && screenPickTarget}
+					<IconButton
+						icon={pipetteIcon}
+						label="Pick screen color"
+						title="Pick screen color (pipette)"
+						disabled={screenPick !== null}
+						onclick={pickScreenColor} />
+				{/if}
+				{@render swatch()}
+				{#if !forceExpanded}
+					<button type="button" class="cp-toggle-btn" onclick={() => dismissPicker(true)}
+						>Done</button>
+				{/if}
+			</div>
+		</div>
+
+		<div class="color-picker-content">
 			<div
 				bind:this={areaRef}
 				class="cp-area {dragging ? 'dragging' : ''}"
@@ -340,11 +456,7 @@
 					dragging = true;
 				}}
 				onpointermove={(e: PointerEvent) => handleArea(e)}
-				onpointerup={() => {
-					dragging = false;
-					dragTarget = null;
-					notifyEndEdit();
-				}}
+				onlostpointercapture={finishDrag}
 				role="application">
 				<div class="cp-overlay" style="background: {areaOverlay1}"></div>
 				<div class="cp-overlay" style="background: {areaOverlay2}"></div>
@@ -368,10 +480,7 @@
 						handleSlider(e, true);
 					}}
 					onpointermove={(e) => handleSlider(e)}
-					onpointerup={() => {
-						dragTarget = null;
-						notifyEndEdit();
-					}}
+					onlostpointercapture={finishDrag}
 					role="slider"
 					aria-valuenow={mode === 0 ? h : mode === 1 ? s : v}
 					tabindex="0">
@@ -388,10 +497,7 @@
 						handleAlpha(e, true);
 					}}
 					onpointermove={(e: PointerEvent) => handleAlpha(e)}
-					onpointerup={() => {
-						dragTarget = null;
-						notifyEndEdit();
-					}}
+					onlostpointercapture={finishDrag}
 					role="slider"
 					aria-valuenow={a}
 					tabindex="0">
@@ -409,6 +515,7 @@
 						{#if showHex}
 							<span class="cp-label">#</span>
 							<input
+								aria-label="Hex color"
 								type="text"
 								value={hexInput}
 								oninput={handleHexInput}
@@ -417,7 +524,10 @@
 								class="cp-input-hex" />
 						{/if}
 						{#if showRgbaFields}
-							<button class="cp-toggle-btn" onclick={() => (showInputs = !showInputs)}>
+							<button
+								type="button"
+								class="cp-toggle-btn"
+								onclick={() => (showInputs = !showInputs)}>
 								{showInputs ? 'Hide' : 'Edit'}
 							</button>
 						{/if}
@@ -427,9 +537,9 @@
 				{#if showInputs && showRgbaFields}
 					<div class="cp-rgba-grid">
 						<div class="cp-field">
-							<label for="cp-r">R</label>
+							<label for={`${inputId}-r`}>R</label>
 							<input
-								id="cp-r"
+								id={`${inputId}-r`}
 								onfocus={notifyStartEdit}
 								onblur={notifyEndEdit}
 								type="number"
@@ -440,9 +550,9 @@
 								oninput={(e) => updateSingleRGB('r', +(e.target as HTMLInputElement).value)} />
 						</div>
 						<div class="cp-field">
-							<label for="cp-g">G</label>
+							<label for={`${inputId}-g`}>G</label>
 							<input
-								id="cp-g"
+								id={`${inputId}-g`}
 								onfocus={notifyStartEdit}
 								onblur={notifyEndEdit}
 								type="number"
@@ -453,9 +563,9 @@
 								oninput={(e) => updateSingleRGB('g', +(e.target as HTMLInputElement).value)} />
 						</div>
 						<div class="cp-field">
-							<label for="cp-b">B</label>
+							<label for={`${inputId}-b`}>B</label>
 							<input
-								id="cp-b"
+								id={`${inputId}-b`}
 								onfocus={notifyStartEdit}
 								onblur={notifyEndEdit}
 								type="number"
@@ -466,9 +576,9 @@
 								oninput={(e) => updateSingleRGB('b', +(e.target as HTMLInputElement).value)} />
 						</div>
 						<div class="cp-field">
-							<label for="cp-a">A</label>
+							<label for={`${inputId}-a`}>A</label>
 							<input
-								id="cp-a"
+								id={`${inputId}-a`}
 								onfocus={notifyStartEdit}
 								onblur={notifyEndEdit}
 								type="number"
@@ -485,10 +595,71 @@
 				{/if}
 			</div>
 		</div>
+	</div>
+{/snippet}
+
+{#if forceExpanded}
+	{@render picker(layoutMode === 'widget')}
+{:else}
+	<div class="cp-container" class:widget-layout={layoutMode === 'widget'}>
+		<button
+			bind:this={switcher}
+			type="button"
+			class="cp-preview"
+			aria-label="Open color picker"
+			aria-haspopup="dialog"
+			aria-expanded={pickerOpen}
+			disabled={!previewIsSwitch}
+			onclick={() => {
+				if (pickerOpen) dismissPicker(true);
+				else pickerOpen = true;
+			}}>
+			{@render swatch()}
+		</button>
+	</div>
+	{#if pickerOpen}
+		<div
+			bind:this={popup}
+			class="cp-dialog"
+			role="dialog"
+			aria-label="Color picker"
+			popover="manual"
+			tabindex="-1"
+			onpointerdown={(event) => event.stopPropagation()}
+			oncontextmenu={(event) => {
+				event.preventDefault();
+				event.stopPropagation();
+			}}
+			onkeydown={(event) => {
+				if (event.key === 'Enter' && event.target instanceof HTMLInputElement)
+					event.preventDefault();
+			}}>
+			{@render picker(false)}
+		</div>
 	{/if}
-</div>
+{/if}
 
 <style>
+	.cp-dialog {
+		position: fixed;
+		inset: auto;
+		margin: 0;
+		box-sizing: border-box;
+		inline-size: min(18rem, calc(100vw - 1rem));
+		max-block-size: calc(100dvh - 1rem);
+		padding: 0;
+		border: 0;
+		border-radius: 0.75rem;
+		background: transparent;
+		overflow: auto;
+		overscroll-behavior: contain;
+	}
+
+	.cp-dialog::backdrop {
+		background: transparent;
+		pointer-events: none;
+	}
+
 	.cp-container {
 		border-radius: 0.75rem;
 		color: #e4e4e7; /* Zinc 200 */
@@ -572,6 +743,24 @@
 	}
 
 	.cp-preview {
+		display: block;
+		align-self: start;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: transparent;
+		cursor: pointer;
+	}
+
+	.cp-preview:disabled {
+		opacity: 1;
+		cursor: default;
+	}
+
+	.cp-swatch {
+		display: block;
+		flex: none;
+		box-sizing: border-box;
 		width: 1.5rem;
 		height: 1.5rem;
 		border-radius: 50%;

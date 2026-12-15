@@ -103,6 +103,12 @@ fn cell<T: Node>(
         })
         .map(|node| PresetTarget { node, aspect: None });
     let target = target.or(direct.as_ref());
+    let value_editor_targets = declaration.and_then(|declaration| declaration.value_editor_targets.as_ref());
+    if let Some(target) = target
+        && value_editor_targets.is_some_and(|targets| !targets.contains(target))
+    {
+        return UiPresetMatrixCell::default();
+    }
     let key = target.map(|target| PresetStateKey {
         member: member_id,
         target: target.clone(),
@@ -171,6 +177,9 @@ fn cell<T: Node>(
             )
         }),
         destinations: destinations.count,
+        value_slots: value_editor_targets
+            .filter(|_| target.is_none())
+            .map(|targets| count(targets.len())),
         missing,
         conflict: conflict.map(|row| ui_origin(engine, &row.origin)),
         local,
@@ -203,14 +212,22 @@ pub(super) fn slots<T: Node>(
             total += 1;
         }
     };
-    if let Some(declaration) = declare(engine, member, &overrides)? {
-        for slot in declaration.targets {
-            push(&slot.target, &|| slot.label.clone());
+    let declaration = declare(engine, member, &overrides)?;
+    let visible = declaration
+        .as_ref()
+        .and_then(|declaration| declaration.value_editor_targets.as_ref());
+    if let Some(declaration) = &declaration {
+        for slot in &declaration.targets {
+            if visible.is_none_or(|targets| targets.contains(&slot.target)) {
+                push(&slot.target, &|| slot.label.clone());
+            }
         }
     }
-    for level in branch.levels.iter().rev() {
-        for (key, _) in level.states.member_entries(member.node_data().meta.uuid) {
-            push(&key.target, &|| target_label(engine, &key.target));
+    if visible.is_none() {
+        for level in branch.levels.iter().rev() {
+            for (key, _) in level.states.member_entries(member.node_data().meta.uuid) {
+                push(&key.target, &|| target_label(engine, &key.target));
+            }
         }
     }
     Ok(UiPresetQueryResult::MatrixSlots {

@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
+	import { cubicOut } from 'svelte/easing';
+	import { prefersReducedMotion, Tween } from 'svelte/motion';
 	import type { PanelProps, PanelState } from '../../../dockview/panel-types';
 	import {
 		readPanelPersistedState,
@@ -9,7 +11,8 @@
 	import type { UiPresetEdit } from '../../../generated/rust_protocol/UiPresetEdit';
 	import type { UiPresetMatrixCell } from '../../../generated/rust_protocol/UiPresetMatrixCell';
 	import { observePresetPreview } from '../../../store/session/preset-preview.svelte';
-	import { getContainerColorForNode } from '../../../store/node-types';
+	import { openNodeContextMenu } from '../../../store/node-context-menu.svelte';
+	import { getContainerColorForNode, getIconURLForNode } from '../../../store/node-types';
 	import { canEditParameterValue } from '../../../store/parameter-value-access';
 	import { appState } from '../../../store/workbench.svelte';
 	import { fromRustParamValue } from '../../../transport/codecs/values';
@@ -21,7 +24,6 @@
 	import type { ContextMenuAnchor, ContextMenuItem } from '../../common/context-menu';
 	import plusIcon from '../../../style/icons/preset/plus.svg';
 	import { presetValueControl } from './preset-model';
-	import PresetPreviewValue from './PresetPreviewValue.svelte';
 	import PresetLoadButtons from './PresetLoadButtons.svelte';
 	import PresetLoadProgress from './PresetLoadProgress.svelte';
 	import PresetMatrixLabel from './PresetMatrixLabel.svelte';
@@ -40,19 +42,22 @@
 		matrixMemberWidth,
 		matrixQueryRow,
 		matrixRowAt,
+		matrixRowGeometry,
 		matrixRowHeight,
+		matrixRowKey,
 		matrixRowLimit,
 		matrixRows,
 		matrixSlotPageSize,
 		type MatrixExpansion,
+		type MatrixMemberRow,
 		type MatrixRow
 	} from './preset-matrix-model';
 	import {
-		isPresetMember,
 		presetAncestor,
 		presetMemberRows,
 		presetChildren,
 		presetManagerNode,
+		visiblePresetMemberRows,
 		PRESET_GROUP_TYPE
 	} from './preset-model';
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
@@ -63,9 +68,20 @@
 		matrixDocument?: string | null;
 		showLiveValues?: boolean;
 	};
-	let binding = $state.raw<Partial<MatrixBinding>>({});
+	let binding = $state.raw(untrack(() => readPanelPersistedState<MatrixBinding>(params)));
 	const showLiveValues = $derived(binding.showLiveValues !== false);
-	const headingWidth = $derived(matrixMemberWidth + (showLiveValues ? matrixLiveValueWidth : 0));
+	const targetLiveWidth = $derived(showLiveValues ? matrixLiveValueWidth : 0);
+	const liveWidth = new Tween(untrack(() => targetLiveWidth), { easing: cubicOut });
+	const headingWidth = $derived(matrixMemberWidth + liveWidth.current);
+	const renderLiveValues = $derived(showLiveValues || liveWidth.current > 0);
+	const clipLiveValues = $derived(liveWidth.current < matrixLiveValueWidth);
+	$effect(() => {
+		const target = targetLiveWidth;
+		const duration = prefersReducedMotion.current ? 0 : 160;
+		untrack(() => {
+			if (target !== liveWidth.target || duration === 0) void liveWidth.set(target, { duration });
+		});
+	});
 	const readBinding = (value: PanelState['params']) => {
 		binding = readPanelPersistedState<MatrixBinding>(value);
 	};
@@ -139,13 +155,12 @@
 		return () => panelApi.setContentBinding(null);
 	});
 	const folders = $derived(presetChildren(graph, group));
-	const members = $derived(
-		presetMemberRows(
-			graph,
-			folders.find((child) => child.decl_id === 'members')
+	let collapsedFolders = $state.raw(new Set<string>());
+	const memberRows = $derived(
+		visiblePresetMemberRows(
+			presetMemberRows(graph, folders.find((child) => child.decl_id === 'members')),
+			collapsedFolders
 		)
-			.map(({ node }) => node)
-			.filter(isPresetMember)
 	);
 	const hierarchy = $derived(
 		matrixColumns(
@@ -160,7 +175,7 @@
 	const railInset = $derived(hierarchy.branchLevels ? 2 + hierarchy.branchLevels * railStep : 0);
 	const headerHeight = $derived(matrixRowHeight + 2 * railInset);
 	let expanded = $state.raw(new Map<string, MatrixExpansion>());
-	const layout = $derived(matrixRows(members, expanded));
+	const layout = $derived(matrixRows(memberRows, expanded));
 	let visible = $state(false);
 	$effect(() => (visible && session ? presetLoadProgress(session).observe() : undefined));
 	let viewport = $state<HTMLDivElement>();
@@ -168,9 +183,118 @@
 	let height = $state(0);
 	let top = $state(0);
 	let left = $state(0);
-	const rowStart = $derived(axisStart(top, matrixRowHeight, layout.total));
+	let keyboardRevealRow: number | undefined;
+	type CellAddress = { row: MatrixMemberRow; column: string | null };
+	const measuredCells = new Map<Element, CellAddress>();
+	const rowMeasurements = new Map<string, {
+		row: MatrixMemberRow;
+		heights: Map<string | null, number>;
+	}>();
+	let measurementRevision = $state(0);
+	let cellObserver: ResizeObserver | undefined;
+	const rowGeometry = $derived.by(() => {
+		measurementRevision;
+		const heights = new Map<number, number>();
+		if (!rowMeasurements.size) return matrixRowGeometry(layout.total, heights);
+		const blocks = new Map(layout.blocks.map((block) => [block.node.uuid, block]));
+		const presets = new Set(columns.map(({ preset }) => preset.uuid));
+		for (const [key, measurement] of rowMeasurements) {
+			const { row } = measurement;
+			const block = blocks.get(row.member.uuid);
+			if (!block) continue;
+			const index = block.start + (row.slotIndex === null ? 0 : row.slotIndex + 1);
+			const current = matrixRowAt(layout.blocks, index);
+			if (!current || matrixRowKey(current) !== key) continue;
+			let tallest = matrixRowHeight;
+			for (const [column, size] of measurement.heights) {
+				if (column === null ? renderLiveValues : presets.has(column)) {
+					tallest = Math.max(tallest, size);
+				}
+			}
+			if (tallest > matrixRowHeight) heights.set(index, tallest);
+		}
+		return matrixRowGeometry(layout.total, heights);
+	});
+
+	$effect(() => {
+		const element = viewport;
+		if (!element) return;
+		void group?.uuid;
+		void session?.projectGeneration;
+		rowMeasurements.clear();
+		untrack(() => measurementRevision += 1);
+		let connected = true;
+		let frame = 0;
+		const measurements = new Map<Element, number>();
+		const updateHeights = () => {
+			frame = 0;
+			const before = rowGeometry;
+			const scroll = element.scrollTop;
+			const anchor = before.rowAt(scroll);
+			let changed = false;
+			for (const [target, size] of measurements) {
+				const address = measuredCells.get(target);
+				if (!address || !size) continue;
+				const { row, column } = address;
+				const key = matrixRowKey(row);
+				// Account for the row gutter and the live card's two borders.
+				const height = Math.ceil(size) + (column === null ? 6 : 4);
+				const stored = rowMeasurements.get(key);
+				if (height <= matrixRowHeight) {
+					if (stored?.heights.delete(column)) changed = true;
+					if (stored && !stored.heights.size) rowMeasurements.delete(key);
+				} else if (stored?.heights.get(column) !== height) {
+					const measurement = stored ?? { row, heights: new Map<string | null, number>() };
+					measurement.heights.set(column, height);
+					rowMeasurements.set(key, measurement);
+					changed = true;
+				}
+			}
+			measurements.clear();
+			if (!changed) return;
+			measurementRevision += 1;
+			const nextScroll = keyboardRevealRow === undefined
+				? scroll + rowGeometry.offset(anchor) - before.offset(anchor)
+				: scrollToRevealRow(keyboardRevealRow, scroll);
+			if (nextScroll === scroll) return;
+			void tick().then(() => {
+				if (connected && element.scrollTop === scroll) {
+					element.scrollTop = nextScroll;
+					top = element.scrollTop;
+				}
+			});
+		};
+		const observer = new ResizeObserver((entries) => {
+			for (const entry of entries) {
+				const size = entry.borderBoxSize[0]?.blockSize ?? entry.target.getBoundingClientRect().height;
+				measurements.set(entry.target, size);
+			}
+			if (!frame) frame = requestAnimationFrame(updateHeights);
+		});
+		cellObserver = observer;
+		for (const cell of measuredCells.keys()) observer.observe(cell, { box: 'border-box' });
+		return () => {
+			connected = false;
+			cancelAnimationFrame(frame);
+			observer.disconnect();
+			cellObserver = undefined;
+		};
+	});
+
+	function measureCell(element: HTMLElement, address: CellAddress) {
+		measuredCells.set(element, address);
+		cellObserver?.observe(element, { box: 'border-box' });
+		return {
+			destroy() {
+				cellObserver?.unobserve(element);
+				measuredCells.delete(element);
+			}
+		};
+	}
+
+	const rowStart = $derived(Math.max(0, rowGeometry.rowAt(top) - 2));
 	const rowEnd = $derived(
-		axisEnd(top, Math.max(0, height - headerHeight), matrixRowHeight, layout.total)
+		Math.min(layout.total, rowGeometry.rowAt(top + Math.max(0, height - headerHeight)) + 3)
 	);
 	const columnStart = $derived(axisStart(left, matrixColumnWidth, columns.length));
 	const columnEnd = $derived(
@@ -215,7 +339,9 @@
 		snapshot: session?.snapshotGeneration
 	});
 	const data = $derived(projection?.scope === projectionScope ? projection.cells : undefined);
-	const selectedRow = $derived(matrixRowAt(layout.blocks, active.row));
+	const activeRow = $derived(matrixRowAt(layout.blocks, active.row));
+	const selectedRow = $derived(activeRow && 'member' in activeRow ? activeRow : undefined);
+	const selectedFolder = $derived(activeRow && 'folder' in activeRow ? activeRow.folder : undefined);
 	const selectedColumn = $derived(columns[active.column]);
 	const selectedKey = $derived(
 		selectedRow && selectedColumn ? cellKey(selectedRow, selectedColumn.preset.uuid) : undefined
@@ -228,9 +354,8 @@
 	const activeId = $derived(
 		active.row >= rowStart &&
 			active.row < rowEnd &&
-			active.column >= columnStart &&
-			active.column < columnEnd
-			? id(active.row, active.column)
+		(selectedFolder || (active.column >= columnStart && active.column < columnEnd))
+			? id(active.row, selectedFolder ? 0 : active.column)
 			: undefined
 	);
 
@@ -244,7 +369,9 @@
 		void group?.uuid;
 		void session?.snapshotGeneration;
 		expanded = new Map();
+		collapsedFolders = new Set();
 		active = { row: 0, column: 0 };
+		releaseKeyboardReveal();
 		menuOpen = false;
 		pending = null;
 		issue = '';
@@ -331,9 +458,15 @@
 			});
 			const previous = expanded.get(member);
 			if (!current() || !previous) return;
-			const slots = new Map(previous.slots);
-			response.rows.forEach((slot, index) => slots.set(offset + index, slot));
-			expanded = new Map(expanded).set(member, { preset: context, total: response.total, slots });
+			const next = new Map(expanded);
+			if (response.total) {
+				const slots = new Map([...previous.slots].filter(([index]) => index < response.total));
+				response.rows.forEach((slot, index) => slots.set(offset + index, slot));
+				next.set(member, { preset: context, total: response.total, slots });
+			} else {
+				next.delete(member);
+			}
+			expanded = next;
 		} catch (error) {
 			if (current()) issue = errorMessage(error);
 		} finally {
@@ -349,9 +482,9 @@
 			const retained = new Map([...expanded].filter(([, item]) => presets.has(item.preset)));
 			if (retained.size !== expanded.size) expanded = retained;
 			if (!ready) return;
-			const pages = new Map<string, Set<number>>();
+			const pages = new Map([...retained.keys()].map((member) => [member, new Set([0])]));
 			for (const row of shownRows) {
-				if (row.slotIndex === null) continue;
+				if ('folder' in row || row.slotIndex === null) continue;
 				const offsets = pages.get(row.member.uuid) ?? new Set<number>();
 				offsets.add(Math.floor(row.slotIndex / matrixSlotPageSize) * matrixSlotPageSize);
 				pages.set(row.member.uuid, offsets);
@@ -364,22 +497,29 @@
 	$effect(() => {
 		if (!ready) return;
 		for (const row of shownRows) {
-			if (row.slotIndex !== null && !row.slot) {
+			if ('member' in row && row.slotIndex !== null && !row.slot) {
 				const offset = Math.floor(row.slotIndex / matrixSlotPageSize) * matrixSlotPageSize;
 				void loadSlots(row.member.uuid, offset);
 			}
 		}
 	});
 
-	function toggleMember(row: MatrixRow) {
+	function toggleFolder(folder: UiNodeDto) {
+		if (!graph?.childrenById.get(folder.node_id)?.length) return;
+		const next = new Set(collapsedFolders);
+		if (!next.delete(folder.uuid)) next.add(folder.uuid);
+		collapsedFolders = next;
+	}
+
+	function toggleMember(row: MatrixMemberRow, preset = selectedColumn?.preset.uuid) {
 		const member = row.member.uuid;
-		const preset = selectedColumn?.preset.uuid;
-		if (!preset || !canExpand(row, graph?.nodesById.getByUuid(sourceForRow(row)))) return;
+		if (!preset || !canExpand(row, graph?.nodesById.getByUuid(sourceForRow(row)), preset)) return;
 		const next = new Map(expanded);
-		if (next.delete(member)) {
-			for (const [key, request] of slotRequests) {
-				if (request.member === member) slotRequests.delete(key);
-			}
+		for (const [key, request] of slotRequests) {
+			if (request.member === member) slotRequests.delete(key);
+		}
+		if (next.get(member)?.preset === preset) {
+			next.delete(member);
 		} else {
 			next.set(member, { preset, total: 1, slots: new Map() });
 		}
@@ -400,7 +540,7 @@
 		return key ? data?.get(key) : undefined;
 	}
 
-	function sourceForRow(row: MatrixRow) {
+	function sourceForRow(row: MatrixMemberRow) {
 		if (row.slot) return row.slot.target.node;
 		const source = presetChildren(graph, row.member).find((child) => child.decl_id === 'source');
 		return source?.data.kind === 'parameter' && source.data.param.value.kind === 'reference'
@@ -408,8 +548,13 @@
 			: row.member.uuid;
 	}
 
-	function canExpand(row: MatrixRow, source: UiNodeDto | undefined) {
-		return row.slotIndex === null && !!source && source.data.kind !== 'parameter';
+	function canExpand(
+		row: MatrixMemberRow,
+		source: UiNodeDto | undefined,
+		preset = selectedColumn?.preset.uuid
+	) {
+		return row.slotIndex === null && !!source && source.data.kind !== 'parameter' &&
+			(expanded.has(row.member.uuid) || !preset || getCell(row, preset)?.valueSlots !== 0);
 	}
 
 	function states(value: UiPresetMatrixCell) {
@@ -439,6 +584,18 @@
 			.join('\n');
 	}
 
+	function scrollToRevealRow(row: number, scroll: number) {
+		const start = rowGeometry.offset(row);
+		const end = rowGeometry.offset(row + 1);
+		const available = Math.max(0, height - headerHeight);
+		if (start < scroll || end - start > available) return start;
+		return Math.max(scroll, end - available);
+	}
+
+	function releaseKeyboardReveal() {
+		keyboardRevealRow = undefined;
+	}
+
 	function select(row: number, column: number, keyboard = false) {
 		if (!layout.total || !columns.length) return;
 		active = {
@@ -446,12 +603,11 @@
 			column: Math.max(0, Math.min(column, columns.length - 1))
 		};
 		menuOpen = false;
+		keyboardRevealRow = keyboard ? active.row : undefined;
 		if (keyboard && viewport) {
-			const y = active.row * matrixRowHeight;
 			const x = active.column * matrixColumnWidth;
-			if (y < top) viewport.scrollTop = y;
-			else if (y + headerHeight + matrixRowHeight > top + height)
-				viewport.scrollTop = y + headerHeight + matrixRowHeight - height;
+			viewport.scrollTop = scrollToRevealRow(active.row, viewport.scrollTop);
+			if (selectedFolder) return;
 			if (x < left) viewport.scrollLeft = x;
 			else if (x + matrixColumnWidth + headingWidth > left + width) {
 				viewport.scrollLeft = x + matrixColumnWidth + headingWidth - width;
@@ -482,17 +638,29 @@
 				select(event.ctrlKey ? layout.total - 1 : row, columns.length - 1, true);
 				break;
 			case 'PageDown':
-				select(row + Math.max(1, Math.floor((height - headerHeight) / matrixRowHeight)), column, true);
+				select(
+					Math.max(row + 1, rowGeometry.rowAt(rowGeometry.offset(row) + height - headerHeight)),
+					column,
+					true
+				);
 				break;
 			case 'PageUp':
-				select(row - Math.max(1, Math.floor((height - headerHeight) / matrixRowHeight)), column, true);
+				select(
+					Math.min(row - 1, rowGeometry.rowAt(rowGeometry.offset(row) - height + headerHeight)),
+					column,
+					true
+				);
 				break;
 			case 'Enter':
+				if (selectedFolder) toggleFolder(selectedFolder);
+				else void beginEditing();
+				break;
 			case 'F2':
-				void beginEditing();
+				if (!selectedFolder) void beginEditing();
 				break;
 			case ' ':
-				if (selectedRow?.slotIndex === null && !cell?.target) toggleMember(selectedRow);
+				if (selectedFolder) toggleFolder(selectedFolder);
+				else if (selectedRow?.slotIndex === null && !cell?.target) toggleMember(selectedRow);
 				break;
 			default:
 				return;
@@ -630,20 +798,26 @@
 				top = event.currentTarget.scrollTop;
 				left = event.currentTarget.scrollLeft;
 			}}
+			onblur={releaseKeyboardReveal}
+			onpointerdown={releaseKeyboardReveal}
+			ontouchstart={releaseKeyboardReveal}
+			onwheel={releaseKeyboardReveal}
 			onkeydown={gridKey}>
 			<div
 				class="canvas"
-				style:--heading={`${headingWidth}px`}
+				class:clip-live={clipLiveValues}
 				style:--column={`${matrixColumnWidth}px`}
 				style:--column-gap={`${matrixColumnGap}px`}
+				style:--member-width={`${matrixMemberWidth}px`}
 				style:--live-width={`${matrixLiveValueWidth}px`}
+				style:--live-extent={`${liveWidth.current}px`}
 				style:--row={`${matrixRowHeight}px`}
 				style:--header={`${headerHeight}px`}
 				style:--rail-inset={`${railInset}px`}
-				style:width={`${headingWidth + columns.length * matrixColumnWidth}px`}
-				style:height={`${headerHeight + layout.total * matrixRowHeight}px`}>
+				style:width={`calc(var(--heading) + ${columns.length * matrixColumnWidth}px)`}
+				style:height={`${headerHeight + rowGeometry.totalHeight}px`}>
 				<div class="column-headers" role="row" aria-rowindex={1}>
-					<div class="corner" class:show-live={showLiveValues} role="columnheader" aria-colindex={1}>
+					<div class="corner" role="columnheader" aria-colindex={1}>
 						<div class="member-heading pinned-card">
 							<span>Member</span>
 							<button
@@ -656,7 +830,11 @@
 								<Arrow direction={showLiveValues ? 'left' : 'right'} color="currentColor" />
 							</button>
 						</div>
-						{#if showLiveValues}<div class="live-heading pinned-card">Live value</div>{/if}
+						{#if renderLiveValues}
+							<div class="live-column" inert={!showLiveValues}>
+								<div class="pinned-card">Live value</div>
+							</div>
+						{/if}
 					</div>
 					{#each wraps as branch (branch.preset.uuid)}
 						<div
@@ -666,12 +844,11 @@
 							data-depth={branch.depth}
 							style:--branch-inset={`${2 + branch.depth * railStep}px`}
 							style:--preset-color={customPresetColor(branch.preset)}
-							style:left={`${headingWidth + branch.index * matrixColumnWidth + 3}px`}
+							style:left={`calc(var(--heading) + ${branch.index * matrixColumnWidth + 3}px)`}
 							style:width={`${(branch.end - branch.index) * matrixColumnWidth - 6}px`}>
 						</div>
 					{/each}
 					{#each shownColumns as column (column.preset.uuid)}
-						{@const preview = session?.presetPreview.preset(column.preset.uuid)}
 						{@const parentLabel = column.parentIndex === undefined
 							? undefined
 							: columns[column.parentIndex].preset.meta.label}
@@ -695,44 +872,83 @@
 								relationship,
 								lastLoaded === column.preset.uuid ? 'Last loaded preset' : undefined
 							].filter(Boolean).join(' · ')}
-							style:left={`${headingWidth + column.index * matrixColumnWidth + matrixColumnGap / 2 - (branchParent ? 1 : 0)}px`}
+							style:left={`calc(var(--heading) + ${column.index * matrixColumnWidth + matrixColumnGap / 2 - (branchParent ? 1 : 0)}px)`}
 							style:--lead-top={branchParent ? `${4 + column.depth * railStep}px` : undefined}
 							use:observePresetPreview={{
 								preview: session?.presetPreview,
 								kind: 'preset',
 								uuid: column.preset.uuid,
-								hover: true
+								hover: true,
+								receive: false
 							}}>
 							{#if relationship}
 								<span id={`${domId}-branch-${column.index}`} hidden>{relationship}</span>
 							{/if}
 							<div class="column-header-label">
 								<PresetMatrixLabel preset={column.preset} />
-								{#if preview}<PresetPreviewValue row={preview} overlay />{/if}
 							</div>
 							<PresetLoadButtons preset={column.preset} />
 							<PresetLoadProgress preset={column.preset.uuid} />
 						</div>
 					{/each}
 				</div>
-				{#each shownRows as row (row.index)}
-					{@const sourceUuid = sourceForRow(row)}
-					{@const source = graph?.nodesById.getByUuid(sourceUuid)}
-					{@const liveParameter = source?.data.kind === 'parameter' && !row.slot?.target.aspect
-						? source
-						: null}
-					{@const memberLabel = row.slotIndex === null
-						? row.member.meta.label
-						: (row.slot?.label ?? 'Loading…')}
+			{#each shownRows as row (matrixRowKey(row))}
 					<div
 						class="matrix-row"
 						role="row"
 						aria-rowindex={row.index + 2}
-						style:top={`${headerHeight + row.index * matrixRowHeight}px`}>
+						style:--row={`${rowGeometry.height(row.index)}px`}
+						style:top={`${headerHeight + rowGeometry.offset(row.index)}px`}>
+					{#if 'folder' in row}
+						{@const folder = row.folder}
+						{@const open = !collapsedFolders.has(folder.uuid)}
+						<div
+							class="folder-band"
+							class:active-folder={row.index === active.row}
+							id={id(row.index, 0)}
+							role="rowheader"
+							aria-label={folder.meta.label}
+							aria-colindex={1}
+							aria-colspan={columns.length + 1}
+							tabindex="-1"
+							data-local-context-menu
+							oncontextmenu={(event) => {
+								event.preventDefault();
+								event.stopPropagation();
+								openNodeContextMenu(folder.node_id, event.clientX, event.clientY);
+							}}>
+							<div class="folder-caption" style:padding-inline-start={`calc(0.45rem + ${row.depth * 0.7}rem)`}>
+								{#if graph?.childrenById.get(folder.node_id)?.length}
+									<button
+										class="expand"
+										type="button"
+										tabindex="-1"
+										aria-expanded={open}
+										aria-label={`${open ? 'Collapse' : 'Expand'} ${folder.meta.label}`}
+										onclick={() => {
+											select(row.index, active.column);
+											toggleFolder(folder);
+											viewport?.focus();
+										}}>
+										<Arrow direction={open ? 'down' : 'right'} color="currentColor" />
+									</button>
+								{/if}
+								<img src={getIconURLForNode(folder)} alt="" />
+								<span title={folder.meta.label}>{folder.meta.label}</span>
+							</div>
+						</div>
+					{:else}
+						{@const sourceUuid = sourceForRow(row)}
+						{@const source = graph?.nodesById.getByUuid(sourceUuid)}
+						{@const liveParameter = source?.data.kind === 'parameter' && !row.slot?.target.aspect
+							? source
+							: null}
+						{@const memberLabel = row.slotIndex === null
+							? row.member.meta.label
+							: (row.slot?.label ?? 'Loading…')}
+						{@const indent = (row.depth ? 2.3 + row.depth * 0.7 : 0) + (row.slotIndex !== null ? 0.5 : 0)}
 						<div
 							class="row-header"
-							class:show-live={showLiveValues}
-							class:slot={row.slotIndex !== null}
 							role="rowheader"
 							aria-label={memberLabel}
 							aria-colindex={1}
@@ -742,7 +958,7 @@
 								uuid: sourceUuid,
 								hover: true
 							}}>
-							<div class="member-name pinned-card">
+							<div class="member-name pinned-card" style:padding-inline-start={`calc(0.45rem + ${indent}rem)`}>
 								{#if canExpand(row, source)}
 									<button
 										type="button"
@@ -760,17 +976,21 @@
 								{/if}
 								<span title={memberLabel}>{memberLabel}</span>
 							</div>
-							{#if showLiveValues}
-								{#if liveParameter}
-									<div class="live-value pinned-card" role="group" aria-label={`Live value for ${memberLabel}`}>
-										<PresetValueControl
-											node={liveParameter}
-											readOnly={!canEditParameterValue(liveParameter)}
-											showPresetPreview={false} />
-									</div>
-								{:else}
-									<div class="pinned-card" aria-hidden="true"></div>
-								{/if}
+							{#if renderLiveValues}
+								<div class="live-column" inert={!showLiveValues || clipLiveValues}>
+									{#if liveParameter}
+										<div class="live-value pinned-card" role="group" aria-label={`Live value for ${memberLabel}`}>
+											<div class="cell-content" use:measureCell={{ row, column: null }}>
+												<PresetValueControl
+													node={liveParameter}
+													readOnly={!canEditParameterValue(liveParameter)}
+													showPresetPreview={false} />
+											</div>
+										</div>
+									{:else}
+										<div class="pinned-card" aria-hidden="true"></div>
+									{/if}
+								</div>
 							{/if}
 						</div>
 						{#each shownColumns as column, index (column.preset.uuid)}
@@ -790,7 +1010,7 @@
 								aria-colindex={columnIndex + 2}
 								aria-selected={selected}
 								id={id(row.index, columnIndex)}
-								style:left={`${headingWidth + columnIndex * matrixColumnWidth}px`}>
+								style:left={`calc(var(--heading) + ${columnIndex * matrixColumnWidth}px)`}>
 								<div
 									class="matrix-cell"
 									class:last-loaded={lastLoaded === column.preset.uuid}
@@ -802,39 +1022,52 @@
 									title={value ? details(value) : undefined}
 									oncontextmenu={(event) => openCellMenu(event, row.index, columnIndex)}
 									onpointerdown={() => select(row.index, columnIndex)}>
-									{#if editor && value?.state !== 'excluded'}
-										<PresetValueControl node={editor} readOnly={!value?.local} />
-										{#if !value?.local}
-											<button
-												type="button"
-												class="cell-icon"
-												aria-label="Override inherited value"
-												title="Override inherited value"
-												onclick={() => change({ kind: 'pin' })}
-												><img src={plusIcon} alt="" /></button>
+									<div class="cell-content" use:measureCell={{ row, column: column.preset.uuid }}>
+										{#if editor && value?.state !== 'excluded'}
+											<PresetValueControl node={editor} readOnly={!value?.local} />
+											{#if !value?.local}
+												<button
+													type="button"
+													class="cell-icon"
+													aria-label="Override inherited value"
+													title="Override inherited value"
+													onclick={() => change({ kind: 'pin' })}
+													><img src={plusIcon} alt="" /></button>
+											{/if}
+										{:else if value}
+											{@const destination = value.resolvedValue ?? value.value}
+											{#if destination}
+												<span>{formatParamValue(fromRustParamValue(destination))}</span>
+											{:else if value.state === 'excluded'}
+												<span>Excluded</span>
+											{:else if (value.valueSlots ?? value.destinations) > 0}
+												{@const count = value.valueSlots ?? value.destinations}
+												{@const label = count === 1 ? '1 value' : count + ' values'}
+												{#if value.valueSlots != null}
+													<button
+														type="button"
+														class="value-count"
+														aria-expanded={expanded.get(row.member.uuid)?.preset === column.preset.uuid}
+														onclick={() => toggleMember(row, column.preset.uuid)}>{label}</button>
+												{:else}
+													<span>{label}</span>
+												{/if}
+											{:else if value.declared && !value.destinations}
+												<button
+													type="button"
+													class="cell-icon"
+													aria-label="Save current value"
+													title="Save current value"
+													onclick={capture}>
+													<img src={plusIcon} alt="" />
+												</button>
+											{/if}
 										{/if}
-									{:else if value}
-										{@const destination = value.resolvedValue ?? value.value}
-										{#if destination}
-											<span>{formatParamValue(fromRustParamValue(destination))}</span>
-										{:else if value.destinations}
-											<span>{value.destinations} values</span>
-										{:else if value.state === 'excluded'}
-											<span>Excluded</span>
-										{:else if value.declared}
-											<button
-												type="button"
-												class="cell-icon"
-												aria-label="Save current value"
-												title="Save current value"
-												onclick={capture}>
-												<img src={plusIcon} alt="" />
-											</button>
-										{/if}
-									{/if}
+									</div>
 								</div>
 							</div>
 						{/each}
+					{/if}
 					</div>
 				{/each}
 			</div>
@@ -870,11 +1103,13 @@
 		flex: 1 1 0;
 		min-block-size: 0;
 		overflow: auto;
+		overflow-anchor: none;
 	}
 	.viewport:focus {
 		outline: none;
 	}
 	.canvas {
+		--heading: calc(var(--member-width) + var(--live-extent));
 		position: relative;
 	}
 	.column-headers,
@@ -931,13 +1166,8 @@
 		overflow: hidden;
 	}
 	.column-header-label {
-		position: relative;
 		flex: 1;
 		min-inline-size: 0;
-		align-self: stretch;
-		display: grid;
-		align-items: center;
-		grid-template-columns: minmax(0, 1fr);
 	}
 	.column-header.branch-parent {
 		top: var(--lead-top);
@@ -959,14 +1189,17 @@
 		inline-size: var(--heading);
 		block-size: 100%;
 		display: grid;
-		grid-template-columns: minmax(0, 1fr);
+		grid-template-columns: calc(var(--member-width) - var(--column-gap)) var(--live-extent);
 		align-items: center;
-		gap: var(--column-gap);
 		padding-inline: calc(var(--column-gap) / 2);
 		background: var(--preset-matrix-bed);
 	}
-	.show-live {
-		grid-template-columns: minmax(0, 1fr) calc(var(--live-width) - var(--column-gap));
+	.live-column .pinned-card {
+		inline-size: calc(var(--live-width) - var(--column-gap));
+		margin-inline-start: var(--column-gap);
+	}
+	.clip-live .live-column {
+		overflow: clip;
 	}
 	.pinned-card {
 		box-sizing: border-box;
@@ -1002,10 +1235,35 @@
 	.member-name {
 		gap: 0.2rem;
 	}
-	.row-header.slot .member-name {
-		padding-inline-start: 0.95rem;
+	.folder-band {
+		block-size: calc(var(--row) - 4px);
+		margin: 2px calc(var(--column-gap) / 2);
+		border-radius: 0.36rem;
+		background: color-mix(in srgb, var(--gc-color-text) 5%, var(--preset-matrix-bed));
 	}
-	.member-name > span {
+	.folder-caption {
+		position: sticky;
+		inset-inline-start: calc(var(--column-gap) / 2);
+		box-sizing: border-box;
+		inline-size: max-content;
+		max-inline-size: max(var(--heading), 12rem);
+		block-size: 100%;
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		font-weight: 600;
+	}
+	.folder-caption img {
+		inline-size: 0.9rem;
+		block-size: 0.9rem;
+		flex: none;
+	}
+	.active-folder:focus-within,
+	.viewport:focus-visible .active-folder {
+		box-shadow: inset 0 0 0 1px var(--preset-matrix-rail);
+	}
+	.member-name > span,
+	.folder-caption > span {
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
@@ -1034,12 +1292,30 @@
 		align-items: center;
 		min-width: 0;
 		height: 100%;
-		gap: 0.2rem;
 		padding: 0 0.25rem;
 		border: 0;
 		border-radius: 0.44rem;
 		background: var(--preset-matrix-card);
 		box-shadow: var(--preset-matrix-shadow);
+	}
+	.cell-content {
+		display: flex;
+		align-items: center;
+		gap: 0.2rem;
+		inline-size: 100%;
+		min-inline-size: 0;
+		padding-block: 2px;
+	}
+	.value-count {
+		padding: 0 0.2rem;
+		border: 0;
+		border-radius: 0.25rem;
+		background: transparent;
+		font: inherit;
+	}
+	.value-count:hover,
+	.value-count:focus-visible {
+		background: color-mix(in srgb, var(--gc-color-text) 12%, transparent);
 	}
 	.matrix-cell :global(.number-property-container) {
 		--gc-number-field-inline-size: 4rem;

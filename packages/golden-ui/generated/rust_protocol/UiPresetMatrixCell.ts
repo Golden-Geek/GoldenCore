@@ -33,6 +33,10 @@ origin: UiPresetOrigin | null,
  */
 destinations: number,
 /**
+ * Number of exposed value-editor slots for an aggregate with a provider-selected list.
+ */
+valueSlots: number | null,
+/**
  * A target or provider is unavailable.
  */
 missing: boolean,

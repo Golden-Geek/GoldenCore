@@ -47,11 +47,13 @@ export function isPresetMember(node: UiNodeDto | null): node is UiNodeDto {
 	return node?.node_type === PRESET_MEMBER_TYPE;
 }
 
+export type PresetMemberTreeRow = { node: UiNodeDto; depth: number };
+
 export function presetMemberRows(graph: GraphState | null, root: UiNodeDto | null | undefined) {
 	const pending = presetChildren(graph, root)
 		.reverse()
 		.map((node) => ({ node, depth: 0 }));
-	const rows: { node: UiNodeDto; depth: number }[] = [];
+	const rows: PresetMemberTreeRow[] = [];
 	while (pending.length) {
 		const row = pending.pop()!;
 		if (row.node.node_type === PRESET_MEMBER_TYPE) rows.push(row);
@@ -62,6 +64,16 @@ export function presetMemberRows(graph: GraphState | null, root: UiNodeDto | nul
 		}
 	}
 	return rows;
+}
+
+export function visiblePresetMemberRows(rows: PresetMemberTreeRow[], collapsed: ReadonlySet<string>) {
+	if (!collapsed.size) return rows;
+	let closedDepth = Infinity;
+	return rows.filter(({ node, depth }) => {
+		if (depth > closedDepth) return false;
+		closedDepth = collapsed.has(node.uuid) ? depth : Infinity;
+		return true;
+	});
 }
 
 const declarations = new WeakMap<readonly number[], ReadonlyMap<string, number>>();

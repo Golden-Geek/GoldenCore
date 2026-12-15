@@ -310,6 +310,7 @@ impl PresetProvider for NativeProvider {
                 default: ParamValue::Bool(false),
                 constraints: Default::default(),
             }],
+            ..Default::default()
         })
     }
 

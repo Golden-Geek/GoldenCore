@@ -32,7 +32,6 @@
 	let nodeId = $derived(liveNode.node_id);
 	let nodeUuid = $derived(liveNode.uuid);
 	let editOwner = $derived({ session, generation: session?.snapshotGeneration, nodeId, nodeUuid });
-	let editor = $state<HTMLDivElement>();
 	let value = $derived.by((): [number, number, number, number] => {
 		if (param?.value.kind !== 'color') {
 			return [0, 0, 0, 1];
@@ -151,29 +150,9 @@
 				ended = true;
 		});
 	};
-
-	function revealPicker(): void {
-		const scroller = editor?.closest<HTMLElement>('.inspector-content');
-		if (!editor || !scroller) return;
-
-		const picker = editor.getBoundingClientRect();
-		const visibleTop = scroller.getBoundingClientRect().top + scroller.clientTop;
-		const visibleHeight = scroller.clientHeight;
-		const top = picker.top - visibleTop;
-		const bottom = picker.bottom - visibleTop;
-		if (top >= 0 && bottom <= visibleHeight) return;
-
-		const distance = top < 0 || picker.height > visibleHeight ? top : bottom - visibleHeight;
-		if (distance === 0) return;
-
-		scroller.scrollBy({
-			top: distance,
-			behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
-		});
-	}
 </script>
 
-<div bind:this={editor} class="color-picker-editor" class:widget-layout={layoutMode === 'widget'}>
+<div class="color-picker-editor" class:widget-layout={layoutMode === 'widget'}>
 	<ColorPicker
 		previewIsSwitch={enabled && !readOnly}
 		forceExpanded={presentation.force_expanded === true}
@@ -186,8 +165,7 @@
 			updateValue(nextColor);
 		}}
 		onStartEdit={startEdit}
-		onEndEdit={endEdit}
-		onExpanded={revealPicker}></ColorPicker>
+		onEndEdit={endEdit} />
 </div>
 
 <style>
