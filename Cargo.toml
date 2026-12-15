@@ -19,6 +19,7 @@ members = [
     "crates/golden_core/support/macros",
     "crates/golden_audio",
     "crates/golden_assets",
+    "crates/golden_extensions",
     "crates/golden_graph",
     "crates/golden_time",
     "crates/golden_timeline",
@@ -40,6 +41,7 @@ golden_application = { path = "crates/golden_core/foundation/application" }
 golden_audio = { path = "crates/golden_audio" }
 golden_assets = { path = "crates/golden_assets" }
 golden_context = { path = "crates/golden_core/foundation/context" }
+golden_extensions = { path = "crates/golden_extensions" }
 golden_graph = { path = "crates/golden_graph" }
 golden_io = { path = "crates/golden_core/runtime/io" }
 golden_model = { path = "crates/golden_core/foundation/model" }

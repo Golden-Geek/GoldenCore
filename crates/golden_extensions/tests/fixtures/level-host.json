@@ -1,0 +1,27 @@
+{
+  "sdkAbi": 1,
+  "id": "fixture.core",
+  "build": "level-fixture",
+  "classes": ["rust", "quickJs"],
+  "contracts": [{
+    "availability": {"kind": "available"},
+    "descriptor": {
+      "owner": "fixture",
+      "key": "fixture.level.transform@1",
+      "minor": 0,
+      "documentation": "Derive an authored Level proposal.",
+      "input": {"root":{"kind":"record","fields":[{"name":"value","schema":{"kind":"number","min":0,"max":10}}]}},
+      "output": {"root":{"kind":"record","fields":[{"name":"value","schema":{"kind":"number"}}]}},
+      "participation": ["provide"],
+      "cardinality": "single",
+      "selection": "project",
+      "classes": ["rust", "quickJs"],
+      "budget": {"maxInputBytes":1024,"maxOutputBytes":1024,"timeoutMs":2000},
+      "permissions": [],
+      "defaultImplementation": "fixture.core:identity",
+      "fallback": "rejectInvocation",
+      "preparation": "prepare",
+      "retirement": "cancel"
+    }
+  }]
+}

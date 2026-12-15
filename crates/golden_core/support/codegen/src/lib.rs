@@ -233,12 +233,44 @@ pub fn generate_graph_ui_bindings(out_dir: &Path) {
     normalize_generated_typescript_bindings(out_dir);
 }
 
+/// Exports the Rust-owned extension contracts for TypeScript consumers.
+#[cfg(feature = "extension-contracts")]
+pub fn generate_extension_contract_bindings(out_dir: &Path) {
+    use golden_extensions::{
+        AuthoredType, AuthoredTypeIdentity, ContractRequirement, Diagnostic, HostDescription, ImplementationKey,
+        PackageVersion, SDK_ABI, WireCounter,
+    };
+
+    if out_dir.exists() {
+        fs::remove_dir_all(out_dir).unwrap_or_else(|err| panic!("failed to clear {}: {}", out_dir.display(), err));
+    }
+    fs::create_dir_all(out_dir).unwrap_or_else(|err| panic!("failed to create {}: {}", out_dir.display(), err));
+
+    let config = Config::new().with_out_dir(out_dir).with_large_int("number");
+    export_binding::<HostDescription>(&config, "HostDescription");
+    export_binding::<ContractRequirement>(&config, "ContractRequirement");
+    export_binding::<ImplementationKey>(&config, "ImplementationKey");
+    export_binding::<Diagnostic>(&config, "Diagnostic");
+    export_binding::<AuthoredType>(&config, "AuthoredType");
+    export_binding::<AuthoredTypeIdentity>(&config, "AuthoredTypeIdentity");
+    export_binding::<PackageVersion>(&config, "PackageVersion");
+    export_binding::<WireCounter>(&config, "WireCounter");
+
+    let path = out_dir.join("sdk-abi.ts");
+    let source = format!(
+        "// Generated from golden_extensions::SDK_ABI. Do not edit manually.\n\
+         export const SDK_ABI = {SDK_ABI} as const;\n"
+    );
+    fs::write(&path, source).unwrap_or_else(|err| panic!("failed to write {}: {}", path.display(), err));
+    normalize_generated_typescript_bindings(out_dir);
+}
+
 /// Small command-line wrapper around the codegen helpers.
 pub fn run_cli() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let Some(command) = args.next() else {
         return Err(
-            "missing command: expected `app-nodes <src-root> <out-file>`, `ui-protocol <out-dir>`, or `graph-ui <out-dir>`".to_string(),
+            "missing command: expected `app-nodes`, `ui-protocol`, `graph-ui`, or `extension-contracts`".to_string(),
         );
     };
 
@@ -267,8 +299,20 @@ pub fn run_cli() -> Result<(), String> {
             generate_graph_ui_bindings(Path::new(&out_dir));
             Ok(())
         }
+        "extension-contracts" => {
+            let Some(_out_dir) = args.next() else {
+                return Err("missing <out-dir> for `extension-contracts`".to_string());
+            };
+            #[cfg(feature = "extension-contracts")]
+            {
+                generate_extension_contract_bindings(Path::new(&_out_dir));
+                Ok(())
+            }
+            #[cfg(not(feature = "extension-contracts"))]
+            Err("`extension-contracts` requires the extension-contracts feature".to_string())
+        }
         other => Err(format!(
-            "unknown command `{other}`: expected `app-nodes`, `ui-protocol`, or `graph-ui`"
+            "unknown command `{other}`: expected `app-nodes`, `ui-protocol`, `graph-ui`, or `extension-contracts`"
         )),
     }
 }

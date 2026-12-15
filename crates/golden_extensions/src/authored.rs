@@ -1,0 +1,254 @@
+use std::{collections::BTreeSet, num::NonZeroU32};
+
+use golden_parameters::{
+    ParamValue, ParameterConstraintPolicy, ParameterConstraints, ParameterEnumDomainPolicy, RangeConstraint,
+};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{
+    ContentDigest, ContractResult, LocalId, QualifiedId, SchemaLimits,
+    canonical::canonical_serialized,
+    diagnostic::{child_path, invalid_contract},
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthoredType {
+    pub id: QualifiedId,
+    pub schema: NonZeroU32,
+    pub label: String,
+    #[serde(default)]
+    pub help: String,
+    pub fields: Vec<AuthoredField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthoredField {
+    pub id: LocalId,
+    pub label: String,
+    #[serde(default)]
+    pub help: String,
+    #[serde(default = "required_default")]
+    pub required: bool,
+    pub definition: AuthoredDefinition,
+}
+
+const fn required_default() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum AuthoredDefinition {
+    Parameter {
+        default: ParamValue,
+        #[serde(default)]
+        constraints: ParameterConstraints,
+    },
+    Folder {
+        #[serde(default)]
+        can_be_disabled: bool,
+        fields: Vec<AuthoredField>,
+    },
+    Collection {
+        #[serde(default)]
+        min_rows: u32,
+        max_rows: u32,
+        fields: Vec<AuthoredField>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthoredTypeIdentity {
+    pub id: QualifiedId,
+    pub schema: NonZeroU32,
+    pub fingerprint: ContentDigest,
+}
+
+impl AuthoredType {
+    pub fn identity(&self) -> ContractResult<AuthoredTypeIdentity> {
+        Ok(AuthoredTypeIdentity {
+            id: self.id.clone(),
+            schema: self.schema,
+            fingerprint: self.fingerprint()?,
+        })
+    }
+
+    pub fn fingerprint(&self) -> ContractResult<ContentDigest> {
+        let mut count = SchemaLimits::MAXIMUM.max_schema_fields;
+        let fields = structural_fields(&self.fields, "/fields", 1, &mut count)?;
+        Ok(ContentDigest::hash(&canonical_serialized(&fields)?))
+    }
+}
+
+#[derive(Serialize)]
+struct StructuralField<'a> {
+    id: &'a LocalId,
+    required: bool,
+    definition: StructuralDefinition<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum StructuralDefinition<'a> {
+    Parameter {
+        default: ParamValue,
+        constraints: ParameterConstraints,
+    },
+    Folder {
+        can_be_disabled: bool,
+        fields: Vec<StructuralField<'a>>,
+    },
+    Collection {
+        min_rows: u32,
+        max_rows: u32,
+        fields: Vec<StructuralField<'a>>,
+    },
+}
+
+fn structural_fields<'a>(
+    fields: &'a [AuthoredField],
+    path: &str,
+    depth: u8,
+    remaining: &mut u32,
+) -> ContractResult<Vec<StructuralField<'a>>> {
+    if fields.is_empty() {
+        return Ok(Vec::new());
+    }
+    if depth > SchemaLimits::MAXIMUM.max_schema_depth {
+        return Err(invalid_contract(path, "authored type exceeds its nesting limit"));
+    }
+    charge(path, remaining, fields.len())?;
+    let mut ids = BTreeSet::new();
+    fields
+        .iter()
+        .map(|field| {
+            let path = child_path(path, field.id.as_str());
+            if !ids.insert(&field.id) {
+                return Err(invalid_contract(&path, "duplicate authored declaration ID"));
+            }
+            let definition = match &field.definition {
+                AuthoredDefinition::Folder {
+                    can_be_disabled,
+                    fields,
+                } => StructuralDefinition::Folder {
+                    can_be_disabled: *can_be_disabled,
+                    fields: structural_fields(fields, &path, depth + 1, remaining)?,
+                },
+                AuthoredDefinition::Collection {
+                    min_rows,
+                    max_rows,
+                    fields,
+                } => {
+                    if *max_rows == 0 || min_rows > max_rows {
+                        return Err(invalid_contract(
+                            &path,
+                            "collection requires ordered row bounds and a positive maximum",
+                        ));
+                    }
+                    StructuralDefinition::Collection {
+                        min_rows: *min_rows,
+                        max_rows: *max_rows,
+                        fields: structural_fields(fields, &path, depth + 1, remaining)?,
+                    }
+                }
+                AuthoredDefinition::Parameter { default, constraints } => {
+                    charge(&path, remaining, constraints.enum_options.len())?;
+                    check_parameter(default, constraints, &path)?;
+                    StructuralDefinition::Parameter {
+                        default: semantic_value(default),
+                        constraints: semantic_constraints(constraints),
+                    }
+                }
+            };
+            Ok(StructuralField {
+                id: &field.id,
+                required: field.required,
+                definition,
+            })
+        })
+        .collect()
+}
+
+fn charge(path: &str, remaining: &mut u32, count: usize) -> ContractResult<()> {
+    *remaining = u32::try_from(count)
+        .ok()
+        .and_then(|count| remaining.checked_sub(count))
+        .ok_or_else(|| invalid_contract(path, "authored type exceeds its declaration limit"))?;
+    Ok(())
+}
+
+fn check_parameter(default: &ParamValue, constraints: &ParameterConstraints, path: &str) -> ContractResult<()> {
+    if constraints.step.is_some_and(|n| !n.is_finite() || n <= 0.0)
+        || constraints.step_base.is_some_and(|n| !n.is_finite())
+    {
+        return Err(invalid_contract(path, "invalid parameter step or step base"));
+    }
+    let finite = match &constraints.range {
+        Some(RangeConstraint::Uniform { min, max }) => min.iter().chain(max).all(|n| n.is_finite()),
+        Some(RangeConstraint::Components { min, max }) => min.iter().chain(max).flatten().all(|n| n.is_finite()),
+        None => true,
+    };
+    if !finite {
+        return Err(invalid_contract(path, "range bounds must be finite"));
+    }
+    let mut keys = BTreeSet::new();
+    for option in &constraints.enum_options {
+        if option.variant_id.is_empty()
+            || !option.value.has_only_finite_numbers()
+            || !keys.insert(option.variant_id.as_str())
+        {
+            return Err(invalid_contract(
+                path,
+                "parameter enum options require unique keys and finite values",
+            ));
+        }
+    }
+    let mut exact = constraints.clone();
+    exact.policy = ParameterConstraintPolicy::Reject;
+    let checked = exact
+        .normalize_ref(default)
+        .map_err(|reason| invalid_contract(path, reason))?;
+    if checked.as_ref() != default {
+        return Err(invalid_contract(path, "parameter default would require normalization"));
+    }
+    Ok(())
+}
+
+fn semantic_value(value: &ParamValue) -> ParamValue {
+    let mut value = value.clone();
+    if let ParamValue::Reference(reference) = &mut value {
+        reference.cached_name = None;
+        reference.cached_id = None;
+    }
+    value
+}
+
+fn semantic_constraints(constraints: &ParameterConstraints) -> ParameterConstraints {
+    let mut semantic = constraints.clone();
+    semantic.reference.default_search_filter = None;
+    if semantic.enum_domain == Some(ParameterEnumDomainPolicy::Closed) {
+        semantic.enum_domain = None;
+    }
+    semantic.enum_options = semantic
+        .enum_options
+        .iter()
+        .cloned()
+        .map(|mut option| {
+            option.label.clear();
+            option.tags.clear();
+            option.ordering = None;
+            option.value = semantic_value(&option.value);
+            option
+        })
+        .collect();
+    semantic
+}

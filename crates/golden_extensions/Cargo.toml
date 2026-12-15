@@ -1,0 +1,17 @@
+[package]
+name = "golden_extensions"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+golden_parameters.workspace = true
+semver = "1"
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2.workspace = true
+thiserror.workspace = true
+ts-rs.workspace = true
+uuid.workspace = true
