@@ -22,6 +22,7 @@ golden_script = { path = "runtime/script" }
 golden_transport_server = { path = "hosts/transport" }
 
 [dev-dependencies]
+serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tauri = { version = "2", features = ["test"] }

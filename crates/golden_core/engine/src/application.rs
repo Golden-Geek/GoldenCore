@@ -389,6 +389,27 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         self.inner.extensions.load_full()
     }
 
+    /// Invokes one typed extension decision off the control actor.
+    /// The caller owns any subsequent authored transaction and must recheck its target.
+    pub fn invoke_extension_decision<I: serde::Serialize + 'static, O: serde::de::DeserializeOwned + 'static>(
+        &self,
+        key: &crate::extensions::ContractKey,
+        request: crate::extensions::ChoiceRequest<'_>,
+        input: I,
+    ) -> crate::extensions::ContractResult<crate::extensions::DecisionResult<O>> {
+        let registry = self.extension_registry();
+        let result = registry.invoke_deferred(key, request, input);
+        if !Arc::ptr_eq(&registry, &self.extension_registry()) {
+            use crate::extensions::{Diagnostic, DiagnosticCode, DiagnosticPhase};
+            return Err(Box::new(Diagnostic::new(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::StaleGeneration,
+                "extension registry changed during decision dispatch",
+            )));
+        }
+        result
+    }
+
     /// Returns the trusted local management facade for this host.
     pub fn extensions(&self) -> ExtensionManager<T> {
         ExtensionManager::new(self.clone())

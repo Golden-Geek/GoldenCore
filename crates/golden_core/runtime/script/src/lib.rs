@@ -18,5 +18,5 @@ pub use custom_event::{ScriptCustomEvent, ScriptEventReservation};
 pub use input::ScriptInputError;
 pub use method_call::{ScriptArguments, ScriptCallPreparationError, ScriptCallReservation, ScriptMethodCall};
 pub use property_write::{ScriptPropertyReservation, ScriptPropertyWrite};
-pub use quickjs::{QuickJsRuntime, ScriptCancellationHandle};
+pub use quickjs::{BehaviorError, QuickJsBehavior, QuickJsRuntime, ScriptCancellationHandle};
 pub use types::*;

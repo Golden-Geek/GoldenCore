@@ -259,7 +259,9 @@ impl From<QuickJsError> for ScriptRuntimeError {
 }
 
 mod app_operations;
+mod behavior;
 mod bounded_json;
+pub use behavior::{BehaviorError, QuickJsBehavior};
 mod core;
 mod host_api;
 mod invocation;

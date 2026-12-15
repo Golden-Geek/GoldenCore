@@ -8,12 +8,14 @@ use std::{
 pub use golden_extensions::*;
 
 use crate::{app::ProjectLifecycle, engine::Engine, node::Node};
+use serde::{Serialize, de::DeserializeOwned};
 
 mod native_schema;
 pub use native_schema::NativeSchema;
 mod live;
 pub use live::ExtensionLease;
 mod authored;
+pub(crate) mod guest;
 pub use authored::AUTHORED_ITEM_KIND;
 pub(crate) use authored::{
     AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, PreparedAuthoredType, collection_row_item,
@@ -28,6 +30,7 @@ struct ContractEntry {
     signature: Option<Opaque>,
     implementations: BTreeMap<QualifiedId, Opaque>,
     catalog: bool,
+    guest_wire: Option<(CompiledSchema, CompiledSchema)>,
 }
 
 /// The immutable host export and typed native dispatch table.
@@ -39,6 +42,7 @@ pub struct RegistrySnapshot {
     pub(crate) leases: BTreeMap<PackageId, ExtensionLease>,
     pub(crate) blueprints: Vec<crate::blueprints::BlueprintId>,
     pub(crate) authored: BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
+    pub(crate) guests: BTreeMap<PackageId, Arc<guest::GuestWorker>>,
 }
 
 impl RegistrySnapshot {
@@ -66,6 +70,135 @@ impl RegistrySnapshot {
         self.contracts.get(key).is_some_and(|entry| entry.catalog)
     }
 
+    pub(crate) fn accepts_guest_decision(&self, key: &ContractKey) -> bool {
+        self.contracts.get(key).is_some_and(|entry| entry.guest_wire.is_some())
+    }
+
+    fn guest_binding(
+        &self,
+        key: &ContractKey,
+        implementation: &QualifiedId,
+    ) -> Option<(&ResolvedContribution, &guest::GuestWorker)> {
+        let binding = self.plan()?.contributions.iter().find(|binding| {
+            &binding.key.contract == key
+                && &binding.key.implementation == implementation
+                && matches!(
+                    binding.declaration.kind,
+                    Participation::Provide | Participation::Replace
+                )
+        })?;
+        let worker = self.guests.get(&binding.package.package)?;
+        worker.is_live().then_some((binding, worker))
+    }
+
+    fn choose(&self, entry: &ContractEntry, request: ChoiceRequest<'_>) -> DecisionChoice {
+        let descriptor = &entry.advertised.descriptor;
+        resolve_implementation(descriptor, request, |implementation| {
+            if entry.implementations.contains_key(implementation) {
+                return Some(true);
+            }
+            self.guest_binding(&descriptor.key, implementation).map(|_| false)
+        })
+    }
+
+    pub(crate) fn invoke_deferred<I: Serialize + 'static, O: DeserializeOwned + 'static>(
+        &self,
+        key: &ContractKey,
+        request: ChoiceRequest<'_>,
+        input: I,
+    ) -> ContractResult<DecisionResult<O>> {
+        let feature = self.decision::<I, O>(key)?;
+        let choice = self.choose(feature.entry, request);
+        let implementation = choice.effective.ok_or_else(|| {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unavailable,
+                key,
+                "requested implementation or default is unavailable",
+            )
+        })?;
+        if feature.entry.implementations.contains_key(&implementation) {
+            let mut result = feature.invoke_keyed(&implementation, input)?;
+            result.requested = choice.requested;
+            result.status = choice.status;
+            return Ok(result);
+        }
+        let descriptor = &feature.entry.advertised.descriptor;
+        let (binding, worker) = self.guest_binding(key, &implementation).ok_or_else(|| {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unavailable,
+                key,
+                "selected extension behavior is unavailable",
+            )
+        })?;
+        let annotate_binding = |mut error: Box<Diagnostic>| {
+            error.package = Some(binding.package.package.clone());
+            error.declaration = Some(implementation.to_string());
+            error
+        };
+        let lease = self
+            .lease(&binding.package.package)
+            .expect("prepared guest has a lease");
+        lease.check().map_err(annotate_binding)?;
+        feature
+            .signature
+            .0
+            .validate(&input)
+            .map_err(|error| annotate(error, descriptor, "input"))?;
+        let (input_schema, output_schema) = feature
+            .entry
+            .guest_wire
+            .as_ref()
+            .expect("prepared guest has wire schemas");
+        let input = serde_json::to_vec(&input).map_err(|_| {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::InvalidPayload,
+                key,
+                "extension input could not be encoded",
+            )
+        })?;
+        if input.len() > descriptor.budget.max_input_bytes as usize {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::InvalidPayload,
+                key,
+                "extension input exceeds the feature budget",
+            ));
+        }
+        input_schema.decode(&input).map_err(annotate_binding)?;
+        let handler = binding
+            .declaration
+            .handler
+            .as_ref()
+            .expect("prepared guest has a handler");
+        let output = worker.invoke(handler.as_str(), input, descriptor.budget);
+        lease.check().map_err(annotate_binding)?;
+        let output = output_schema
+            .decode(&output.map_err(annotate_binding)?)
+            .map_err(annotate_binding)?;
+        let output: O = serde_json::from_value(output).map_err(|_| {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::InvalidPayload,
+                key,
+                "extension result differs from the native result type",
+            )
+        })?;
+        feature
+            .signature
+            .1
+            .validate(&output)
+            .map_err(|error| annotate(error, descriptor, "output"))?;
+        Ok(DecisionResult {
+            implementation,
+            requested: choice.requested,
+            status: choice.status,
+            output,
+        })
+    }
+
     pub(crate) fn with_publication(
         &self,
         epoch: WireCounter,
@@ -73,6 +206,7 @@ impl RegistrySnapshot {
         leases: BTreeMap<PackageId, ExtensionLease>,
         blueprints: Vec<crate::blueprints::BlueprintId>,
         authored: BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
+        guests: BTreeMap<PackageId, Arc<guest::GuestWorker>>,
     ) -> Self {
         Self {
             description: self.description.clone(),
@@ -82,6 +216,7 @@ impl RegistrySnapshot {
             leases,
             blueprints,
             authored,
+            guests,
         }
     }
 
@@ -118,7 +253,11 @@ impl RegistrySnapshot {
             ));
         }
         let signature = signature::<I, O>(entry, DiagnosticPhase::Invoke)?;
-        Ok(FeatureHandle { entry, signature })
+        Ok(FeatureHandle {
+            registry: self,
+            entry,
+            signature,
+        })
     }
 }
 
@@ -130,6 +269,7 @@ pub struct DecisionKey<I, O> {
 
 /// A typed decision in an immutable registry snapshot.
 pub struct FeatureHandle<'a, I, O> {
+    registry: &'a RegistrySnapshot,
     entry: &'a ContractEntry,
     signature: &'a Signature<I, O>,
 }
@@ -165,9 +305,7 @@ impl<I: 'static, O: 'static> FeatureHandle<'_, I, O> {
 
     fn invoke_choice(&self, request: ChoiceRequest<'_>, input: I) -> ContractResult<DecisionResult<O>> {
         let descriptor = &self.entry.advertised.descriptor;
-        let choice = resolve_implementation(descriptor, request, |id| {
-            self.entry.implementations.contains_key(id).then_some(true)
-        });
+        let choice = self.registry.choose(self.entry, request);
         let implementation = choice.effective.ok_or_else(|| {
             diagnostic(
                 DiagnosticPhase::Invoke,
@@ -176,7 +314,14 @@ impl<I: 'static, O: 'static> FeatureHandle<'_, I, O> {
                 "requested implementation or default is unavailable",
             )
         })?;
-        let handler = &self.entry.implementations[&implementation];
+        let handler = self.entry.implementations.get(&implementation).ok_or_else(|| {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unsupported,
+                &descriptor.key,
+                "selected extension behavior requires deferred production invocation",
+            )
+        })?;
         let Some(handler) = handler.downcast_ref::<NativeHandler<I, O>>() else {
             return Err(wrong_signature(DiagnosticPhase::Invoke, &descriptor.key));
         };
@@ -361,6 +506,14 @@ impl ExtensionBuilder<'_> {
             error.phase = DiagnosticPhase::Prepare;
             error
         })?;
+        let guest_wire = if signature.is_some() && descriptor.classes.contains(&ExecutionClass::QuickJs) {
+            Some((
+                descriptor.input.clone().compile_with_limits(self.registry.limits)?,
+                descriptor.output.clone().compile_with_limits(self.registry.limits)?,
+            ))
+        } else {
+            None
+        };
         let Entry::Vacant(slot) = self.registry.contracts.entry(key.clone()) else {
             return Err(diagnostic(
                 DiagnosticPhase::Prepare,
@@ -377,6 +530,7 @@ impl ExtensionBuilder<'_> {
             signature,
             implementations: BTreeMap::new(),
             catalog: false,
+            guest_wire,
         });
         self.registry.registrations += 1;
         Ok(())
@@ -426,7 +580,7 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
     })?;
     let mut registry = DraftRegistry {
         limits: SchemaLimits::default(),
-        classes: [ExecutionClass::Rust].into(),
+        classes: [ExecutionClass::Rust, ExecutionClass::QuickJs].into(),
         contracts: BTreeMap::new(),
         registrations: 0,
     };
@@ -486,6 +640,7 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         leases: BTreeMap::new(),
         blueprints: Vec::new(),
         authored: BTreeMap::new(),
+        guests: BTreeMap::new(),
     })
 }
 

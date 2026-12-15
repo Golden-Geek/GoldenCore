@@ -33,11 +33,12 @@ golden_core::define_node_enum!(
     }
 );
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct LevelInput {
     pub value: f64,
 }
 
+#[derive(serde::Deserialize)]
 pub struct LevelOutput {
     pub value: f64,
 }
@@ -69,7 +70,11 @@ pub fn register(builder: &mut ExtensionBuilder<'_>, class: ExecutionClass, dupli
             participation: [Participation::Provide].into(),
             cardinality: Cardinality::Single,
             selection: SelectionScope::Project,
-            classes: [class].into(),
+            classes: if class == ExecutionClass::Rust {
+                [ExecutionClass::Rust, ExecutionClass::QuickJs].into()
+            } else {
+                [class].into()
+            },
             budget: FeatureBudget {
                 max_input_bytes: 1024,
                 max_output_bytes: 1024,

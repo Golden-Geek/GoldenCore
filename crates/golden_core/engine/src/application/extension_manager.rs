@@ -14,10 +14,12 @@ use crate::{
     app::ProjectLifecycle,
     blueprints::BlueprintDecl,
     extensions::{
-        ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease,
-        MAX_REGISTRATIONS, PackageArtifact, PackageId, PackageProfile, PackageSelection, PackageStore, Participation,
-        PreparedAuthoredType, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, ResolvedContribution,
-        WireCounter, extension_blueprint_id, resolve_extensions, sort_diagnostics,
+        ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
+        ExtensionLease, MAX_REGISTRATIONS, PackageArtifact, PackageId, PackageProfile, PackageSelection, PackageStore,
+        Participation, PreparedAuthoredType, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan,
+        ResolvedContribution, WireCounter, extension_blueprint_id,
+        guest::{GuestHost, GuestWorker},
+        resolve_extensions, sort_diagnostics,
     },
 };
 
@@ -35,6 +37,7 @@ pub(super) struct ManagerState {
     pending: AtomicUsize,
     publishing: AtomicBool,
     closed: AtomicBool,
+    guest_host: GuestHost,
 }
 
 struct Progress {
@@ -69,6 +72,7 @@ impl ManagerState {
             pending: AtomicUsize::new(0),
             publishing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            guest_host: GuestHost::default(),
         })
     }
 
@@ -129,6 +133,9 @@ impl ManagerState {
         self.closed.store(true, Ordering::Release);
         for lease in registry.leases.values() {
             lease.revoke();
+        }
+        for worker in registry.guests.values() {
+            worker.cancel();
         }
     }
 }
@@ -404,7 +411,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             }
         }
         let builtins: Vec<_> = base.builtin_implementations().collect();
-        let (mut plan, blueprints, authored) = loop {
+        let (mut plan, blueprints, authored, guests, prepare) = loop {
             admission.check()?;
             let plan = resolve_extensions(ResolutionInput {
                 host: base.description(),
@@ -436,10 +443,15 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             };
             let prepared = prepare_blueprints::<T>(&base, &plan.contributions).and_then(|mut blueprints| {
                 let authored = prepare_authored(&base, &plan, &artifacts, &mut blueprints)?;
-                Ok((blueprints, authored))
+                let mut prepare: BTreeSet<_> = base
+                    .plan()
+                    .map(|previous| plan.impact_from(previous).prepare.into_iter().collect())
+                    .unwrap_or_else(|| plan.active.keys().cloned().collect());
+                let guests = prepare_guests(&admission.manager.guest_host, &base, &plan, &artifacts, &mut prepare)?;
+                Ok((blueprints, authored, guests, prepare))
             });
             match prepared {
-                Ok((blueprints, authored)) => break (plan, blueprints, authored),
+                Ok((blueprints, authored, guests, prepare)) => break (plan, blueprints, authored, guests, prepare),
                 Err(error) if error.package.as_ref().is_some_and(failed_before) => {
                     artifacts.retain(|artifact| Some(&artifact.manifest().id) != error.package.as_ref());
                     unreadable.push(*error);
@@ -449,10 +461,6 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         };
         plan.diagnostics.extend(unreadable);
         sort_diagnostics(&mut plan.diagnostics);
-        let prepare: BTreeSet<_> = base
-            .plan()
-            .map(|previous| plan.impact_from(previous).prepare.into_iter().collect())
-            .unwrap_or_else(|| plan.active.keys().cloned().collect());
         let leases: BTreeMap<_, _> = plan
             .active
             .iter()
@@ -484,7 +492,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 .ok_or_else(|| extension_error(DiagnosticCode::Deferred, "extension registry epoch exhausted"))?,
         );
         let blueprint_ids = blueprints.iter().map(|blueprint| blueprint.id.clone()).collect();
-        let next = Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids, authored));
+        let next = Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids, authored, guests));
         let catalog = extension_catalog::prepare(&self.runtime, &base, fence, &next, &blueprints)?;
         Ok((base, next, fence, blueprints, retiring, catalog, expected, enabled))
     }
@@ -570,6 +578,11 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 }
                 for lease in retiring {
                     lease.revoke();
+                }
+                for (id, worker) in &base.guests {
+                    if next.guests.get(id).is_none_or(|kept| !Arc::ptr_eq(kept, worker)) {
+                        worker.cancel();
+                    }
                 }
                 state.engine.extension_registry = Some(next.clone());
                 published.store(next.clone());
@@ -719,7 +732,13 @@ fn prepare_blueprints<T: ProjectLifecycle>(
     }
     contributions
         .iter()
-        .map(|entry| {
+        .filter_map(|entry| {
+            if entry.declaration.execution_class() == Some(ExecutionClass::QuickJs)
+                && matches!(entry.declaration.kind, Participation::Provide | Participation::Replace)
+                && base.accepts_guest_decision(&entry.key.contract)
+            {
+                return None;
+            }
             let result = if entry.declaration.kind == Participation::Contribute
                 && entry.declaration.execution_class().is_none()
                 && base.is_catalog(&entry.key.contract)
@@ -731,18 +750,72 @@ fn prepare_blueprints<T: ProjectLifecycle>(
                     "host cannot prepare this extension contribution",
                 ))
             };
-            result
-                .map(|mut blueprint| {
-                    blueprint.id = extension_blueprint_id(&entry.key.implementation);
-                    blueprint
-                })
-                .map_err(|mut diagnostic| {
-                    diagnostic.package = Some(entry.package.package.clone());
-                    diagnostic.declaration = Some(entry.key.implementation.to_string());
-                    diagnostic
-                })
+            Some(
+                result
+                    .map(|mut blueprint| {
+                        blueprint.id = extension_blueprint_id(&entry.key.implementation);
+                        blueprint
+                    })
+                    .map_err(|mut diagnostic| {
+                        diagnostic.package = Some(entry.package.package.clone());
+                        diagnostic.declaration = Some(entry.key.implementation.to_string());
+                        diagnostic
+                    }),
+            )
         })
         .collect()
+}
+
+fn prepare_guests(
+    host: &GuestHost,
+    base: &RegistrySnapshot,
+    plan: &ResolutionPlan,
+    artifacts: &[PackageArtifact],
+    prepare: &mut BTreeSet<PackageId>,
+) -> ContractResult<BTreeMap<PackageId, Arc<GuestWorker>>> {
+    let active: BTreeSet<_> = plan
+        .contributions
+        .iter()
+        .filter(|entry| entry.declaration.execution_class() == Some(ExecutionClass::QuickJs))
+        .map(|entry| &entry.package.package)
+        .collect();
+    let mut guests = BTreeMap::new();
+    for artifact in artifacts {
+        let manifest = artifact.manifest();
+        if !active.contains(&manifest.id) {
+            continue;
+        }
+        if !prepare.contains(&manifest.id)
+            && let Some(worker) = base.guests.get(&manifest.id)
+            && worker.is_live()
+        {
+            guests.insert(manifest.id.clone(), worker.clone());
+            continue;
+        }
+        let handlers = manifest
+            .contributes
+            .iter()
+            .filter(|entry| entry.execution_class() == Some(ExecutionClass::QuickJs))
+            .filter_map(|entry| entry.handler.as_ref().map(ToString::to_string))
+            .collect();
+        let source = manifest
+            .behavior
+            .as_ref()
+            .and_then(|path| artifact.file(path.as_str()))
+            .ok_or_else(|| {
+                let mut diagnostic =
+                    extension_error(DiagnosticCode::InvalidPackage, "extension behavior module is missing");
+                diagnostic.package = Some(manifest.id.clone());
+                diagnostic
+            })?;
+        let worker = GuestWorker::prepare(host, source.to_vec(), handlers).map_err(|mut diagnostic| {
+            diagnostic.package = Some(manifest.id.clone());
+            diagnostic
+        })?;
+        prepare.insert(manifest.id.clone());
+        guests.insert(manifest.id.clone(), Arc::new(worker));
+    }
+    Ok(guests)
 }
 
 pub(super) fn extension_error(code: DiagnosticCode, message: impl Into<String>) -> Box<Diagnostic> {
