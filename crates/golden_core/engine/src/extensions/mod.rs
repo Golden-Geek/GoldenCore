@@ -18,17 +18,26 @@ pub use live::ExtensionLease;
 mod authored;
 pub(crate) mod guest;
 mod published;
+mod service;
 pub use authored::AUTHORED_ITEM_KIND;
 pub(crate) use authored::{
     AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, PreparedAuthoredType, collection_row_item,
 };
 pub(crate) use published::prepare_published_decisions;
 pub use published::{PublishedDecision, PublishedDecisionDescription};
+pub use service::PublishedServiceMethod;
+pub(crate) use service::prepare_services;
 
 type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
 type NativeHandler<I, O> = Box<dyn Fn(I) -> Result<O, String> + Send + Sync>;
 type GuestWire = (CompiledSchema, CompiledSchema);
+
+#[derive(Default)]
+pub(crate) struct PublishedRoutes {
+    pub(crate) decisions: published::PublishedDecisions,
+    pub(crate) services: service::PublishedServices,
+}
 
 struct ContractEntry {
     advertised: HostContract,
@@ -42,7 +51,7 @@ struct ContractEntry {
 pub struct RegistrySnapshot {
     description: Arc<HostDescription>,
     contracts: Arc<BTreeMap<ContractKey, ContractEntry>>,
-    published_decisions: published::PublishedDecisions,
+    published: PublishedRoutes,
     pub(crate) epoch: WireCounter,
     pub(crate) plan: Option<ResolutionPlan>,
     pub(crate) leases: BTreeMap<PackageId, ExtensionLease>,
@@ -247,12 +256,12 @@ impl RegistrySnapshot {
         blueprints: Vec<crate::blueprints::BlueprintId>,
         authored: BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
         guests: BTreeMap<PackageId, Arc<guest::GuestWorker>>,
-        published_decisions: published::PublishedDecisions,
+        published: PublishedRoutes,
     ) -> Self {
         Self {
             description: self.description.clone(),
             contracts: self.contracts.clone(),
-            published_decisions,
+            published,
             epoch,
             plan: Some(plan),
             leases,
@@ -699,7 +708,7 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         blueprints: Vec::new(),
         authored: BTreeMap::new(),
         guests: BTreeMap::new(),
-        published_decisions: BTreeMap::new(),
+        published: PublishedRoutes::default(),
     })
 }
 

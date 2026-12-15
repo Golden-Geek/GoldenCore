@@ -5,8 +5,9 @@ use ts_rs::TS;
 
 use crate::{
     ContentDigest, ContractAvailability, ContractDescriptor, ContractKey, ContractResult, Contribution, Diagnostic,
-    DiagnosticCode, DiagnosticPhase, FeatureRequirement, HostDescription, LocalId, PackageArtifact, PackageId,
-    PackageManifest, PackageRevision, PermissionScope, archive::MANIFEST_PATH,
+    DiagnosticCode, DiagnosticPhase, ExecutionClass, FeatureRequirement, HostDescription, LocalId, PackageArtifact,
+    PackageId, PackageManifest, PackageRevision, PermissionKind, PermissionScope, ServiceRequirement,
+    archive::MANIFEST_PATH,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -90,6 +91,9 @@ pub struct CompatibilityReport {
     pub compatible: bool,
     pub missing_optional_packages: Vec<PackageId>,
     pub missing_optional_features: Vec<ContractKey>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ContractKey>>", optional)]
+    pub missing_optional_services: Vec<ContractKey>,
     pub unavailable_contributions: Vec<LocalId>,
     pub diagnostics: Vec<CompatibilityIssue>,
 }
@@ -103,6 +107,7 @@ impl CompatibilityReport {
     fn finish(mut self) -> Self {
         self.missing_optional_packages.sort();
         self.missing_optional_features.sort();
+        self.missing_optional_services.sort();
         self.unavailable_contributions.sort();
         self.diagnostics.sort();
         self
@@ -135,6 +140,7 @@ impl PackageArtifact {
             compatible: true,
             missing_optional_packages: Vec::new(),
             missing_optional_features: Vec::new(),
+            missing_optional_services: Vec::new(),
             unavailable_contributions: Vec::new(),
             diagnostics: Vec::new(),
         };
@@ -270,6 +276,36 @@ impl PackageArtifact {
             .missing_optional_features
             .extend(missing_optional.iter().cloned());
 
+        if !manifest.publishes_services.is_empty() && !host.classes.contains(&ExecutionClass::QuickJs) {
+            report.add(
+                issue(
+                    manifest,
+                    DiagnosticCode::Unsupported,
+                    "/publishesServices",
+                    "read-only services require QuickJS on this host",
+                ),
+                true,
+            );
+        }
+        for requirement in &manifest.uses_services {
+            let publisher = if requirement.owner == manifest.id {
+                Some(manifest)
+            } else {
+                dependencies.get(&requirement.owner).copied()
+            };
+            if let Err((code, message)) = check_service_requirement(manifest, requirement, publisher) {
+                let mut diagnostic = issue(manifest, code, "/usesServices", message);
+                diagnostic.declaration = Some(requirement.key.to_string());
+                if requirement.owner != manifest.id {
+                    diagnostic.details.dependency_chain = vec![manifest.id.clone(), requirement.owner.clone()];
+                }
+                report.add(diagnostic, !requirement.optional);
+                if requirement.optional {
+                    report.missing_optional_services.push(requirement.key.clone());
+                }
+            }
+        }
+
         let mut denied = BTreeSet::new();
         for need in &manifest.permissions {
             let permission = PermissionScope::from(need);
@@ -318,6 +354,45 @@ impl PackageArtifact {
 }
 
 type RequirementFailure = (DiagnosticCode, String, Option<String>);
+
+fn check_service_requirement(
+    manifest: &PackageManifest,
+    need: &ServiceRequirement,
+    publisher: Option<&PackageManifest>,
+) -> Result<(), (DiagnosticCode, String)> {
+    let service = publisher
+        .and_then(|publisher| {
+            publisher
+                .publishes_services
+                .iter()
+                .find(|service| service.key == need.key && service.minor >= need.min_minor)
+        })
+        .ok_or_else(|| {
+            (
+                DiagnosticCode::DependencyMissing,
+                format!("no compatible service {} from {}", need.key, need.owner),
+            )
+        })?;
+    for id in &need.methods {
+        let method = service.method(id).ok_or_else(|| {
+            (
+                DiagnosticCode::DependencyMissing,
+                format!("{} has no method {id}", need.key),
+            )
+        })?;
+        if !manifest
+            .permissions
+            .iter()
+            .any(|need| need.kind == PermissionKind::Service && need.scope == method.scope)
+        {
+            return Err((
+                DiagnosticCode::PermissionDenied,
+                format!("method {id} requires a declared Service scope {}", method.scope),
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn lookup<'a>(
     requirement: &FeatureRequirement,

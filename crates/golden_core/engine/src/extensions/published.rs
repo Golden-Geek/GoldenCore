@@ -49,7 +49,8 @@ pub(crate) fn prepare_published_decisions(
             ));
         }
         if let Some(previous) = base
-            .published_decisions
+            .published
+            .decisions
             .get(key)
             .filter(|previous| &previous.publisher == publisher)
         {
@@ -210,14 +211,18 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
 }
 
 impl RegistrySnapshot {
-    fn current_published_package(&self, lease: &ExtensionLease, key: &ContractKey) -> ContractResult<&ResolvedPackage> {
+    pub(super) fn current_published_package(
+        &self,
+        lease: &ExtensionLease,
+        key: &ContractKey,
+    ) -> ContractResult<&ResolvedPackage> {
         lease.check()?;
         let package = &lease.identity().selection.package;
         if !self.leases.get(package).is_some_and(|active| active.same(lease)) {
             return Err(published_error(
                 key,
                 DiagnosticCode::StaleGeneration,
-                "published decision lease is stale",
+                "extension lease is stale",
             ));
         }
         Ok(&self.plan().expect("active extension has a resolution plan").active[package])
@@ -237,7 +242,7 @@ impl RegistrySnapshot {
                 )
             })?
             .descriptor;
-        let schema = self.published_decisions.get(&handle.key).ok_or_else(|| {
+        let schema = self.published.decisions.get(&handle.key).ok_or_else(|| {
             published_error(
                 &handle.key,
                 DiagnosticCode::Unsupported,

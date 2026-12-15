@@ -144,7 +144,9 @@ impl ResolutionPlan {
                     .iter()
                     .filter(|binding| !required_only || binding.required)
                     .filter_map(|binding| match &binding.target {
-                        Some(BindingTarget::Package { selection }) => Some(selection.package.clone()),
+                        Some(BindingTarget::Package { selection }) if selection.package != *id => {
+                            Some(selection.package.clone())
+                        }
                         _ => None,
                     })
                     .collect();

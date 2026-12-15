@@ -11,5 +11,7 @@ import type { PackagePath } from "./PackagePath";
 import type { PackageVersion } from "./PackageVersion";
 import type { PermissionNeed } from "./PermissionNeed";
 import type { PlatformVariant } from "./PlatformVariant";
+import type { ServiceDescriptor } from "./ServiceDescriptor";
+import type { ServiceRequirement } from "./ServiceRequirement";
 
-export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: PackageId, name: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, authoredTypes: Array<AuthoredType>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: PackageId, name: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };

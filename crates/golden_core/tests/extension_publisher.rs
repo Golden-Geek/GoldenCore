@@ -5,7 +5,7 @@ use golden_core::{
     application::ProductionRuntime,
     extensions::{
         ArchiveLimits, ChoiceRequest, ChoiceStatus, DiagnosticCode, ExtensionChange, PackageArtifact, PackageManifest,
-        PackageSelection, PackageStore,
+        PackageSelection, PackageStore, PermissionScope,
     },
     ui_sync::UiProjectFileSpec,
 };
@@ -23,13 +23,17 @@ const CONSUMER_JS: &[u8] = include_bytes!("fixtures/published_palette/consumer.j
 const MIX: &[u8] = br#"{"a":[0.25,0.25,0.75],"b":[0.75,0.25,0.25],"mix":0.5}"#;
 
 fn stage(runtime: &ProductionRuntime<PublisherApp>, manifest: PackageManifest, source: &[u8]) -> PackageSelection {
-    let artifact = PackageArtifact::pack(
+    let artifact = artifact(manifest, source);
+    runtime.extensions().stage(artifact.archive_bytes().to_vec()).unwrap()
+}
+
+fn artifact(manifest: PackageManifest, source: &[u8]) -> PackageArtifact {
+    PackageArtifact::pack(
         manifest,
         [("behavior.js".parse().unwrap(), source.to_vec())].into(),
         ArchiveLimits::default(),
     )
-    .unwrap();
-    runtime.extensions().stage(artifact.archive_bytes().to_vec()).unwrap()
+    .unwrap()
 }
 
 fn independently_published(owner: &str, optional_palette: bool) -> PackageManifest {
@@ -47,6 +51,105 @@ fn independently_published(owner: &str, optional_palette: bool) -> PackageManife
         manifest.dependencies[0].optional = true;
     }
     manifest
+}
+
+#[test]
+fn service_methods_validate_wire_types_and_revoke_handles_on_disable_or_grant_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let open_store = || PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap();
+    let store = open_store();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<PublisherApp>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(open_store()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let caller = |id: &str, optional| {
+        let manifest = serde_json::from_value(json!({
+            "format": "golden.package/1", "sdkAbi": 1, "id": id, "name": id, "version": "1.0.0",
+            "dependencies": [{"id": "studio.palette", "range": "^1", "optional": optional}],
+            "usesServices": [{"owner": "studio.palette", "key": "studio.palette.lookup@1", "optional": optional, "methods": ["color"]}],
+            "permissions": [{"kind": "service", "scope": "palette-read", "required": false}]
+        })).unwrap();
+        let artifact = PackageArtifact::pack(manifest, Default::default(), ArchiveLimits::default()).unwrap();
+        let selection = manager.stage(artifact.archive_bytes().to_vec()).unwrap();
+        (artifact, selection)
+    };
+    let (b_archive, b) = caller("studio.blender", false);
+    let (_, c) = caller("studio.optional", true);
+    let manifest: PackageManifest =
+        serde_json::from_str(include_str!("fixtures/published_palette/service.json")).unwrap();
+    let a = stage(
+        &runtime,
+        manifest.clone(),
+        include_bytes!("fixtures/published_palette/service.js"),
+    );
+    let access = PermissionScope::from(&b_archive.manifest().permissions[0]);
+    let key = "studio.palette.lookup@1".parse().unwrap();
+    let method = "color".parse().unwrap();
+    let enable = |selection: &PackageSelection| {
+        manager.apply(ExtensionChange::Enable {
+            selection: selection.clone(),
+        })
+    };
+    let call = |handle: &_, input: &[u8]| runtime.invoke_published_service_method(handle, input);
+    let resolve = |selection: &PackageSelection| {
+        let lease = runtime.extension_registry().lease(&selection.package).unwrap();
+        runtime.resolve_published_service_method(&lease, &key, &method)
+    };
+
+    assert_eq!(enable(&b).unwrap_err().code, DiagnosticCode::DependencyMissing);
+    enable(&c).unwrap();
+    assert!(resolve(&c).unwrap().is_none());
+    enable(&a).unwrap();
+    enable(&b).unwrap();
+    assert_eq!(resolve(&b).err().unwrap().code, DiagnosticCode::PermissionDenied);
+    assert_eq!(resolve(&c).err().unwrap().code, DiagnosticCode::PermissionDenied);
+
+    store.set_grant(&b_archive, &access, true).unwrap();
+    enable(&b).unwrap();
+    let handle = resolve(&b).unwrap().unwrap();
+    assert_eq!(call(&handle, br#""orange""#).unwrap(), json!(16744448));
+    let malformed = call(&handle, b"1").unwrap_err();
+    assert_eq!(malformed.code, DiagnosticCode::InvalidPayload);
+    assert_eq!(malformed.details.path, "/methods/color/input");
+    let bad_reply = call(&handle, br#""broken""#).unwrap_err();
+    assert_eq!(bad_reply.code, DiagnosticCode::InvalidPayload);
+    assert_eq!(bad_reply.details.path, "/methods/color/output");
+
+    let mut broken = manifest;
+    broken.version = "1.0.1".parse().unwrap();
+    let bad_update = stage(&runtime, broken, b"export default {activate(ctx){}}");
+    assert_eq!(enable(&bad_update).unwrap_err().code, DiagnosticCode::InvalidPackage);
+    assert_eq!(call(&handle, br#""orange""#).unwrap(), json!(16744448));
+
+    manager
+        .apply(ExtensionChange::Disable {
+            package: a.package.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        call(&handle, br#""orange""#).unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+    assert!(runtime.extension_registry().lease(&b.package).is_none());
+    assert!(resolve(&c).unwrap().is_none());
+    enable(&a).unwrap();
+    assert_eq!(
+        call(&handle, br#""orange""#).unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+    let recovered = resolve(&b).unwrap().unwrap();
+    assert_eq!(call(&recovered, br#""orange""#).unwrap(), json!(16744448));
+
+    store.set_grant(&b_archive, &access, false).unwrap();
+    enable(&b).unwrap();
+    assert_eq!(
+        call(&recovered, br#""orange""#).unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+    assert_eq!(resolve(&b).err().unwrap().code, DiagnosticCode::PermissionDenied);
 }
 
 #[test]

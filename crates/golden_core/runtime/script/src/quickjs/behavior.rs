@@ -25,21 +25,23 @@ pub enum BehaviorError {
 }
 
 type Handler = Persistent<QuickJsFunction<'static>>;
+type Handlers = BTreeMap<String, Handler>;
 
 struct BindingRegistration {
     remaining: BTreeSet<String>,
-    handlers: BTreeMap<String, Handler>,
+    handlers: Handlers,
     invalid: bool,
     open: bool,
 }
 
 /// One isolated runtime owned by a package worker thread.
 ///
-/// The activation context only registers feature handlers. Ordinary project
+/// The activation context only registers handlers. Ordinary project
 /// script globals, module loading hooks and project handles are absent.
 pub struct QuickJsBehavior {
     // Drop all VM-owned values before the context and runtime.
-    handlers: BTreeMap<String, Handler>,
+    handlers: Handlers,
+    services: Handlers,
     context: QuickJsContext,
     _runtime: QuickJsRuntimeHandle,
     interrupts: Arc<ScriptInterruptState>,
@@ -51,6 +53,16 @@ impl QuickJsBehavior {
     pub fn activate(
         source: &[u8],
         handlers: BTreeSet<String>,
+        cancellation: WorkerCancellation,
+    ) -> Result<Self, BehaviorError> {
+        Self::activate_with_services(source, handlers, BTreeSet::new(), cancellation)
+    }
+
+    /// Loads a bundled module with separate declared feature and service bindings.
+    pub fn activate_with_services(
+        source: &[u8],
+        handlers: BTreeSet<String>,
+        services: BTreeSet<String>,
         cancellation: WorkerCancellation,
     ) -> Result<Self, BehaviorError> {
         let runtime = QuickJsRuntimeHandle::new().map_err(|_| BehaviorError::GuestFault)?;
@@ -68,13 +80,16 @@ impl QuickJsBehavior {
         let context = QuickJsContext::full(&runtime).map_err(|_| BehaviorError::GuestFault)?;
         let mut behavior = Self {
             handlers: BTreeMap::new(),
+            services: BTreeMap::new(),
             context,
             _runtime: runtime,
             interrupts,
             cancellation,
         };
-        behavior.handlers = behavior.timed(Duration::from_millis(250), || {
-            behavior.context.with(|ctx| activate_module(ctx, source, handlers))
+        (behavior.handlers, behavior.services) = behavior.timed(Duration::from_millis(250), || {
+            behavior
+                .context
+                .with(|ctx| activate_module(ctx, source, handlers, services))
         })?;
         Ok(behavior)
     }
@@ -87,7 +102,29 @@ impl QuickJsBehavior {
         maximum_output: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, BehaviorError> {
-        let function = self.handlers.get(handler).ok_or(BehaviorError::GuestFault)?;
+        self.invoke_bound(&self.handlers, handler, input, maximum_output, timeout)
+    }
+
+    /// Invokes one privately bound service method with checked wire data.
+    pub fn invoke_service(
+        &self,
+        handler: &str,
+        input: &[u8],
+        maximum_output: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, BehaviorError> {
+        self.invoke_bound(&self.services, handler, input, maximum_output, timeout)
+    }
+
+    fn invoke_bound(
+        &self,
+        bindings: &Handlers,
+        handler: &str,
+        input: &[u8],
+        maximum_output: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, BehaviorError> {
+        let function = bindings.get(handler).ok_or(BehaviorError::GuestFault)?;
         self.timed(timeout.min(Duration::from_millis(20)), || {
             self.context.with(|ctx| {
                 let result = (|| {
@@ -134,59 +171,83 @@ fn activate_module(
     ctx: QuickJsCtx<'_>,
     source: &[u8],
     handlers: BTreeSet<String>,
-) -> Result<BTreeMap<String, Handler>, BehaviorError> {
-    let registration = Rc::new(RefCell::new(BindingRegistration {
-        remaining: handlers,
-        handlers: BTreeMap::new(),
-        invalid: false,
-        open: true,
-    }));
-    let bindings = registration.clone();
+    services: BTreeSet<String>,
+) -> Result<(Handlers, Handlers), BehaviorError> {
+    let features = registration(handlers);
+    let services = registration(services);
     let operation = (|| {
         let (module, ready) = Module::declare(ctx.clone(), "behavior.js", source)?.eval()?;
         settle(MaybePromise::from_value(ready.into_value()))?;
         let entry: QuickJsObject = module.get("default")?;
         let activate: QuickJsFunction = entry.get("activate")?;
         let api = QuickJsObject::new(ctx.clone())?;
-        let features = QuickJsObject::new(ctx.clone())?;
-        features.set(
-            "bind",
-            QuickJsFunc::from(move |name: String, function: QuickJsFunction<'_>| {
-                let ctx = function.ctx().clone();
-                let mut binding = bindings.borrow_mut();
-                if !binding.open || !binding.remaining.remove(&name) {
-                    binding.invalid = true;
-                    return Err(Exception::throw_type(
-                        &ctx,
-                        "feature binding is closed, duplicate, or undeclared",
-                    ));
-                }
-                binding.handlers.insert(name, Persistent::save(&ctx, function));
-                Ok(())
-            }),
-        )?;
-        api.set("features", features)?;
+        api.set("features", binding_api(&ctx, features.clone())?)?;
+        api.set("services", binding_api(&ctx, services.clone())?)?;
         let result: MaybePromise = activate.call((api,))?;
         settle(result)?;
         Ok(())
     })();
 
-    let mut registration = registration.borrow_mut();
-    registration.open = false;
-    let admitted = std::mem::take(&mut registration.handlers);
-    if registration.invalid {
+    let feature_handlers = close_bindings(&features);
+    let service_handlers = close_bindings(&services);
+    if features.borrow().invalid || services.borrow().invalid {
         return Err(BehaviorError::Bindings(
-            "feature binding is duplicate or undeclared".into(),
+            "handler binding is duplicate or undeclared".into(),
         ));
     }
     map_js(&ctx, operation)?;
+    check_bindings(&features.borrow(), "feature")?;
+    check_bindings(&services.borrow(), "service")?;
+    Ok((feature_handlers, service_handlers))
+}
+
+fn registration(remaining: BTreeSet<String>) -> Rc<RefCell<BindingRegistration>> {
+    Rc::new(RefCell::new(BindingRegistration {
+        remaining,
+        handlers: BTreeMap::new(),
+        invalid: false,
+        open: true,
+    }))
+}
+
+fn binding_api<'js>(
+    ctx: &QuickJsCtx<'js>,
+    bindings: Rc<RefCell<BindingRegistration>>,
+) -> Result<QuickJsObject<'js>, QuickJsError> {
+    let api = QuickJsObject::new(ctx.clone())?;
+    api.set(
+        "bind",
+        QuickJsFunc::from(move |name: String, function: QuickJsFunction<'_>| {
+            let ctx = function.ctx().clone();
+            let mut binding = bindings.borrow_mut();
+            if !binding.open || !binding.remaining.remove(&name) {
+                binding.invalid = true;
+                return Err(Exception::throw_type(
+                    &ctx,
+                    "handler binding is closed, duplicate, or undeclared",
+                ));
+            }
+            binding.handlers.insert(name, Persistent::save(&ctx, function));
+            Ok(())
+        }),
+    )?;
+    Ok(api)
+}
+
+fn close_bindings(registration: &RefCell<BindingRegistration>) -> Handlers {
+    let mut registration = registration.borrow_mut();
+    registration.open = false;
+    std::mem::take(&mut registration.handlers)
+}
+
+fn check_bindings(registration: &BindingRegistration, kind: &str) -> Result<(), BehaviorError> {
     if !registration.remaining.is_empty() {
         return Err(BehaviorError::Bindings(format!(
-            "missing handlers: {}",
+            "missing {kind} handlers: {}",
             registration.remaining.iter().cloned().collect::<Vec<_>>().join(", ")
         )));
     }
-    Ok(admitted)
+    Ok(())
 }
 
 fn settle<'js>(value: MaybePromise<'js>) -> Result<QuickJsValue<'js>, QuickJsError> {

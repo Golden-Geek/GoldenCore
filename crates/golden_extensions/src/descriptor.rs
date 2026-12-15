@@ -70,6 +70,21 @@ pub struct FeatureBudget {
     pub timeout_ms: u32,
 }
 
+impl FeatureBudget {
+    pub(crate) fn check(&self, limits: SchemaLimits) -> ContractResult<()> {
+        if !(1..=limits.max_payload_bytes).contains(&self.max_input_bytes)
+            || !(1..=limits.max_payload_bytes).contains(&self.max_output_bytes)
+            || !(1..=MAX_INVOCATION_MS).contains(&self.timeout_ms)
+        {
+            return Err(invalid_contract(
+                "/budget",
+                "budget is outside the supported request limits",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionKind {
@@ -192,15 +207,7 @@ impl ContractDescriptor {
                 "the default implementation must belong to the contract owner",
             ));
         }
-        if !(1..=limits.max_payload_bytes).contains(&self.budget.max_input_bytes)
-            || !(1..=limits.max_payload_bytes).contains(&self.budget.max_output_bytes)
-            || !(1..=MAX_INVOCATION_MS).contains(&self.budget.timeout_ms)
-        {
-            return Err(invalid_contract(
-                "/budget",
-                "feature budget is outside the supported request limits",
-            ));
-        }
+        self.budget.check(limits)?;
         if self.permissions.len() > MAX_REGISTRATIONS {
             return Err(invalid_contract(
                 "/permissions",

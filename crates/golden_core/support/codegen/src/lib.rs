@@ -239,8 +239,8 @@ pub fn generate_graph_ui_bindings(out_dir: &Path) {
 pub fn generate_extension_contract_bindings(out_dir: &Path) {
     use golden_extensions::{
         AuthoredType, AuthoredTypeIdentity, CompatibilityReport, ContractRequirement, DecisionChoice, Diagnostic,
-        ExtensionStatus, HostDescription, ImplementationKey, ModifierSelection, PackageInspection, PackageVersion,
-        ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI, WireCounter,
+        ExtensionStatus, HostDescription, ImplementationKey, ModifierSelection, PackageInspection, PackageManifest,
+        PackageVersion, ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI, WireCounter,
     };
 
     if out_dir.exists() {
@@ -257,6 +257,7 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<AuthoredTypeIdentity>(&config, "AuthoredTypeIdentity");
     export_binding::<PackageVersion>(&config, "PackageVersion");
     export_binding::<PackageInspection>(&config, "PackageInspection");
+    export_binding::<PackageManifest>(&config, "PackageManifest");
     export_binding::<CompatibilityReport>(&config, "CompatibilityReport");
     export_binding::<ResolutionPlan>(&config, "ResolutionPlan");
     export_binding::<ResolutionImpact>(&config, "ResolutionImpact");

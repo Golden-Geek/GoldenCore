@@ -1,0 +1,23 @@
+{
+  "format": "golden.package/1",
+  "sdkAbi": 1,
+  "id": "studio.palette",
+  "name": "Palette Lookup",
+  "version": "1.0.0",
+  "publishesServices": [{
+    "owner": "studio.palette",
+    "key": "studio.palette.lookup@1",
+    "minor": 0,
+    "effect": "readOnly",
+    "cancellation": "cancel",
+    "methods": [{
+      "id": "color",
+      "handler": "lookup-color",
+      "scope": "palette-read",
+      "input": {"root": {"kind": "string", "maxBytes": 32}},
+      "output": {"root": {"kind": "integer", "min": 0, "max": 16777215}},
+      "budget": {"maxInputBytes": 40, "maxOutputBytes": 16, "timeoutMs": 100}
+    }]
+  }],
+  "behavior": "behavior.js"
+}

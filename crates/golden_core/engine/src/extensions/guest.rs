@@ -97,6 +97,7 @@ struct Invocation {
     input: Vec<u8>,
     maximum_output: usize,
     deadline: Instant,
+    service: bool,
     reply: SyncSender<Reply>,
     permits: [QuotaPermit; 2],
 }
@@ -108,7 +109,12 @@ pub(crate) struct GuestWorker {
 }
 
 impl GuestWorker {
-    pub(crate) fn prepare(host: &GuestHost, source: Vec<u8>, handlers: BTreeSet<String>) -> ContractResult<Self> {
+    pub(crate) fn prepare(
+        host: &GuestHost,
+        source: Vec<u8>,
+        handlers: BTreeSet<String>,
+        services: BTreeSet<String>,
+    ) -> ContractResult<Self> {
         let (ready, readiness) = mpsc::sync_channel(1);
         let worker = BoundedWorker::<Invocation, ()>::spawn(
             "golden-extension-behavior",
@@ -120,7 +126,8 @@ impl GuestWorker {
                 event_weight: 1,
             },
             move |worker| {
-                let behavior = QuickJsBehavior::activate(&source, handlers, worker.cancellation().clone());
+                let behavior =
+                    QuickJsBehavior::activate_with_services(&source, handlers, services, worker.cancellation().clone());
                 drop(source);
                 let behavior = match behavior {
                     Ok(behavior) if ready.send(Ok(())).is_ok() => behavior,
@@ -136,6 +143,7 @@ impl GuestWorker {
                         handler,
                         input,
                         maximum_output,
+                        service,
                         reply,
                         permits,
                         ..
@@ -150,7 +158,11 @@ impl GuestWorker {
                         ));
                         continue;
                     }
-                    let result = behavior.invoke(&handler, &input, maximum_output, remaining);
+                    let result = if service {
+                        behavior.invoke_service(&handler, &input, maximum_output, remaining)
+                    } else {
+                        behavior.invoke(&handler, &input, maximum_output, remaining)
+                    };
                     let faulted = matches!(
                         result,
                         Err(BehaviorError::Timeout | BehaviorError::GuestFault | BehaviorError::Cancelled)
@@ -213,6 +225,25 @@ impl GuestWorker {
     }
 
     pub(crate) fn invoke(&self, handler: &str, input: Vec<u8>, budget: FeatureBudget) -> ContractResult<Vec<u8>> {
+        self.invoke_bound(handler, input, budget, false)
+    }
+
+    pub(crate) fn invoke_service(
+        &self,
+        handler: &str,
+        input: Vec<u8>,
+        budget: FeatureBudget,
+    ) -> ContractResult<Vec<u8>> {
+        self.invoke_bound(handler, input, budget, true)
+    }
+
+    fn invoke_bound(
+        &self,
+        handler: &str,
+        input: Vec<u8>,
+        budget: FeatureBudget,
+        service: bool,
+    ) -> ContractResult<Vec<u8>> {
         let timeout = Duration::from_millis(u64::from(budget.timeout_ms)).min(REQUEST_DEADLINE);
         let deadline = Instant::now() + timeout;
         let maximum_output = budget.max_output_bytes as usize;
@@ -226,6 +257,7 @@ impl GuestWorker {
                     input,
                     maximum_output,
                     deadline,
+                    service,
                     reply,
                     permits,
                 },

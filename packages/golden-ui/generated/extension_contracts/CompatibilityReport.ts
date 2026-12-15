@@ -8,4 +8,4 @@ import type { PackageId } from "./PackageId";
 /**
  * Offline compatibility against an explicit host description and selected dependencies.
  */
-export type CompatibilityReport = { package: PackageId, digest: ContentDigest, compatible: boolean, missingOptionalPackages: Array<PackageId>, missingOptionalFeatures: Array<ContractKey>, unavailableContributions: Array<LocalId>, diagnostics: Array<CompatibilityIssue>, };
+export type CompatibilityReport = { package: PackageId, digest: ContentDigest, compatible: boolean, missingOptionalPackages: Array<PackageId>, missingOptionalFeatures: Array<ContractKey>, missingOptionalServices?: Array<ContractKey>, unavailableContributions: Array<LocalId>, diagnostics: Array<CompatibilityIssue>, };

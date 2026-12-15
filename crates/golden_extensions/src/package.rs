@@ -16,6 +16,7 @@ use crate::{
     ArchiveLimits, AuthoredType, ContentDigest, ContractDescriptor, ContractId, ContractKey, ContractResult,
     Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass, InvalidIdentity, LocalId, MAX_REGISTRATIONS,
     Namespace, PackageId, PackagePath, PackageVersion, Participation, PermissionKind, PermissionNeed, SchemaLimits,
+    ServiceDescriptor, ServiceRequirement,
     archive::{self, MANIFEST_PATH},
     canonical::canonical_serialized,
     payload::decode_bounded_json,
@@ -226,6 +227,12 @@ pub struct PackageManifest {
     pub permissions: Vec<PermissionNeed>,
     #[serde(default)]
     pub publishes: Vec<ContractDescriptor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ServiceDescriptor>>", optional)]
+    pub publishes_services: Vec<ServiceDescriptor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ServiceRequirement>>", optional)]
+    pub uses_services: Vec<ServiceRequirement>,
     #[serde(default)]
     pub authored_types: Vec<AuthoredType>,
     #[serde(default)]
@@ -267,6 +274,13 @@ impl PackageManifest {
             self.dependencies.len(),
             self.permissions.len(),
             self.publishes.len(),
+            self.publishes_services.len(),
+            self.publishes_services
+                .iter()
+                .map(|service| service.methods.len())
+                .sum(),
+            self.uses_services.len(),
+            self.uses_services.iter().map(|service| service.methods.len()).sum(),
             self.authored_types.len(),
             self.contributes.len(),
             self.variants.len(),
@@ -314,6 +328,19 @@ impl PackageManifest {
         if declared_scopes.len() != self.permissions.len() {
             return Err(invalid_package("/permissions", "duplicate permission scope"));
         }
+        index_unique("/usesServices", &self.uses_services, |service| &service.key)?;
+        for need in &self.uses_services {
+            let dependency = dependencies.get(&need.owner);
+            if need.methods.is_empty()
+                || !Namespace::from(need.owner.clone()).owns(need.key.id())
+                || (need.owner != self.id && !dependency.is_some_and(|entry| need.optional || !entry.optional))
+            {
+                return Err(invalid_package(
+                    "/usesServices",
+                    format!("inconsistent owner, dependency or methods for {}", need.key),
+                ));
+            }
+        }
         let file_table = index_unique("/files", &self.files, |file| &file.path)?;
         if file_table
             .keys()
@@ -357,6 +384,22 @@ impl PackageManifest {
         let published = index_unique("/publishes", &self.publishes, |contract| &contract.key)?;
         let contributions = index_unique("/contributes", &self.contributes, |entry| &entry.id)?;
         let mut available_fields = limits.max_schema_fields;
+        index_unique("/publishesServices", &self.publishes_services, |service| &service.key)?;
+        for service in &self.publishes_services {
+            let path = format!("/publishesServices/{}", service.key);
+            if service.owner != self.id || self.behavior.is_none() {
+                return Err(invalid_package(
+                    &path,
+                    "service publisher must own the service and declare a behavior module",
+                ));
+            }
+            let used = service.checked_fields(limits).map_err(|mut error| {
+                error.declaration = Some(service.key.to_string());
+                error.details.path.insert_str(0, &path);
+                error
+            })?;
+            charge_schema(&mut available_fields, used, &path)?;
+        }
         for published in &self.publishes {
             if published.owner != owner || requirements.contains_key(&published.key) {
                 return Err(invalid_package(

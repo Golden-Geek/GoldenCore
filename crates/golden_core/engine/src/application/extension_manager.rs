@@ -16,10 +16,10 @@ use crate::{
     extensions::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
         ExtensionLease, MAX_REGISTRATIONS, PackageArtifact, PackageId, PackageProfile, PackageSelection, PackageStore,
-        Participation, PreparedAuthoredType, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan,
-        WireCounter, extension_blueprint_id,
+        Participation, PreparedAuthoredType, PublishedRoutes, QualifiedId, RegistrySnapshot, ResolutionInput,
+        ResolutionPlan, WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
-        prepare_published_decisions, resolve_extensions, sort_diagnostics,
+        prepare_published_decisions, prepare_services, resolve_extensions, sort_diagnostics,
     },
 };
 
@@ -447,8 +447,12 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     && !matches!(change, Some(ExtensionChange::Enable { selection }) if &selection.package == package)
             };
             let prepared: ContractResult<_> = (|| {
-                let published = prepare_published_decisions(&base, &plan)?;
-                let mut blueprints = prepare_blueprints::<T>(&base, &plan, |key| published.contains_key(key))?;
+                let published = PublishedRoutes {
+                    decisions: prepare_published_decisions(&base, &plan)?,
+                    services: prepare_services(&base, &plan)?,
+                };
+                let mut blueprints =
+                    prepare_blueprints::<T>(&base, &plan, |key| published.decisions.contains_key(key))?;
                 let authored = prepare_authored(&base, &plan, &artifacts, &mut blueprints)?;
                 let mut prepare: BTreeSet<_> = base
                     .plan()
@@ -805,6 +809,7 @@ fn prepare_guests(
         .iter()
         .filter(|entry| entry.declaration.execution_class() == Some(ExecutionClass::QuickJs))
         .map(|entry| &entry.package.package)
+        .chain(plan.services.iter().map(|service| &service.publisher.package))
         .collect();
     let mut guests = BTreeMap::new();
     for artifact in artifacts {
@@ -825,6 +830,12 @@ fn prepare_guests(
             .filter(|entry| entry.execution_class() == Some(ExecutionClass::QuickJs))
             .filter_map(|entry| entry.handler.as_ref().map(ToString::to_string))
             .collect();
+        let services = manifest
+            .publishes_services
+            .iter()
+            .flat_map(|service| &service.methods)
+            .map(|method| method.handler.to_string())
+            .collect();
         let source = manifest
             .behavior
             .as_ref()
@@ -835,7 +846,7 @@ fn prepare_guests(
                 diagnostic.package = Some(manifest.id.clone());
                 diagnostic
             })?;
-        let worker = GuestWorker::prepare(host, source.to_vec(), handlers).map_err(|mut diagnostic| {
+        let worker = GuestWorker::prepare(host, source.to_vec(), handlers, services).map_err(|mut diagnostic| {
             diagnostic.package = Some(manifest.id.clone());
             diagnostic
         })?;

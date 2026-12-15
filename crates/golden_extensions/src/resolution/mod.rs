@@ -7,8 +7,8 @@ use uuid::Uuid;
 use crate::{
     ContentDigest, ContractAvailability, ContractDescriptor, ContractKey, ContractResult, Contribution, Diagnostic,
     DiagnosticCode, DiagnosticPhase, GrantSet, HostDescription, ImplementationKey, LocalId, Namespace, PackageArtifact,
-    PackageId, PackageManifest, PackageRevision, Participation, PermissionNeed, QualifiedId, VersionRange,
-    compatibility::issue, sort_diagnostics,
+    PackageId, PackageManifest, PackageRevision, Participation, PermissionNeed, QualifiedId, ServiceDescriptor,
+    ServiceRequirement, VersionRange, compatibility::issue, sort_diagnostics,
 };
 
 mod graph;
@@ -76,6 +76,9 @@ pub enum BindingRequirement {
         min_minor: u32,
         owner: Option<PackageId>,
     },
+    Service {
+        service: ServiceRequirement,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -111,6 +114,13 @@ impl ResolvedPackage {
             matches!(&binding.requirement, BindingRequirement::Feature { key: declared, .. } if declared == key)
         })
     }
+
+    /// Looks up a declared service, including an explicit absent optional target.
+    pub fn service_binding(&self, key: &ContractKey) -> Option<&ResolvedBinding> {
+        self.bindings.iter().find(
+            |binding| matches!(&binding.requirement, BindingRequirement::Service { service } if &service.key == key),
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
@@ -119,6 +129,13 @@ pub struct ResolvedFeature {
     pub descriptor: ContractDescriptor,
     pub publisher: Option<PackageSelection>,
     pub builtins: BTreeSet<QualifiedId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedService {
+    pub descriptor: ServiceDescriptor,
+    pub publisher: PackageSelection,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
@@ -139,6 +156,9 @@ pub struct ResolutionPlan {
     pub prepare_order: Vec<PackageId>,
     pub retire_order: Vec<PackageId>,
     pub features: Vec<ResolvedFeature>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ResolvedService>>", optional)]
+    pub services: Vec<ResolvedService>,
     pub contributions: Vec<ResolvedContribution>,
     pub modifiers: Vec<ModifierChain>,
     pub diagnostics: Vec<Diagnostic>,
@@ -150,6 +170,13 @@ impl ResolutionPlan {
             .binary_search_by(|feature| feature.descriptor.key.cmp(key))
             .ok()
             .map(|index| &self.features[index])
+    }
+
+    pub fn service(&self, key: &ContractKey) -> Option<&ResolvedService> {
+        self.services
+            .binary_search_by(|service| service.descriptor.key.cmp(key))
+            .ok()
+            .map(|index| &self.services[index])
     }
 }
 
@@ -209,6 +236,7 @@ pub fn resolve_extensions(input: ResolutionInput<'_>) -> ContractResult<Resoluti
         .map(|(key, feature)| Ok((key.clone(), feature.descriptor.digest()?)))
         .collect::<ContractResult<BTreeMap<_, _>>>()?;
     let mut active = BTreeMap::new();
+    let mut services = BTreeMap::new();
     let mut contributions = Vec::new();
     for id in &prepare_order {
         let candidate = &selected[id];
@@ -240,6 +268,15 @@ pub fn resolve_extensions(input: ResolutionInput<'_>) -> ContractResult<Resoluti
                 },
             );
         }
+        for descriptor in &manifest.publishes_services {
+            services.insert(
+                descriptor.key.clone(),
+                ResolvedService {
+                    descriptor: descriptor.clone(),
+                    publisher: selection.clone(),
+                },
+            );
+        }
         contributions.extend(
             manifest
                 .contributes
@@ -251,7 +288,14 @@ pub fn resolve_extensions(input: ResolutionInput<'_>) -> ContractResult<Resoluti
                     declaration: entry.clone(),
                 }),
         );
-        let bindings = bind_requirements(manifest, &neighbors, &host_hashes, &report.missing_optional_features);
+        let bindings = bind_requirements(
+            manifest,
+            &selection,
+            &neighbors,
+            &host_hashes,
+            &report.missing_optional_features,
+            &report.missing_optional_services,
+        );
         active.insert(
             id.clone(),
             ResolvedPackage {
@@ -277,6 +321,7 @@ pub fn resolve_extensions(input: ResolutionInput<'_>) -> ContractResult<Resoluti
         prepare_order,
         retire_order,
         features: features.into_values().collect(),
+        services: services.into_values().collect(),
         contributions,
         modifiers: Vec::new(),
         diagnostics,
@@ -429,11 +474,21 @@ fn reject_conflicting_publishers(
 ) {
     let mut claims: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for (id, candidate) in selected {
-        for contract in &candidate.artifact.manifest().publishes {
-            claims.entry(contract.key.id()).or_default().insert(id);
+        let manifest = candidate.artifact.manifest();
+        for contract in &manifest.publishes {
+            claims
+                .entry(("feature", "/publishes", contract.key.id()))
+                .or_default()
+                .insert(id);
+        }
+        for service in &manifest.publishes_services {
+            claims
+                .entry(("service", "/publishesServices", service.key.id()))
+                .or_default()
+                .insert(id);
         }
     }
-    for (contract, owners) in claims {
+    for ((kind, path, contract), owners) in claims {
         if owners.len() < 2 {
             continue;
         }
@@ -442,12 +497,12 @@ fn reject_conflicting_publishers(
             let mut diagnostic = issue(
                 manifest,
                 DiagnosticCode::Conflict,
-                "/publishes",
-                format!("multiple packages own feature {contract}"),
+                path,
+                format!("multiple packages own {kind} {contract}"),
             );
             diagnostic.declaration = Some(contract.to_string());
             diagnostic.details.actual = Some(owners.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "));
-            diagnostic.details.recovery = Some("Enable only the intended publisher for this feature.".into());
+            diagnostic.details.recovery = Some(format!("Enable only the intended publisher for this {kind}."));
             diagnostics.push(affected_choices(diagnostic, manifest));
             blocked.insert((*owner).clone());
         }
@@ -593,9 +648,11 @@ fn host_features(
 
 fn bind_requirements(
     manifest: &PackageManifest,
+    own_selection: &PackageSelection,
     neighbors: &BTreeMap<PackageId, PackageRevision>,
     host_hashes: &BTreeMap<ContractKey, ContentDigest>,
     missing_optional: &[ContractKey],
+    missing_services: &[ContractKey],
 ) -> Vec<ResolvedBinding> {
     let mut packages: Vec<_> = manifest
         .dependencies
@@ -640,6 +697,32 @@ fn bind_requirements(
         }
     }
     packages.extend(features.into_values());
+    let services: BTreeMap<_, _> = manifest
+        .uses_services
+        .iter()
+        .map(|need| {
+            let target = if missing_services.binary_search(&need.key).is_ok() {
+                None
+            } else if need.owner == manifest.id {
+                Some(BindingTarget::Package {
+                    selection: own_selection.clone(),
+                })
+            } else {
+                neighbors
+                    .get(&need.owner)
+                    .map(|revision| package_binding(&need.owner, revision))
+            };
+            (
+                &need.key,
+                ResolvedBinding {
+                    requirement: BindingRequirement::Service { service: need.clone() },
+                    required: !need.optional,
+                    target,
+                },
+            )
+        })
+        .collect();
+    packages.extend(services.into_values());
     packages
 }
 

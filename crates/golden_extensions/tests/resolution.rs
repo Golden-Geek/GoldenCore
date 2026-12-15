@@ -40,8 +40,12 @@ fn package(name: &str, version: &str, overrides: Value) -> PackageArtifact {
         .unwrap()
         .extend(overrides.as_object().unwrap().clone());
     let mut files = BTreeMap::new();
-    if let Some(contributions) = manifest["contributes"].as_array()
-        && contributions.iter().any(|entry| entry["handler"].is_string())
+    if manifest["publishesServices"]
+        .as_array()
+        .is_some_and(|services| !services.is_empty())
+        || manifest["contributes"]
+            .as_array()
+            .is_some_and(|contributions| contributions.iter().any(|entry| entry["handler"].is_string()))
     {
         manifest["behavior"] = json!("behavior.js");
         files.insert("behavior.js".parse().unwrap(), SCRIPT.to_vec());
@@ -52,6 +56,131 @@ fn package(name: &str, version: &str, overrides: Value) -> PackageArtifact {
         ArchiveLimits::default(),
     )
     .unwrap()
+}
+
+fn palette_service() -> Value {
+    json!({
+        "owner": "studio.palette", "key": "studio.palette.lookup@1", "minor": 2,
+        "effect": "readOnly", "cancellation": "cancel", "methods": [{
+            "id": "color", "handler": "lookup-color", "scope": "palette-read",
+            "input": {"root": {"kind": "string", "maxBytes": 32}},
+            "output": {"root": {"kind": "integer", "min": 0, "max": 16777215}},
+            "budget": {"maxInputBytes": 40, "maxOutputBytes": 8, "timeoutMs": 100}
+        }]
+    })
+}
+
+fn palette_consumer(name: &str, optional: bool, minor: u32, method: &str) -> PackageArtifact {
+    package(
+        name,
+        "1.0.0",
+        json!({
+            "dependencies": [{"id": "studio.palette", "range": "^1", "optional": optional}],
+            "permissions": [{"kind": "service", "scope": "palette-read", "required": false}],
+            "usesServices": [{"owner": "studio.palette", "key": "studio.palette.lookup@1", "minMinor": minor, "optional": optional, "methods": [method]}]
+        }),
+    )
+}
+
+#[test]
+fn read_only_service_bindings_follow_compatible_exact_publisher_revisions() {
+    let c = palette_consumer("studio.optional", true, 2, "color");
+    let b = palette_consumer("studio.required", false, 2, "color");
+    let a = package(
+        "studio.palette",
+        "1.0.0",
+        json!({"publishesServices": [palette_service()]}),
+    );
+    let artifacts = [c, b, a];
+    let selections = enabled(&artifacts);
+    let grants = GrantSet::default();
+    let palette = "studio.palette.lookup@1".parse().unwrap();
+
+    let absent = resolve(&host(), &artifacts, &selections[..2], &grants);
+    assert!(absent.blocked.contains(&id("studio.required")));
+    assert!(
+        absent.active[&id("studio.optional")]
+            .service_binding(&palette)
+            .unwrap()
+            .target
+            .is_none()
+    );
+
+    let present = resolve(&host(), &artifacts, &selections, &grants);
+    assert_eq!(&present.prepare_order[0], &id("studio.palette"));
+    assert_eq!(present.service(&palette).unwrap().publisher, selections[2]);
+    assert!(present.active[&id("studio.palette")].bindings.is_empty());
+    for selection in &selections[..2] {
+        let package = &present.active[&selection.package];
+        assert_eq!(
+            package.service_binding(&palette).unwrap().target,
+            Some(BindingTarget::Package {
+                selection: selections[2].clone()
+            })
+        );
+        // A compatible descriptor and an admitted dependency grant no call authority.
+        assert!(package.grants.is_empty());
+    }
+    assert_eq!(present.impact_from(&absent).prepare, present.prepare_order);
+
+    let incompatible = [
+        palette_consumer("studio.optional", true, 3, "color"),
+        palette_consumer("studio.required", false, 2, "missing"),
+        artifacts[2].clone(),
+    ];
+    let plan = resolve(&host(), &incompatible, &enabled(&incompatible), &grants);
+    assert!(plan.blocked.contains(&id("studio.required")));
+    assert!(
+        plan.active[&id("studio.optional")]
+            .service_binding(&palette)
+            .unwrap()
+            .target
+            .is_none()
+    );
+    assert!(
+        plan.diagnostics
+            .iter()
+            .any(|entry| entry.details.path == "/usesServices" && entry.message.contains("no method"))
+    );
+}
+
+#[test]
+fn service_manifest_rejects_authority_schemas_ambiguous_methods_and_foreign_claims() {
+    let a = package(
+        "studio.palette",
+        "1.0.0",
+        json!({"publishesServices": [palette_service()]}),
+    );
+    for (field, invalid, path) in [
+        (
+            "owner",
+            json!("studio.foreign"),
+            "/publishesServices/studio.palette.lookup@1",
+        ),
+        ("methods", json!([]), "/publishesServices/studio.palette.lookup@1"),
+        (
+            "methods",
+            json!([palette_service()["methods"][0], palette_service()["methods"][0]]),
+            "/publishesServices/studio.palette.lookup@1/methods/color",
+        ),
+    ] {
+        let mut service = palette_service();
+        service[field] = invalid;
+        let mut manifest = a.manifest().clone();
+        manifest.publishes_services = vec![serde_json::from_value(service).unwrap()];
+        assert_eq!(manifest.check(SchemaLimits::default()).unwrap_err().details.path, path);
+    }
+    let mut service = palette_service();
+    service["methods"][0]["output"] = json!({"root": {"kind": "named", "id": "pointer"}, "definitions": [{"id": "pointer", "schema": {"kind": "reference"}}]});
+    let mut manifest = a.manifest().clone();
+    manifest.publishes_services = vec![serde_json::from_value(service).unwrap()];
+    assert!(
+        manifest
+            .check(SchemaLimits::default())
+            .unwrap_err()
+            .message
+            .contains("cannot carry")
+    );
 }
 
 fn enabled(artifacts: &[PackageArtifact]) -> Vec<PackageSelection> {

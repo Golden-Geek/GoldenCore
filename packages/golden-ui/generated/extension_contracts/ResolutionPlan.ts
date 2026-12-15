@@ -6,8 +6,9 @@ import type { PackageSelection } from "./PackageSelection";
 import type { ResolvedContribution } from "./ResolvedContribution";
 import type { ResolvedFeature } from "./ResolvedFeature";
 import type { ResolvedPackage } from "./ResolvedPackage";
+import type { ResolvedService } from "./ResolvedService";
 
 /**
  * A candidate's admitted graph and policy. Creating it changes no live state.
  */
-export type ResolutionPlan = { desired: { [key in PackageId]: PackageSelection }, active: { [key in PackageId]: ResolvedPackage }, blocked: Array<PackageId>, prepareOrder: Array<PackageId>, retireOrder: Array<PackageId>, features: Array<ResolvedFeature>, contributions: Array<ResolvedContribution>, modifiers: Array<ModifierChain>, diagnostics: Array<Diagnostic>, };
+export type ResolutionPlan = { desired: { [key in PackageId]: PackageSelection }, active: { [key in PackageId]: ResolvedPackage }, blocked: Array<PackageId>, prepareOrder: Array<PackageId>, retireOrder: Array<PackageId>, features: Array<ResolvedFeature>, services?: Array<ResolvedService>, contributions: Array<ResolvedContribution>, modifiers: Array<ModifierChain>, diagnostics: Array<Diagnostic>, };

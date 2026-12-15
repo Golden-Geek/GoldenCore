@@ -12,6 +12,7 @@ mod package;
 mod payload;
 mod resolution;
 mod schema;
+mod service;
 mod store;
 
 pub use archive::{ArchiveLimits, PackagePath};
@@ -25,4 +26,5 @@ pub use management::*;
 pub use package::*;
 pub use resolution::*;
 pub use schema::*;
+pub use service::*;
 pub use store::{PackageProfile, PackageStore};
