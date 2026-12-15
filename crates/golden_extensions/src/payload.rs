@@ -10,16 +10,18 @@ pub(crate) fn decode(bytes: &[u8], limits: SchemaLimits) -> ContractResult<Value
     if bytes.len() > limits.max_payload_bytes as usize {
         return Err(invalid_payload("", "payload exceeds its byte limit"));
     }
-    let mut remaining = limits.max_values as usize;
+    decode_bounded_json(bytes, limits.max_value_depth, limits.max_values as usize)
+        .map_err(|error| invalid_payload("", error.to_string()))
+}
+
+pub(crate) fn decode_bounded_json(bytes: &[u8], depth: u8, mut remaining: usize) -> serde_json::Result<Value> {
     let mut reader = serde_json::Deserializer::from_slice(bytes);
-    let value = ReadValue {
+    ReadValue {
         remaining: &mut remaining,
-        depth: limits.max_value_depth,
+        depth,
     }
     .deserialize(&mut reader)
     .and_then(|value| reader.end().map(|()| value))
-    .map_err(|error| invalid_payload("", error.to_string()))?;
-    Ok(value)
 }
 
 struct ReadValue<'a> {

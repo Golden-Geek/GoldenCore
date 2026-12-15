@@ -99,6 +99,11 @@ fn empty_app_starts_and_offline_export_matches_the_live_fixture_registration() {
     let description: HostDescription = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(description.contracts.len(), 1);
     assert_eq!(description.classes, [ExecutionClass::Rust].into());
+    assert_eq!(
+        description.archive_limits,
+        golden_core::extensions::ArchiveLimits::default()
+    );
+    assert_eq!(description.platform.as_ref().unwrap().os.as_str(), std::env::consts::OS);
     assert_eq!(description.contracts[0].descriptor.key, level::key());
     assert!(
         description.contracts[0]

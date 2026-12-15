@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ContentDigest, ContractId, ContractKey, ContractResult, LocalId, Namespace, QualifiedId, SchemaDocument,
-    SchemaLimits, canonical::canonical_serialized, diagnostic::invalid_contract,
+    ArchiveLimits, ContentDigest, ContractId, ContractKey, ContractResult, LocalId, Namespace, QualifiedId,
+    SchemaDocument, SchemaLimits, canonical::canonical_serialized, diagnostic::invalid_contract,
 };
 
 pub const SDK_ABI: u32 = 1;
@@ -150,6 +150,10 @@ pub struct ContractDescriptor {
 
 impl ContractDescriptor {
     pub fn check(&self, limits: SchemaLimits) -> ContractResult<()> {
+        self.checked_fields(limits).map(|_| ())
+    }
+
+    pub(crate) fn checked_fields(&self, limits: SchemaLimits) -> ContractResult<u32> {
         self.check_fields(limits).map_err(|mut diagnostic| {
             diagnostic.owner = Some(self.owner.clone());
             diagnostic.declaration = Some(self.key.to_string());
@@ -157,7 +161,7 @@ impl ContractDescriptor {
         })
     }
 
-    fn check_fields(&self, limits: SchemaLimits) -> ContractResult<()> {
+    fn check_fields(&self, limits: SchemaLimits) -> ContractResult<u32> {
         limits.check()?;
         if !self.owner.owns(self.key.id()) {
             return Err(invalid_contract(
@@ -228,7 +232,7 @@ impl ContractDescriptor {
                 })?;
             }
         }
-        Ok(())
+        Ok(limits.max_schema_fields - remaining)
     }
 
     pub fn satisfies(&self, requirement: &ContractRequirement) -> bool {
@@ -259,6 +263,13 @@ pub struct HostContract {
     pub availability: ContractAvailability,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostPlatform {
+    pub os: LocalId,
+    pub arch: LocalId,
+}
+
 /// Offline description of a host build. Runtime routes, grants and project
 /// state never enter this export.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -269,13 +280,18 @@ pub struct HostDescription {
     pub build: String,
     pub classes: BTreeSet<ExecutionClass>,
     #[serde(default)]
+    pub platform: Option<HostPlatform>,
+    #[serde(default)]
     pub limits: SchemaLimits,
+    #[serde(default)]
+    pub archive_limits: ArchiveLimits,
     pub contracts: Vec<HostContract>,
 }
 
 impl HostDescription {
     pub fn check(&self) -> ContractResult<()> {
         self.limits.check()?;
+        self.archive_limits.check()?;
         check_text("/build", &self.build, 256)?;
         if self.sdk_abi != SDK_ABI {
             return Err(invalid_contract("/sdkAbi", "unsupported extension SDK ABI"));

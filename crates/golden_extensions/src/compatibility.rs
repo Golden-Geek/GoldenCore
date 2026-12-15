@@ -1,0 +1,410 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{
+    ContentDigest, ContractAvailability, ContractDescriptor, ContractKey, ContractResult, Contribution, Diagnostic,
+    DiagnosticCode, DiagnosticPhase, FeatureRequirement, HostDescription, LocalId, PackageArtifact, PackageId,
+    PackageManifest, PackageRevision, PermissionScope, archive::MANIFEST_PATH,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Approval {
+    package: PackageId,
+    digest: ContentDigest,
+    permission: PermissionScope,
+}
+
+/// Local decisions for exact package bytes. Package metadata cannot create approvals.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GrantSet(BTreeSet<Approval>);
+
+impl GrantSet {
+    /// Records a local decision for one of the artifact's declared scopes.
+    pub fn set(
+        &mut self,
+        artifact: &PackageArtifact,
+        permission: &PermissionScope,
+        approved: bool,
+    ) -> ContractResult<()> {
+        if !artifact
+            .manifest()
+            .permissions
+            .iter()
+            .any(|need| permission.matches(need))
+        {
+            return Err(Box::new(issue(
+                artifact.manifest(),
+                DiagnosticCode::PermissionDenied,
+                "/permissions",
+                "local approval must name a declared permission scope",
+            )));
+        }
+        let approval = Approval {
+            package: artifact.manifest().id.clone(),
+            digest: artifact.digest(),
+            permission: permission.clone(),
+        };
+        if approved {
+            self.0.insert(approval);
+        } else {
+            self.0.remove(&approval);
+        }
+        Ok(())
+    }
+
+    pub fn allows(&self, artifact: &PackageArtifact, permission: &PermissionScope) -> bool {
+        self.0.contains(&Approval {
+            package: artifact.manifest().id.clone(),
+            digest: artifact.digest(),
+            permission: permission.clone(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompatibilityIssue {
+    pub diagnostic: Diagnostic,
+    pub blocking: bool,
+}
+
+/// Offline compatibility against an explicit host description and selected dependencies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompatibilityReport {
+    pub package: PackageId,
+    pub digest: ContentDigest,
+    pub compatible: bool,
+    pub missing_optional_packages: Vec<PackageId>,
+    pub missing_optional_features: Vec<ContractKey>,
+    pub unavailable_contributions: Vec<LocalId>,
+    pub diagnostics: Vec<CompatibilityIssue>,
+}
+
+impl CompatibilityReport {
+    fn add(&mut self, diagnostic: Diagnostic, blocking: bool) {
+        self.compatible &= !blocking;
+        self.diagnostics.push(CompatibilityIssue { diagnostic, blocking });
+    }
+
+    fn finish(mut self) -> Self {
+        self.missing_optional_packages.sort();
+        self.missing_optional_features.sort();
+        self.unavailable_contributions.sort();
+        self.diagnostics.sort();
+        self
+    }
+}
+
+impl PackageArtifact {
+    /// Compares the checked archive to offline inputs. This stage never loads
+    /// behavior or helpers, and applies no changes to the store or host.
+    pub fn compatibility(
+        &self,
+        host: &HostDescription,
+        selected: &BTreeMap<PackageId, PackageRevision>,
+        grants: &GrantSet,
+    ) -> ContractResult<CompatibilityReport> {
+        host.check()?;
+        let manifest = self.manifest();
+        let mut report = CompatibilityReport {
+            package: manifest.id.clone(),
+            digest: self.digest(),
+            compatible: true,
+            missing_optional_packages: Vec::new(),
+            missing_optional_features: Vec::new(),
+            unavailable_contributions: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        if manifest.sdk_abi != host.sdk_abi {
+            let mut diagnostic = issue(
+                manifest,
+                DiagnosticCode::Unsupported,
+                "/sdkAbi",
+                "SDK ABI is unavailable on this host",
+            );
+            diagnostic.details.expected = Some(host.sdk_abi.to_string());
+            diagnostic.details.actual = Some(manifest.sdk_abi.to_string());
+            report.add(diagnostic, true);
+        }
+        if let Err(error) = manifest.id.check_external(&host.id) {
+            report.add(
+                issue(manifest, DiagnosticCode::Conflict, "/id", error.to_string()),
+                true,
+            );
+        }
+        if let Err(error) = manifest.check(host.limits) {
+            report.add(*error, true);
+        }
+        let limits = host.archive_limits;
+        if self.archive_bytes().len() > limits.max_archive_bytes as usize
+            || manifest.files.len() >= limits.max_files as usize
+            || self
+                .file(MANIFEST_PATH)
+                .is_some_and(|bytes| bytes.len() > limits.max_manifest_bytes as usize)
+            || manifest.files.iter().map(|file| u64::from(file.bytes)).sum::<u64>()
+                > u64::from(limits.max_payload_bytes)
+        {
+            report.add(
+                issue(
+                    manifest,
+                    DiagnosticCode::Unsupported,
+                    "/archive",
+                    "archive exceeds the host's limits",
+                ),
+                true,
+            );
+        }
+        if !report.compatible {
+            return Ok(report.finish());
+        }
+
+        let mut dependencies = BTreeMap::new();
+        for requirement in &manifest.dependencies {
+            let selected = selected
+                .get(&requirement.id)
+                .map(PackageRevision::manifest)
+                .filter(|selected| selected.id == requirement.id);
+            if let Some(selected) = selected.filter(|selected| requirement.range.matches(&selected.version)) {
+                dependencies.insert(&requirement.id, selected);
+            } else {
+                let mut diagnostic = issue(
+                    manifest,
+                    DiagnosticCode::DependencyMissing,
+                    "/dependencies",
+                    format!("no compatible selected revision of {}", requirement.id),
+                );
+                diagnostic.declaration = Some(requirement.id.to_string());
+                diagnostic.details.dependency_chain = vec![manifest.id.clone(), requirement.id.clone()];
+                diagnostic.details.expected = Some(requirement.range.to_string());
+                diagnostic.details.actual = selected.map(|selected| selected.version.to_string());
+                report.add(diagnostic, !requirement.optional);
+                if requirement.optional {
+                    report.missing_optional_packages.push(requirement.id.clone());
+                }
+            }
+        }
+
+        let mut available = BTreeMap::new();
+        for contract in &manifest.publishes {
+            if host
+                .contracts
+                .iter()
+                .any(|host| host.descriptor.key.id() == contract.key.id())
+            {
+                let mut diagnostic = issue(
+                    manifest,
+                    DiagnosticCode::Conflict,
+                    "/publishes",
+                    format!("host already owns {}", contract.key.id()),
+                );
+                diagnostic.declaration = Some(contract.key.to_string());
+                report.add(diagnostic, true);
+            } else {
+                available.insert(contract.key.clone(), contract);
+            }
+        }
+        let mut missing_optional = BTreeSet::new();
+        for (optional, requirements) in [(false, &manifest.requires), (true, &manifest.optional)] {
+            for requirement in requirements {
+                let key = requirement.key();
+                match lookup(requirement, host, &dependencies) {
+                    Ok(contract) => {
+                        available.insert(key, contract);
+                    }
+                    Err((code, reason, actual)) => {
+                        let mut diagnostic =
+                            issue(manifest, code, if optional { "/optional" } else { "/requires" }, reason);
+                        diagnostic.declaration = Some(key.to_string());
+                        diagnostic.details.expected = Some(format!("minor >= {}", requirement.min_minor));
+                        diagnostic.details.actual = actual;
+                        if let Some(owner) = &requirement.owner {
+                            diagnostic.details.dependency_chain = vec![manifest.id.clone(), owner.clone()];
+                        }
+                        report.add(diagnostic, !optional);
+                        if optional {
+                            missing_optional.insert(key);
+                        }
+                    }
+                }
+            }
+        }
+        report
+            .missing_optional_features
+            .extend(missing_optional.iter().cloned());
+
+        let mut denied = BTreeSet::new();
+        for need in &manifest.permissions {
+            let permission = PermissionScope::from(need);
+            if !grants.allows(self, &permission) {
+                let mut diagnostic = issue(
+                    manifest,
+                    DiagnosticCode::PermissionDenied,
+                    "/permissions",
+                    format!(
+                        "{:?} scope {} requires local approval for this revision",
+                        need.kind, need.scope
+                    ),
+                );
+                diagnostic.declaration = Some(need.scope.to_string());
+                diagnostic.details.recovery =
+                    Some("Review this revision's requested scopes in the local profile.".into());
+                report.add(diagnostic, need.required);
+                denied.insert(permission);
+            }
+        }
+
+        for entry in &manifest.contributes {
+            let key = entry.key();
+            if entry
+                .gated_by
+                .as_ref()
+                .is_some_and(|gate| missing_optional.contains(&gate.key()))
+                || entry.permissions.iter().any(|permission| denied.contains(permission))
+            {
+                report.unavailable_contributions.push(entry.id.clone());
+                continue;
+            }
+            let Some(descriptor) = available.get(&key) else {
+                report.unavailable_contributions.push(entry.id.clone());
+                continue;
+            };
+            let path = format!("/contributes/{}", entry.id);
+            if let Err(error) = check_binding(manifest, host, entry, descriptor, &path) {
+                report.unavailable_contributions.push(entry.id.clone());
+                let blocking = entry.gated_by.is_none() || error.code != DiagnosticCode::Unsupported;
+                report.add(*error, blocking);
+            }
+        }
+        Ok(report.finish())
+    }
+}
+
+type RequirementFailure = (DiagnosticCode, String, Option<String>);
+
+fn lookup<'a>(
+    requirement: &FeatureRequirement,
+    host: &'a HostDescription,
+    dependencies: &BTreeMap<&PackageId, &'a PackageManifest>,
+) -> Result<&'a ContractDescriptor, RequirementFailure> {
+    let key = requirement.key();
+    let descriptor = if let Some(owner) = &requirement.owner {
+        dependencies
+            .get(owner)
+            .and_then(|publisher| publisher.publishes.iter().find(|contract| contract.key == key))
+    } else {
+        match host.contracts.iter().find(|contract| contract.descriptor.key == key) {
+            Some(contract) => match &contract.availability {
+                ContractAvailability::Available => Some(&contract.descriptor),
+                ContractAvailability::Unavailable { reason } => {
+                    return Err((DiagnosticCode::Unavailable, reason.clone(), None));
+                }
+            },
+            None => None,
+        }
+    };
+    let descriptor = descriptor.ok_or_else(|| {
+        (
+            DiagnosticCode::DependencyMissing,
+            format!("missing feature {key}"),
+            None,
+        )
+    })?;
+    if descriptor.minor < requirement.min_minor {
+        return Err((
+            DiagnosticCode::Unsupported,
+            format!("incompatible feature version for {key}"),
+            Some(descriptor.minor.to_string()),
+        ));
+    }
+    Ok(descriptor)
+}
+
+fn check_binding(
+    manifest: &PackageManifest,
+    host: &HostDescription,
+    entry: &Contribution,
+    descriptor: &ContractDescriptor,
+    path: &str,
+) -> ContractResult<()> {
+    let reject = |code, reason: &str| {
+        let mut diagnostic = issue(manifest, code, path, reason);
+        diagnostic.declaration = Some(entry.id.to_string());
+        Box::new(diagnostic)
+    };
+    if !descriptor.participation.contains(&entry.kind) {
+        return Err(reject(
+            DiagnosticCode::InvalidContract,
+            "feature does not permit this contribution kind",
+        ));
+    }
+    if let Some(class) = entry.execution_class()
+        && (!descriptor.classes.contains(&class) || !host.classes.contains(&class))
+    {
+        return Err(reject(
+            DiagnosticCode::Unsupported,
+            "binding execution class is unavailable for this feature",
+        ));
+    }
+    if let Some(variant) = &entry.variant {
+        let platform_variant = manifest
+            .variants
+            .iter()
+            .find(|candidate| &candidate.id == variant)
+            .expect("validated platform variant");
+        if !host
+            .platform
+            .as_ref()
+            .is_some_and(|platform| platform.os == platform_variant.os && platform.arch == platform_variant.arch)
+        {
+            return Err(reject(
+                DiagnosticCode::Unsupported,
+                "binding variant does not match the host platform",
+            ));
+        }
+    }
+    if descriptor
+        .permissions
+        .iter()
+        .any(|required| required.required && !entry.permissions.iter().any(|permission| permission.matches(required)))
+    {
+        return Err(reject(
+            DiagnosticCode::PermissionDenied,
+            "binding omits a required feature permission",
+        ));
+    }
+    if let Some(data) = &entry.data {
+        let schema = descriptor.contribution.as_ref().ok_or_else(|| {
+            reject(
+                DiagnosticCode::InvalidContract,
+                "feature has no contribution data schema",
+            )
+        })?;
+        schema
+            .clone()
+            .compile_with_limits(host.limits)?
+            .validate(data)
+            .map_err(|error| {
+                let mut diagnostic = reject(DiagnosticCode::InvalidPayload, &error.message);
+                diagnostic.details.path.push_str("/data");
+                diagnostic.details.path.push_str(&error.details.path);
+                diagnostic
+            })?;
+    }
+    Ok(())
+}
+
+pub(crate) fn issue(
+    manifest: &PackageManifest,
+    code: DiagnosticCode,
+    path: &str,
+    message: impl Into<String>,
+) -> Diagnostic {
+    let mut diagnostic = Diagnostic::new(DiagnosticPhase::Resolve, code, message).at(path);
+    diagnostic.package = Some(manifest.id.clone());
+    diagnostic
+}

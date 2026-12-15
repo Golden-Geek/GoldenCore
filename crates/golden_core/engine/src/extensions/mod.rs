@@ -335,7 +335,16 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         id,
         build: T::application_version().into(),
         classes: registry.classes,
+        platform: Some(HostPlatform {
+            os: std::env::consts::OS
+                .parse()
+                .expect("Rust target OS names are valid extension identifiers"),
+            arch: std::env::consts::ARCH
+                .parse()
+                .expect("Rust target architecture names are valid extension identifiers"),
+        }),
         limits: registry.limits,
+        archive_limits: ArchiveLimits::default(),
         contracts: registry
             .contracts
             .values()

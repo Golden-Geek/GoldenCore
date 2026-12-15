@@ -84,8 +84,20 @@ impl AuthoredType {
 
     pub fn fingerprint(&self) -> ContractResult<ContentDigest> {
         let mut count = SchemaLimits::MAXIMUM.max_schema_fields;
-        let fields = structural_fields(&self.fields, "/fields", 1, &mut count)?;
+        let fields = structural_fields(
+            &self.fields,
+            "/fields",
+            1,
+            SchemaLimits::MAXIMUM.max_schema_depth,
+            &mut count,
+        )?;
         Ok(ContentDigest::hash(&canonical_serialized(&fields)?))
+    }
+
+    pub(crate) fn checked_fields(&self, limits: SchemaLimits) -> ContractResult<u32> {
+        let mut count = limits.max_schema_fields;
+        structural_fields(&self.fields, "/fields", 1, limits.max_schema_depth, &mut count)?;
+        Ok(limits.max_schema_fields - count)
     }
 }
 
@@ -118,12 +130,13 @@ fn structural_fields<'a>(
     fields: &'a [AuthoredField],
     path: &str,
     depth: u8,
+    max_depth: u8,
     remaining: &mut u32,
 ) -> ContractResult<Vec<StructuralField<'a>>> {
     if fields.is_empty() {
         return Ok(Vec::new());
     }
-    if depth > SchemaLimits::MAXIMUM.max_schema_depth {
+    if depth > max_depth {
         return Err(invalid_contract(path, "authored type exceeds its nesting limit"));
     }
     charge(path, remaining, fields.len())?;
@@ -141,7 +154,7 @@ fn structural_fields<'a>(
                     fields,
                 } => StructuralDefinition::Folder {
                     can_be_disabled: *can_be_disabled,
-                    fields: structural_fields(fields, &path, depth + 1, remaining)?,
+                    fields: structural_fields(fields, &path, depth + 1, max_depth, remaining)?,
                 },
                 AuthoredDefinition::Collection {
                     min_rows,
@@ -157,7 +170,7 @@ fn structural_fields<'a>(
                     StructuralDefinition::Collection {
                         min_rows: *min_rows,
                         max_rows: *max_rows,
-                        fields: structural_fields(fields, &path, depth + 1, remaining)?,
+                        fields: structural_fields(fields, &path, depth + 1, max_depth, remaining)?,
                     }
                 }
                 AuthoredDefinition::Parameter { default, constraints } => {

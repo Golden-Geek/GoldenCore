@@ -1,16 +1,24 @@
 //! Portable contracts for Golden Extensions.
 
+mod archive;
 mod authored;
 mod canonical;
+mod compatibility;
 mod descriptor;
 mod diagnostic;
 mod identity;
+mod package;
 mod payload;
 mod schema;
+mod store;
 
+pub use archive::{ArchiveLimits, PackagePath};
 pub use authored::*;
 pub use canonical::{ContentDigest, canonical_bytes};
+pub use compatibility::*;
 pub use descriptor::*;
 pub use diagnostic::*;
 pub use identity::*;
+pub use package::*;
 pub use schema::*;
+pub use store::PackageStore;

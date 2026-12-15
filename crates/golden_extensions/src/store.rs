@@ -1,0 +1,265 @@
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ArchiveLimits, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, GrantSet,
+    HostDescription, PackageArtifact, PackageId, PermissionScope, canonical::canonical_serialized,
+    compatibility::issue, package::decode_document,
+};
+
+const PROFILE_BYTES: usize = 4 * 1024 * 1024;
+const PROFILE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Profile {
+    format: u32,
+    confirmed: BTreeMap<PackageId, ContentDigest>,
+    grants: GrantSet,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            format: PROFILE_VERSION,
+            confirmed: BTreeMap::new(),
+            grants: GrantSet::default(),
+        }
+    }
+}
+
+/// The immutable archive cache and last confirmed selection for a local profile.
+/// Store operations never activate a package or extract an archive.
+pub struct PackageStore {
+    root: PathBuf,
+    content: PathBuf,
+    limits: ArchiveLimits,
+}
+
+impl PackageStore {
+    pub fn open(root: impl AsRef<Path>, limits: ArchiveLimits) -> ContractResult<Self> {
+        limits.check()?;
+        fs::create_dir_all(root.as_ref()).map_err(store_io)?;
+        let root = root.as_ref().canonicalize().map_err(store_io)?;
+        let content = root.join("content");
+        fs::create_dir_all(&content).map_err(store_io)?;
+        let resolved = content.canonicalize().map_err(store_io)?;
+        if resolved != content {
+            return Err(store_error(
+                DiagnosticCode::Rejected,
+                "package content directory must stay in the local profile",
+            ));
+        }
+        Ok(Self { root, content, limits })
+    }
+
+    /// Validates a private snapshot, then publishes only digest-addressed content.
+    pub fn stage(&self, bytes: Vec<u8>) -> ContractResult<PackageArtifact> {
+        let artifact = PackageArtifact::open(bytes, self.limits)?;
+        let _lock = self.lock()?;
+        let path = self.content_path(artifact.digest());
+        match read_regular(&path) {
+            Ok(file) => {
+                let existing = PackageArtifact::read(file, self.limits)?;
+                if existing.archive_bytes() != artifact.archive_bytes() {
+                    return Err(store_error(
+                        DiagnosticCode::Conflict,
+                        "stored content differs from its address",
+                    ));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                write_atomic(&path, artifact.archive_bytes(), false).map_err(store_io)?;
+            }
+            Err(error) => return Err(store_io(error)),
+        }
+        Ok(artifact)
+    }
+
+    /// Reopens only the profile's last confirmed immutable revision.
+    pub fn confirmed(&self, package: &PackageId) -> ContractResult<Option<PackageArtifact>> {
+        let _lock = self.lock()?;
+        let profile = self.read_profile()?;
+        profile
+            .confirmed
+            .get(package)
+            .map(|digest| self.open_content(package, *digest))
+            .transpose()
+    }
+
+    /// Reopens one exact staged revision without changing the confirmed selection.
+    pub fn staged(&self, package: &PackageId, digest: ContentDigest) -> ContractResult<PackageArtifact> {
+        let _lock = self.lock()?;
+        self.open_content(package, digest)
+    }
+
+    pub fn grants(&self) -> ContractResult<GrantSet> {
+        let _lock = self.lock()?;
+        Ok(self.read_profile()?.grants)
+    }
+
+    /// Records explicit approval or revocation for an already staged archive.
+    pub fn set_grant(
+        &self,
+        artifact: &PackageArtifact,
+        permission: &PermissionScope,
+        approved: bool,
+    ) -> ContractResult<()> {
+        let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        if approved {
+            self.open_content(&artifact.manifest().id, artifact.digest())?;
+        }
+        profile.grants.set(artifact, permission, approved)?;
+        self.write_profile(&profile)
+    }
+
+    /// Confirms a staged revision with compare-and-swap semantics. A host should
+    /// call this only after live preparation and publication have succeeded.
+    pub fn confirm(
+        &self,
+        artifact: &PackageArtifact,
+        expected: Option<ContentDigest>,
+        host: &HostDescription,
+    ) -> ContractResult<()> {
+        let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        let manifest = artifact.manifest();
+        let current = profile.confirmed.get(&manifest.id).copied();
+        if current != expected {
+            let mut diagnostic = issue(
+                manifest,
+                DiagnosticCode::Conflict,
+                "/confirmed",
+                "confirmed revision changed while the candidate was staged",
+            );
+            diagnostic.phase = DiagnosticPhase::Publish;
+            diagnostic.details.expected = expected.map(|digest| digest.to_string());
+            diagnostic.details.actual = current.map(|digest| digest.to_string());
+            return Err(Box::new(diagnostic));
+        }
+        let staged = self.open_content(&manifest.id, artifact.digest())?;
+        let mut dependencies = BTreeMap::new();
+        for requirement in &manifest.dependencies {
+            if let Some(digest) = profile.confirmed.get(&requirement.id) {
+                let confirmed = self.open_content(&requirement.id, *digest)?;
+                dependencies.insert(requirement.id.clone(), confirmed.revision());
+            }
+        }
+        let report = staged.compatibility(host, &dependencies, &profile.grants)?;
+        if let Some(failure) = report.diagnostics.into_iter().find(|issue| issue.blocking) {
+            return Err(Box::new(failure.diagnostic));
+        }
+        profile.confirmed.insert(manifest.id.clone(), staged.digest());
+        self.write_profile(&profile)
+    }
+
+    fn content_path(&self, digest: ContentDigest) -> PathBuf {
+        self.content.join(format!("{digest}.golden-extension"))
+    }
+
+    fn open_content(&self, package: &PackageId, digest: ContentDigest) -> ContractResult<PackageArtifact> {
+        let file = read_regular(&self.content_path(digest)).map_err(store_io)?;
+        let artifact = PackageArtifact::read(file, self.limits)?;
+        if artifact.digest() != digest || &artifact.manifest().id != package {
+            return Err(store_error(
+                DiagnosticCode::Conflict,
+                "stored archive does not match the recorded package and digest",
+            ));
+        }
+        Ok(artifact)
+    }
+
+    fn lock(&self) -> ContractResult<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join("profile.lock"))
+            .map_err(store_io)?;
+        file.lock().map_err(store_io)?;
+        Ok(file)
+    }
+
+    fn read_profile(&self) -> ContractResult<Profile> {
+        let file = match read_regular(&self.root.join("profile.json")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Profile::default()),
+            Err(error) => return Err(store_io(error)),
+        };
+        let mut bytes = Vec::new();
+        file.take(PROFILE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(store_io)?;
+        self.check_profile_size(bytes.len())?;
+        let profile: Profile = decode_document(&bytes, "/profile")?;
+        if profile.format != PROFILE_VERSION {
+            return Err(store_error(
+                DiagnosticCode::Unsupported,
+                "unsupported local profile state version",
+            ));
+        }
+        Ok(profile)
+    }
+
+    fn write_profile(&self, profile: &Profile) -> ContractResult<()> {
+        let bytes = canonical_serialized(profile)?;
+        self.check_profile_size(bytes.len())?;
+        // Keep the written profile within the same depth and value limits as reopen.
+        let _: Profile = decode_document(&bytes, "/profile")?;
+        write_atomic(&self.root.join("profile.json"), &bytes, true).map_err(store_io)
+    }
+
+    fn check_profile_size(&self, length: usize) -> ContractResult<()> {
+        if length > PROFILE_BYTES {
+            return Err(store_error(
+                DiagnosticCode::Rejected,
+                "local profile state exceeds its byte limit",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn read_regular(path: &Path) -> io::Result<File> {
+    if !path.symlink_metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular managed file",
+        ));
+    }
+    File::open(path)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    let parent = path.parent().expect("managed paths have a parent");
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    if replace {
+        temporary.persist(path).map_err(|error| error.error)?;
+    } else {
+        temporary.persist_noclobber(path).map_err(|error| error.error)?;
+    }
+    Ok(())
+}
+
+fn store_io(error: io::Error) -> Box<Diagnostic> {
+    let code = if error.kind() == io::ErrorKind::NotFound {
+        DiagnosticCode::Unavailable
+    } else {
+        DiagnosticCode::Rejected
+    };
+    store_error(code, format!("local package store I/O failed: {error}"))
+}
+
+fn store_error(code: DiagnosticCode, message: impl Into<String>) -> Box<Diagnostic> {
+    Box::new(Diagnostic::new(DiagnosticPhase::Publish, code, message).at("/store"))
+}

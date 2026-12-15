@@ -1,0 +1,643 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    io::Read,
+    num::NonZeroU32,
+    ops::Range,
+    str::FromStr,
+    sync::Arc,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+use crate::{
+    ArchiveLimits, AuthoredType, ContentDigest, ContractDescriptor, ContractId, ContractKey, ContractResult,
+    Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass, InvalidIdentity, LocalId, MAX_REGISTRATIONS,
+    Namespace, PackageId, PackagePath, PackageVersion, Participation, PermissionKind, PermissionNeed, SchemaLimits,
+    archive::{self, MANIFEST_PATH},
+    canonical::canonical_serialized,
+    payload::decode_bounded_json,
+};
+
+const BEHAVIOR_PATH: &str = "behavior.js";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum PackageFormat {
+    #[serde(rename = "golden.package/1")]
+    GoldenPackage1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(try_from = "String", into = "String")]
+#[ts(as = "String")]
+pub struct VersionRange(semver::VersionReq);
+
+impl VersionRange {
+    pub fn matches(&self, version: &PackageVersion) -> bool {
+        self.0.matches(version.version())
+    }
+}
+
+impl FromStr for VersionRange {
+    type Err = InvalidIdentity;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = InvalidIdentity("expected a bounded SemVer requirement");
+        if text.len() > 256 {
+            return Err(invalid);
+        }
+        text.parse().map(Self).map_err(|_| invalid)
+    }
+}
+
+impl TryFrom<String> for VersionRange {
+    type Error = InvalidIdentity;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+impl From<VersionRange> for String {
+    fn from(range: VersionRange) -> Self {
+        range.to_string()
+    }
+}
+
+impl fmt::Display for VersionRange {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(output)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageDependency {
+    pub id: PackageId,
+    pub range: VersionRange,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// A feature dependency on the host or on an explicitly named publishing package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeatureRequirement {
+    pub id: ContractId,
+    pub major: NonZeroU32,
+    #[serde(default)]
+    pub min_minor: u32,
+    #[serde(default)]
+    pub owner: Option<PackageId>,
+}
+
+impl FeatureRequirement {
+    pub fn key(&self) -> ContractKey {
+        ContractKey::new(self.id.clone(), self.major)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeatureReference {
+    pub id: ContractId,
+    pub major: NonZeroU32,
+}
+
+impl FeatureReference {
+    pub fn key(&self) -> ContractKey {
+        ContractKey::new(self.id.clone(), self.major)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PermissionScope {
+    pub kind: PermissionKind,
+    pub scope: LocalId,
+}
+
+impl PermissionScope {
+    pub(crate) fn matches(&self, need: &PermissionNeed) -> bool {
+        self.kind == need.kind && self.scope == need.scope
+    }
+}
+
+impl From<&PermissionNeed> for PermissionScope {
+    fn from(need: &PermissionNeed) -> Self {
+        Self {
+            kind: need.kind,
+            scope: need.scope.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Contribution {
+    pub id: LocalId,
+    pub contract: ContractId,
+    pub major: NonZeroU32,
+    pub kind: Participation,
+    #[serde(default)]
+    pub handler: Option<LocalId>,
+    #[serde(default)]
+    pub execution: Option<ExecutionClass>,
+    #[serde(default)]
+    pub variant: Option<LocalId>,
+    #[serde(default)]
+    pub gated_by: Option<FeatureReference>,
+    #[serde(default)]
+    pub permissions: Vec<PermissionScope>,
+    #[serde(default)]
+    pub data: Option<Value>,
+}
+
+impl Contribution {
+    pub fn key(&self) -> ContractKey {
+        ContractKey::new(self.contract.clone(), self.major)
+    }
+
+    pub fn execution_class(&self) -> Option<ExecutionClass> {
+        self.execution
+            .or_else(|| self.handler.as_ref().map(|_| ExecutionClass::QuickJs))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlatformVariant {
+    pub id: LocalId,
+    pub os: LocalId,
+    pub arch: LocalId,
+    pub execution: ExecutionClass,
+    pub path: PackagePath,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageFile {
+    pub path: PackagePath,
+    pub bytes: u32,
+    pub sha256: ContentDigest,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageManifest {
+    pub format: PackageFormat,
+    pub sdk_abi: u32,
+    pub id: PackageId,
+    pub name: String,
+    pub version: PackageVersion,
+    #[serde(default)]
+    pub requires: Vec<FeatureRequirement>,
+    #[serde(default)]
+    pub optional: Vec<FeatureRequirement>,
+    #[serde(default)]
+    pub dependencies: Vec<PackageDependency>,
+    #[serde(default)]
+    pub permissions: Vec<PermissionNeed>,
+    #[serde(default)]
+    pub publishes: Vec<ContractDescriptor>,
+    #[serde(default)]
+    pub authored_types: Vec<AuthoredType>,
+    #[serde(default)]
+    pub contributes: Vec<Contribution>,
+    #[serde(default)]
+    pub behavior: Option<PackagePath>,
+    #[serde(default)]
+    pub variants: Vec<PlatformVariant>,
+    #[serde(default)]
+    pub files: Vec<PackageFile>,
+}
+
+impl PackageManifest {
+    pub fn check(&self, limits: SchemaLimits) -> ContractResult<()> {
+        self.check_fields(limits).map_err(|mut diagnostic| {
+            diagnostic.package = Some(self.id.clone());
+            diagnostic
+        })
+    }
+
+    fn check_fields(&self, limits: SchemaLimits) -> ContractResult<()> {
+        limits.check()?;
+        if self.sdk_abi == 0
+            || self.name.trim().is_empty()
+            || self.name.len() > 256
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(invalid_package(
+                "/manifest",
+                "package requires a name and a positive SDK ABI",
+            ));
+        }
+        self.id
+            .check_external(&"golden".parse().expect("valid reserved namespace"))
+            .map_err(|error| invalid_package("/id", error.to_string()))?;
+        if [
+            self.requires.len(),
+            self.optional.len(),
+            self.dependencies.len(),
+            self.permissions.len(),
+            self.publishes.len(),
+            self.authored_types.len(),
+            self.contributes.len(),
+            self.variants.len(),
+        ]
+        .into_iter()
+        .sum::<usize>()
+            > MAX_REGISTRATIONS
+        {
+            return Err(invalid_package(
+                "/manifest",
+                "package exceeds the combined declaration count",
+            ));
+        }
+
+        let dependencies = index_unique("/dependencies", &self.dependencies, |entry| &entry.id)?;
+        if dependencies.contains_key(&self.id) {
+            return Err(invalid_package(
+                "/dependencies",
+                "package dependency refers to the package itself",
+            ));
+        }
+        let mut requirements = BTreeMap::new();
+        let mut optional = BTreeSet::new();
+        for (is_optional, entries) in [(false, &self.requires), (true, &self.optional)] {
+            for entry in entries {
+                let key = entry.key();
+                if requirements.insert(key.clone(), entry).is_some() {
+                    return Err(invalid_package(
+                        "/requires",
+                        format!("duplicate feature requirement {key}"),
+                    ));
+                }
+                if let Some(owner) = &entry.owner {
+                    let dependency = dependencies.get(owner).ok_or_else(|| {
+                        invalid_package("/requires", format!("missing dependency for publisher {owner}"))
+                    })?;
+                    if !Namespace::from(owner.clone()).owns(&entry.id) || (!is_optional && dependency.optional) {
+                        return Err(invalid_package(
+                            "/requires",
+                            format!("inconsistent publisher dependency for {key}"),
+                        ));
+                    }
+                }
+                if is_optional {
+                    optional.insert(key);
+                }
+            }
+        }
+
+        let declared_scopes: BTreeSet<_> = self.permissions.iter().map(PermissionScope::from).collect();
+        if declared_scopes.len() != self.permissions.len() {
+            return Err(invalid_package("/permissions", "duplicate permission scope"));
+        }
+        let file_table = index_unique("/files", &self.files, |file| &file.path)?;
+        if file_table
+            .keys()
+            .any(|path| path.as_str().eq_ignore_ascii_case(MANIFEST_PATH))
+        {
+            return Err(invalid_package("/files", "file table cannot include the manifest"));
+        }
+        if let Some(behavior) = &self.behavior
+            && (behavior.as_str() != BEHAVIOR_PATH || !file_table.contains_key(behavior))
+        {
+            return Err(invalid_package(
+                "/behavior",
+                "behavior must reference the declared behavior.js payload",
+            ));
+        }
+        if self.behavior.is_none()
+            && self
+                .files
+                .iter()
+                .any(|file| file.path.as_str().eq_ignore_ascii_case(BEHAVIOR_PATH))
+        {
+            return Err(invalid_package(
+                "/behavior",
+                "behavior.js must be named as the behavior entry",
+            ));
+        }
+        let variants = index_unique("/variants", &self.variants, |variant| &variant.id)?;
+        for variant in &self.variants {
+            if matches!(variant.execution, ExecutionClass::Rust | ExecutionClass::QuickJs)
+                || !file_table.contains_key(&variant.path)
+                || self.behavior.as_ref() == Some(&variant.path)
+            {
+                return Err(invalid_package(
+                    "/variants",
+                    format!("invalid payload or class for variant {}", variant.id),
+                ));
+            }
+        }
+
+        let owner = Namespace::from(self.id.clone());
+        let published = index_unique("/publishes", &self.publishes, |contract| &contract.key)?;
+        let contributions = index_unique("/contributes", &self.contributes, |entry| &entry.id)?;
+        let mut available_fields = limits.max_schema_fields;
+        for published in &self.publishes {
+            if published.owner != owner || requirements.contains_key(&published.key) {
+                return Err(invalid_package(
+                    "/publishes",
+                    "published feature has conflicting ownership or requirement",
+                ));
+            }
+            if let Some(default) = &published.default_implementation
+                && (default.owner() != &owner
+                    || !contributions.get(default.local()).is_some_and(|entry| {
+                        entry.key() == published.key
+                            && matches!(entry.kind, Participation::Provide | Participation::Replace)
+                            && entry.gated_by.is_none()
+                    }))
+            {
+                return Err(invalid_package(
+                    "/publishes",
+                    format!("default {default} must name a local binding for {}", published.key),
+                ));
+            }
+            let used = published.checked_fields(limits)?;
+            charge_schema(&mut available_fields, used, "/publishes")?;
+        }
+        let authored = index_unique("/authoredTypes", &self.authored_types, |definition| &definition.id)?;
+        for definition in authored.values() {
+            if definition.id.owner() != &owner || definition.label.trim().is_empty() {
+                return Err(invalid_package(
+                    "/authoredTypes",
+                    "authored type requires the package owner and a label",
+                ));
+            }
+            charge_schema(
+                &mut available_fields,
+                definition.checked_fields(limits)?,
+                "/authoredTypes",
+            )?;
+        }
+
+        for entry in &self.contributes {
+            let key = entry.key();
+            let path = format!("/contributes/{}", entry.id);
+            if !requirements.contains_key(&key) && !published.contains_key(&key) {
+                return Err(invalid_package(
+                    &path,
+                    format!("contribution names an undeclared feature {key}"),
+                ));
+            }
+            let gate = entry.gated_by.as_ref().map(FeatureReference::key);
+            if gate.as_ref().is_some_and(|gate| !optional.contains(gate))
+                || (optional.contains(&key) && gate.as_ref() != Some(&key))
+            {
+                return Err(invalid_package(
+                    &path,
+                    "contribution must name its declared optional requirement",
+                ));
+            }
+            let permissions: BTreeSet<_> = entry.permissions.iter().collect();
+            if permissions.len() != entry.permissions.len()
+                || permissions.iter().any(|scope| !declared_scopes.contains(*scope))
+            {
+                return Err(invalid_package(
+                    &path,
+                    "contribution uses duplicate or undeclared permission scopes",
+                ));
+            }
+            let variant = entry.variant.as_ref().and_then(|id| variants.get(id).copied());
+            check_contribution_binding(entry, variant, self.behavior.is_some(), &path)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_contribution_binding(
+    entry: &Contribution,
+    variant: Option<&PlatformVariant>,
+    has_behavior: bool,
+    path: &str,
+) -> ContractResult<()> {
+    match (entry.execution_class(), &entry.handler, variant) {
+        (None, None, None)
+            if entry.variant.is_none()
+                && matches!(entry.kind, Participation::Contribute | Participation::Publish)
+                && entry.data.is_some() => {}
+        (Some(ExecutionClass::QuickJs), Some(_), None) if has_behavior && entry.variant.is_none() => {}
+        (Some(class), Some(_), Some(variant)) if class == variant.execution => {
+            if class == ExecutionClass::NativeHelper
+                && !entry
+                    .permissions
+                    .iter()
+                    .any(|right| right.kind == PermissionKind::NativeHelper && right.scope == variant.id)
+            {
+                return Err(invalid_package(
+                    path,
+                    "native binding requires approval for its declared variant",
+                ));
+            }
+        }
+        _ => {
+            return Err(invalid_package(
+                path,
+                "contribution requires declared data or a handler with a matching payload",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn charge_schema(remaining: &mut u32, used: u32, path: &str) -> ContractResult<()> {
+    *remaining = remaining
+        .checked_sub(used)
+        .ok_or_else(|| invalid_package(path, "package exceeds its combined schema declaration limit"))?;
+    Ok(())
+}
+
+fn index_unique<'a, K: Ord, T>(
+    path: &str,
+    values: &'a [T],
+    key: impl Fn(&'a T) -> &'a K,
+) -> ContractResult<BTreeMap<&'a K, &'a T>> {
+    let mut index = BTreeMap::new();
+    for value in values {
+        if index.insert(key(value), value).is_some() {
+            return Err(invalid_package(path, "duplicate package declaration"));
+        }
+    }
+    Ok(index)
+}
+
+/// A fully checked archive with an immutable byte snapshot and exact file index.
+#[derive(Clone, Debug)]
+pub struct PackageArtifact(Arc<Artifact>);
+
+#[derive(Debug)]
+struct Artifact {
+    bytes: Vec<u8>,
+    entries: BTreeMap<PackagePath, Range<usize>>,
+    revision: PackageRevision,
+}
+
+/// Checked declarations and digest of an exact revision, without retained payload bytes.
+#[derive(Clone, Debug)]
+pub struct PackageRevision {
+    manifest: Arc<PackageManifest>,
+    digest: ContentDigest,
+}
+
+impl PackageRevision {
+    pub fn manifest(&self) -> &PackageManifest {
+        &self.manifest
+    }
+
+    pub fn digest(&self) -> ContentDigest {
+        self.digest
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageInspection {
+    pub manifest: PackageManifest,
+    pub digest: ContentDigest,
+    pub file_count: u16,
+    pub archive_bytes: u32,
+}
+
+impl PackageArtifact {
+    /// Writes and reopens the deterministic package. An omitted file table is
+    /// generated from the payloads. An explicit table must match exactly.
+    pub fn pack(
+        mut manifest: PackageManifest,
+        files: BTreeMap<PackagePath, Vec<u8>>,
+        limits: ArchiveLimits,
+    ) -> ContractResult<Self> {
+        limits.check()?;
+        if files.len() >= limits.max_files as usize
+            || files
+                .values()
+                .try_fold(0usize, |bytes, file| bytes.checked_add(file.len()))
+                .is_none_or(|bytes| bytes > limits.max_payload_bytes as usize)
+            || files
+                .keys()
+                .any(|path| path.as_str().eq_ignore_ascii_case(MANIFEST_PATH))
+        {
+            return Err(invalid_package(
+                "/files",
+                "payloads exceed the archive budget or include a manifest",
+            ));
+        }
+        let table: Vec<_> = files
+            .iter()
+            .map(|(path, bytes)| PackageFile {
+                path: path.clone(),
+                bytes: bytes.len() as u32,
+                sha256: ContentDigest::hash(bytes),
+            })
+            .collect();
+        if !manifest.files.is_empty() {
+            manifest.files.sort_by(|left, right| left.path.cmp(&right.path));
+            if manifest.files != table {
+                return Err(invalid_package(
+                    "/files",
+                    "declared file table differs from supplied payloads",
+                ));
+            }
+        }
+        manifest.files = table;
+        manifest.check(SchemaLimits::default())?;
+        let manifest_bytes = canonical_serialized(&manifest)?;
+        let mut entries: BTreeMap<_, _> = files
+            .iter()
+            .map(|(path, bytes)| (path.clone(), bytes.as_slice()))
+            .collect();
+        entries.insert(MANIFEST_PATH.parse().expect("valid manifest path"), &manifest_bytes);
+        Self::open(archive::write(&entries, limits)?, limits)
+    }
+
+    /// Reads at most the host's archive ceiling plus one byte.
+    pub fn read(reader: impl Read, limits: ArchiveLimits) -> ContractResult<Self> {
+        limits.check()?;
+        let mut bytes = Vec::new();
+        reader
+            .take(u64::from(limits.max_archive_bytes) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| invalid_package("/archive", format!("could not read archive: {error}")))?;
+        Self::open(bytes, limits)
+    }
+
+    pub fn open(bytes: Vec<u8>, limits: ArchiveLimits) -> ContractResult<Self> {
+        let entries = archive::read(&bytes, limits)?;
+        let range = entries
+            .get(MANIFEST_PATH)
+            .ok_or_else(|| invalid_package("/manifest", "archive has no manifest.json"))?;
+        let manifest: PackageManifest = decode_document(&bytes[range.clone()], "/manifest")?;
+        manifest.check(SchemaLimits::default())?;
+        if entries.len() != manifest.files.len() + 1 {
+            return Err(invalid_package("/files", "archive has undeclared or missing payloads"));
+        }
+        for item in &manifest.files {
+            let data = entries
+                .get(&item.path)
+                .map(|range| &bytes[range.clone()])
+                .ok_or_else(|| invalid_package("/files", format!("missing payload {}", item.path)))?;
+            if data.len() as u32 != item.bytes || ContentDigest::hash(data) != item.sha256 {
+                return Err(invalid_package(
+                    "/files",
+                    format!("length or SHA-256 mismatch for {}", item.path),
+                ));
+            }
+            if manifest.behavior.as_ref() == Some(&item.path) && std::str::from_utf8(data).is_err() {
+                return Err(invalid_package("/behavior", "behavior must use UTF-8"));
+            }
+        }
+        let digest = ContentDigest::hash(&bytes);
+        Ok(Self(Arc::new(Artifact {
+            bytes,
+            entries,
+            revision: PackageRevision {
+                manifest: Arc::new(manifest),
+                digest,
+            },
+        })))
+    }
+
+    pub fn manifest(&self) -> &PackageManifest {
+        self.0.revision.manifest()
+    }
+
+    pub fn digest(&self) -> ContentDigest {
+        self.0.revision.digest()
+    }
+
+    pub fn revision(&self) -> PackageRevision {
+        self.0.revision.clone()
+    }
+
+    pub fn archive_bytes(&self) -> &[u8] {
+        &self.0.bytes
+    }
+
+    pub fn file(&self, path: &str) -> Option<&[u8]> {
+        self.0.entries.get(path).map(|range| &self.0.bytes[range.clone()])
+    }
+
+    pub fn inspection(&self) -> PackageInspection {
+        PackageInspection {
+            manifest: self.manifest().clone(),
+            digest: self.digest(),
+            file_count: self.0.entries.len() as u16,
+            archive_bytes: self.0.bytes.len() as u32,
+        }
+    }
+}
+
+pub(crate) fn decode_document<T: serde::de::DeserializeOwned>(bytes: &[u8], path: &str) -> ContractResult<T> {
+    decode_bounded_json(bytes, 64, 128 * 1024)
+        .and_then(serde_json::from_value)
+        .map_err(|error| invalid_package(path, error.to_string()))
+}
+
+pub(crate) fn invalid_package(path: &str, message: impl Into<String>) -> Box<Diagnostic> {
+    Box::new(Diagnostic::new(DiagnosticPhase::Inspect, DiagnosticCode::InvalidPackage, message).at(path))
+}

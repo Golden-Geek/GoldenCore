@@ -1,0 +1,12 @@
+{
+  "format": "golden.package/1",
+  "sdkAbi": 1,
+  "id": "studio.levels",
+  "name": "Levels",
+  "version": "1.0.0",
+  "requires": [{"id":"fixture.level.transform","major":1,"minMinor":0}],
+  "permissions": [],
+  "contributes": [{"id":"double","contract":"fixture.level.transform","major":1,"kind":"provide","handler":"double"}],
+  "behavior": "behavior.js",
+  "files": [{"path":"behavior.js","bytes":89,"sha256":"7861bacc86803e6c480d42869043a942c363989b068f2adef6870f047520d0b8"}]
+}

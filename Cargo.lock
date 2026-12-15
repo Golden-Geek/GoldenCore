@@ -2432,11 +2432,13 @@ dependencies = [
 name = "golden_extensions"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "golden_parameters",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.18",
  "ts-rs",
  "uuid",
