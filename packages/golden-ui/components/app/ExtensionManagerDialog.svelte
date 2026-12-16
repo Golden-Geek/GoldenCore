@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { invoke } from '@tauri-apps/api/core';
 	import { onMount } from 'svelte';
+	import { appState } from '../../store/workbench.svelte';
 	import type { ExtensionManagerReply } from '../../generated/extension_contracts/ExtensionManagerReply';
 	import type { ExtensionManagerRequest } from '../../generated/extension_contracts/ExtensionManagerRequest';
 	import type { ExtensionActivationReview } from '../../generated/extension_contracts/ExtensionActivationReview';
 	import type { ExtensionStatus } from '../../generated/extension_contracts/ExtensionStatus';
 	import type { ExtensionRegistryReport } from '../../generated/extension_contracts/ExtensionRegistryReport';
+	import type { ExtensionProjectChoice } from '../../generated/extension_contracts/ExtensionProjectChoice';
 	import type { PackageSelection } from '../../generated/extension_contracts/PackageSelection';
 	import type { PermissionScope } from '../../generated/extension_contracts/PermissionScope';
 	import type { Diagnostic } from '../../generated/extension_contracts/Diagnostic';
@@ -28,6 +30,7 @@
 	let message = $state('');
 	let busy = $state(false);
 	let refreshPending = false;
+	let registryHistory: number | null = null;
 
 	const invokeManager = (request: ExtensionManagerRequest) =>
 		invoke<ExtensionManagerReply>('manage_extensions', { request });
@@ -74,16 +77,62 @@
 		if (busy || refreshPending) return;
 		refreshPending = true;
 		try {
+			const session = appState.session;
 			const reply = await invokeManager({ kind: 'status' });
 			if (!busy && reply.kind === 'status') keepStatus(reply.status);
-			if (!busy && view === 'registry' && status && status.epoch !== registry?.status.epoch) {
+			if (
+				!busy &&
+				view === 'registry' &&
+				status &&
+				(status.epoch !== registry?.status.epoch ||
+					(session?.projectGeneration != null &&
+						String(session.projectGeneration) !== registry?.projectGeneration) ||
+					(registry?.projectChoices.length && registryHistory !== session?.currentHistoryStateId))
+			) {
+				const history = session?.currentHistoryStateId ?? null;
 				const result = await invokeManager({ kind: 'registry' });
-				if (!busy && result.kind === 'registry') registry = result.report;
+				if (!busy && result.kind === 'registry') {
+					registry = result.report;
+					registryHistory = history;
+				}
 			}
 		} catch (error) {
 			if (!status) failure = diagnostic(error);
 		} finally {
 			refreshPending = false;
+		}
+	}
+
+	async function chooseProvider(selection: ExtensionProjectChoice, requested: string | null) {
+		const session = appState.session;
+		const report = registry;
+		if (!session || !report || busy) return;
+		busy = true;
+		failure = null;
+		try {
+			await session.sendIntent({
+				kind: 'setExtensionProjectChoice',
+				contract: selection.contract,
+				project_generation: report.projectGeneration,
+				registry_epoch: report.status.epoch,
+				expected: selection.choice.requested,
+				requested
+			});
+		} catch (error) {
+			failure = diagnostic(error);
+		} finally {
+			try {
+				const history = session.currentHistoryStateId;
+				const result = await invokeManager({ kind: 'registry' });
+				if (result.kind === 'registry') {
+					registry = result.report;
+					registryHistory = history;
+				}
+			} catch (error) {
+				failure ??= diagnostic(error);
+			} finally {
+				busy = false;
+			}
 		}
 	}
 
@@ -100,6 +149,7 @@
 		failure = null;
 		message = '';
 		confirmation = null;
+		const history = appState.session?.currentHistoryStateId ?? null;
 		try {
 			const reply = await invokeManager(request);
 			switch (reply.kind) {
@@ -120,6 +170,7 @@
 					break;
 				case 'registry':
 					registry = reply.report;
+					registryHistory = history;
 					keepStatus(reply.report.status);
 					break;
 				case 'exported':
@@ -212,7 +263,9 @@
 			}}>Registry</button>
 	</div>
 	{#if view === 'registry'}
-		{#if registry}<ExtensionRegistry report={registry} />{:else}<p>Loading registry…</p>{/if}
+		{#if registry}<ExtensionRegistry report={registry} {busy} choose={chooseProvider} />{:else}<p>
+				Loading registry…
+			</p>{/if}
 	{:else}
 		<div class="toolbar">
 			<button type="button" disabled={busy} onclick={() => run({ kind: 'install' })}

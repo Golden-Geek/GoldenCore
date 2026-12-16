@@ -283,10 +283,42 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     /// Reads the exact active resolution and registered contracts without a frontend.
     pub fn registry_report(&self) -> ContractResult<ExtensionRegistryReport> {
-        let _publication = self.state().begin_publish()?;
         let registry = self.runtime.extension_registry();
+        let captured = registry.clone();
+        let (project_generation, project_choices) = self
+            .runtime
+            .inner
+            .control
+            .call(move |state| {
+                if !state
+                    .engine
+                    .extension_registry
+                    .as_ref()
+                    .is_some_and(|live| Arc::ptr_eq(live, &captured))
+                {
+                    return Err(extension_error(
+                        DiagnosticCode::StaleGeneration,
+                        "the registry changed during inspection",
+                    ));
+                }
+                Ok((
+                    WireCounter::new(state.project_generation().get()),
+                    state.engine.extension_project_choices(&captured),
+                ))
+            })
+            .map_err(control_error)?
+            .output?;
+        let _publication = self.state().begin_publish()?;
+        if !Arc::ptr_eq(&registry, &self.runtime.extension_registry()) {
+            return Err(extension_error(
+                DiagnosticCode::StaleGeneration,
+                "the registry changed during inspection",
+            ));
+        }
         Ok(ExtensionRegistryReport {
             status: self.status(),
+            project_generation,
+            project_choices,
             contracts: registry.description().contracts.clone(),
             builtins: registry.builtin_implementations().collect(),
             plan: registry.plan().cloned(),

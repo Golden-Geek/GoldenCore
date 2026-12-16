@@ -472,6 +472,10 @@ impl<T: Node> Engine<T> {
                 "app_operation_requires_project",
                 "app operations require the project-aware application facade".into(),
             ),
+            UiEditIntent::SetExtensionProjectChoice { .. } => self.rejected_ui_ack(
+                "extension_project_choice_requires_project",
+                "extension project choices require the project-aware application facade".into(),
+            ),
             UiEditIntent::ClearLogs => {
                 crate::logger::clear();
                 self.push_ui_custom_event(crate::logger::UI_LOG_CLEARED_TOPIC, None, serde_json::json!({}));

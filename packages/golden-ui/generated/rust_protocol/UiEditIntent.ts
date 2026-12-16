@@ -42,7 +42,27 @@ value: ParamValue,
 /**
  * Requested coalescing behavior.
  */
-behaviour: ParameterEventBehaviour, } | { "kind": "setParamComponent",
+behaviour: ParameterEventBehaviour, } | { "kind": "setExtensionProjectChoice",
+/**
+ * Contract key of the bound Project Settings enum.
+ */
+contract: string,
+/**
+ * Decimal project generation observed with the selector.
+ */
+project_generation: string,
+/**
+ * Decimal registry epoch used to present available providers.
+ */
+registry_epoch: string,
+/**
+ * Previously observed provider. None represents following the default.
+ */
+expected: string | null,
+/**
+ * Requested qualified provider key. None resets the enum to its declared default.
+ */
+requested: string | null, } | { "kind": "setParamComponent",
 /**
  * Target Vec2/Vec3 parameter.
  */

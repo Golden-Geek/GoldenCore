@@ -620,7 +620,7 @@ export interface UiDuplicateDependentUserItem {
 }
 
 export type UiEditIntent =
-	| Extract<RustUiEditIntent, { kind: 'setParamComponent' }>
+	| Extract<RustUiEditIntent, { kind: 'setParamComponent' | 'setExtensionProjectChoice' }>
 	| { kind: 'beginEdit'; client_edit_id: string; label?: string }
 	| { kind: 'endEdit'; client_edit_id: string }
 	| {

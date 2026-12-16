@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ContentDigest, Diagnostic, HostContract, ImplementationKey, PackageId, PackageInspection, PackageOrigin,
-    PackageSelection, PermissionScope, ResolutionPlan, WireCounter,
+    ContentDigest, ContractKey, DecisionChoice, Diagnostic, HostContract, ImplementationKey, PackageId,
+    PackageInspection, PackageOrigin, PackageSelection, PermissionScope, QualifiedId, ResolutionPlan, WireCounter,
 };
 
 /// Authoritative identity for an active package generation.
@@ -85,9 +85,22 @@ pub struct ExtensionActivationReview {
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionRegistryReport {
     pub status: ExtensionStatus,
+    pub project_generation: WireCounter,
+    pub project_choices: Vec<ExtensionProjectChoice>,
     pub contracts: Vec<HostContract>,
     pub builtins: Vec<ImplementationKey>,
     pub plan: Option<ResolutionPlan>,
+}
+
+/// Live choice of an authored Project Settings provider parameter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionProjectChoice {
+    pub contract: ContractKey,
+    pub label: String,
+    pub candidates: Vec<QualifiedId>,
+    pub choice: DecisionChoice,
+    pub editable: bool,
 }
 
 /// Requests from the trusted local desktop manager. File choices belong to the desktop host.

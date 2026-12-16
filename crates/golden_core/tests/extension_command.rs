@@ -24,6 +24,26 @@ use serde_json::{Value, json};
 
 const PACKAGE_DIGEST: &str = "48029c1b3d276c2d9037e081d4364d0d5985c7c28a7b61a4dfbcc503dabc4210";
 
+fn stage_level(
+    runtime: &ProductionRuntime<BehaviorNode>,
+    version: &str,
+    behavior: &[u8],
+) -> golden_core::extensions::PackageSelection {
+    let mut manifest: PackageManifest = serde_json::from_str(include_str!(
+        "../../golden_extensions/tests/fixtures/level-package/manifest.json"
+    ))
+    .unwrap();
+    manifest.version = version.parse().unwrap();
+    manifest.files.clear();
+    let archive = PackageArtifact::pack(
+        manifest,
+        [("behavior.js".parse().unwrap(), behavior.to_vec())].into(),
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    runtime.extensions().stage(archive.archive_bytes().to_vec()).unwrap()
+}
+
 fn rejected(result: Result<ExtensionDecisionReceipt<LevelOutput>, ApplicationError>, code: DiagnosticCode) -> String {
     let Some(ApplicationError::Extension(error)) = result.err() else {
         panic!("expected structured extension rejection");
@@ -44,6 +64,110 @@ fn automation_apply(target: NodeUuid) -> UiEditIntent {
         operation: "apply-level".into(),
         payload: serde_json::json!({ "target": target }),
     }
+}
+
+#[test]
+fn project_provider_selector_preserves_the_requested_choice_and_ordinary_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = start_fixture_runtime(directory.path());
+    let manager = runtime.extensions();
+    let target = runtime
+        .capture_app(|engine| {
+            engine
+                .nodes
+                .iter()
+                .find_map(|(id, node)| matches!(node, BehaviorNode::Level(_)).then(|| uuid(engine, id)))
+                .unwrap()
+        })
+        .unwrap();
+    let selection = stage_level(
+        &runtime,
+        "1.0.0",
+        include_bytes!("../../golden_extensions/tests/fixtures/level-package/behavior.js"),
+    );
+    manager
+        .apply(ExtensionChange::Enable {
+            selection: selection.clone(),
+        })
+        .unwrap();
+    let before = manager.registry_report().unwrap();
+    let choose =
+        |report: &golden_core::extensions::ExtensionRegistryReport, requested: Option<&str>, expected: Option<&str>| {
+            let intent: UiEditIntent = serde_json::from_value(json!({
+                "kind": "setExtensionProjectChoice",
+                "contract": level::key(),
+                "project_generation": report.project_generation,
+                "registry_epoch": report.status.epoch,
+                "requested": requested,
+                "expected": expected
+            }))
+            .unwrap();
+            runtime.apply_ui_transaction(intent, None).unwrap().acknowledgement
+        };
+    assert_eq!(before.project_choices[0].choice.status, ChoiceStatus::Default);
+    assert_eq!(
+        before.project_choices[0].choice.effective.as_ref().unwrap().to_string(),
+        IDENTITY
+    );
+    assert!(
+        before.project_choices[0]
+            .candidates
+            .iter()
+            .any(|key| key.to_string() == DOUBLE)
+    );
+    let before_history = runtime.history_state().unwrap();
+    assert!(!choose(&before, Some("studio.missing:provider"), None).success);
+    assert_eq!(runtime.history_state().unwrap(), before_history);
+    assert!(choose(&before, Some(DOUBLE), None).success);
+    assert!(!choose(&before, Some(IDENTITY), None).success);
+    assert_eq!(apply(&runtime, target).unwrap().decision.output.value, 6.0);
+    assert!(
+        runtime
+            .apply_ui_transaction(UiEditIntent::Undo, None)
+            .unwrap()
+            .acknowledgement
+            .success
+    );
+    assert!(
+        runtime
+            .apply_ui_transaction(UiEditIntent::Undo, None)
+            .unwrap()
+            .acknowledgement
+            .success
+    );
+    assert_eq!(
+        manager.registry_report().unwrap().project_choices[0].choice.status,
+        ChoiceStatus::Default
+    );
+    assert!(
+        runtime
+            .apply_ui_transaction(UiEditIntent::Redo, None)
+            .unwrap()
+            .acknowledgement
+            .success
+    );
+    let selected = manager.registry_report().unwrap();
+    assert_eq!(selected.project_choices[0].choice.status, ChoiceStatus::Selected);
+    let authored = runtime.history_state().unwrap();
+    manager
+        .apply(ExtensionChange::Disable {
+            package: selection.package,
+        })
+        .unwrap();
+    assert_eq!(runtime.history_state().unwrap(), authored);
+    let fallback = manager.registry_report().unwrap();
+    let choice = &fallback.project_choices[0].choice;
+    assert_eq!(choice.requested.as_ref().unwrap().to_string(), DOUBLE);
+    assert_eq!(choice.effective.as_ref().unwrap().to_string(), IDENTITY);
+    assert_eq!(choice.status, ChoiceStatus::Fallback);
+    assert!(!choose(&selected, None, Some(DOUBLE)).success);
+    assert!(!choose(&fallback, Some(DOUBLE), Some(DOUBLE)).success);
+    assert_eq!(apply(&runtime, target).unwrap().decision.status, ChoiceStatus::Fallback);
+    assert!(choose(&fallback, None, Some(DOUBLE)).success);
+    assert_eq!(
+        manager.registry_report().unwrap().project_choices[0].choice.status,
+        ChoiceStatus::Default
+    );
 }
 
 #[test]
@@ -193,21 +317,7 @@ fn level_cutover_fences_late_replies_and_preserves_choice_and_history() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = start_fixture_runtime(&directory.path().join("extensions"));
     let manager = runtime.extensions();
-    let stage = |version: &str, behavior: &[u8]| {
-        let mut manifest: PackageManifest = serde_json::from_str(include_str!(
-            "../../golden_extensions/tests/fixtures/level-package/manifest.json"
-        ))
-        .unwrap();
-        manifest.version = version.parse().unwrap();
-        manifest.files.clear();
-        let archive = PackageArtifact::pack(
-            manifest,
-            [("behavior.js".parse().unwrap(), behavior.to_vec())].into(),
-            ArchiveLimits::default(),
-        )
-        .unwrap();
-        manager.stage(archive.archive_bytes().to_vec()).unwrap()
-    };
+    let stage = |version, behavior| stage_level(&runtime, version, behavior);
     let double = stage(
         "1.0.0",
         include_bytes!("../../golden_extensions/tests/fixtures/level-package/behavior.js"),

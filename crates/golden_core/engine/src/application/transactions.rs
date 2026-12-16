@@ -330,8 +330,10 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     let before_event_time = state.engine.ui_event_log().last().map(|event| event.time);
                     let is_app_operation = matches!(&intent, UiEditIntent::InvokeAppOperation { .. });
                     let apply_started = Instant::now();
-                    let mut acknowledgement =
-                        apply_ui_intent_to_engine(&mut state.engine, intent, ui_client_instance_id.as_deref());
+                    let mut acknowledgement = match project_choice_intent(&state.engine, project_generation, intent) {
+                        Ok(intent) => apply_ui_intent_to_engine(&mut state.engine, intent, ui_client_instance_id.as_deref()),
+                        Err(error) => rejected_ack(&state.engine, "extension_project_choice_rejected", error),
+                    };
                     let began_edit_session = acknowledgement.success && begin_edit_id.is_some();
                     if acknowledgement.success && !is_app_operation
                         && let Err(error) = T::settle_pending_operations(&mut state.engine)
@@ -398,4 +400,40 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             pending: PendingTransactions::Actor(pending),
         })
     }
+}
+
+fn project_choice_intent<T: Node>(
+    engine: &Engine<T>,
+    generation: ProjectGeneration,
+    intent: UiEditIntent,
+) -> Result<UiEditIntent, String> {
+    let UiEditIntent::SetExtensionProjectChoice {
+        contract,
+        project_generation,
+        registry_epoch,
+        expected,
+        requested,
+    } = intent
+    else {
+        return Ok(intent);
+    };
+    if project_generation != generation.get().to_string() {
+        return Err("The project changed. Review the provider in the current project.".into());
+    }
+    let invalid = |field| format!("The extension provider selection has an invalid {field}.");
+    let contract = contract.parse().map_err(|_| invalid("contract key"))?;
+    let epoch = registry_epoch.parse().map_err(|_| invalid("registry epoch"))?;
+    let expected = expected
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| invalid("previous provider key"))?;
+    let requested = requested
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| invalid("requested provider key"))?;
+    engine
+        .project_provider_edit(&contract, epoch, expected.as_ref(), requested.as_ref())
+        .map_err(|error| error.message)
 }

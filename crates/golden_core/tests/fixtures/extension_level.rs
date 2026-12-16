@@ -173,6 +173,7 @@ fn register_decision(
     if duplicate {
         builder.builtin(&handle, IDENTITY.parse().unwrap(), |_| unreachable!())?;
     }
+    builder.bind_project_choice(&handle, &[CHOICE])?;
     Ok(())
 }
 

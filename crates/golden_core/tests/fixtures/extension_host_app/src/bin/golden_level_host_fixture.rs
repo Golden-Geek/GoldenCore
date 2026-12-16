@@ -56,7 +56,7 @@ fn main() -> io::Result<()> {
             .ok_or_else(|| io::Error::other("expected a fixture runner directory"))?,
     );
     let extension_profile = directory.join("extensions");
-    if args.extension_development.is_some() {
+    if args.extension_development.is_some() || std::env::var_os("GOLDEN_LEVEL_WORKBENCH_FIXTURE").is_some() {
         return run_default_with_services::<BehaviorNode, _>(
             context,
             DesktopHostConfig {

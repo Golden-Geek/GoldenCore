@@ -18,6 +18,7 @@ pub use live::ExtensionLease;
 mod authored;
 pub(crate) mod guest;
 mod modifiers;
+mod project_choices;
 mod published;
 mod service;
 pub use authored::AUTHORED_ITEM_KIND;
@@ -50,6 +51,7 @@ struct ContractEntry {
     catalog: bool,
     guest_wire: Option<GuestWire>,
     modifier_adapter: Option<Opaque>,
+    project_choice_path: Option<Vec<LocalId>>,
 }
 
 /// The immutable host export and typed native dispatch table.
@@ -698,6 +700,7 @@ impl ExtensionBuilder<'_> {
             catalog: false,
             guest_wire,
             modifier_adapter: None,
+            project_choice_path: None,
         });
         self.registry.registrations += 1;
         Ok(())

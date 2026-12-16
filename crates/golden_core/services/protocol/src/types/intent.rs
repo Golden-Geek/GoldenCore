@@ -26,6 +26,19 @@ pub enum UiEditIntent {
         /// Requested coalescing behavior.
         behaviour: ParameterEventBehaviour,
     },
+    /// Chooses a live extension provider or resets to the contract default.
+    SetExtensionProjectChoice {
+        /// Contract key of the bound Project Settings enum.
+        contract: String,
+        /// Decimal project generation observed with the selector.
+        project_generation: String,
+        /// Decimal registry epoch used to present available providers.
+        registry_epoch: String,
+        /// Previously observed provider. None represents following the default.
+        expected: Option<String>,
+        /// Requested qualified provider key. None resets the enum to its declared default.
+        requested: Option<String>,
+    },
     /// Changes one vector component without replacing other canonical components.
     SetParamComponent {
         /// Target Vec2/Vec3 parameter.

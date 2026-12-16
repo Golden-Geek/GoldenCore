@@ -188,13 +188,9 @@ pub fn observe(engine: &Engine<BehaviorNode>, id: NodeId) -> Result<(Option<Qual
     let ParamValue::Float(value) = level::value(engine, node) else {
         return Err("Level must be a Float".into());
     };
-    let ParamValue::Enum(selection) = level::value(engine, level::choice_id(engine)) else {
-        return Err("Level transform must be a choice".into());
-    };
-    let selection = (selection != "default")
-        .then(|| selection.parse())
-        .transpose()
-        .map_err(|_| "invalid Level transform identity")?;
+    let selection = engine
+        .requested_project_provider(&level::key())
+        .map_err(|error| error.to_string())?;
     Ok((selection, LevelInput { value }))
 }
 

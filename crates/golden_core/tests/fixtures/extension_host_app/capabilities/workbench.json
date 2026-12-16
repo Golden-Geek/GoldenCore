@@ -1,0 +1,7 @@
+{
+	"identifier": "fixture-workbench",
+	"description": "Local fixture workbench permissions.",
+	"windows": ["main"],
+	"remote": { "urls": ["http://127.0.0.1:*"] },
+	"permissions": ["fixture-workbench"]
+}

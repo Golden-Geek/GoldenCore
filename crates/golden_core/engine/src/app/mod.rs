@@ -192,7 +192,7 @@ fn child_by_decl(snapshot: &ProcessTreeSnapshot, parent: NodeId, decl_id: &str) 
     snapshot.find_child_by_decl_id(parent, decl_id)
 }
 
-fn live_child_by_decl<T: Node>(engine: &Engine<T>, parent: NodeId, decl_id: &str) -> Option<NodeId> {
+pub(crate) fn live_child_by_decl<T: Node>(engine: &Engine<T>, parent: NodeId, decl_id: &str) -> Option<NodeId> {
     let mut child = engine.nodes.get(parent)?.node_data().first_child;
     let mut remaining = engine.nodes.len();
     while let Some(child_id) = child {

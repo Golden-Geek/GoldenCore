@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "fixture-workbench"
+description = "Allows the local fixture workbench to inspect and manage its test extensions."
+commands.allow = ["manage_extensions", "window_is_maximized"]

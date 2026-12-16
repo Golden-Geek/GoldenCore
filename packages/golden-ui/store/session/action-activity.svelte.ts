@@ -74,6 +74,8 @@ export const userActionLabelForIntent = (intent: UiEditIntent): string | null =>
 			return null;
 		case 'setTextParamSmart':
 			return 'Updating text';
+		case 'setExtensionProjectChoice':
+			return 'Updating project provider';
 		case 'invokeAppOperation':
 			return 'Applying changes';
 		case 'setParamControlState':

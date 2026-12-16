@@ -1,7 +1,16 @@
 <script lang="ts">
 	import type { ExtensionRegistryReport } from '../../generated/extension_contracts/ExtensionRegistryReport';
+	import type { ExtensionProjectChoice } from '../../generated/extension_contracts/ExtensionProjectChoice';
 
-	const { report }: { report: ExtensionRegistryReport } = $props();
+	const {
+		report,
+		busy,
+		choose
+	}: {
+		report: ExtensionRegistryReport;
+		busy: boolean;
+		choose: (selection: ExtensionProjectChoice, requested: string | null) => Promise<void>;
+	} = $props();
 	let filter = $state('');
 	let selected = $state('');
 	const contracts = $derived.by(() => {
@@ -24,21 +33,31 @@
 	const entry = $derived(
 		contracts.find(({ descriptor }) => descriptor.key === selected) ?? contracts[0]
 	);
+	const projectChoice = $derived(
+		report.projectChoices.find((choice) => choice.contract === entry?.descriptor.key)
+	);
 	const candidates = $derived(
-		[
-			...report.builtins
-				.filter((item) => item.contract === entry?.descriptor.key)
-				.map((item) => item.implementation),
-			...(report.plan?.contributions ?? [])
-				.filter(
-					(item) =>
-						item.key.contract === entry?.descriptor.key && item.declaration.kind === 'provide'
-				)
-				.map((item) => item.key.implementation)
-		].sort()
+		projectChoice?.candidates ??
+			[
+				...report.builtins
+					.filter((item) => item.contract === entry?.descriptor.key)
+					.map((item) => item.implementation),
+				...(report.plan?.contributions ?? [])
+					.filter(
+						(item) =>
+							item.key.contract === entry?.descriptor.key && item.declaration.kind === 'provide'
+					)
+					.map((item) => item.key.implementation)
+			].sort()
 	);
 	const modifiers = $derived(
 		report.plan?.modifiers.filter((chain) => chain.contract === entry?.descriptor.key) ?? []
+	);
+	const missingProvider = $derived(
+		projectChoice?.choice.requested &&
+			!projectChoice.candidates.includes(projectChoice.choice.requested)
+			? projectChoice.choice.requested
+			: null
 	);
 </script>
 
@@ -76,7 +95,36 @@
 					</dd>
 					<dt>Default implementation</dt>
 					<dd>{entry.descriptor.defaultImplementation ?? 'None'}</dd>
+					{#if projectChoice}
+						<dt>Effective provider</dt>
+						<dd>{projectChoice.choice.effective ?? 'Unavailable'}</dd>
+					{/if}
 				</dl>
+				{#if projectChoice}
+					<label>
+						Requested provider
+						<select
+							title={projectChoice.label}
+							value={projectChoice.choice.requested ?? ''}
+							disabled={busy || !projectChoice.editable}
+							onchange={(event) => {
+								if (projectChoice) void choose(projectChoice, event.currentTarget.value || null);
+							}}>
+							<option value="">Default</option>
+							{#each projectChoice.candidates as candidate (candidate)}
+								<option value={candidate}>{candidate}</option>
+							{/each}
+							{#if missingProvider}
+								<option value={missingProvider} disabled>{missingProvider} (unavailable)</option>
+							{/if}
+						</select>
+					</label>
+					{#if projectChoice.choice.status === 'fallback'}
+						<p role="status">The requested provider is unavailable. Using the default.</p>
+					{:else if projectChoice.choice.status === 'unavailable'}
+						<p role="status">No provider can serve the current choice.</p>
+					{/if}
+				{/if}
 				<h4>Available implementations</h4>
 				{#if candidates.length}
 					<ul aria-label="Available implementations">
@@ -126,7 +174,8 @@
 		overflow: auto;
 	}
 	button,
-	input {
+	input,
+	select {
 		padding: 0.35rem 0.6rem;
 		font: inherit;
 		color: inherit;
