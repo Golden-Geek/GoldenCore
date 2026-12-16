@@ -75,6 +75,7 @@ pub(super) struct ManagerState {
     guest_host: GuestHost,
     native_owners: NativeOwners,
     pub(crate) files: Arc<crate::extensions::file_broker::FileBroker>,
+    network: Arc<crate::extensions::network_broker::NetworkBroker>,
 }
 
 struct Progress {
@@ -143,6 +144,7 @@ impl ManagerState {
             guest_host: GuestHost::default(),
             native_owners: NativeOwners::default(),
             files: Arc::default(),
+            network: Arc::default(),
         })
     }
 
@@ -210,6 +212,7 @@ impl ManagerState {
         self.closed.store(true, Ordering::Release);
         self.native_owners.close();
         self.files.shutdown();
+        self.network.shutdown();
         for lease in registry.leases.values() {
             lease.revoke();
         }
@@ -334,6 +337,38 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     pub(crate) fn file_broker(&self) -> &Arc<crate::extensions::file_broker::FileBroker> {
         &self.state().files
+    }
+
+    /// Bind one host-selected HTTP(S) route to a declared network scope for the exact staged package.
+    /// The local grant is checked separately when the application starts a service call.
+    pub fn bind_http_endpoint(
+        &self,
+        selection: &PackageSelection,
+        scope: &crate::extensions::LocalId,
+        endpoint: crate::extensions::HttpEndpoint,
+    ) -> ContractResult<()> {
+        let artifact = self.state().store()?.staged(&selection.package, selection.digest)?;
+        if !artifact
+            .manifest()
+            .permissions
+            .iter()
+            .any(|need| need.kind == PermissionKind::Network && &need.scope == scope)
+        {
+            return Err(extension_error(
+                DiagnosticCode::PermissionDenied,
+                "the package does not declare this network scope",
+            ));
+        }
+        self.state().network.bind(selection.clone(), scope.clone(), endpoint)
+    }
+
+    /// Withdraw this local endpoint binding, including from active calls.
+    pub fn unbind_http_endpoint(&self, selection: &PackageSelection, scope: &crate::extensions::LocalId) {
+        self.state().network.unbind(selection, scope);
+    }
+
+    pub(crate) fn network_broker(&self) -> &Arc<crate::extensions::network_broker::NetworkBroker> {
+        &self.state().network
     }
 
     /// Attach the application's native renderer and its GPU storage allowance. Only a live
@@ -635,6 +670,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let base = self.runtime.extension_registry();
         if permission.kind == PermissionKind::File {
             state.files.unbind(selection, &permission.scope);
+        }
+        if permission.kind == PermissionKind::Network {
+            state.network.unbind(selection, &permission.scope);
         }
         let revocation = (selection.clone(), permission.clone());
         let roots = {

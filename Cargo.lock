@@ -2707,6 +2707,7 @@ name = "golden_engine"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "base64 0.22.1",
  "criterion 0.5.1",
  "golden_application",
  "golden_context",
@@ -2724,10 +2725,13 @@ dependencies = [
  "golden_values",
  "golden_video",
  "golden_wasm",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "slotmap",
  "tempfile",
+ "tokio",
  "ts-rs",
  "uuid",
  "windows 0.61.3",
@@ -2894,6 +2898,7 @@ dependencies = [
 name = "golden_script"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "golden_io",
  "golden_model",
  "golden_parameters",

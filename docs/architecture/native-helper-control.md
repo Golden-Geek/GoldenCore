@@ -52,6 +52,31 @@ also clears its local root selection.
 [Filesystem capability](https://docs.rs/cap-std/4.0.3/cap_std/fs/struct.Dir.html)
 · [Production fixture](../../crates/golden_core/engine/tests/extension_file_broker.rs)
 
+## Local network authority
+
+The host prepares an `HttpEndpoint` with an exact HTTP(S) URL, socket address,
+and GET or POST method. `ExtensionManager::bind_http_endpoint` binds it to a
+declared network scope for the exact staged package. A trusted local action
+supplies approved scopes with `start_published_service_with_resources`.
+Only a service marked `localResource` can use a POST binding. Nested calls
+and registration receive no endpoint authority.
+
+`ctx.resources.openHttp(scope)` creates a handle for the current call. The
+guest can submit bytes and read the status and response bytes. Destination,
+method, and headers come from the binding. The worker dials the pinned peer,
+verifies HTTPS for the bound hostname, disables ambient proxy settings,
+redirects, and retries, and closes each connection. A host-selected private
+CA can extend trust for one endpoint while keeping hostname verification.
+[HTTP client configuration](https://docs.rs/reqwest/0.13.4/reqwest/struct.ClientBuilder.html)
+
+Each body is bounded to 64 KiB, with up to four open handles per call and one
+pending request per handle. The network worker enforces an independent
+deadline no later than the service call's deadline. Handle close, call
+cancellation, scope revocation, and endpoint changes abandon pending I/O and
+suppress late replies. A request already delivered to its peer can have an
+external effect. The broker never replays it.
+[Production fixture](../../crates/golden_core/engine/tests/extension_network_broker.rs)
+
 ## Control wire v1.3
 
 Each frame carries a 32-bit little-endian byte count followed by that many UTF-8 JSON bytes.

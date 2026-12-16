@@ -1,6 +1,7 @@
 use std::any::Any;
 
-use rquickjs::Promise;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use rquickjs::{Promise, TypedArray};
 
 use super::*;
 
@@ -28,6 +29,20 @@ const FILE_API: &str = r#"
     })
 "#;
 
+const HTTP_BODY_LIMIT: usize = 64 * 1024;
+const HTTP_API: &str = r#"
+    (request, encode, decode) => async (scope) => {
+        const id = await request({ op: 'open', scope });
+        return {
+            async request(body) {
+                const reply = await request({ op: 'request', id, body: body === undefined ? undefined : encode(body) });
+                return { status: reply.status, body: decode(reply.body) };
+            },
+            async close() { await request({ op: 'close', id }); }
+        };
+    }
+"#;
+
 /// A host token exposed to the guest as a callable proxy.
 pub type BehaviorServiceHandle = Box<dyn Any + Send + Sync>;
 /// A checked JSON reply or a host diagnostic encoded as JSON.
@@ -46,6 +61,13 @@ pub trait BehaviorServiceHost: Send + Sync {
     fn start_resource(&self, _input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
         Err(
             br#"{"code":"permission_denied","phase":"invoke","message":"this call has no local resource authority"}"#
+                .to_vec(),
+        )
+    }
+    /// Admits an HTTP operation under authority supplied by the trusted local caller.
+    fn start_http(&self, _input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        Err(
+            br#"{"code":"permission_denied","phase":"invoke","message":"this call has no local network authority"}"#
                 .to_vec(),
         )
     }
@@ -185,6 +207,27 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
     let resources = ctx
         .eval::<QuickJsFunction, _>(FILE_API)?
         .call::<_, QuickJsObject>((request,))?;
+    let network_slot = slot.clone();
+    let http_request = QuickJsFunction::new(ctx.clone(), move |input: QuickJsValue<'js>| {
+        start_call(input, &network_slot, |host, bytes| host.start_http(bytes))
+    })?;
+    let encode = QuickJsFunction::new(ctx.clone(), |ctx: QuickJsCtx<'js>, input: TypedArray<'js, u8>| {
+        input
+            .as_bytes()
+            .filter(|bytes| bytes.len() <= HTTP_BODY_LIMIT)
+            .map(|bytes| STANDARD.encode(bytes))
+            .ok_or_else(|| Exception::throw_type(&ctx, "HTTP body must be an attached Uint8Array of at most 64 KiB"))
+    })?;
+    let decode = QuickJsFunction::new(ctx.clone(), |ctx: QuickJsCtx<'js>, input: String| {
+        let bytes = STANDARD
+            .decode(input)
+            .map_err(|_| Exception::throw_type(&ctx, "invalid HTTP response body"))?;
+        TypedArray::<u8>::new(ctx, bytes)
+    })?;
+    let open_http =
+        ctx.eval::<QuickJsFunction, _>(HTTP_API)?
+            .call::<_, QuickJsFunction>((http_request, encode, decode))?;
+    resources.set("openHttp", open_http)?;
     api.set("resources", resources)?;
     let features = QuickJsObject::new(ctx.clone())?;
     features.set(

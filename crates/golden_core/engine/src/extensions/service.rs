@@ -10,6 +10,7 @@ use arc_swap::ArcSwap;
 use golden_script::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService};
 
 use super::file_broker::FileTurn;
+use super::network_broker::HttpTurn;
 use super::*;
 use crate::application::{
     NativeEventSubscription, NativeStreamSubscription, NativeWorker, PendingNativeCall, ProductionRuntime,
@@ -289,6 +290,24 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         input: &[u8],
         scopes: &BTreeSet<LocalId>,
     ) -> ContractResult<PublishedServiceCall> {
+        let scopes = scopes
+            .iter()
+            .map(|scope| PermissionScope {
+                kind: PermissionKind::File,
+                scope: scope.clone(),
+            })
+            .collect();
+        self.start_published_service_with_resources(handle, input, &scopes)
+    }
+
+    /// Give one QuickJS service call the file and network scopes selected for a trusted
+    /// local action. The scope's binding, exact publisher and grant must still be live.
+    pub fn start_published_service_with_resources(
+        &self,
+        handle: &PublishedServiceMethod,
+        input: &[u8],
+        scopes: &BTreeSet<PermissionScope>,
+    ) -> ContractResult<PublishedServiceCall> {
         let registry = self.extension_registry();
         let (service, _, _, worker) = registry.service_method(handle)?;
         if !matches!(worker, ServiceWorker::Guest(_)) {
@@ -296,34 +315,53 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 DiagnosticPhase::Invoke,
                 DiagnosticCode::Unsupported,
                 &handle.key,
-                "file scopes require a QuickJS service",
+                "local resource scopes require a QuickJS service",
             ));
         }
         let publisher = registry.current_published_package(&handle.publisher, &handle.key)?;
         if scopes.iter().any(|scope| {
-            !publisher
-                .grants
-                .iter()
-                .any(|grant| grant.kind == PermissionKind::File && &grant.scope == scope)
+            !matches!(scope.kind, PermissionKind::File | PermissionKind::Network)
+                || !publisher
+                    .grants
+                    .iter()
+                    .any(|grant| grant.kind == scope.kind && grant.scope == scope.scope)
         }) {
             return Err(diagnostic(
                 DiagnosticPhase::Invoke,
                 DiagnosticCode::PermissionDenied,
                 &handle.key,
-                "the publisher lacks an approved file scope",
+                "the publisher lacks an approved resource scope",
             ));
         }
-        let turn = self.extensions().file_broker().turn(
-            handle.publisher.clone(),
-            scopes,
-            service.descriptor.effect == ServiceEffect::LocalResource,
-        )?;
+        let manager = self.extensions();
+        let writable = service.descriptor.effect == ServiceEffect::LocalResource;
+        let select = |kind| {
+            scopes
+                .iter()
+                .filter(|scope| scope.kind == kind)
+                .map(|scope| scope.scope.clone())
+                .collect::<BTreeSet<_>>()
+        };
+        let files = select(PermissionKind::File);
+        let network = select(PermissionKind::Network);
+        let turns = ResourceTurns {
+            files: (!files.is_empty())
+                .then(|| manager.file_broker().turn(handle.publisher.clone(), &files, writable))
+                .transpose()?,
+            network: (!network.is_empty())
+                .then(|| {
+                    manager
+                        .network_broker()
+                        .turn(handle.publisher.clone(), &network, writable)
+                })
+                .transpose()?,
+        };
         start_service(
             self.extension_registry_ref(),
             handle,
             Cow::Borrowed(input),
             None,
-            Some(turn),
+            Some(turns),
         )
         .map(PublishedServiceCall)
     }
@@ -393,12 +431,21 @@ impl ServiceFrame {
     }
 }
 
-struct GuestServiceHost(Arc<ServiceFrame>, Option<Arc<FileTurn>>);
+#[derive(Default)]
+struct ResourceTurns {
+    files: Option<Arc<FileTurn>>,
+    network: Option<Arc<HttpTurn>>,
+}
+
+struct GuestServiceHost(Arc<ServiceFrame>, ResourceTurns);
 
 impl Drop for GuestServiceHost {
     fn drop(&mut self) {
-        if let Some(files) = &self.1 {
+        if let Some(files) = &self.1.files {
             files.end();
+        }
+        if let Some(network) = &self.1.network {
+            network.end();
         }
     }
 }
@@ -458,7 +505,7 @@ impl BehaviorServiceHost for GuestServiceHost {
     }
 
     fn start_resource(&self, input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
-        let files = self.1.as_ref().ok_or_else(|| {
+        let files = self.1.files.as_ref().ok_or_else(|| {
             wire_error(diagnostic(
                 DiagnosticPhase::Invoke,
                 DiagnosticCode::PermissionDenied,
@@ -468,6 +515,22 @@ impl BehaviorServiceHost for GuestServiceHost {
         })?;
         let frame = self.0.clone();
         files.start(input, Arc::new(move || frame.check())).map_err(wire_error)
+    }
+
+    fn start_http(&self, input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        let network = self.1.network.as_ref().ok_or_else(|| {
+            wire_error(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::PermissionDenied,
+                &self.0.handle.key,
+                "this call has no local network authority",
+            ))
+        })?;
+        let frame = self.0.clone();
+        let deadline = frame.deadline;
+        network
+            .start(input, Arc::new(move || frame.check()), deadline)
+            .map_err(wire_error)
     }
 
     fn is_cancelled(&self) -> bool {
@@ -490,7 +553,7 @@ fn start_service(
     handle: &PublishedServiceMethod,
     input: Cow<'_, [u8]>,
     parent: Option<Arc<ServiceFrame>>,
-    files: Option<Arc<FileTurn>>,
+    resources: Option<ResourceTurns>,
 ) -> ContractResult<PendingServiceCall> {
     let started = Instant::now();
     if let Some(parent) = &parent {
@@ -499,7 +562,7 @@ fn start_service(
     }
     let live = live_registry(&registry, &handle.key)?;
     let (service, method, wire, worker) = live.service_method(handle)?;
-    if service.descriptor.effect == ServiceEffect::LocalResource && files.is_none() {
+    if service.descriptor.effect == ServiceEffect::LocalResource && resources.is_none() {
         return Err(service_error(
             service,
             DiagnosticPhase::Invoke,
@@ -550,7 +613,7 @@ fn start_service(
                 input.into_owned(),
                 method.budget,
                 deadline,
-                Arc::new(GuestServiceHost(frame.clone(), files)),
+                Arc::new(GuestServiceHost(frame.clone(), resources.unwrap_or_default())),
             )?,
         ),
         ServiceWorker::Native(worker) => ServicePending::Native(worker.start_service(

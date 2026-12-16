@@ -19,6 +19,8 @@ mod authored;
 mod commands;
 pub(crate) mod file_broker;
 pub use file_broker::FileRootAccess;
+pub(crate) mod network_broker;
+pub use network_broker::{HttpEndpoint, HttpMethod};
 pub(crate) mod guest;
 mod modifiers;
 mod prepared;

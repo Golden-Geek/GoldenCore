@@ -121,6 +121,13 @@ export interface WritableFileResource extends FileResource {
 	write(bytes: Uint8Array): Promise<void>;
 }
 
+export interface HttpResource {
+	/** Send one request to the selected endpoint. The URL and method come from local approval. */
+	request(body?: Uint8Array): Promise<{ readonly status: number; readonly body: Uint8Array }>;
+	/** Close this endpoint handle and cancel its pending request. */
+	close(): Promise<void>;
+}
+
 type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
 	readonly features: {
 		candidates(contract: keyof FeatureContracts & string): readonly string[];
@@ -130,6 +137,8 @@ type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
 		openFile(scope: string, path: string, mode: 'read'): Promise<ReadableFileResource>;
 		openFile(scope: string, path: string, mode: 'write'): Promise<WritableFileResource>;
 		openFile(scope: string, path: string, mode: 'read' | 'write'): Promise<ReadableFileResource | WritableFileResource>;
+		/** Open a locally approved HTTP(S) endpoint for this call. Requests and replies are bounded to 64 KiB. */
+		openHttp(scope: string): Promise<HttpResource>;
 	};
 	readonly services: {
 		resolve<K extends U[number]['key'] & keyof ServiceContracts,
