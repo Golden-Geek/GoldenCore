@@ -93,6 +93,7 @@ pub(in super::super) fn pair() -> io::Result<(ControlPipe, OwnedHandle)> {
             server,
             event: unsafe { OwnedHandle::from_raw_handle(event.0) },
             ready: Ready::Empty,
+            owner: None,
         },
         child,
     ))
@@ -144,6 +145,7 @@ pub struct ControlPipe {
     server: OwnedHandle,
     event: OwnedHandle,
     ready: Ready,
+    pub(in super::super) owner: Option<std::sync::Arc<()>>,
 }
 
 enum Ready {

@@ -173,6 +173,7 @@ fn concurrent_producers_publish_every_accepted_item() {
         producers.push(thread::spawn(move || {
             start.wait();
             sender.send(value).expect("receiver is alive");
+            drop(sender);
             complete_tx.send(()).expect("observer is alive");
         }));
     }

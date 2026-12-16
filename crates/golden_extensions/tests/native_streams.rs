@@ -87,8 +87,19 @@ fn offer(key: u64, slots: u8, slot_bytes: u32, overflow: NativeStreamOverflow) -
 
 fn exchange(from: &mut NativeSession, to: &mut NativeSession) -> Option<NativeDelivery> {
     let mut wire = Vec::new();
-    assert_eq!(from.write_next(&mut wire, NOW).unwrap(), NativeWrite::Sent);
-    to.read_next(&mut wire.as_slice(), || NOW).unwrap()
+    let write = from.write_next(&mut wire, NOW).unwrap();
+    let received = to.read_next(&mut wire.as_slice(), || NOW).unwrap();
+    match (write, &received) {
+        (
+            NativeWrite::StreamOffered(id),
+            Some(NativeDelivery::Stream(NativeStreamDelivery::Offer { stream_id, .. })),
+        ) => {
+            assert_eq!(id, *stream_id);
+        }
+        (NativeWrite::Sent | NativeWrite::StreamOffered(_), _) => {}
+        _ => panic!("expected a complete frame"),
+    }
+    received
 }
 
 fn open(host: &mut NativeSession, helper: &mut NativeSession, offer: NativeStreamOffer) -> WireCounter {

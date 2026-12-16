@@ -187,7 +187,7 @@ impl Process {
         let mut supervisor = self.supervisor.lock().expect("native supervisor poisoned");
         supervisor.observe()?;
         if supervisor.exit.is_none()
-            && let Err(error) = supervisor.channel.0.shutdown(std::net::Shutdown::Write)
+            && let Err(error) = supervisor.channel.socket.shutdown(std::net::Shutdown::Write)
             && error.kind() != io::ErrorKind::NotConnected
         {
             return Err(error);
@@ -247,7 +247,7 @@ impl Drop for Supervisor {
         if !self.reaped {
             // Closing the owner's write direction requests termination even
             // when no other request reached the supervisor.
-            let _ = self.channel.0.shutdown(std::net::Shutdown::Write);
+            let _ = self.channel.socket.shutdown(std::net::Shutdown::Write);
             let pid = self.pid;
             let _ = thread::Builder::new()
                 .name("golden-native-macos-reap".into())

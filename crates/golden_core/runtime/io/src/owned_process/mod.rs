@@ -1,5 +1,7 @@
 //! Owned executable trees. Create, observe, wait and release these on an IO/background owner.
 //! No shell, process-name adoption, elevation fallback, readiness or restart policy is provided.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+use std::sync::Arc;
 use std::{
     ffi::OsString,
     io,
@@ -9,6 +11,9 @@ use std::{
 
 mod creation;
 pub use creation::CreateError;
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod shared_mapping;
 
 #[cfg(windows)]
 mod windows;
@@ -132,8 +137,8 @@ impl std::error::Error for ResumeError {
 impl SuspendedProcess {
     pub fn create(spec: &ProcessSpec) -> Result<Self, CreateError> {
         platform::Process::create(spec)
-            .map(|process| Self(OwnedProcess(process)))
-            .map_err(|error| error.map_owner(OwnedProcess))
+            .map(|process| Self(OwnedProcess::new(process)))
+            .map_err(|error| error.map_owner(OwnedProcess::new))
     }
 
     /// Creates an owned process held before execution with one inherited control endpoint.
@@ -145,8 +150,8 @@ impl SuspendedProcess {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let (control, child) = unix_control::pair()?;
         let process =
-            platform::Process::create_with_control(spec, child).map_err(|error| error.map_owner(OwnedProcess))?;
-        Ok((Self(OwnedProcess(process)), control))
+            platform::Process::create_with_control(spec, child).map_err(|error| error.map_owner(OwnedProcess::new))?;
+        Ok(Self::bind_control(process, control))
     }
 
     /// Holds a native executable before execution, resolving its image from
@@ -157,9 +162,16 @@ impl SuspendedProcess {
         image: &std::fs::File,
     ) -> Result<(Self, ControlPipe), CreateError> {
         let (control, child) = unix_control::pair()?;
-        let process =
-            platform::Process::create_with_image(spec, child, image).map_err(|error| error.map_owner(OwnedProcess))?;
-        Ok((Self(OwnedProcess(process)), control))
+        let process = platform::Process::create_with_image(spec, child, image)
+            .map_err(|error| error.map_owner(OwnedProcess::new))?;
+        Ok(Self::bind_control(process, control))
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    fn bind_control(process: platform::Process, mut control: ControlPipe) -> (Self, ControlPipe) {
+        let owner = Arc::new(());
+        control.owner = Some(owner.clone());
+        (Self(OwnedProcess(process, Some(owner))), control)
     }
     pub fn id(&self) -> u32 {
         self.0.id()
@@ -200,8 +212,19 @@ pub fn has_macos_native_owner() -> bool {
 
 /// Sole ownership of a launched process tree, not proof that an app/sender is ready.
 /// Drop requests tree termination without waiting. Keep the owner and use wait_tree to prove retirement.
-pub struct OwnedProcess(platform::Process);
+pub struct OwnedProcess(
+    platform::Process,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))] Option<Arc<()>>,
+);
 impl OwnedProcess {
+    fn new(process: platform::Process) -> Self {
+        Self(
+            process,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            None,
+        )
+    }
+
     pub fn id(&self) -> u32 {
         self.0.id()
     }

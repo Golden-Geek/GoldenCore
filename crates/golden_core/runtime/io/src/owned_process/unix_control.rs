@@ -72,18 +72,26 @@ fn socket_property(fd: RawFd, option: libc::c_int) -> io::Result<libc::c_int> {
 }
 
 /// The host's private socket endpoint. Use on its IO owner.
-pub struct ControlPipe(pub(super) UnixStream);
+pub struct ControlPipe {
+    pub(super) socket: UnixStream,
+    pub(super) owner: Option<std::sync::Arc<()>>,
+}
 
 impl ControlPipe {
+    #[cfg(target_os = "linux")]
+    pub(super) fn internal(socket: UnixStream) -> Self {
+        Self { socket, owner: None }
+    }
+
     pub(super) fn nonblocking(socket: UnixStream) -> io::Result<Self> {
         // Darwin can block on a full Unix socket despite MSG_DONTWAIT on send.
         socket.set_nonblocking(true)?;
-        Ok(Self(socket))
+        Ok(Self { socket, owner: None })
     }
 
     /// Returns true for input or EOF without consuming a byte.
     pub fn wait_readable(&mut self, deadline: Instant) -> io::Result<bool> {
-        poll(self.0.as_raw_fd(), libc::POLLIN, deadline)
+        poll(self.socket.as_raw_fd(), libc::POLLIN, deadline)
     }
 
     /// Borrows the socket through a single absolute frame deadline.
@@ -100,7 +108,7 @@ pub struct ControlPipeIo<'a> {
 
 impl Read for ControlPipeIo<'_> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let fd = self.pipe.0.as_raw_fd();
+        let fd = self.pipe.socket.as_raw_fd();
         transfer(fd, libc::POLLIN, self.deadline, || {
             // SAFETY: bytes is a writable borrowed buffer for the syscall.
             unsafe { libc::recv(fd, bytes.as_mut_ptr().cast(), bytes.len(), libc::MSG_DONTWAIT) }
@@ -110,7 +118,7 @@ impl Read for ControlPipeIo<'_> {
 
 impl Write for ControlPipeIo<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let fd = self.pipe.0.as_raw_fd();
+        let fd = self.pipe.socket.as_raw_fd();
         transfer(fd, libc::POLLOUT, self.deadline, || {
             // SAFETY: bytes is a readable borrowed buffer for the syscall.
             unsafe {
@@ -129,7 +137,7 @@ impl Write for ControlPipeIo<'_> {
     }
 }
 
-fn transfer(
+pub(super) fn transfer(
     fd: RawFd,
     events: libc::c_short,
     deadline: Instant,

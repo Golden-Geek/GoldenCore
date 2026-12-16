@@ -73,6 +73,29 @@ a platform broker, a live generation lease, a separate shared-stream grant and
 a host-wide budget. The [wire fixture](../../crates/golden_extensions/tests/fixtures/native-shared-stream-v1.json)
 shows the control messages independent of the mapping implementation.
 
+Golden IO transfers the mapped object on the private endpoint immediately after
+the control session writes its offer. The helper checks the increasing mapping
+key before attaching. A transfer failure retires the channel and helper. The
+host retains the mapping until acknowledged detach or verified process-tree
+exit. The helper owns a writable view and the host copies from a read-only view.
+[Golden IO mapping API](../../crates/golden_core/runtime/io/src/owned_process/shared_mapping.rs)
+
+Windows transfers a non-inheritable handle to an anonymous paging-file section
+directly into the owned root process. Linux passes a `memfd` whose length is
+sealed. macOS passes a POSIX shared memory descriptor, unlinks its name before
+transfer, and relies on the kernel's one-time length assignment. Both Unix
+platforms pass descriptors with `SCM_RIGHTS`.
+[Windows mapping](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile)
+· [Windows handle duplication](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
+· [Linux sealing](https://man7.org/linux/man-pages/man2/F_ADD_SEALS.2const.html)
+· [XNU shared memory](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/posix_shm.c)
+
+The [owned-process mapping fixture](../../crates/golden_extensions/tests/fixtures/native_shared_mapping.rs)
+uses real mappings to verify frames larger than the control limit, slot reuse,
+detach, helper death with outstanding slots, and rejection of a mismatched key.
+Production stream admission still requires a generation-scoped budget, grants,
+and a consumer API.
+
 ## Request accounting
 
 The [session core](../../crates/golden_extensions/src/native_helper/session/mod.rs)

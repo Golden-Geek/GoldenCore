@@ -34,7 +34,7 @@ fn native_post_create_rejection_returns_a_retirement_owner_without_executing_tar
             .err()
             .expect("forced post-create rejection");
         assert_eq!(error.error().raw_os_error(), Some(5));
-        let (error, owner) = error.map_owner(OwnedProcess).into_parts();
+        let (error, owner) = error.map_owner(OwnedProcess::new).into_parts();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         let owner = owner.expect("a created root must remain owned through failure");
         assert_ne!(owner.id(), 0);

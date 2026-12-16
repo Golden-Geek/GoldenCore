@@ -124,6 +124,8 @@ pub enum NativeDelivery {
 pub enum NativeWrite {
     Idle,
     Sent,
+    /// The owner must send this stream's mapping record before writing another frame.
+    StreamOffered(WireCounter),
     Expired(WireCounter),
 }
 
@@ -380,7 +382,13 @@ impl NativeSession {
                 self.rx.release(returned);
             }
             Sent::Lifecycle(sent) => self.lifecycle_frame_sent(sent, now),
-            Sent::Stream(sent) => self.streams.written(sent),
+            Sent::Stream(sent) => {
+                if let StreamWrite::Open(id) = sent {
+                    self.streams.written(StreamWrite::Open(id));
+                    return Ok(NativeWrite::StreamOffered(id));
+                }
+                self.streams.written(sent);
+            }
         }
         Ok(NativeWrite::Sent)
     }

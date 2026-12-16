@@ -326,6 +326,7 @@ fn drive(
         }
         match write.map_err(protocol)? {
             NativeWrite::Sent => continue,
+            NativeWrite::StreamOffered(_) => return Err(protocol("native mapping broker is unavailable")),
             NativeWrite::Expired(id) => {
                 traffic.deliver(
                     &control.traffic,

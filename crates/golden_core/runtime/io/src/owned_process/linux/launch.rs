@@ -69,8 +69,8 @@ impl Launch {
         Ok((
             pid,
             Gate {
-                start: ControlPipe(start),
-                status: ControlPipe(status),
+                start: ControlPipe::internal(start),
+                status: ControlPipe::internal(status),
             },
         ))
     }

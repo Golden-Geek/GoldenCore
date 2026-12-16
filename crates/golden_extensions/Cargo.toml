@@ -18,6 +18,12 @@ thiserror.workspace = true
 ts-rs.workspace = true
 uuid.workspace = true
 
-[target.'cfg(windows)'.dev-dependencies]
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dev-dependencies]
 golden_io.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
 windows = { version = "=0.61.3", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+
+[[test]]
+name = "native_shared_mapping"
+harness = false

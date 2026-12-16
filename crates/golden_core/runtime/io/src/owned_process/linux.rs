@@ -191,7 +191,7 @@ impl Watchdog {
         let pid = fork_watchdog(&reader, &kill)?;
         drop(reader);
         let mut watchdog = Self {
-            lifeline: Some(ControlPipe(lifeline)),
+            lifeline: Some(ControlPipe::internal(lifeline)),
             process: Child::new(pid),
         };
         let mut ready = [0];

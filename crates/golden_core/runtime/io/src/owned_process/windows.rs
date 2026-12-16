@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     io,
     mem::size_of,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     sync::{Arc, Mutex, MutexGuard, mpsc},
     thread::JoinHandle,
 };
@@ -199,6 +199,10 @@ impl Process {
     }
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    pub(super) fn root_handle(&self) -> BorrowedHandle<'_> {
+        self.root.as_handle()
     }
     pub fn resume(&mut self) -> io::Result<()> {
         drop(self.observation()?);
