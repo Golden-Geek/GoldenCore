@@ -21,8 +21,8 @@ use crate::{
         Participation, PermissionKind, PermissionScope, PreparedAuthoredType, PublishedRoutes, QualifiedId,
         RegistrySnapshot, ResolutionInput, ResolutionPlan, SdkExport, WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
-        modifier_selections, prepare_published_decisions, prepare_services, resolve_extensions, sort_diagnostics,
-        validate_modifier_candidate,
+        modifier_selections, prepare_published_decisions, prepare_services, prepare_views, resolve_extensions,
+        sort_diagnostics, validate_modifier_candidate,
     },
 };
 
@@ -944,6 +944,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 let published = PublishedRoutes {
                     decisions: prepare_published_decisions(&base, &plan)?,
                     services: prepare_services(&base, &plan)?,
+                    views: prepare_views(&plan, &artifacts)?,
                 };
                 let mut blueprints =
                     prepare_blueprints::<T>(&base, &plan, |key| published.decisions.contains_key(key))?;

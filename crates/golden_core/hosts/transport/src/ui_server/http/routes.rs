@@ -10,6 +10,9 @@ pub(super) enum HttpRoute {
     WebSocket,
     UserContexts,
     ExtensionCommands,
+    ExtensionViews,
+    ExtensionView,
+    ExtensionViewShell,
     BrowserPreview,
     PresetPreview,
     Snapshot,
@@ -41,6 +44,9 @@ impl HttpRoute {
             ("GET", "/api/ui/ws") => Self::WebSocket,
             ("GET", "/api/ui/user-contexts") => Self::UserContexts,
             ("GET", "/api/ui/extension-commands") => Self::ExtensionCommands,
+            ("GET", "/api/ui/extension-views") => Self::ExtensionViews,
+            ("POST", "/api/ui/extension-view") => Self::ExtensionView,
+            ("GET", "/.well-known/golden-extension-view") => Self::ExtensionViewShell,
             ("POST", "/api/ui/browser-preview") => Self::BrowserPreview,
             ("POST", "/api/ui/preset-preview") => Self::PresetPreview,
             ("POST", "/api/ui/snapshot") => Self::Snapshot,
@@ -65,13 +71,15 @@ impl HttpRoute {
 
     pub(super) const fn capability(self) -> Option<Capability> {
         match self {
-            Self::Discovery | Self::Health | Self::Bootstrap | Self::Unknown => None,
+            Self::Discovery | Self::Health | Self::Bootstrap | Self::ExtensionViewShell | Self::Unknown => None,
             Self::Revoke => Some(Capability::Session),
             Self::WebSocket
             | Self::BrowserPreview
             | Self::PresetPreview
             | Self::UserContexts
             | Self::ExtensionCommands
+            | Self::ExtensionViews
+            | Self::ExtensionView
             | Self::Snapshot
             | Self::Replay
             | Self::ReferenceTargets

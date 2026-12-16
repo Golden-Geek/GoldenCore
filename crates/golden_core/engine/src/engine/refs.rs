@@ -20,6 +20,12 @@ pub(crate) struct NodeAttachment {
     pub(super) serial: u64,
 }
 
+impl NodeAttachment {
+    pub(crate) fn serial(self) -> u64 {
+        self.serial
+    }
+}
+
 impl<T: Node> Engine<T> {
     /// Builds a runtime lookup map from persistent UUID to current node id.
     pub fn uuid_to_node_id_map(&self) -> HashMap<NodeUuid, NodeId> {

@@ -3,6 +3,7 @@ import type {
 	FeatureRequirement,
 	PackageDependency,
 	PackageManifest,
+	ParamValue,
 	ServiceAvailability,
 	ServiceDescriptor,
 	ServiceRequirement
@@ -23,6 +24,12 @@ export type {
 /** Extended by the selected host and any imported publisher SDKs. */
 export interface FeatureContracts {}
 export interface ServiceContracts {}
+
+/** An isolated view runs in a worker and returns text for the host to render. */
+export type ExtensionViewRenderer = (input: {
+	readonly title: string;
+	readonly fields: Readonly<Record<string, ParamValue>>;
+}) => string | Promise<string>;
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type WithDefaults<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;

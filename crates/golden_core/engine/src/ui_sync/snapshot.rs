@@ -165,6 +165,9 @@ impl<T: Node> Engine<T> {
                 uuid: node_data.meta.uuid,
                 decl_id: node_data.meta.decl_id.clone(),
                 node_type: node.get_type().to_string(),
+                authored_type: self
+                    .authored_extension_type(node_id)
+                    .map(|identity| identity.id.to_string()),
                 meta: UiNodeMetaDto {
                     short_name: node_data.meta.short_name.clone(),
                     label: node_data.meta.label.clone(),
@@ -552,6 +555,9 @@ impl<T: Node> Engine<T> {
             uuid: node_data.meta.uuid,
             decl_id: node_data.meta.decl_id.clone(),
             node_type,
+            authored_type: self
+                .authored_extension_type(node_id)
+                .map(|identity| identity.id.to_string()),
             meta: UiNodeMetaDto {
                 short_name: node_data.meta.short_name.clone(),
                 label: node_data.meta.label.clone(),

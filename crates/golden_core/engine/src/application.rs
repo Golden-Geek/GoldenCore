@@ -16,6 +16,7 @@ mod extension_commands;
 mod extension_gestures;
 mod extension_manager;
 mod extension_observation;
+mod extension_view;
 mod project_document;
 mod project_persistence;
 mod project_replacement;

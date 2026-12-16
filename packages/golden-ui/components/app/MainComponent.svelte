@@ -46,6 +46,8 @@
 	import { appState } from '../../store/workbench.svelte';
 
 	import UnknownPanel from '../panels/UnknownPanel.svelte';
+	import ExtensionViewPanel from '../panels/extensions/ExtensionViewPanel.svelte';
+	import { EXTENSION_VIEW_PANEL } from '../../store/extension-views.svelte';
 	import Outliner from '../panels/outliner/OutlinerPanel.svelte';
 	import InspectorPanel from '../panels/inspector/InspectorPanel.svelte';
 	import TextEditorPanel from '../panels/text-editor/TextEditorPanel.svelte';
@@ -97,6 +99,13 @@
 	};
 
 	const goldenPanelDefinitions: Record<string, PanelDefinition> = {
+		[EXTENSION_VIEW_PANEL]: {
+			panelType: EXTENSION_VIEW_PANEL,
+			title: 'Extension Editor',
+			component: ExtensionViewPanel,
+			renderPolicy: 'always',
+			origin: 'golden'
+		},
 		inspector: {
 			panelType: 'inspector',
 			title: 'Inspector',
@@ -211,6 +220,7 @@
 	});
 	const availablePanelDefinitions = $derived(
 		Object.values(panelDefinitions)
+			.filter((definition) => definition.panelType !== EXTENSION_VIEW_PANEL)
 			.filter(
 				(definition) =>
 					(definition.panelType !== PRESET_MANAGER_PANEL &&

@@ -22,6 +22,7 @@ mod modifiers;
 mod project_choices;
 mod published;
 mod service;
+mod view;
 pub use authored::AUTHORED_ITEM_KIND;
 pub(crate) use authored::{
     AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, PreparedAuthoredType, collection_row_item,
@@ -33,6 +34,7 @@ pub(crate) use published::prepare_published_decisions;
 pub use published::{PublishedDecision, PublishedDecisionDescription};
 pub(crate) use service::prepare_services;
 pub use service::{PublishedServiceCall, PublishedServiceMethod};
+pub(crate) use view::prepare_views;
 
 type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
@@ -43,6 +45,7 @@ type GuestWire = (CompiledSchema, CompiledSchema);
 pub(crate) struct PublishedRoutes {
     pub(crate) decisions: published::PublishedDecisions,
     pub(crate) services: service::PublishedServices,
+    pub(crate) views: view::PublishedViews,
 }
 
 struct ContractEntry {
@@ -345,6 +348,13 @@ impl RegistrySnapshot {
                     .iter()
                     .filter(|(key, _)| plan.services.iter().any(|entry| &entry.descriptor.key == *key))
                     .map(|(key, service)| (key.clone(), service.clone()))
+                    .collect(),
+                views: self
+                    .published
+                    .views
+                    .iter()
+                    .filter(|(_, view)| kept(&view.package))
+                    .map(|(id, view)| (id.clone(), view.clone()))
                     .collect(),
             },
             epoch,

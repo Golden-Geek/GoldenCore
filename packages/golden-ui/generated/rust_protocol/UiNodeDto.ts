@@ -28,6 +28,10 @@ decl_id: DeclId,
  */
 node_type: string,
 /**
+ * Qualified declaration of a package-authored item, when present.
+ */
+authored_type?: string,
+/**
  * User-facing metadata.
  */
 meta: UiNodeMetaDto,

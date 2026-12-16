@@ -342,6 +342,7 @@ export interface UiNodeDto {
 	uuid: string;
 	decl_id: string;
 	node_type: string;
+	authored_type?: string;
 	meta: UiNodeMetaDto;
 	data: UiNodeDataDto;
 	user_role: UiUserNodeRole;
@@ -796,6 +797,11 @@ export type UiBrowserPreview = (
 } | null>;
 
 export interface UiClient {
+	extensionViews?(): Promise<import('./generated/extension_contracts/ExtensionViewDescriptor').ExtensionViewDescriptor[]>;
+	readExtensionView?(
+		request: import('./generated/extension_contracts/ExtensionViewRequest').ExtensionViewRequest
+	): Promise<import('./generated/extension_contracts/ExtensionViewContent').ExtensionViewContent>;
+	extensionViewShellUrl?(): string;
 	/** App-owned extension item commands on the current host. */
 	extensionCommands?(): Promise<
 		import('./generated/extension_contracts/ExtensionItemCommand').ExtensionItemCommand[]

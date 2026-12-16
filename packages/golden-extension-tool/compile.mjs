@@ -55,8 +55,10 @@ export async function buildProject({ root, host, dependencies = [], output, oper
 			files.set(name, bytes);
 		};
 		const { manifest, behavior, assets, ui } = metadata;
-		if (!Array.isArray(assets) || !Array.isArray(ui) || (manifest.variants !== undefined && !Array.isArray(manifest.variants))) {
-			fail('invalid_package', 'assets, ui and variants must be arrays.');
+		if (!Array.isArray(assets) || !Array.isArray(ui)
+			|| (manifest.variants !== undefined && !Array.isArray(manifest.variants))
+			|| (manifest.views !== undefined && !Array.isArray(manifest.views))) {
+			fail('invalid_package', 'assets, ui, variants and views must be arrays.');
 		}
 		const assetNames = new Set(assets);
 		if (assetNames.size !== assets.length) fail('conflict', 'An asset is declared more than once.');
@@ -72,6 +74,8 @@ export async function buildProject({ root, host, dependencies = [], output, oper
 			for (const [name, bytes] of result) add(name, bytes);
 		}
 		const browserEntries = [];
+		const viewEntries = [];
+		const viewModules = new Set((manifest.views ?? []).map(view => view?.module));
 		for (const view of ui) {
 			if (!view || typeof view.path !== 'string' || !view.path.endsWith('.js') || !view.path.startsWith('ui/')) {
 				fail('invalid_package', 'Each browser entry requires an output path at ui/*.js.');
@@ -79,7 +83,7 @@ export async function buildProject({ root, host, dependencies = [], output, oper
 			claim(view.path);
 			if (debug) claim(view.path + '.map');
 			const source = authoredPath(inputs.root, view.entry, 'Browser entry');
-			browserEntries.push(source);
+			(viewModules.has(view.path) ? viewEntries : browserEntries).push(source);
 			const result = await bundle(inputs, source, view.path, true, debug);
 			for (const [name, bytes] of result) add(name, bytes);
 		}
@@ -97,6 +101,7 @@ export async function buildProject({ root, host, dependencies = [], output, oper
 		}
 		typecheck(inputs, [entry, ...declarations], false, scratch);
 		if (browserEntries.length) typecheck(inputs, browserEntries, true, scratch);
+		if (viewEntries.length) typecheck(inputs, viewEntries, true, scratch, true);
 
 		const options = hostOptions(hostSnapshot, dependencySnapshots);
 		const args = output ? ['publish', candidate, output] : [operation, candidate];
@@ -234,13 +239,14 @@ function checkBundle(root, entry, source) {
 	visit(file);
 }
 
-function typecheck(inputs, entries, browser, scratch) {
+function typecheck(inputs, entries, browser, scratch, view = false) {
 	const options = {
 		strict: true, noEmit: true, target: browser ? ts.ScriptTarget.ES2022 : ts.ScriptTarget.ES2020,
 		module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
-		lib: browser ? ['lib.es2022.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'] : ['lib.es2020.d.ts'],
+		lib: view ? ['lib.es2022.d.ts', 'lib.webworker.d.ts']
+			: browser ? ['lib.es2022.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'] : ['lib.es2020.d.ts'],
 		allowJs: true, checkJs: true, noUncheckedSideEffectImports: true, types: [],
-		paths: browser ? {} : { '@golden/sdk': [path.join(SDK_ROOT, 'index.d.ts')] }
+		paths: view || !browser ? { '@golden/sdk': [path.join(SDK_ROOT, 'index.d.ts')] } : {}
 	};
 	const tsLib = path.dirname(ts.getDefaultLibFilePath(options));
 	const host = ts.createCompilerHost(options);

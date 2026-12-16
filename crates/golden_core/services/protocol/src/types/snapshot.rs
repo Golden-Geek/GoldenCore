@@ -221,6 +221,10 @@ pub struct UiNodeDto {
     pub decl_id: DeclId,
     /// Runtime node type identifier.
     pub node_type: String,
+    /// Qualified declaration of a package-authored item, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub authored_type: Option<String>,
     /// User-facing metadata.
     pub meta: UiNodeMetaDto,
     /// Node payload summary.

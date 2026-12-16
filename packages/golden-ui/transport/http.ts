@@ -8,6 +8,9 @@ import type {
 	UiScriptState
 } from '../types';
 import type { ExtensionItemCommand } from '../generated/extension_contracts/ExtensionItemCommand';
+import type { ExtensionViewDescriptor } from '../generated/extension_contracts/ExtensionViewDescriptor';
+import type { ExtensionViewContent } from '../generated/extension_contracts/ExtensionViewContent';
+import type { ExtensionViewRequest } from '../generated/extension_contracts/ExtensionViewRequest';
 import type { ScriptUiState as RustScriptState } from '../generated/rust_protocol/ScriptUiState';
 import type { UiParamControlInfoDto as RustUiParamControlInfoResponse } from '../generated/rust_protocol/UiParamControlInfoDto';
 import type { UiParamControlInfoRequest as RustParamControlInfoRequest } from '../generated/rust_protocol/UiParamControlInfoRequest';
@@ -83,6 +86,9 @@ interface PostJsonOptions {
 }
 
 export interface UiHttpAuxiliaryClient {
+	extensionViews(): Promise<ExtensionViewDescriptor[]>;
+	readExtensionView(request: ExtensionViewRequest): Promise<ExtensionViewContent>;
+	extensionViewShellUrl(): string;
 	extensionCommands(): Promise<ExtensionItemCommand[]>;
 	browserPreview: UiBrowserPreview;
 	presetPreview(
@@ -191,6 +197,18 @@ export const createHttpAuxiliaryClient = (
 	};
 
 	const client: UiHttpAuxiliaryClient = {
+		async extensionViews(): Promise<ExtensionViewDescriptor[]> {
+			const response = await authenticatedFetch('/extension-views', {
+				method: 'GET',
+				cache: 'no-store',
+				signal: AbortSignal.timeout(DEFAULT_POST_TIMEOUT_MS)
+			});
+			if (!response.ok)
+				throw formatHttpError('GET extension views', response, await response.text());
+			return response.json();
+		},
+		readExtensionView: (request) => postJson<ExtensionViewContent>('/extension-view', request),
+		extensionViewShellUrl: () => new URL('/.well-known/golden-extension-view', baseUrl).href,
 		async extensionCommands(): Promise<ExtensionItemCommand[]> {
 			const response = await authenticatedFetch('/extension-commands', {
 				method: 'GET',

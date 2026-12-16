@@ -15,6 +15,7 @@ mod schema;
 mod sdk;
 mod service;
 mod store;
+mod view;
 
 pub use archive::{ArchiveLimits, PackagePath};
 pub use authored::*;
@@ -30,3 +31,4 @@ pub use schema::*;
 pub use sdk::{PublisherDescription, SdkExport};
 pub use service::*;
 pub use store::{PackageProfile, PackagePublication, PackageStore};
+pub use view::*;

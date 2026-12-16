@@ -1,0 +1,78 @@
+use super::*;
+
+pub(crate) type PublishedViews = BTreeMap<QualifiedId, PreparedView>;
+
+#[derive(Clone)]
+pub(crate) struct PreparedView {
+    pub(crate) package: PackageId,
+    pub(crate) declaration: Arc<ExtensionViewDeclaration>,
+    pub(crate) source: Arc<str>,
+}
+
+pub(crate) fn prepare_views(plan: &ResolutionPlan, artifacts: &[PackageArtifact]) -> ContractResult<PublishedViews> {
+    let mut views = BTreeMap::new();
+    for artifact in artifacts {
+        let manifest = artifact.manifest();
+        let package = &manifest.id;
+        if !plan
+            .active
+            .get(package)
+            .is_some_and(|active| active.selection.digest == artifact.digest())
+        {
+            continue;
+        }
+        for declaration in &manifest.views {
+            if views.len() >= MAX_REGISTRATIONS {
+                let mut diagnostic = Diagnostic::new(
+                    DiagnosticPhase::Prepare,
+                    DiagnosticCode::Deferred,
+                    "the host view catalog is full",
+                );
+                diagnostic.package = Some(package.clone());
+                return Err(Box::new(diagnostic));
+            }
+            let id = QualifiedId::new(package.clone().into(), declaration.id.clone());
+            let source = artifact
+                .file(declaration.module.as_str())
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .expect("checked archive has the declared UTF-8 module");
+            views.insert(
+                id,
+                PreparedView {
+                    package: package.clone(),
+                    declaration: Arc::new(declaration.clone()),
+                    source: Arc::from(source),
+                },
+            );
+        }
+    }
+    Ok(views)
+}
+
+impl RegistrySnapshot {
+    /// Current view catalog, excluding editors whose projection grant is unavailable.
+    pub fn extension_views(&self) -> impl Iterator<Item = ExtensionViewDescriptor> + '_ {
+        self.published.views.keys().filter_map(|id| {
+            let (view, lease) = self.extension_view(id)?;
+            Some(ExtensionViewDescriptor {
+                id: id.clone(),
+                label: view.declaration.label.clone(),
+                target: view.declaration.target.clone(),
+                generation: lease.identity().generation,
+                fields: view.declaration.fields.clone(),
+            })
+        })
+    }
+
+    pub(crate) fn extension_view(&self, id: &QualifiedId) -> Option<(&PreparedView, &ExtensionLease)> {
+        let view = self.published.views.get(id)?;
+        let lease = self.leases.get(&view.package).filter(|lease| lease.is_live())?;
+        let active = self.plan()?.active.get(&view.package)?;
+        (view.declaration.fields.is_empty()
+            || active
+                .grants
+                .iter()
+                .any(|grant| grant.kind == PermissionKind::ProjectRead && grant.scope == view.declaration.id))
+        .then_some((view, lease))
+    }
+}

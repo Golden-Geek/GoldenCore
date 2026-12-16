@@ -30,6 +30,7 @@ export type DiagnosticDetails = {
 path: string, dependencyChain: Array<PackageId>, expected: string | null, actual: string | null, source: SourceLocation | null, recovery: string | null, affectedChoices: Array<ImplementationKey>, };
 export type DiagnosticPhase = "inspect" | "resolve" | "prepare" | "publish" | "invoke" | "retire";
 export type ExecutionClass = "rust" | "quickJs" | "wasm" | "video" | "audio" | "nativeHelper";
+export type ExtensionViewDeclaration = { id: LocalId, label: string, target: QualifiedId, module: PackagePath, fields?: Array<LocalId>, };
 export type FallbackPolicy = "rejectInvocation" | "useBuiltIn";
 export type FeatureBudget = { maxInputBytes: number, maxOutputBytes: number, timeoutMs: number, };
 export type FeatureReference = { id: ContractId, major: number, };
@@ -83,7 +84,7 @@ export type PackageDependency = { id: PackageId, range: VersionRange, optional: 
 export type PackageFile = { path: PackagePath, bytes: number, sha256: ContentDigest, };
 export type PackageFormat = "golden.package/1";
 export type PackageId = string;
-export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: PackageId, name: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: PackageId, name: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
 export type PackagePath = string;
 export type PackageVersion = string;
 export type ParamValue = { "Trigger": never[] } | { "Int": number } | { "Float": number } | { "Str": string } | { "Bytes": Array<number> } | { "File": string } | { "Enum": string } | { "Bool": boolean } | { "CssValue": CssValue } | { "Vec2": [number, number] } | { "Vec3": [number, number, number] } | { "Color": [number, number, number, number] } | { "Reference": NodeReference };

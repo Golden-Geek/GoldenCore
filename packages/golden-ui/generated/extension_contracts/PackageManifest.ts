@@ -2,6 +2,7 @@
 import type { AuthoredType } from "./AuthoredType";
 import type { ContractDescriptor } from "./ContractDescriptor";
 import type { Contribution } from "./Contribution";
+import type { ExtensionViewDeclaration } from "./ExtensionViewDeclaration";
 import type { FeatureRequirement } from "./FeatureRequirement";
 import type { PackageDependency } from "./PackageDependency";
 import type { PackageFile } from "./PackageFile";
@@ -14,4 +15,4 @@ import type { PlatformVariant } from "./PlatformVariant";
 import type { ServiceDescriptor } from "./ServiceDescriptor";
 import type { ServiceRequirement } from "./ServiceRequirement";
 
-export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: PackageId, name: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: PackageId, name: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };

@@ -2,6 +2,7 @@ use super::*;
 
 mod request;
 mod routes;
+mod view_shell;
 pub(super) use request::read_http_request;
 #[cfg(test)]
 pub(super) use request::validate_http_request_size;
@@ -212,6 +213,21 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
             let commands = registry.item_commands().collect::<Vec<_>>();
             write_json(stream, "200 OK", &commands)?;
         }
+        HttpRoute::ExtensionViews => {
+            let registry = state.runtime.extension_registry();
+            let views = registry.extension_views().collect::<Vec<_>>();
+            write_json(stream, "200 OK", &views)?;
+        }
+        HttpRoute::ExtensionView => {
+            let Ok(payload) = serde_json::from_slice(&request.body) else {
+                return write_json_error(stream, "400 Bad Request", "invalid extension view request");
+            };
+            match state.runtime.read_extension_view(payload) {
+                Ok(view) => write_json(stream, "200 OK", &view)?,
+                Err(error) => write_application_error(stream, &error)?,
+            }
+        }
+        HttpRoute::ExtensionViewShell => view_shell::write_shell(stream)?,
         HttpRoute::Snapshot => {
             let request_started = Instant::now();
             let payload: SnapshotRequest = if request.body.is_empty() {

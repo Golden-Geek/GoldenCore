@@ -3,6 +3,7 @@
 	import type { WorkbenchSession } from '../../store/workbench.svelte';
 	import MainComponent from './MainComponent.svelte';
 	import AppHeader from './AppHeader.svelte';
+	import ExtensionViewCatalog from './ExtensionViewCatalog.svelte';
 	import { appState } from '../../store/workbench.svelte';
 	import AppFooter from './AppFooter.svelte';
 	import type { PanelSpawnRequest, UserPanelDefinitionMap } from '../../dockview/panel-types';
@@ -37,6 +38,7 @@
 	httpBaseUrl={props.httpBaseUrl}
 	bootstrapRetryMs={props.bootstrapRetryMs}>
 	{#if session}
+		<ExtensionViewCatalog {session} />
 		<div
 			class="gc-main os-{platform.name}"
 			data-graph-node-count={session.graph.state.nodesById.size}

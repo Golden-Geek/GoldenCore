@@ -13,10 +13,11 @@ use serde_json::Value;
 use ts_rs::TS;
 
 use crate::{
-    ArchiveLimits, AuthoredType, ContentDigest, ContractDescriptor, ContractId, ContractKey, ContractResult,
-    Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass, InvalidIdentity, LocalId, MAX_REGISTRATIONS,
-    Namespace, PackageId, PackagePath, PackageVersion, Participation, PermissionKind, PermissionNeed, SchemaLimits,
-    ServiceDescriptor, ServiceRequirement,
+    ArchiveLimits, AuthoredDefinition, AuthoredType, ContentDigest, ContractDescriptor, ContractId, ContractKey,
+    ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass, ExtensionViewDeclaration,
+    InvalidIdentity, LocalId, MAX_REGISTRATIONS, MAX_VIEW_FIELDS, MAX_VIEW_SOURCE_BYTES, Namespace, PackageId,
+    PackagePath, PackageVersion, Participation, PermissionKind, PermissionNeed, SchemaLimits, ServiceDescriptor,
+    ServiceRequirement,
     archive::{self, MANIFEST_PATH},
     canonical::canonical_serialized,
     payload::decode_bounded_json,
@@ -235,6 +236,9 @@ pub struct PackageManifest {
     pub uses_services: Vec<ServiceRequirement>,
     #[serde(default)]
     pub authored_types: Vec<AuthoredType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ExtensionViewDeclaration>>", optional)]
+    pub views: Vec<ExtensionViewDeclaration>,
     #[serde(default)]
     pub contributes: Vec<Contribution>,
     #[serde(default)]
@@ -299,6 +303,7 @@ impl PackageManifest {
             self.uses_services.len(),
             self.uses_services.iter().map(|service| service.methods.len()).sum(),
             self.authored_types.len(),
+            self.views.len(),
             self.contributes.len(),
             self.variants.len(),
         ]
@@ -453,6 +458,52 @@ impl PackageManifest {
                 definition.checked_fields(limits)?,
                 "/authoredTypes",
             )?;
+        }
+        index_unique("/views", &self.views, |view| &view.id)?;
+        for view in &self.views {
+            let path = format!("/views/{}", view.id);
+            let target = authored
+                .get(&view.target)
+                .ok_or_else(|| invalid_package(&path, "view target must name an authored type owned by the package"))?;
+            let module = view.module.as_str();
+            if view.label.trim().is_empty()
+                || view.label.len() > 128
+                || view.label.chars().any(char::is_control)
+                || !module.starts_with("ui/")
+                || !module.ends_with(".js")
+                || !file_table
+                    .get(&view.module)
+                    .is_some_and(|entry| (1..=MAX_VIEW_SOURCE_BYTES).contains(&entry.bytes))
+            {
+                return Err(invalid_package(
+                    &path,
+                    "view requires a label and a bounded ui/*.js payload",
+                ));
+            }
+            if view.fields.len() > MAX_VIEW_FIELDS
+                || view.fields.iter().collect::<BTreeSet<_>>().len() != view.fields.len()
+                || view.fields.iter().any(|id| {
+                    !target.fields.iter().any(|field| {
+                        &field.id == id && matches!(field.definition, AuthoredDefinition::Parameter { .. })
+                    })
+                })
+            {
+                return Err(invalid_package(
+                    &path,
+                    "view fields must be distinct direct typed parameters",
+                ));
+            }
+            if !view.fields.is_empty()
+                && !self
+                    .permissions
+                    .iter()
+                    .any(|need| need.kind == PermissionKind::ProjectRead && need.scope == view.id)
+            {
+                return Err(invalid_package(
+                    &path,
+                    "view field projection requires projectRead scoped to the view ID",
+                ));
+            }
         }
 
         for entry in &self.contributes {
@@ -750,8 +801,16 @@ impl PackageArtifact {
                     format!("length or SHA-256 mismatch for {}", item.path),
                 ));
             }
-            if manifest.behavior.as_ref() == Some(&item.path) && std::str::from_utf8(data).is_err() {
-                return Err(invalid_package("/behavior", "behavior must use UTF-8"));
+            if std::str::from_utf8(data).is_err() {
+                if manifest.behavior.as_ref() == Some(&item.path) {
+                    return Err(invalid_package("/behavior", "behavior must use UTF-8"));
+                }
+                if let Some(view) = manifest.views.iter().find(|view| view.module == item.path) {
+                    return Err(invalid_package(
+                        &format!("/views/{}", view.id),
+                        "view module must use UTF-8",
+                    ));
+                }
             }
         }
         let digest = ContentDigest::hash(&bytes);
