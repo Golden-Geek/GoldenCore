@@ -142,23 +142,26 @@ fn compare(left: &[u16], right: &[u16]) -> Ordering {
 pub(super) struct Attributes {
     _storage: Vec<usize>,
     _job: Box<HANDLE>,
+    _child: Option<Box<HANDLE>>,
     list: LPPROC_THREAD_ATTRIBUTE_LIST,
 }
 impl Attributes {
-    pub fn new(job: HANDLE) -> io::Result<Self> {
+    pub fn new(job: HANDLE, child: Option<HANDLE>) -> io::Result<Self> {
+        let count = 1 + u32::from(child.is_some());
         let mut bytes = 0;
-        let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut bytes) };
+        let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut bytes) };
         if bytes == 0 || bytes > 65_536 {
             return Err(io::Error::other("invalid process attribute buffer size"));
         }
         let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
         let list = LPPROC_THREAD_ATTRIBUTE_LIST(storage.as_mut_ptr().cast());
         unsafe {
-            InitializeProcThreadAttributeList(Some(list), 1, None, &mut bytes).map_err(os_error)?;
+            InitializeProcThreadAttributeList(Some(list), count, None, &mut bytes).map_err(os_error)?;
         }
         let value = Self {
             _storage: storage,
             _job: Box::new(job),
+            _child: child.map(Box::new),
             list,
         };
         // Boxed value and backing allocation remain stable through CreateProcess and list deletion.
@@ -173,6 +176,18 @@ impl Attributes {
                 None,
             )
             .map_err(os_error)?;
+            if let Some(child) = &value._child {
+                UpdateProcThreadAttribute(
+                    value.list,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                    Some((&**child as *const HANDLE).cast()),
+                    size_of::<HANDLE>(),
+                    None,
+                    None,
+                )
+                .map_err(os_error)?;
+            }
         }
         Ok(value)
     }

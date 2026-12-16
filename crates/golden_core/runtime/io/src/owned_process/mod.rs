@@ -14,6 +14,8 @@ pub use creation::CreateError;
 mod windows;
 #[cfg(windows)]
 use windows as platform;
+#[cfg(windows)]
+pub use windows::control::{CONTROL_HANDLE_ARGUMENT, ControlPipe, ControlPipeIo, take_inherited_control};
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(not(windows))]
@@ -117,6 +119,16 @@ impl SuspendedProcess {
         platform::Process::create(spec)
             .map(|process| Self(OwnedProcess(process)))
             .map_err(|error| error.map_owner(OwnedProcess))
+    }
+
+    /// Creates a suspended job-owned process with exactly one inherited control endpoint.
+    /// The helper receives its endpoint as the last argument.
+    #[cfg(windows)]
+    pub fn create_with_control(spec: &ProcessSpec) -> Result<(Self, ControlPipe), CreateError> {
+        let (control, child) = platform::control::pair()?;
+        let process =
+            platform::Process::create_with_control(spec, child).map_err(|error| error.map_owner(OwnedProcess))?;
+        Ok((Self(OwnedProcess(process)), control))
     }
     pub fn id(&self) -> u32 {
         self.0.id()

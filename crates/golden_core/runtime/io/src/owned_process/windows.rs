@@ -18,6 +18,7 @@ use std::{
     thread::JoinHandle,
 };
 
+pub mod control;
 mod launch;
 mod observer;
 
@@ -52,10 +53,28 @@ struct Observed {
 }
 impl Process {
     pub fn create(spec: &ProcessSpec) -> Result<Self, CreateError<Self>> {
-        Self::start(spec, verify_membership)
+        Self::start(spec, None, verify_membership)
+    }
+
+    pub fn create_with_control(spec: &ProcessSpec, child: OwnedHandle) -> Result<Self, CreateError<Self>> {
+        let mut spec = spec.clone();
+        if spec
+            .arguments
+            .iter()
+            .any(|arg| arg.to_string_lossy().starts_with(control::CONTROL_HANDLE_ARGUMENT))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reserved Golden control argument already present",
+            )
+            .into());
+        }
+        spec.arguments.push(control::child_argument(&child));
+        Self::start(&spec, Some(child), verify_membership)
     }
     fn start(
         spec: &ProcessSpec,
+        child: Option<OwnedHandle>,
         verify: fn(&OwnedHandle, &OwnedHandle) -> io::Result<()>,
     ) -> Result<Self, CreateError<Self>> {
         validate(spec)?;
@@ -65,7 +84,9 @@ impl Process {
         let observer = std::thread::Builder::new()
             .name("owned-process-events".into())
             .spawn(move || {
-                let outcome = Self::create_native(&spec, verify);
+                let outcome = Self::create_native(&spec, child.as_ref(), verify);
+                // Close the temporary parent copy before exposing the process or its endpoint.
+                drop(child);
                 let process = outcome
                     .as_ref()
                     .ok()
@@ -105,6 +126,7 @@ impl Process {
     }
     fn create_native(
         spec: &ProcessSpec,
+        child: Option<&OwnedHandle>,
         verify: fn(&OwnedHandle, &OwnedHandle) -> io::Result<()>,
     ) -> Result<Self, CreateError<Self>> {
         let mut prepared = launch::Prepared::new(spec)?;
@@ -122,7 +144,10 @@ impl Process {
             .map_err(os_error)?;
         }
         // Assign at creation, while suspended, eliminating an unowned CreateProcess/Assign gap.
-        let attributes = launch::Attributes::new(raw(&job))?;
+        if let Some(child) = child {
+            control::make_inheritable(child)?;
+        }
+        let attributes = launch::Attributes::new(raw(&job), child.map(raw))?;
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
@@ -138,14 +163,14 @@ impl Process {
             flags |= CREATE_NO_WINDOW;
         }
         // SAFETY: mutable command buffer, UTF-16 buffers and attribute values remain alive for the call.
-        // No handles (including the private job) are inheritable. No shell or elevation is requested.
+        // The explicit list, when present, contains only the temporary child pipe handle.
         unsafe {
             CreateProcessW(
                 PCWSTR(prepared.executable.as_ptr()),
                 Some(PWSTR(prepared.command.as_mut_ptr())),
                 None,
                 None,
-                false,
+                child.is_some(),
                 flags,
                 prepared.environment.as_ref().map(|value| value.as_ptr().cast()),
                 prepared

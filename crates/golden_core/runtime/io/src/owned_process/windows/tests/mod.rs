@@ -4,7 +4,10 @@ use super::*;
 #[ignore = "requires the explicitly built Golden IO process fixture after software prerequisites"]
 fn native_post_create_rejection_returns_a_retirement_owner_without_executing_target_code() {
     use crate::owned_process::OwnedProcess;
-    use std::time::Duration;
+    use std::{
+        io::Read,
+        time::{Duration, Instant},
+    };
 
     let directory = tempfile::tempdir().unwrap();
     let report = directory.path().join("never.txt");
@@ -25,17 +28,24 @@ fn native_post_create_rejection_returns_a_retirement_owner_without_executing_tar
     fn reject(_: &OwnedHandle, _: &OwnedHandle) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(5))
     }
-    let error = Process::start(&spec, reject)
-        .err()
-        .expect("forced post-create rejection");
-    assert_eq!(error.error().raw_os_error(), Some(5));
-    let (error, owner) = error.map_owner(OwnedProcess).into_parts();
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    let owner = owner.expect("a created root must remain owned through failure");
-    assert_ne!(owner.id(), 0);
-    assert!(owner.wait_tree(Duration::from_secs(3)).unwrap());
-    assert!(owner.snapshot().unwrap().tree_exited());
-    assert!(!report.exists(), "a rejected creation must never execute target code");
+    let (control, child) = control::pair().unwrap();
+    for (control, child) in [(None, None), (Some(control), Some(child))] {
+        let error = Process::start(&spec, child, reject)
+            .err()
+            .expect("forced post-create rejection");
+        assert_eq!(error.error().raw_os_error(), Some(5));
+        let (error, owner) = error.map_owner(OwnedProcess).into_parts();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let owner = owner.expect("a created root must remain owned through failure");
+        assert_ne!(owner.id(), 0);
+        assert!(owner.wait_tree(Duration::from_secs(3)).unwrap());
+        assert!(owner.snapshot().unwrap().tree_exited());
+        assert!(!report.exists(), "a rejected creation must never execute target code");
+        if let Some(mut control) = control {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            assert_eq!(control.until(deadline).read(&mut [0]).unwrap(), 0);
+        }
+    }
 }
 
 #[test]
