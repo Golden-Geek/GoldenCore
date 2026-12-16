@@ -45,6 +45,11 @@
 	const packages = $derived(Object.keys(status?.installed ?? {}).sort());
 	const digestOptions = $derived(selection ? (status?.installed[selection.package] ?? []) : []);
 	const active = $derived(selection && status?.active[selection.package]);
+	const runtimeIssue = $derived(
+		development && status?.active[development.package]?.origin.kind === 'development'
+			? status?.diagnostics.find((item) => item.phase === 'invoke' && item.package === development?.package)
+			: undefined
+	);
 	const enabled = $derived(selection && status?.desiredEnabled[selection.package]);
 	const approved = $derived(new Set((review?.approved ?? []).map(scopeKey)));
 	const previousPermissions = $derived(review?.current?.manifest.permissions ?? []);
@@ -296,6 +301,7 @@
 		<ExtensionDevelopment
 			{development}
 			active={development ? status?.active[development.package] : undefined}
+			{runtimeIssue}
 			reviewedPackage={review?.proposed.manifest.id}
 			permissions={developmentPermissions}
 			{busy}

@@ -466,6 +466,12 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             })
             .unwrap_or_else(|| progress.profile.enabled.clone());
         let mut diagnostics = registry.plan().map(|plan| plan.diagnostics.clone()).unwrap_or_default();
+        diagnostics.extend(registry.guests.iter().filter_map(|(package, worker)| {
+            registry.lease(package).filter(|lease| lease.is_live())?;
+            let mut issue = worker.fault()?;
+            issue.package = Some(package.clone());
+            Some(issue)
+        }));
         if let Some(unsaved) = &progress.unsaved {
             diagnostics.push(unsaved.failure.clone());
         }
@@ -1421,20 +1427,23 @@ fn prepare_guests(
             continue;
         }
         let (handlers, services) = manifest.behavior_bindings();
-        let source = manifest
+        let module = manifest
             .behavior
             .as_ref()
-            .and_then(|path| artifact.file(path.as_str()))
+            .and_then(|path| artifact.file(path.as_str()).map(|source| (path, source)))
             .ok_or_else(|| {
                 let mut diagnostic =
                     extension_error(DiagnosticCode::InvalidPackage, "extension behavior module is missing");
                 diagnostic.package = Some(manifest.id.clone());
                 diagnostic
             })?;
-        let worker = GuestWorker::prepare(host, source.to_vec(), handlers, services).map_err(|mut diagnostic| {
-            diagnostic.package = Some(manifest.id.clone());
-            diagnostic
-        })?;
+        let (path, source) = module;
+        let source_map = artifact.bundle_source_map(path).map(<[u8]>::to_vec);
+        let worker =
+            GuestWorker::prepare(host, source.to_vec(), source_map, handlers, services).map_err(|mut diagnostic| {
+                diagnostic.package = Some(manifest.id.clone());
+                diagnostic
+            })?;
         prepare.insert(manifest.id.clone());
         guests.insert(manifest.id.clone(), Arc::new(worker));
     }

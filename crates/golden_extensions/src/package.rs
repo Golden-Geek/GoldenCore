@@ -884,6 +884,12 @@ impl PackageArtifact {
         self.0.entries.get(path).map(|range| &self.0.bytes[range.clone()])
     }
 
+    /// Returns the optional bounded author map from the same package as the bundle.
+    pub fn bundle_source_map(&self, path: &PackagePath) -> Option<&[u8]> {
+        self.file(&format!("{path}.map"))
+            .filter(|map| map.len() <= crate::MAX_BUNDLE_SOURCE_MAP_BYTES)
+    }
+
     pub fn inspection(&self) -> PackageInspection {
         PackageInspection {
             manifest: self.manifest().clone(),

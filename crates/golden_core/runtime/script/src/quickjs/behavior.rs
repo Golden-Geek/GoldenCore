@@ -13,6 +13,21 @@ mod services;
 pub use services::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService};
 
 const MAX_PROMISE_JOBS: usize = 64;
+const BEHAVIOR_MODULE: &str = "behavior.js";
+
+// Keep the intrinsic private and read only an own string value. Exception
+// reporting must not call guest getters or convert thrown values to strings.
+const READ_ERROR_STACK: &str = r#"
+    (() => {
+        const own = Object.getOwnPropertyDescriptor;
+        return (error) => {
+            const stack = own(error, 'stack');
+            const data = stack && own(stack, 'value');
+            const value = data && data.value;
+            return typeof value === 'string' && value.length <= 8192 ? value : null;
+        };
+    })()
+"#;
 
 // Author tests use January 1, 2000, at midnight UTC. The deadline interrupt still
 // uses the real monotonic clock, including while guest code is suspended.
@@ -52,6 +67,13 @@ pub enum BehaviorError {
     RequestTimeout,
     /// QuickJS could no longer complete the current operation safely.
     GuestFault,
+    /// A JavaScript exception with a position in the generated behavior module.
+    GuestException {
+        /// One-based line in the bundled behavior module.
+        line: u32,
+        /// One-based column in the bundled behavior module.
+        column: u32,
+    },
 }
 
 type Handler = Persistent<QuickJsFunction<'static>>;
@@ -73,6 +95,7 @@ pub struct QuickJsBehavior {
     handlers: Handlers,
     services: Handlers,
     availability: Option<Handler>,
+    read_error_stack: Handler,
     service_turn: services::ServiceSlot,
     context: QuickJsContext,
     _runtime: QuickJsRuntimeHandle,
@@ -130,10 +153,16 @@ impl QuickJsBehavior {
             state.should_interrupt()
         })));
         let context = QuickJsContext::full(&runtime).map_err(|_| BehaviorError::GuestFault)?;
+        let read_error_stack = context.with(|ctx| {
+            ctx.eval::<QuickJsFunction, _>(READ_ERROR_STACK)
+                .map(|read| Persistent::save(&ctx, read))
+                .map_err(|_| BehaviorError::GuestFault)
+        })?;
         let mut behavior = Self {
             handlers: BTreeMap::new(),
             services: BTreeMap::new(),
             availability: None,
+            read_error_stack,
             service_turn: Rc::default(),
             context,
             _runtime: runtime,
@@ -146,7 +175,7 @@ impl QuickJsBehavior {
                     if let Some(bootstrap) = bootstrap {
                         ctx.eval::<(), _>(bootstrap).map_err(|_| BehaviorError::GuestFault)?;
                     }
-                    activate_module(ctx, source, handlers, services)
+                    activate_module(ctx, source, handlers, services, &behavior.read_error_stack)
                 })
             })?;
         Ok(behavior)
@@ -165,7 +194,7 @@ impl QuickJsBehavior {
                     settle(result)?;
                     Ok(())
                 })();
-                map_js(&ctx, result)
+                map_js(&ctx, result, &self.read_error_stack)
             })
         })
     }
@@ -215,7 +244,7 @@ impl QuickJsBehavior {
                     drain_jobs(&ctx, &mut jobs)?;
                     json.map(|json| json.to_string().map(String::into_bytes)).transpose()
                 })();
-                let json = map_js(&ctx, result)?.ok_or(BehaviorError::InvalidResult)?;
+                let json = map_js(&ctx, result, &self.read_error_stack)?.ok_or(BehaviorError::InvalidResult)?;
                 if json.len() > maximum_output {
                     return Err(BehaviorError::InvalidResult);
                 }
@@ -250,13 +279,14 @@ fn activate_module(
     source: &[u8],
     handlers: BTreeSet<String>,
     services: BTreeSet<String>,
+    read_error_stack: &Handler,
 ) -> Result<(Handlers, Handlers, Option<Handler>), BehaviorError> {
     let features = registration(handlers);
     let services = registration(services);
     let availability = registration(BTreeSet::from(["availability".into()]));
     let availability_binding = availability.clone();
     let operation = (|| {
-        let (module, ready) = Module::declare(ctx.clone(), "behavior.js", source)?.eval()?;
+        let (module, ready) = Module::declare(ctx.clone(), BEHAVIOR_MODULE, source)?.eval()?;
         settle(MaybePromise::from_value(ready.into_value()))?;
         let entry: QuickJsObject = module.get("default")?;
         let activate: QuickJsFunction = entry.get("activate")?;
@@ -283,7 +313,7 @@ fn activate_module(
             "handler binding is duplicate or undeclared".into(),
         ));
     }
-    map_js(&ctx, operation)?;
+    map_js(&ctx, operation, read_error_stack)?;
     check_bindings(&features.borrow(), "feature")?;
     check_bindings(&services.borrow(), "service")?;
     Ok((feature_handlers, service_handlers, observer))
@@ -359,12 +389,44 @@ fn drain_jobs(ctx: &QuickJsCtx<'_>, remaining: &mut usize) -> Result<(), QuickJs
     Ok(())
 }
 
-fn map_js<T>(ctx: &QuickJsCtx<'_>, result: Result<T, QuickJsError>) -> Result<T, BehaviorError> {
+fn map_js<'js, T>(
+    ctx: &QuickJsCtx<'js>,
+    result: Result<T, QuickJsError>,
+    read_error_stack: &Handler,
+) -> Result<T, BehaviorError> {
     result.map_err(|error| {
-        if matches!(error, QuickJsError::Exception) {
-            // Discard the exception without invoking guest string conversion.
-            drop(ctx.catch());
+        if !matches!(error, QuickJsError::Exception) {
+            return BehaviorError::GuestFault;
         }
-        BehaviorError::GuestFault
+        let thrown = ctx.catch();
+        if !thrown.is_error() {
+            return BehaviorError::GuestFault;
+        }
+        let stack: Result<Option<String>, _> = read_error_stack
+            .clone()
+            .restore(ctx)
+            .and_then(|read| read.call((thrown,)));
+        match stack {
+            Ok(Some(stack)) => behavior_position(&stack).unwrap_or(BehaviorError::GuestFault),
+            Err(QuickJsError::Exception) => {
+                drop(ctx.catch());
+                BehaviorError::GuestFault
+            }
+            _ => BehaviorError::GuestFault,
+        }
+    })
+}
+
+fn behavior_position(stack: &str) -> Option<BehaviorError> {
+    stack.lines().find_map(|frame| {
+        let location = frame.trim().strip_prefix("at ")?;
+        let location = match location.strip_suffix(')') {
+            Some(location) => location.rsplit_once(" (")?.1,
+            None => location,
+        };
+        let coordinates = location.strip_prefix(BEHAVIOR_MODULE)?.strip_prefix(':')?;
+        let (line, column) = coordinates.split_once(':')?;
+        let (line, column) = (line.parse().ok()?, column.parse().ok()?);
+        (line > 0 && column > 0).then_some(BehaviorError::GuestException { line, column })
     })
 }

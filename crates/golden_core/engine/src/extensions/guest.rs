@@ -14,7 +14,10 @@ use golden_io::{
 };
 use golden_script::{BehaviorError, BehaviorServiceHost, QuickJsBehavior};
 
-use super::{ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, FeatureBudget, service::ServiceWatch};
+use super::{
+    ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, FeatureBudget, resolve_bundle_source,
+    service::ServiceWatch,
+};
 
 const PREPARATION_DEADLINE: Duration = Duration::from_secs(5);
 const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
@@ -150,6 +153,7 @@ pub(crate) struct GuestWorker {
     host_requests: Arc<RequestQuota>,
     requests: Arc<RequestQuota>,
     availability: Arc<AvailabilityInbox>,
+    fault: Arc<Mutex<Option<Diagnostic>>>,
 }
 
 #[derive(Default)]
@@ -174,12 +178,15 @@ impl GuestWorker {
     pub(crate) fn prepare(
         host: &GuestHost,
         source: Vec<u8>,
+        source_map: Option<Vec<u8>>,
         handlers: BTreeSet<String>,
         services: BTreeSet<String>,
     ) -> ContractResult<Self> {
         let (ready, readiness) = mpsc::sync_channel(1);
         let availability = Arc::new(AvailabilityInbox::default());
         let inbox = availability.clone();
+        let fault = Arc::new(Mutex::new(None));
+        let runtime_fault = fault.clone();
         #[cfg(test)]
         let before_reply = host.before_reply.clone();
         let worker = BoundedWorker::<Invocation, ()>::spawn(
@@ -199,7 +206,7 @@ impl GuestWorker {
                     Ok(behavior) if ready.send(Ok(())).is_ok() => behavior,
                     Ok(_) => return,
                     Err(error) => {
-                        let _ = ready.send(Err(guest_error(DiagnosticPhase::Prepare, error)));
+                        let _ = ready.send(Err(guest_error(DiagnosticPhase::Prepare, error, source_map.as_deref())));
                         return;
                     }
                 };
@@ -216,7 +223,11 @@ impl GuestWorker {
                         && last_availability.as_ref() != Some(&snapshot)
                     {
                         let input = serde_json::to_vec(&snapshot).expect("serializable service availability");
-                        if behavior.notify_service_availability(&input).is_err() {
+                        if let Err(error) = behavior.notify_service_availability(&input) {
+                            let diagnostic = guest_error(DiagnosticPhase::Invoke, error, source_map.as_deref());
+                            if diagnostic.code != DiagnosticCode::Cancelled {
+                                *runtime_fault.lock().expect("guest fault poisoned") = Some(*diagnostic);
+                            }
                             worker.close_command_admission();
                             inbox.worker_stopped();
                             return;
@@ -270,16 +281,23 @@ impl GuestWorker {
                     }
                     let faulted = matches!(
                         result,
-                        Err(BehaviorError::Timeout | BehaviorError::GuestFault | BehaviorError::Cancelled)
+                        Err(BehaviorError::Timeout
+                            | BehaviorError::GuestFault
+                            | BehaviorError::GuestException { .. }
+                            | BehaviorError::Cancelled)
                     );
+                    let result =
+                        result.map_err(|error| guest_error(DiagnosticPhase::Invoke, error, source_map.as_deref()));
                     if faulted {
+                        if let Err(diagnostic) = &result
+                            && diagnostic.code != DiagnosticCode::Cancelled
+                        {
+                            *runtime_fault.lock().expect("guest fault poisoned") = Some((**diagnostic).clone());
+                        }
                         worker.close_command_admission();
                         inbox.worker_stopped();
                     }
-                    let _ = reply.send((
-                        result.map_err(|error| guest_error(DiagnosticPhase::Invoke, error)),
-                        permits,
-                    ));
+                    let _ = reply.send((result, permits));
                     if faulted {
                         return;
                     }
@@ -316,7 +334,12 @@ impl GuestWorker {
             host_requests: host.requests.clone(),
             requests: RequestQuota::package(),
             availability,
+            fault,
         })
+    }
+
+    pub(crate) fn fault(&self) -> Option<Diagnostic> {
+        self.fault.lock().expect("guest fault poisoned").clone()
     }
 
     pub(crate) fn request_budget(&self) -> Arc<RequestQuota> {
@@ -414,7 +437,13 @@ impl GuestWorker {
     }
 }
 
-fn guest_error(phase: DiagnosticPhase, error: BehaviorError) -> Box<Diagnostic> {
+fn guest_error(phase: DiagnosticPhase, error: BehaviorError, source_map: Option<&[u8]>) -> Box<Diagnostic> {
+    let source = match error {
+        BehaviorError::GuestException { line, column } => {
+            source_map.and_then(|map| resolve_bundle_source(map, line, column))
+        }
+        _ => None,
+    };
     let (code, message) = match error {
         BehaviorError::Bindings(message) => (DiagnosticCode::InvalidPackage, message),
         BehaviorError::InvalidResult => (
@@ -431,12 +460,17 @@ fn guest_error(phase: DiagnosticPhase, error: BehaviorError) -> Box<Diagnostic> 
             "extension caller cancelled the request".into(),
         ),
         BehaviorError::RequestTimeout => (DiagnosticCode::Timeout, "extension request deadline elapsed".into()),
-        BehaviorError::GuestFault => (
+        BehaviorError::GuestFault | BehaviorError::GuestException { .. } => (
             DiagnosticCode::GuestFault,
             "extension behavior could not complete its JavaScript turn".into(),
         ),
     };
-    Box::new(Diagnostic::new(phase, code, message))
+    let mut diagnostic = Diagnostic::new(phase, code, message);
+    if source.is_some() {
+        diagnostic.details.source = source;
+        diagnostic.details.recovery = Some("Correct the extension source and reload the package.".into());
+    }
+    Box::new(diagnostic)
 }
 
 fn invoke_error(code: DiagnosticCode, message: &str) -> Box<Diagnostic> {

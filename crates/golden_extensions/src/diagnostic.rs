@@ -5,6 +5,9 @@ use ts_rs::TS;
 
 use crate::{ImplementationKey, Namespace, PackageId, WireCounter};
 
+mod source_map;
+pub use source_map::{MAX_BUNDLE_SOURCE_MAP_BYTES, resolve_bundle_source};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticPhase {

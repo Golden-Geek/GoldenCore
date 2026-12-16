@@ -84,6 +84,41 @@ fn binding_errors_and_runaway_javascript_are_bounded() {
     );
 }
 
+#[test]
+fn reports_bundle_positions_without_reading_guest_accessors() {
+    let source = br#"export default {activate(ctx) {
+    throw new Error('activation failed');
+}}"#;
+    assert!(matches!(
+        activate(source),
+        Err(BehaviorError::GuestException { line: 2, .. })
+    ));
+
+    let source = br#"export default {activate(ctx) {
+    ctx.features.bind('double', async () => {
+        throw new Error('invocation failed');
+    });
+}}"#;
+    let behavior = activate(source).unwrap();
+    assert!(matches!(
+        behavior.invoke("double", b"null", 1024, DEADLINE),
+        Err(BehaviorError::GuestException { line: 3, .. })
+    ));
+
+    let source = br#"export default {activate(ctx) {
+    ctx.features.bind('double', () => {
+        const error = new Error();
+        Object.defineProperty(error, 'stack', {get() { while (true) {} }});
+        throw error;
+    });
+}}"#;
+    let behavior = activate(source).unwrap();
+    assert_eq!(
+        behavior.invoke("double", b"null", 1024, DEADLINE),
+        Err(BehaviorError::GuestFault)
+    );
+}
+
 struct AwaitHost {
     parked: mpsc::Sender<()>,
     cancelled: AtomicBool,

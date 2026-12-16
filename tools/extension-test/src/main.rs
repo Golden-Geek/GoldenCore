@@ -11,7 +11,7 @@ use std::{
 use golden_extensions::{
     ArchiveLimits, ContractDescriptor, ContractKey, ContractResult, Contribution, Diagnostic, DiagnosticCode,
     DiagnosticPhase, ExecutionClass, HostDescription, LocalId, MAX_REGISTRATIONS, ModifierStage, PackageArtifact,
-    PackageId, PackageManifest, PackageRevision, Participation, ReferenceUse, SchemaLimits,
+    PackageId, PackageManifest, PackageRevision, Participation, ReferenceUse, SchemaLimits, resolve_bundle_source,
 };
 use golden_io::WorkerCancellation;
 use golden_script::{BehaviorError, QuickJsBehavior};
@@ -75,11 +75,12 @@ fn run(args: &[OsString]) -> ContractResult<Value> {
     }
     let cases = cases(io::stdin().lock())?;
     let manifest = artifact.manifest();
-    let source = manifest
+    let (path, source) = manifest
         .behavior
         .as_ref()
-        .and_then(|path| artifact.file(path.as_str()))
+        .and_then(|path| artifact.file(path.as_str()).map(|source| (path, source)))
         .ok_or_else(|| issue(DiagnosticCode::Unavailable, "this package has no behavior to test"))?;
+    let source_map = artifact.bundle_source_map(path);
     let (features, services) = manifest.behavior_bindings();
     let mut passed = Vec::new();
     for case in cases {
@@ -107,8 +108,8 @@ fn run(args: &[OsString]) -> ContractResult<Value> {
                 services.clone(),
                 WorkerCancellation::default(),
             )
-            .map_err(|error| guest_error(DiagnosticPhase::Prepare, error))?;
-            invoke(&guest, contribution, descriptor, host.limits, &case)
+            .map_err(|error| guest_error(DiagnosticPhase::Prepare, error, source_map))?;
+            invoke(&guest, contribution, descriptor, host.limits, &case, source_map)
         })()
         .map_err(|mut diagnostic| {
             diagnostic.package = Some(manifest.id.clone());
@@ -185,6 +186,7 @@ fn invoke(
     contract: &ContractDescriptor,
     limits: SchemaLimits,
     case: &Case,
+    source_map: Option<&[u8]>,
 ) -> ContractResult<Value> {
     let handler = contribution
         .handler
@@ -219,7 +221,7 @@ fn invoke(
             contract.budget.max_output_bytes as usize,
             Duration::from_millis(u64::from(contract.budget.timeout_ms)),
         )
-        .map_err(|error| guest_error(DiagnosticPhase::Invoke, error))?;
+        .map_err(|error| guest_error(DiagnosticPhase::Invoke, error, source_map))?;
     let actual = output.decode_scoped(&actual, require_data)?;
     if actual != case.expect {
         return Err(issue(
@@ -243,7 +245,13 @@ fn open(path: &OsString) -> ContractResult<File> {
     })
 }
 
-fn guest_error(phase: DiagnosticPhase, error: BehaviorError) -> Box<Diagnostic> {
+fn guest_error(phase: DiagnosticPhase, error: BehaviorError, source_map: Option<&[u8]>) -> Box<Diagnostic> {
+    let source = match error {
+        BehaviorError::GuestException { line, column } => {
+            source_map.and_then(|map| resolve_bundle_source(map, line, column))
+        }
+        _ => None,
+    };
     let (code, message) = match error {
         BehaviorError::Bindings(message) => (DiagnosticCode::InvalidPackage, message),
         BehaviorError::InvalidResult => (
@@ -256,12 +264,14 @@ fn guest_error(phase: DiagnosticPhase, error: BehaviorError) -> Box<Diagnostic> 
         BehaviorError::Cancelled | BehaviorError::RequestCancelled => {
             (DiagnosticCode::Cancelled, "guest test was cancelled".into())
         }
-        BehaviorError::GuestFault => (
+        BehaviorError::GuestFault | BehaviorError::GuestException { .. } => (
             DiagnosticCode::GuestFault,
             "guest failed in the bounded test runtime".into(),
         ),
     };
-    Box::new(Diagnostic::new(phase, code, message))
+    let mut diagnostic = Diagnostic::new(phase, code, message);
+    diagnostic.details.source = source;
+    Box::new(diagnostic)
 }
 
 fn issue(code: DiagnosticCode, message: impl Into<String>) -> Box<Diagnostic> {

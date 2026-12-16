@@ -3,11 +3,13 @@
 	import type { ExtensionDevelopmentPhase } from '../../generated/extension_contracts/ExtensionDevelopmentPhase';
 	import type { ExtensionDevelopmentStatus } from '../../generated/extension_contracts/ExtensionDevelopmentStatus';
 	import type { ActiveExtension } from '../../generated/extension_contracts/ActiveExtension';
+	import type { Diagnostic } from '../../generated/extension_contracts/Diagnostic';
 	import type { PermissionScope } from '../../generated/extension_contracts/PermissionScope';
 
 	const {
 		development,
 		active,
+		runtimeIssue,
 		reviewedPackage,
 		permissions,
 		busy,
@@ -16,6 +18,7 @@
 	}: {
 		development: ExtensionDevelopmentStatus | null;
 		active: ActiveExtension | undefined;
+		runtimeIssue: Diagnostic | undefined;
 		reviewedPackage?: string;
 		permissions: PermissionScope[];
 		busy: boolean;
@@ -72,6 +75,18 @@
 					{/each}
 				</ul>
 			</details>
+		{/if}
+		{#if runtimeIssue}
+			<div role="alert" aria-label="Extension runtime error">
+				<p>{runtimeIssue.message}</p>
+				{#if runtimeIssue.details.recovery}<p>{runtimeIssue.details.recovery}</p>{/if}
+			</div>
+			{#if runtimeIssue.details.source}
+				<details>
+					<summary>Runtime source location</summary>
+					<code>{runtimeIssue.details.source.file}:{runtimeIssue.details.source.line}:{runtimeIssue.details.source.column}</code>
+				</details>
+			{/if}
 		{/if}
 		<button type="button" disabled={busy} onclick={stop}>Stop Development</button>
 	</section>

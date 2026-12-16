@@ -98,7 +98,7 @@ impl QuickJsBehavior {
                             drain_jobs(&ctx, &mut jobs)?;
                             Ok(Some(bytes.map(String::into_bytes)))
                         })();
-                        map_js(&ctx, result)
+                        map_js(&ctx, result, &self.read_error_stack)
                     })?;
                     if let Some(output) = output {
                         return output
