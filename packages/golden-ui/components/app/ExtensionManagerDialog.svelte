@@ -5,6 +5,7 @@
 	import type { ExtensionManagerReply } from '../../generated/extension_contracts/ExtensionManagerReply';
 	import type { ExtensionManagerRequest } from '../../generated/extension_contracts/ExtensionManagerRequest';
 	import type { ExtensionActivationReview } from '../../generated/extension_contracts/ExtensionActivationReview';
+	import type { ExtensionDevelopmentStatus } from '../../generated/extension_contracts/ExtensionDevelopmentStatus';
 	import type { ExtensionStatus } from '../../generated/extension_contracts/ExtensionStatus';
 	import type { ExtensionRegistryReport } from '../../generated/extension_contracts/ExtensionRegistryReport';
 	import type { ExtensionProjectChoice } from '../../generated/extension_contracts/ExtensionProjectChoice';
@@ -12,12 +13,14 @@
 	import type { PermissionScope } from '../../generated/extension_contracts/PermissionScope';
 	import type { Diagnostic } from '../../generated/extension_contracts/Diagnostic';
 	import ExtensionRegistry from './ExtensionRegistry.svelte';
+	import ExtensionDevelopment from './ExtensionDevelopment.svelte';
 
 	const { close }: { close: () => void } = $props();
 	let dialog: HTMLDialogElement;
 	let status = $state<ExtensionStatus | null>(null);
+	let development = $state<ExtensionDevelopmentStatus | null>(null);
 	let registry = $state<ExtensionRegistryReport | null>(null);
-	let view = $state<'packages' | 'registry'>('packages');
+	let view = $state<'packages' | 'registry' | 'development'>('packages');
 	let selection = $state<PackageSelection | null>(null);
 	let review = $state<ExtensionActivationReview | null>(null);
 	let approvals = $state<string[]>([]);
@@ -30,6 +33,7 @@
 	let message = $state('');
 	let busy = $state(false);
 	let refreshPending = false;
+	let operationVersion = 0;
 	let registryHistory: number | null = null;
 
 	const invokeManager = (request: ExtensionManagerRequest) =>
@@ -45,6 +49,11 @@
 	const approved = $derived(new Set((review?.approved ?? []).map(scopeKey)));
 	const previousPermissions = $derived(review?.current?.manifest.permissions ?? []);
 	const proposedPermissions = $derived(review?.proposed.manifest.permissions ?? []);
+	const developmentPermissions = $derived(
+		proposedPermissions
+			.filter(({ kind }) => kind !== 'nativeHelper')
+			.map(({ kind, scope }) => ({ kind, scope }))
+	);
 	const removedPermissions = $derived(
 		previousPermissions.filter(
 			(previous) =>
@@ -60,8 +69,9 @@
 	const candidate = $derived(status?.candidate);
 	const issue = $derived(
 		failure ??
-			candidate?.diagnostic ??
-			status?.diagnostics.find((item) => item.package === selection?.package)
+			(view === 'development'
+				? null
+				: candidate?.diagnostic ?? status?.diagnostics.find((item) => item.package === selection?.package))
 	);
 
 	function keepStatus(next: ExtensionStatus) {
@@ -76,10 +86,15 @@
 	async function refresh() {
 		if (busy || refreshPending) return;
 		refreshPending = true;
+		const version = operationVersion;
 		try {
 			const session = appState.session;
 			const reply = await invokeManager({ kind: 'status' });
-			if (!busy && reply.kind === 'status') keepStatus(reply.status);
+			if (busy || version !== operationVersion) return;
+			if (reply.kind === 'status') {
+				keepStatus(reply.status);
+				development = reply.development;
+			}
 			if (
 				!busy &&
 				view === 'registry' &&
@@ -145,6 +160,7 @@
 
 	async function run(request: ExtensionManagerRequest) {
 		if (busy) return;
+		operationVersion += 1;
 		busy = true;
 		failure = null;
 		message = '';
@@ -155,8 +171,10 @@
 			switch (reply.kind) {
 				case 'status':
 					keepStatus(reply.status);
+					development = reply.development;
 					if (request.kind === 'revoke' && selection) await loadReview(selection);
-					else review = null;
+					else if (request.kind !== 'startDevelopment' && request.kind !== 'stopDevelopment')
+						review = null;
 					break;
 				case 'installed':
 					keepStatus(reply.status);
@@ -261,11 +279,28 @@
 				view = 'registry';
 				void run({ kind: 'registry' });
 			}}>Registry</button>
+		<button
+			type="button"
+			aria-pressed={view === 'development'}
+			disabled={busy}
+			onclick={() => {
+				view = 'development';
+				void refresh();
+			}}>Development</button>
 	</div>
 	{#if view === 'registry'}
 		{#if registry}<ExtensionRegistry report={registry} {busy} choose={chooseProvider} />{:else}<p>
 				Loading registry…
 			</p>{/if}
+	{:else if view === 'development'}
+		<ExtensionDevelopment
+			{development}
+			active={development ? status?.active[development.package] : undefined}
+			reviewedPackage={review?.proposed.manifest.id}
+			permissions={developmentPermissions}
+			{busy}
+			start={(packageId, permissions) => run({ kind: 'startDevelopment', package: packageId, permissions })}
+			stop={() => run({ kind: 'stopDevelopment' })} />
 	{:else}
 		<div class="toolbar">
 			<button type="button" disabled={busy} onclick={() => run({ kind: 'install' })}
@@ -443,7 +478,7 @@
 			</section>
 		</div>
 	{/if}
-	{#if candidate}
+	{#if candidate && (view !== 'development' || !development)}
 		<p class="notice">
 			Candidate {candidate.phase}{candidate.change && 'selection' in candidate.change
 				? ` · ${candidate.change.selection.digest.slice(0, 12)}`

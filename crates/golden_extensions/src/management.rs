@@ -166,6 +166,35 @@ pub enum ExtensionManagerRequest {
     },
     RetryConfirmation,
     ExportHostSdk,
+    StartDevelopment {
+        package: PackageId,
+        permissions: BTreeSet<PermissionScope>,
+    },
+    StopDevelopment,
+}
+
+/// Progress of the opted-in desktop author connection.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionDevelopmentPhase {
+    #[default]
+    Waiting,
+    Connected,
+    Building,
+    Preparing,
+    Applied,
+    Failed,
+}
+
+/// Local-only development address and the most recent source revision's outcome.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionDevelopmentStatus {
+    pub package: PackageId,
+    pub address: String,
+    pub phase: ExtensionDevelopmentPhase,
+    pub revision: Option<u32>,
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Reply from a local extension management operation.
@@ -174,6 +203,7 @@ pub enum ExtensionManagerRequest {
 pub enum ExtensionManagerReply {
     Status {
         status: Box<ExtensionStatus>,
+        development: Option<Box<ExtensionDevelopmentStatus>>,
     },
     Installed {
         selection: PackageSelection,

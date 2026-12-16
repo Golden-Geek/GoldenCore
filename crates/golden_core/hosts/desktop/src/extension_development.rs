@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     io::{self, ErrorKind, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream},
     sync::{
@@ -12,7 +13,10 @@ use std::{
 use golden_engine::{
     app::ProjectLifecycle,
     application::{ExtensionDevelopmentCandidate, ExtensionDevelopmentSession, ProductionRuntime},
-    extensions::{Diagnostic, DiagnosticCode, DiagnosticPhase, PackageId},
+    extensions::{
+        ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionDevelopmentPhase as Phase,
+        ExtensionDevelopmentStatus, PackageId, PermissionScope,
+    },
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -21,60 +25,89 @@ const TICK: Duration = Duration::from_millis(25);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const RETIRE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_BUILD_FEEDBACK: u32 = 16 * 1024;
+const MAX_BUILD_DIAGNOSTICS: usize = 8;
+
+type Feedback = Arc<Mutex<ExtensionDevelopmentStatus>>;
 
 /// A separate, opt-in local channel owned by the desktop or headless host.
 pub(crate) struct DevelopmentServer {
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<ContractResult<()>>>,
+    feedback: Feedback,
 }
 
 impl DevelopmentServer {
-    pub fn start<T: ProjectLifecycle + 'static>(runtime: ProductionRuntime<T>, package: PackageId) -> io::Result<Self> {
+    pub fn start<T: ProjectLifecycle + 'static>(
+        runtime: ProductionRuntime<T>,
+        package: PackageId,
+        permissions: BTreeSet<PermissionScope>,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let token = Uuid::new_v4().simple().to_string();
+        let feedback = Arc::new(Mutex::new(ExtensionDevelopmentStatus {
+            package,
+            address: format!("golden-dev://127.0.0.1:{port}/{token}"),
+            phase: Phase::Waiting,
+            revision: None,
+            diagnostics: Vec::new(),
+        }));
         let stop = Arc::new(AtomicBool::new(false));
         let running = stop.clone();
+        let progress = feedback.clone();
         let thread = thread::Builder::new()
             .name("golden-extension-development".into())
             .spawn(move || {
-                let mut stdout = io::stdout().lock();
-                if writeln!(
-                    stdout,
-                    "GOLDEN_EXTENSION_DEVELOPMENT=golden-dev://127.0.0.1:{port}/{token}"
-                )
-                .and_then(|_| stdout.flush())
-                .is_err()
-                {
-                    return;
-                }
-                drop(stdout);
                 while !running.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((socket, _)) => {
-                            let _ = serve(socket, &runtime, &package, token.as_bytes(), &running);
+                            serve(socket, &runtime, token.as_bytes(), &permissions, &progress, &running)?;
                         }
                         Err(error) if error.kind() == ErrorKind::WouldBlock => thread::park_timeout(TICK),
                         Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                        Err(_) => break,
+                        Err(error) => return Err(unavailable(error)),
                     }
                 }
+                Ok(())
             })?;
         Ok(Self {
             stop,
             thread: Some(thread),
+            feedback,
         })
+    }
+
+    pub fn status(&self) -> ExtensionDevelopmentStatus {
+        self.feedback.lock().expect("development feedback poisoned").clone()
+    }
+
+    pub fn print_address(&self) -> io::Result<()> {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "GOLDEN_EXTENSION_DEVELOPMENT={}", self.status().address)?;
+        stdout.flush()
+    }
+
+    pub fn stop(mut self) -> ContractResult<()> {
+        self.join()
+    }
+
+    fn join(&mut self) -> ContractResult<()> {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            thread
+                .join()
+                .map_err(|_| unavailable("development worker stopped unexpectedly"))??;
+        }
+        Ok(())
     }
 }
 
 impl Drop for DevelopmentServer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            thread.thread().unpark();
-            let _ = thread.join();
-        }
+        let _ = self.join();
     }
 }
 
@@ -93,30 +126,33 @@ struct Pending {
 fn serve<T: ProjectLifecycle + 'static>(
     mut socket: TcpStream,
     runtime: &ProductionRuntime<T>,
-    package: &PackageId,
     token: &[u8],
+    permissions: &BTreeSet<PermissionScope>,
+    feedback: &Feedback,
     stopping: &AtomicBool,
-) -> io::Result<()> {
-    socket.set_nonblocking(false)?;
-    socket.set_read_timeout(Some(TICK))?;
-    socket.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    let mut supplied = [0; 32];
-    read_frame(&mut socket, &mut supplied, stopping, Some(HANDSHAKE_TIMEOUT))?;
-    if token.len() != supplied.len() || token.iter().zip(supplied).fold(0, |diff, (a, b)| diff | (a ^ b)) != 0 {
-        return Err(io::Error::from(ErrorKind::PermissionDenied));
+) -> ContractResult<()> {
+    if authenticate(&mut socket, token, stopping).is_err() {
+        return Ok(());
     }
     let manager = runtime.extensions();
-    let session = match manager.start_development(package.clone(), Default::default()) {
+    let package = feedback.lock().expect("development feedback poisoned").package.clone();
+    let session = match manager.start_development(package, permissions.clone()) {
         Ok(session) => session,
-        Err(diagnostic) => return write_packet(&mut socket, &json!({"event": "rejected", "diagnostic": diagnostic})),
+        Err(diagnostic) => {
+            publish(feedback, Phase::Failed, None, vec![(*diagnostic).clone()]);
+            let _ = write_packet(&mut socket, &json!({"event": "rejected", "diagnostic": diagnostic}));
+            return Ok(());
+        }
     };
-    let result = exchange(&mut socket, runtime, &session, stopping);
+    publish(feedback, Phase::Connected, None, Vec::new());
+    let _ = exchange(&mut socket, runtime, &session, feedback, stopping);
     let deadline = Instant::now() + RETIRE_TIMEOUT;
     loop {
         match manager.stop_development(&session) {
             Ok(_) => {
+                publish(feedback, Phase::Waiting, None, Vec::new());
                 let _ = write_packet(&mut socket, &json!({"event": "detached"}));
-                break;
+                return Ok(());
             }
             Err(error)
                 if Instant::now() < deadline
@@ -132,18 +168,31 @@ fn serve<T: ProjectLifecycle + 'static>(
                 thread::park_timeout(TICK);
             }
             Err(error) => {
+                publish(feedback, Phase::Failed, None, vec![(*error).clone()]);
                 let _ = write_packet(&mut socket, &json!({"event": "rejected", "diagnostic": error}));
-                break;
+                return Err(error);
             }
         }
     }
-    result
+}
+
+fn authenticate(socket: &mut TcpStream, token: &[u8], stopping: &AtomicBool) -> io::Result<()> {
+    socket.set_nonblocking(false)?;
+    socket.set_read_timeout(Some(TICK))?;
+    socket.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let mut supplied = [0; 32];
+    read_frame(socket, &mut supplied, stopping, Some(HANDSHAKE_TIMEOUT))?;
+    if token.len() != supplied.len() || token.iter().zip(supplied).fold(0, |diff, (a, b)| diff | (a ^ b)) != 0 {
+        return Err(io::Error::from(ErrorKind::PermissionDenied));
+    }
+    Ok(())
 }
 
 fn exchange<T: ProjectLifecycle + 'static>(
     reader: &mut TcpStream,
     runtime: &ProductionRuntime<T>,
     session: &ExtensionDevelopmentSession,
+    feedback: &Feedback,
     stopping: &AtomicBool,
 ) -> io::Result<()> {
     let registry = runtime.extension_registry();
@@ -153,7 +202,7 @@ fn exchange<T: ProjectLifecycle + 'static>(
         reader,
         &json!({
             "event": "hello", "protocol": 1, "package": session.package(), "attachment": session.attachment(),
-            "sdk": sdk, "maxArchiveBytes": maximum,
+            "sdk": sdk, "maxArchiveBytes": maximum, "maxBuildFeedbackBytes": MAX_BUILD_FEEDBACK,
         }),
     )?;
     let mut writer = reader.try_clone()?;
@@ -180,11 +229,17 @@ fn exchange<T: ProjectLifecycle + 'static>(
                     .prepare_development_candidate(candidate, bytes)
                     .and_then(|prepared| manager.commit(prepared));
                 let packet = match receipt {
-                    Ok(status) => json!({
-                        "event": "applied", "revision": revision, "epoch": status.epoch,
-                        "active": status.active.get(session.package()),
-                    }),
-                    Err(diagnostic) => json!({"event": "rejected", "revision": revision, "diagnostic": diagnostic}),
+                    Ok(status) => {
+                        publish_current(feedback, revision, Phase::Applied, Vec::new());
+                        json!({
+                            "event": "applied", "revision": revision, "epoch": status.epoch,
+                            "active": status.active.get(session.package()),
+                        })
+                    }
+                    Err(diagnostic) => {
+                        publish_current(feedback, revision, Phase::Failed, vec![(*diagnostic).clone()]);
+                        json!({"event": "rejected", "revision": revision, "diagnostic": diagnostic})
+                    }
                 };
                 if write_packet(&mut writer, &packet).is_err() {
                     let _ = writer.shutdown(Shutdown::Both);
@@ -204,18 +259,31 @@ fn exchange<T: ProjectLifecycle + 'static>(
                     1 if length == 0 && revision > newest => {
                         newest = revision;
                         candidate = Some(manager.advance_development(session).map_err(io::Error::other)?);
+                        publish(feedback, Phase::Building, Some(revision), Vec::new());
                         pending.lock().expect("development inbox poisoned").newest = None;
                     }
                     2 if revision == newest && (1..=maximum).contains(&length) => {
                         let ticket = candidate.take().ok_or_else(invalid_frame)?;
                         let mut bytes = vec![0; length as usize];
                         read_frame(reader, &mut bytes, stopping, Some(FRAME_TIMEOUT))?;
+                        publish_current(feedback, revision, Phase::Preparing, Vec::new());
                         pending.lock().expect("development inbox poisoned").newest = Some(Job {
                             revision,
                             candidate: ticket,
                             bytes,
                         });
                         wake.notify_one();
+                    }
+                    4 if revision == newest && (1..=MAX_BUILD_FEEDBACK).contains(&length) => {
+                        candidate.take().ok_or_else(invalid_frame)?;
+                        let mut bytes = vec![0; length as usize];
+                        read_frame(reader, &mut bytes, stopping, Some(FRAME_TIMEOUT))?;
+                        let diagnostics: Vec<Diagnostic> =
+                            serde_json::from_slice(&bytes).map_err(|_| invalid_frame())?;
+                        if diagnostics.is_empty() || diagnostics.len() > MAX_BUILD_DIAGNOSTICS {
+                            return Err(invalid_frame());
+                        }
+                        publish_current(feedback, revision, Phase::Failed, diagnostics);
                     }
                     3 if revision == 0 && length == 0 => return Ok(()),
                     _ => return Err(invalid_frame()),
@@ -245,6 +313,29 @@ fn exchange<T: ProjectLifecycle + 'static>(
         }
         received
     })
+}
+
+fn publish(feedback: &Feedback, phase: Phase, revision: Option<u32>, diagnostics: Vec<Diagnostic>) {
+    let mut feedback = feedback.lock().expect("development feedback poisoned");
+    feedback.phase = phase;
+    feedback.revision = revision;
+    feedback.diagnostics = diagnostics;
+}
+
+fn publish_current(feedback: &Feedback, revision: u32, phase: Phase, diagnostics: Vec<Diagnostic>) {
+    let mut feedback = feedback.lock().expect("development feedback poisoned");
+    if feedback.revision == Some(revision) {
+        feedback.phase = phase;
+        feedback.diagnostics = diagnostics;
+    }
+}
+
+fn unavailable(error: impl ToString) -> Box<Diagnostic> {
+    Box::new(Diagnostic::new(
+        DiagnosticPhase::Inspect,
+        DiagnosticCode::Unavailable,
+        error.to_string(),
+    ))
 }
 
 fn read_frame(

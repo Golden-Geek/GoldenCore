@@ -45,20 +45,26 @@ contribution, an input and the expected JSON. It uses a fresh guest and a fixed
 clock. The runner checks the actual input and result against the contract
 schemas and tests data-only proposals without a live project.
 
-For live development, start the desktop or headless host with
-`--show-output --extension-dev studio.levels`. Use the address printed after
-`GOLDEN_EXTENSION_DEVELOPMENT=` to attach the author tool.
+For live development in the desktop app, open **File → Manage Extensions →
+Development**, enter the package ID, and choose **Start Development**. For a
+package that needs permissions, review its installed revision first and
+select the scopes to approve for the development session. Copy the connection
+address from the Development tab. The headless host accepts
+`--show-output --extension-dev studio.levels` and prints the address after
+`GOLDEN_EXTENSION_DEVELOPMENT=`.
 
 ```sh
 golden_extension dev ./levels --connect "$DEVELOPMENT_ADDRESS"
 ```
 
-The address authorizes development for the package named at host launch. The
+The address authorizes development for the selected package. The
 tool reads that host's SDK, watches the project's source files and declared
 assets, and submits each successful build with source maps. After an edit it
 waits 75 ms for additional changes. A failed build leaves the current package
-running. Ending the connection restores the installed selection. A subsequent
-connection opens a fresh development lifetime.
+running. The Development tab shows the failure and its source location when
+available. Choose **Stop Development** to close the listener and restore the
+installed selection. Disconnecting the author tool also restores the
+installed selection. A subsequent connection opens a fresh development lifetime.
 
 Run `golden_extension --help` for arguments. `--json` emits reports or
 diagnostics with Golden error codes. Invalid commands and failed validation

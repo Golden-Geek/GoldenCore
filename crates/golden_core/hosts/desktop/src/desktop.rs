@@ -636,8 +636,11 @@ where
         // `spawn_frontend_dev_server`; bundled assets start with the UI server below.
         let run_result = run_with_ui_server_config_and_ready(engine, config, move |runtime| {
             let development = development
-                .map(|package| DevelopmentServer::start(runtime.clone(), package))
+                .map(|package| DevelopmentServer::start(runtime.clone(), package, Default::default()))
                 .transpose()?;
+            if let Some(listener) = &development {
+                listener.print_address()?;
+            }
             let shared = background.map(|factory| factory(runtime.clone())).transpose()?;
             let mode = headless.map(|factory| factory(runtime)).transpose()?;
             Ok((development, shared, mode))
@@ -674,10 +677,13 @@ where
         .recv_timeout(UI_STARTUP_TIMEOUT)
         .map_err(|error| Error::other(format!("authoritative runtime was not ready: {error}")))?;
     let extension_host = std::sync::Arc::new(runtime.extension_registry().description().clone());
-    let extension_manager = crate::extension_manager::LocalExtensionManager::new(runtime.clone());
     let development = development
-        .map(|package| DevelopmentServer::start(runtime.clone(), package))
+        .map(|package| DevelopmentServer::start(runtime.clone(), package, Default::default()))
         .transpose()?;
+    if let Some(listener) = &development {
+        listener.print_address()?;
+    }
+    let extension_manager = crate::extension_manager::LocalExtensionManager::new(runtime.clone(), development);
     let background = background.map(|factory| factory(runtime.clone())).transpose()?;
     let presentation = presentation.map(|factory| factory(runtime)).transpose()?;
 
@@ -712,7 +718,6 @@ where
             updates: desktop_updates.filter(|_| !frontend_assets.is_empty() && configured_frontend_url.is_none()),
         },
     );
-    drop(development);
     drop(background);
     drop(dev_server_process);
     shutdown.request();

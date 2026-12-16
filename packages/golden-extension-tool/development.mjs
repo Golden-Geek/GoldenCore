@@ -11,6 +11,7 @@ import { readRegular } from './inputs.mjs';
 const DEBOUNCE_MS = 75;
 const MAX_REPLY = 64 * 1024 * 1024;
 const MAX_ARCHIVE = 36 * 1024 * 1024;
+const MAX_BUILD_FEEDBACK = 16 * 1024;
 const RETRYABLE = new Set(['busy', 'deferred', 'stale_generation', 'stale_project', 'revision_conflict']);
 
 /** Watches a local project while the opted-in host owns its development selection. */
@@ -33,6 +34,7 @@ export async function runDevelopment({ root, connect, dependencies, report }) {
 	let tracked;
 	let build;
 	let closeTimer;
+	let feedbackLimit = 0;
 	const jobs = new Set();
 	const stop = () => {
 		if (closing) return;
@@ -48,6 +50,26 @@ export async function runDevelopment({ root, connect, dependencies, report }) {
 	const announceFailure = (diagnostics, current) => {
 		tracked = undefined;
 		report({ event: 'buildFailed', revision: current, diagnostics });
+		if (!feedbackLimit || closing || socket.destroyed || current !== revision) return;
+		const summary = [];
+		for (const issue of diagnostics.slice(0, 8)) {
+			const entry = diagnostic(issue.code, issue.message.slice(0, 1024), {
+				source: issue.details?.source ?? null,
+				recovery: issue.details?.recovery?.slice(0, 512) ?? null
+			});
+			const bytes = Buffer.from(JSON.stringify([...summary, entry]));
+			if (bytes.length > feedbackLimit) break;
+			summary.push(entry);
+		}
+		const bytes = Buffer.from(JSON.stringify(summary.length ? summary : [
+			diagnostic('rejected', 'The source build failed. See the author tool for the complete diagnostic.')
+		]));
+		if (bytes.length <= feedbackLimit) {
+			socket.cork();
+			socket.write(header(4, current, bytes.length));
+			socket.write(bytes);
+			socket.uncork();
+		}
 	};
 	socket.on('error', () => {});
 	try {
@@ -63,6 +85,9 @@ export async function runDevelopment({ root, connect, dependencies, report }) {
 			fail('invalid_payload', 'The host returned an invalid development handshake.');
 		}
 		clearTimeout(handshake);
+		if (Number.isInteger(hello.maxBuildFeedbackBytes) && hello.maxBuildFeedbackBytes > 0) {
+			feedbackLimit = Math.min(hello.maxBuildFeedbackBytes, MAX_BUILD_FEEDBACK);
+		}
 		scratch = mkdtempSync(path.join(tmpdir(), 'golden-development-'));
 		const host = path.join(scratch, 'host.json');
 		writeFileSync(host, JSON.stringify(hello.sdk));

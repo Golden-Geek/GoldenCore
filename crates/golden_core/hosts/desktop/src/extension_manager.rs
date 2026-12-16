@@ -1,14 +1,19 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use golden_engine::{
     app::ProjectLifecycle,
     application::ProductionRuntime,
     extensions::{
         ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionChange, ExtensionManagerReply as Reply,
-        ExtensionManagerRequest as Request,
+        ExtensionManagerRequest as Request, PermissionKind,
     },
 };
 use tauri::{Manager, Runtime, Url, WebviewWindow};
+
+use crate::extension_development::DevelopmentServer;
 
 enum Task {
     Manage(Request),
@@ -20,11 +25,17 @@ enum Task {
 pub(super) struct LocalExtensionManager(Arc<dyn Fn(Task) -> ContractResult<Reply> + Send + Sync>);
 
 impl LocalExtensionManager {
-    pub fn new<T: ProjectLifecycle>(runtime: ProductionRuntime<T>) -> Self {
+    pub fn new<T: ProjectLifecycle>(runtime: ProductionRuntime<T>, development: Option<DevelopmentServer>) -> Self {
+        let development = Mutex::new(development);
         Self(Arc::new(move |task| {
             let manager = runtime.extensions();
             let status = |status| Reply::Status {
                 status: Box::new(status),
+                development: development
+                    .lock()
+                    .expect("development listener poisoned")
+                    .as_ref()
+                    .map(|listener| Box::new(listener.status())),
             };
             Ok(match task {
                 Task::Install(path) => Reply::Installed {
@@ -69,6 +80,37 @@ impl LocalExtensionManager {
                 }
                 Task::Manage(Request::Remove { package }) => status(manager.remove(&package)?),
                 Task::Manage(Request::RetryConfirmation) => status(manager.retry_confirmation()?),
+                Task::Manage(Request::StartDevelopment { package, permissions }) => {
+                    if permissions
+                        .iter()
+                        .any(|permission| permission.kind == PermissionKind::NativeHelper)
+                    {
+                        return Err(command_error(
+                            DiagnosticCode::Unsupported,
+                            "Native helper trust requires separate approval.",
+                        ));
+                    }
+                    let mut current = development.lock().expect("development listener poisoned");
+                    if current.is_some() {
+                        return Err(command_error(
+                            DiagnosticCode::Busy,
+                            "Stop the current development session first.",
+                        ));
+                    }
+                    *current = Some(
+                        DevelopmentServer::start(runtime.clone(), package, permissions)
+                            .map_err(|error| command_error(DiagnosticCode::Unavailable, error.to_string()))?,
+                    );
+                    drop(current);
+                    status(manager.status())
+                }
+                Task::Manage(Request::StopDevelopment) => {
+                    let listener = development.lock().expect("development listener poisoned").take();
+                    if let Some(listener) = listener {
+                        listener.stop()?;
+                    }
+                    status(manager.status())
+                }
                 Task::Manage(Request::Install | Request::ExportHostSdk) => unreachable!("native choice required"),
             })
         }))
@@ -105,6 +147,13 @@ pub(super) async fn manage_extensions<R: Runtime>(window: WebviewWindow<R>, requ
             )
         })?)
     };
+    let local_development = matches!(state.workbench.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !local_development && matches!(request, Request::StartDevelopment { .. } | Request::StopDevelopment) {
+        return Err(command_error(
+            DiagnosticCode::PermissionDenied,
+            "Development requires the local desktop workbench.",
+        ));
+    }
     let task = match request {
         Request::Install => {
             let Some(file) = rfd::AsyncFileDialog::new()
@@ -132,9 +181,13 @@ pub(super) async fn manage_extensions<R: Runtime>(window: WebviewWindow<R>, requ
         request => Task::Manage(request),
     };
     let manager = state.manager.clone();
-    tokio::task::spawn_blocking(move || (manager.0)(task))
+    let mut reply = tokio::task::spawn_blocking(move || (manager.0)(task))
         .await
-        .map_err(|error| command_error(DiagnosticCode::Unavailable, error.to_string()))?
+        .map_err(|error| command_error(DiagnosticCode::Unavailable, error.to_string()))??;
+    if !local_development && let Reply::Status { development, .. } = &mut reply {
+        *development = None;
+    }
+    Ok(reply)
 }
 
 fn command_error(code: DiagnosticCode, message: impl Into<String>) -> Box<Diagnostic> {
