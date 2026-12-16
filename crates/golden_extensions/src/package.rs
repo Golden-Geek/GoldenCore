@@ -174,6 +174,10 @@ pub struct Contribution {
     pub execution: Option<ExecutionClass>,
     #[serde(default)]
     pub variant: Option<LocalId>,
+    /// Portable core module using the Golden Wasm guest ABI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub wasm: Option<PackagePath>,
     #[serde(default)]
     pub gated_by: Option<FeatureReference>,
     #[serde(default)]
@@ -575,6 +579,11 @@ impl PackageManifest {
                 ));
             }
             let variant = entry.variant.as_ref().and_then(|id| variants.get(id).copied());
+            if let Some(module) = &entry.wasm
+                && (!module.as_str().ends_with(".wasm") || !file_table.contains_key(module))
+            {
+                return Err(invalid_package(&path, "Wasm binding requires a declared .wasm file"));
+            }
             check_contribution_binding(entry, variant, self.behavior.is_some(), &path)?;
         }
         Ok(())
@@ -604,6 +613,22 @@ fn check_contribution_binding(
     has_behavior: bool,
     path: &str,
 ) -> ContractResult<()> {
+    if entry.wasm.is_some() {
+        return if entry.execution_class() == Some(ExecutionClass::Wasm)
+            && entry.handler.is_none()
+            && entry.variant.is_none()
+            && matches!(
+                entry.kind,
+                Participation::Provide | Participation::Replace | Participation::Modify
+            ) {
+            Ok(())
+        } else {
+            Err(invalid_package(
+                path,
+                "portable Wasm decisions require a module without a handler or variant",
+            ))
+        };
+    }
     match (entry.execution_class(), &entry.handler, variant) {
         (None, None, None)
             if entry.variant.is_none()

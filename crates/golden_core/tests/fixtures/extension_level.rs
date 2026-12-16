@@ -139,7 +139,13 @@ fn register_decision(
         cardinality: Cardinality::Single,
         selection: SelectionScope::Project,
         classes: if class == ExecutionClass::Rust {
-            [ExecutionClass::Rust, ExecutionClass::QuickJs].into()
+            [
+                ExecutionClass::Rust,
+                ExecutionClass::QuickJs,
+                #[cfg(feature = "wasm-extensions")]
+                ExecutionClass::Wasm,
+            ]
+            .into()
         } else {
             [class].into()
         },

@@ -35,7 +35,7 @@ pub(crate) fn prepare_published_decisions(
             || descriptor
                 .participation
                 .is_disjoint(&[Participation::Provide, Participation::Replace].into())
-            || !descriptor.classes.contains(&ExecutionClass::QuickJs)
+            || !descriptor.classes.iter().any(|class| class.uses_guest_wire())
         {
             continue;
         }

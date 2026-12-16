@@ -46,7 +46,7 @@ impl ProjectLifecycle for Unsupported {
         "fixture"
     }
     fn register_extensions(builder: &mut ExtensionBuilder<'_>) -> ContractResult<()> {
-        level::register(builder, ExecutionClass::Wasm, false)
+        level::register(builder, ExecutionClass::NativeHelper, false)
     }
 }
 
@@ -103,7 +103,13 @@ fn empty_app_starts_and_offline_export_matches_the_live_fixture_registration() {
     assert_eq!(description.contracts.len(), 1);
     assert_eq!(
         description.classes,
-        [ExecutionClass::Rust, ExecutionClass::QuickJs].into()
+        [
+            ExecutionClass::Rust,
+            ExecutionClass::QuickJs,
+            #[cfg(feature = "wasm-extensions")]
+            ExecutionClass::Wasm,
+        ]
+        .into()
     );
     assert_eq!(
         description.archive_limits,

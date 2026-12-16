@@ -20,7 +20,7 @@ use crate::{
         ModifierSelection, PackageArtifact, PackageId, PackageOrigin, PackageProfile, PackageSelection, PackageStore,
         Participation, PermissionKind, PermissionScope, PreparedAuthoredType, PublishedRoutes, QualifiedId,
         RegistrySnapshot, ResolutionInput, ResolutionPlan, SdkExport, WireCounter, extension_blueprint_id,
-        guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
+        guest::{GuestHost, GuestProgram, GuestScript, GuestWorker, QuotaPermit, RequestQuota},
         modifier_selections, prepare_published_decisions, prepare_services, prepare_views, resolve_extensions,
         sort_diagnostics, validate_modifier_candidate,
     },
@@ -1359,7 +1359,10 @@ fn prepare_blueprints<T: ProjectLifecycle>(
     contributions
         .iter()
         .filter_map(|entry| {
-            if entry.declaration.execution_class() == Some(ExecutionClass::QuickJs)
+            if entry
+                .declaration
+                .execution_class()
+                .is_some_and(ExecutionClass::uses_guest_wire)
                 && match entry.declaration.kind {
                     Participation::Provide | Participation::Replace => {
                         base.accepts_guest_decision(&entry.key.contract) || published(&entry.key.contract)
@@ -1406,17 +1409,31 @@ fn prepare_guests(
     artifacts: &[PackageArtifact],
     prepare: &mut BTreeSet<PackageId>,
 ) -> ContractResult<BTreeMap<PackageId, Arc<GuestWorker>>> {
-    let active: BTreeSet<_> = plan
-        .contributions
-        .iter()
-        .filter(|entry| entry.declaration.execution_class() == Some(ExecutionClass::QuickJs))
-        .map(|entry| &entry.package.package)
-        .chain(plan.services.iter().map(|service| &service.publisher.package))
-        .collect();
+    let service_owners: BTreeSet<_> = plan.services.iter().map(|service| &service.publisher.package).collect();
+    let mut active: BTreeMap<_, Vec<_>> = service_owners.iter().map(|id| (*id, Vec::new())).collect();
+    for entry in &plan.contributions {
+        if entry
+            .declaration
+            .execution_class()
+            .is_some_and(ExecutionClass::uses_guest_wire)
+        {
+            active
+                .entry(&entry.package.package)
+                .or_default()
+                .push(&entry.declaration);
+        }
+    }
     let mut guests = BTreeMap::new();
     for artifact in artifacts {
         let manifest = artifact.manifest();
-        if !active.contains(&manifest.id) {
+        let Some(bindings) = active.get(&manifest.id) else {
+            continue;
+        };
+        if !plan
+            .active
+            .get(&manifest.id)
+            .is_some_and(|active| active.selection.digest == artifact.digest())
+        {
             continue;
         }
         if !prepare.contains(&manifest.id)
@@ -1426,24 +1443,69 @@ fn prepare_guests(
             guests.insert(manifest.id.clone(), worker.clone());
             continue;
         }
-        let (handlers, services) = manifest.behavior_bindings();
-        let module = manifest
-            .behavior
-            .as_ref()
-            .and_then(|path| artifact.file(path.as_str()).map(|source| (path, source)))
-            .ok_or_else(|| {
-                let mut diagnostic =
-                    extension_error(DiagnosticCode::InvalidPackage, "extension behavior module is missing");
-                diagnostic.package = Some(manifest.id.clone());
-                diagnostic
-            })?;
-        let (path, source) = module;
-        let source_map = artifact.bundle_source_map(path).map(<[u8]>::to_vec);
-        let worker =
-            GuestWorker::prepare(host, source.to_vec(), source_map, handlers, services).map_err(|mut diagnostic| {
-                diagnostic.package = Some(manifest.id.clone());
-                diagnostic
-            })?;
+        let script = if service_owners.contains(&manifest.id)
+            || bindings
+                .iter()
+                .any(|entry| entry.execution_class() == Some(ExecutionClass::QuickJs))
+        {
+            let (handlers, services) = manifest.behavior_bindings();
+            let (path, source) = manifest
+                .behavior
+                .as_ref()
+                .and_then(|path| artifact.file(path.as_str()).map(|source| (path, source)))
+                .ok_or_else(|| {
+                    let mut diagnostic =
+                        extension_error(DiagnosticCode::InvalidPackage, "extension behavior module is missing");
+                    diagnostic.package = Some(manifest.id.clone());
+                    diagnostic
+                })?;
+            Some(GuestScript {
+                source: source.to_vec(),
+                source_map: artifact.bundle_source_map(path).map(<[u8]>::to_vec),
+                handlers,
+                services,
+            })
+        } else {
+            None
+        };
+        #[cfg(feature = "wasm-extensions")]
+        let wasm = bindings
+            .iter()
+            .filter(|entry| entry.execution_class() == Some(ExecutionClass::Wasm))
+            .map(|entry| {
+                let path = entry.wasm.as_ref().or_else(|| {
+                    let variant = entry.variant.as_ref()?;
+                    manifest
+                        .variants
+                        .iter()
+                        .find(|candidate| &candidate.id == variant)
+                        .map(|variant| &variant.path)
+                });
+                let result = path
+                    .and_then(|path| artifact.file(path.as_str()))
+                    .ok_or_else(|| extension_error(DiagnosticCode::InvalidPackage, "Wasm module is missing"))
+                    .and_then(|bytes| host.compile_wasm(bytes));
+                result
+                    .map(|module| (entry.id.clone(), module))
+                    .map_err(|mut diagnostic| {
+                        diagnostic.package = Some(manifest.id.clone());
+                        diagnostic.declaration = Some(entry.id.to_string());
+                        diagnostic
+                    })
+            })
+            .collect::<ContractResult<_>>()?;
+        let worker = GuestWorker::prepare(
+            host,
+            GuestProgram {
+                script,
+                #[cfg(feature = "wasm-extensions")]
+                wasm,
+            },
+        )
+        .map_err(|mut diagnostic| {
+            diagnostic.package = Some(manifest.id.clone());
+            diagnostic
+        })?;
         prepare.insert(manifest.id.clone());
         guests.insert(manifest.id.clone(), Arc::new(worker));
     }

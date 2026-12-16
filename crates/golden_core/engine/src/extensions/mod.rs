@@ -294,12 +294,7 @@ impl RegistrySnapshot {
             ));
         }
         decode(input_schema, &input).map_err(annotate_binding)?;
-        let handler = binding
-            .declaration
-            .handler
-            .as_ref()
-            .expect("prepared guest has a handler");
-        let output = worker.invoke_before(handler.as_str(), input.into_owned(), budget, deadline);
+        let output = worker.invoke_before(&binding.declaration, input.into_owned(), budget, deadline);
         lease.check().map_err(annotate_binding)?;
         decode(output_schema, &output.map_err(annotate_binding)?).map_err(annotate_binding)
     }
@@ -689,7 +684,7 @@ impl ExtensionBuilder<'_> {
             error.phase = DiagnosticPhase::Prepare;
             error
         })?;
-        let guest_wire = if signature.is_some() && descriptor.classes.contains(&ExecutionClass::QuickJs) {
+        let guest_wire = if signature.is_some() && descriptor.classes.iter().any(|class| class.uses_guest_wire()) {
             Some((
                 descriptor.input.clone().compile_with_limits(self.registry.limits)?,
                 descriptor.output.clone().compile_with_limits(self.registry.limits)?,
@@ -770,6 +765,8 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         item_commands: BTreeMap::new(),
         registrations: 0,
     };
+    #[cfg(feature = "wasm-extensions")]
+    registry.classes.insert(ExecutionClass::Wasm);
     T::register_extension_modules(&mut ModuleExtensions {
         app: &id,
         registry: &mut registry,

@@ -6,6 +6,9 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+wasm-extensions = ["golden_engine/wasm-extensions"]
+
 [dependencies]
 golden_application.workspace = true
 golden_context.workspace = true
@@ -26,3 +29,4 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tauri = { version = "2", features = ["test"] }
+wat = { version = "1.263", default-features = false }

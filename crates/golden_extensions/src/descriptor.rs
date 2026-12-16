@@ -62,6 +62,13 @@ pub enum ExecutionClass {
     NativeHelper,
 }
 
+impl ExecutionClass {
+    /// Guest execution classes with structured schema payloads.
+    pub fn uses_guest_wire(self) -> bool {
+        matches!(self, Self::QuickJs | Self::Wasm)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FeatureBudget {

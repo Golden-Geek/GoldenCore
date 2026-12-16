@@ -6,6 +6,9 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+wasm-extensions = ["dep:golden_wasm"]
+
 [dependencies]
 golden_application.workspace = true
 golden_context.workspace = true
@@ -19,6 +22,7 @@ golden_runtime.workspace = true
 golden_script.workspace = true
 golden_script_contract.workspace = true
 golden_values.workspace = true
+golden_wasm = { workspace = true, optional = true }
 arc-swap.workspace = true
 serde = { version = "1", features = ["derive", "rc"] }
 uuid = { version = "1", features = ["serde", "v4"] }

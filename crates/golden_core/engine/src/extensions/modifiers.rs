@@ -21,13 +21,13 @@ impl ExtensionBuilder<'_> {
         O: Serialize + DeserializeOwned + 'static,
     {
         if !descriptor.participation.contains(&Participation::Modify)
-            || !descriptor.classes.contains(&ExecutionClass::QuickJs)
+            || !descriptor.classes.iter().any(|class| class.uses_guest_wire())
         {
             return Err(diagnostic(
                 DiagnosticPhase::Prepare,
                 DiagnosticCode::InvalidContract,
                 &descriptor.key,
-                "composable decisions must declare QuickJS modifiers",
+                "composable decisions must declare a guest execution class for modifiers",
             ));
         }
         let decision = self.decision(descriptor, input, output)?;

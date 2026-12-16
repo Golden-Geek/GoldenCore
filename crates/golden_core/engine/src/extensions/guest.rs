@@ -15,8 +15,8 @@ use golden_io::{
 use golden_script::{BehaviorError, BehaviorServiceHost, QuickJsBehavior};
 
 use super::{
-    ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, FeatureBudget, resolve_bundle_source,
-    service::ServiceWatch,
+    ContractResult, Contribution, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass, FeatureBudget,
+    resolve_bundle_source, service::ServiceWatch,
 };
 
 const PREPARATION_DEADLINE: Duration = Duration::from_secs(5);
@@ -34,6 +34,8 @@ pub(super) fn request_deadline(budget: FeatureBudget) -> Instant {
 pub(crate) struct GuestHost {
     workers: RetirementPool,
     requests: Arc<RequestQuota>,
+    #[cfg(feature = "wasm-extensions")]
+    wasm: Mutex<Option<golden_wasm::WasmRuntime>>,
     #[cfg(test)]
     pub(crate) before_reply: Arc<Mutex<Option<GuestReplyHook>>>,
 }
@@ -46,6 +48,8 @@ impl Default for GuestHost {
         Self {
             workers: RetirementPool::new(NonZeroUsize::new(MAX_RUNTIMES).unwrap()),
             requests: Arc::new(RequestQuota::new(HOST_REQUESTS, HOST_BYTES)),
+            #[cfg(feature = "wasm-extensions")]
+            wasm: Mutex::new(None),
             #[cfg(test)]
             before_reply: Default::default(),
         }
@@ -55,6 +59,20 @@ impl Default for GuestHost {
 impl GuestHost {
     pub(crate) fn reserve_request(&self, bytes: usize) -> ContractResult<QuotaPermit> {
         self.requests.reserve(bytes)
+    }
+
+    #[cfg(feature = "wasm-extensions")]
+    pub(crate) fn compile_wasm(&self, bytes: &[u8]) -> ContractResult<golden_wasm::CompiledWasm> {
+        let mut engine = self.wasm.lock().expect("Wasm runtime poisoned");
+        if engine.is_none() {
+            *engine =
+                Some(golden_wasm::WasmRuntime::new().map_err(|error| wasm_error(DiagnosticPhase::Prepare, error))?);
+        }
+        engine
+            .as_ref()
+            .expect("prepared Wasm runtime")
+            .compile(bytes)
+            .map_err(|error| wasm_error(DiagnosticPhase::Prepare, error))
     }
 }
 
@@ -109,8 +127,28 @@ impl Drop for QuotaPermit {
 
 type Reply = (ContractResult<Vec<u8>>, [QuotaPermit; 2]);
 
+pub(crate) struct GuestScript {
+    pub source: Vec<u8>,
+    pub source_map: Option<Vec<u8>>,
+    pub handlers: BTreeSet<String>,
+    pub services: BTreeSet<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct GuestProgram {
+    pub script: Option<GuestScript>,
+    #[cfg(feature = "wasm-extensions")]
+    pub wasm: std::collections::BTreeMap<super::LocalId, golden_wasm::CompiledWasm>,
+}
+
+enum GuestHandler {
+    Script(String),
+    #[cfg(feature = "wasm-extensions")]
+    Wasm(super::LocalId),
+}
+
 struct Invocation {
-    handler: String,
+    handler: GuestHandler,
     input: Vec<u8>,
     maximum_output: usize,
     deadline: Instant,
@@ -175,13 +213,7 @@ impl AvailabilityInbox {
 }
 
 impl GuestWorker {
-    pub(crate) fn prepare(
-        host: &GuestHost,
-        source: Vec<u8>,
-        source_map: Option<Vec<u8>>,
-        handlers: BTreeSet<String>,
-        services: BTreeSet<String>,
-    ) -> ContractResult<Self> {
+    pub(crate) fn prepare(host: &GuestHost, program: GuestProgram) -> ContractResult<Self> {
         let (ready, readiness) = mpsc::sync_channel(1);
         let availability = Arc::new(AvailabilityInbox::default());
         let inbox = availability.clone();
@@ -199,17 +231,35 @@ impl GuestWorker {
                 event_weight: 1,
             },
             move |worker| {
-                let behavior =
-                    QuickJsBehavior::activate_with_services(&source, handlers, services, worker.cancellation().clone());
-                drop(source);
-                let behavior = match behavior {
-                    Ok(behavior) if ready.send(Ok(())).is_ok() => behavior,
-                    Ok(_) => return,
-                    Err(error) => {
-                        let _ = ready.send(Err(guest_error(DiagnosticPhase::Prepare, error, source_map.as_deref())));
-                        return;
+                let (behavior, source_map) = match program.script {
+                    Some(GuestScript {
+                        source,
+                        source_map,
+                        handlers,
+                        services,
+                    }) => {
+                        match QuickJsBehavior::activate_with_services(
+                            &source,
+                            handlers,
+                            services,
+                            worker.cancellation().clone(),
+                        ) {
+                            Ok(behavior) => (Some(behavior), source_map),
+                            Err(error) => {
+                                let _ = ready.send(Err(guest_error(
+                                    DiagnosticPhase::Prepare,
+                                    error,
+                                    source_map.as_deref(),
+                                )));
+                                return;
+                            }
+                        }
                     }
+                    None => (None, None),
                 };
+                if ready.send(Ok(())).is_err() {
+                    return;
+                }
                 let mut last_availability = None;
                 loop {
                     let wake = worker.wake_checkpoint();
@@ -218,6 +268,7 @@ impl GuestWorker {
                         return;
                     }
                     if inbox.refresh.swap(false, Ordering::AcqRel)
+                        && let Some(behavior) = &behavior
                         && let Some(watch) = inbox.watch()
                         && let Some(snapshot) = watch.snapshot()
                         && last_availability.as_ref() != Some(&snapshot)
@@ -267,6 +318,35 @@ impl GuestWorker {
                         ));
                         continue;
                     }
+                    let handler = match handler {
+                        GuestHandler::Script(handler) => handler,
+                        #[cfg(feature = "wasm-extensions")]
+                        GuestHandler::Wasm(id) => {
+                            let result = program
+                                .wasm
+                                .get(&id)
+                                .ok_or_else(|| {
+                                    invoke_error(DiagnosticCode::Unavailable, "prepared Wasm module is unavailable")
+                                })
+                                .and_then(|module| {
+                                    module
+                                        .run(&input, maximum_output, deadline, worker.cancellation())
+                                        .map_err(|error| wasm_error(DiagnosticPhase::Invoke, error))
+                                });
+                            let _ = reply.send((result, permits));
+                            continue;
+                        }
+                    };
+                    let Some(behavior) = &behavior else {
+                        let _ = reply.send((
+                            Err(invoke_error(
+                                DiagnosticCode::Unavailable,
+                                "extension behavior is unavailable",
+                            )),
+                            permits,
+                        ));
+                        continue;
+                    };
                     let result = if let Some(service) = service {
                         behavior.invoke_service(&handler, &input, maximum_output, deadline, service)
                     } else {
@@ -378,11 +458,24 @@ impl GuestWorker {
 
     pub(super) fn invoke_before(
         &self,
-        handler: &str,
+        binding: &Contribution,
         input: Vec<u8>,
         budget: FeatureBudget,
         deadline: Instant,
     ) -> ContractResult<Vec<u8>> {
+        let handler = match binding.execution_class() {
+            #[cfg(feature = "wasm-extensions")]
+            Some(ExecutionClass::Wasm) => GuestHandler::Wasm(binding.id.clone()),
+            Some(ExecutionClass::QuickJs) => {
+                GuestHandler::Script(binding.handler.as_ref().expect("prepared script handler").to_string())
+            }
+            _ => {
+                return Err(invoke_error(
+                    DiagnosticCode::Unsupported,
+                    "unsupported guest decision class",
+                ));
+            }
+        };
         let call = self.start(handler, input, budget, deadline, None)?;
         loop {
             if let Some(result) = call.receive(deadline.saturating_duration_since(Instant::now())) {
@@ -399,12 +492,18 @@ impl GuestWorker {
         deadline: Instant,
         service: Arc<dyn BehaviorServiceHost>,
     ) -> ContractResult<PendingGuestCall> {
-        self.start(handler, input, budget, deadline, Some(service))
+        self.start(
+            GuestHandler::Script(handler.to_owned()),
+            input,
+            budget,
+            deadline,
+            Some(service),
+        )
     }
 
     fn start(
         &self,
-        handler: &str,
+        handler: GuestHandler,
         input: Vec<u8>,
         budget: FeatureBudget,
         deadline: Instant,
@@ -417,7 +516,7 @@ impl GuestWorker {
         self.worker
             .send_weighted(
                 Invocation {
-                    handler: handler.to_owned(),
+                    handler,
                     input,
                     maximum_output,
                     deadline,
@@ -435,6 +534,21 @@ impl GuestWorker {
             })?;
         Ok(PendingGuestCall { result, deadline })
     }
+}
+
+#[cfg(feature = "wasm-extensions")]
+fn wasm_error(phase: DiagnosticPhase, error: golden_wasm::WasmError) -> Box<Diagnostic> {
+    use golden_wasm::WasmError::*;
+    let code = match error {
+        Unavailable(_) => DiagnosticCode::Unavailable,
+        CacheFull => DiagnosticCode::Deferred,
+        InvalidModule(_) | ModuleTooLarge => DiagnosticCode::InvalidPackage,
+        InvalidSpan | InputTooLarge | OutputTooLarge => DiagnosticCode::InvalidPayload,
+        TimedOut | FuelExhausted => DiagnosticCode::Timeout,
+        Cancelled => DiagnosticCode::Cancelled,
+        GuestTrap => DiagnosticCode::GuestFault,
+    };
+    Box::new(Diagnostic::new(phase, code, error.to_string()))
 }
 
 fn guest_error(phase: DiagnosticPhase, error: BehaviorError, source_map: Option<&[u8]>) -> Box<Diagnostic> {

@@ -10,7 +10,11 @@ export type ContractAvailability = { "kind": "available" } | { "kind": "unavaila
 export type ContractDescriptor = { owner: Namespace, key: ContractKey, minor: number, documentation: string, input: SchemaDocument, output: SchemaDocument, contribution: SchemaDocument | null, participation: Array<Participation>, cardinality: Cardinality, selection: SelectionScope, classes: Array<ExecutionClass>, budget: FeatureBudget, permissions: Array<PermissionNeed>, defaultImplementation: QualifiedId | null, fallback: FallbackPolicy, preparation: PreparationPolicy, retirement: RetirementPolicy, };
 export type ContractId = string;
 export type ContractKey = string;
-export type Contribution = { id: LocalId, contract: ContractId, major: number, kind: Participation, stage?: ModifierStage, before?: Array<ModifierReference>, after?: Array<ModifierReference>, handler: LocalId | null, execution: ExecutionClass | null, variant: LocalId | null, gatedBy: FeatureReference | null, permissions: Array<PermissionScope>, data: JsonValue | null, };
+export type Contribution = { id: LocalId, contract: ContractId, major: number, kind: Participation, stage?: ModifierStage, before?: Array<ModifierReference>, after?: Array<ModifierReference>, handler: LocalId | null, execution: ExecutionClass | null, variant: LocalId | null,
+/**
+ * Portable core module using the Golden Wasm guest ABI.
+ */
+wasm?: PackagePath, gatedBy: FeatureReference | null, permissions: Array<PermissionScope>, data: JsonValue | null, };
 export type CssUnit = "px" | "rem" | "em" | "percent" | "vw" | "vh";
 export type CssValue = {
 /**

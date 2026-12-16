@@ -330,6 +330,137 @@ fn start_fixture_runtime(profile: &std::path::Path) -> ProductionRuntime<Behavio
     .unwrap()
 }
 
+#[cfg(feature = "wasm-extensions")]
+#[test]
+fn wasm_proposals_follow_ordinary_command_schema_history_and_recovery() {
+    let profile = tempfile::tempdir().unwrap();
+    let runtime = start_fixture_runtime(profile.path());
+    let manager = runtime.extensions();
+    let stage = |version: &str, module: Vec<u8>| {
+        let manifest = serde_json::from_value(json!({
+            "format": "golden.package/1", "sdkAbi": 1, "id": "studio.levels",
+            "name": "Wasm Levels", "version": version,
+            "requires": [{"id":"fixture.level.transform","major":1,"minMinor":0}],
+            "contributes": [{
+                "id":"double", "contract":"fixture.level.transform", "major":1,
+                "kind":"provide", "execution":"wasm", "wasm":"worker.wasm"
+            }]
+        }))
+        .unwrap();
+        let archive = PackageArtifact::pack(
+            manifest,
+            [("worker.wasm".parse().unwrap(), module)].into(),
+            ArchiveLimits::default(),
+        )
+        .unwrap();
+        manager.stage(archive.archive_bytes().to_vec()).unwrap()
+    };
+    let module = wat::parse_str(
+        r#"(module
+        (memory (export "memory") 1)
+        (data (i32.const 128) "{\22value\22:6}")
+        (data (i32.const 160) "{\22value\22:\22bad\22}")
+        (func (export "alloc") (param i32) (result i32) i32.const 0)
+        (func (export "run") (param i32 i32) (result i64)
+            i32.const 9 i32.load8_u i32.const 51 i32.eq if unreachable end
+            i32.const 9 i32.load8_u i32.const 52 i32.eq
+            if (result i64) i64.const 687194767375 else i64.const 549755813899 end))"#,
+    )
+    .unwrap();
+    let active = manager
+        .apply(ExtensionChange::Enable {
+            selection: stage("1.0.0", module),
+        })
+        .unwrap();
+    let rejected = manager
+        .apply(ExtensionChange::Update {
+            selection: stage("1.1.0", b"invalid Wasm".to_vec()),
+        })
+        .unwrap_err();
+    assert_eq!(rejected.code, DiagnosticCode::InvalidPackage);
+    assert_eq!(rejected.declaration.as_deref(), Some("double"));
+    let current = manager.registry_report().unwrap().status;
+    assert_eq!(current.epoch, active.epoch);
+    assert_eq!(current.active, active.active);
+    let (target, choice, value_id) = runtime
+        .capture_app(|engine| {
+            let id = engine
+                .nodes
+                .iter()
+                .find(|(_, node)| matches!(node, BehaviorNode::Level(_)))
+                .unwrap()
+                .0;
+            (
+                uuid(engine, id),
+                level::choice_id(engine),
+                level_param(engine, id).unwrap(),
+            )
+        })
+        .unwrap();
+    let set = |node, value| {
+        assert!(
+            runtime
+                .apply_ui_transaction(
+                    UiEditIntent::SetParam {
+                        node,
+                        value,
+                        behaviour: ParameterEventBehaviour::Append
+                    },
+                    None
+                )
+                .unwrap()
+                .acknowledgement
+                .success
+        );
+    };
+    let value = || {
+        runtime
+            .capture_app(move |engine| {
+                observe(engine, engine.node_id_by_uuid(target).unwrap())
+                    .unwrap()
+                    .1
+                    .value
+            })
+            .unwrap()
+    };
+    set(choice, ParamValue::Enum(DOUBLE.into()));
+    let invoke = || {
+        runtime
+            .apply_ui_transaction(automation_apply(target), None)
+            .unwrap()
+            .acknowledgement
+    };
+    for (level, error) in [(3.0, "guest trapped"), (4.0, "declared type")] {
+        set(value_id, ParamValue::Float(level));
+        let before = runtime.history_state().unwrap();
+        let receipt = invoke();
+        assert!(!receipt.success);
+        assert!(
+            receipt
+                .error_message
+                .as_ref()
+                .is_some_and(|message| message.contains(error)),
+            "{:?}",
+            receipt.error_message
+        );
+        assert_eq!(runtime.history_state().unwrap(), before);
+        assert_eq!(value(), level);
+    }
+
+    set(value_id, ParamValue::Float(5.0));
+    let receipt = invoke();
+    assert!(receipt.success, "{:?}", receipt.error_message);
+    assert_eq!(value(), 6.0);
+    assert!(
+        runtime
+            .apply_ui_transaction(UiEditIntent::Undo, None)
+            .unwrap()
+            .acknowledgement
+            .success
+    );
+    assert_eq!(value(), 5.0);
+}
+
 fn pause_apply_at_reply(runtime: &ProductionRuntime<BehaviorNode>, target: NodeUuid) -> PausedApply {
     let (entered, paused) = mpsc::channel();
     let (release, wait) = mpsc::channel();

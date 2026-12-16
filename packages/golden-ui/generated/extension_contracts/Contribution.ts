@@ -5,8 +5,13 @@ import type { FeatureReference } from "./FeatureReference";
 import type { LocalId } from "./LocalId";
 import type { ModifierReference } from "./ModifierReference";
 import type { ModifierStage } from "./ModifierStage";
+import type { PackagePath } from "./PackagePath";
 import type { Participation } from "./Participation";
 import type { PermissionScope } from "./PermissionScope";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type Contribution = { id: LocalId, contract: ContractId, major: number, kind: Participation, stage?: ModifierStage, before?: Array<ModifierReference>, after?: Array<ModifierReference>, handler: LocalId | null, execution: ExecutionClass | null, variant: LocalId | null, gatedBy: FeatureReference | null, permissions: Array<PermissionScope>, data: JsonValue | null, };
+export type Contribution = { id: LocalId, contract: ContractId, major: number, kind: Participation, stage?: ModifierStage, before?: Array<ModifierReference>, after?: Array<ModifierReference>, handler: LocalId | null, execution: ExecutionClass | null, variant: LocalId | null,
+/**
+ * Portable core module using the Golden Wasm guest ABI.
+ */
+wasm?: PackagePath, gatedBy: FeatureReference | null, permissions: Array<PermissionScope>, data: JsonValue | null, };
