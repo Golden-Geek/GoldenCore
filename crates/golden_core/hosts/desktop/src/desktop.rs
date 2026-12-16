@@ -232,7 +232,7 @@ where
                     .extension_launch
                     .push(ExtensionLaunchOperation::ExportRegistry(PathBuf::from(path.as_ref())));
             }
-            flag @ ("--enable-extension" | "--update-extension") => {
+            flag @ ("--enable-extension" | "--update-extension" | "--review-extension-native") => {
                 let missing = || Error::new(ErrorKind::InvalidInput, format!("{flag} requires a package and digest"));
                 let package = args
                     .next()
@@ -247,10 +247,46 @@ where
                     .parse()
                     .map_err(Error::other)?;
                 let selection = PackageSelection { package, digest };
-                parsed.extension_launch.push(if flag == "--enable-extension" {
-                    ExtensionLaunchOperation::Enable(selection)
-                } else {
-                    ExtensionLaunchOperation::Update(selection)
+                parsed.extension_launch.push(match flag {
+                    "--enable-extension" => ExtensionLaunchOperation::Enable(selection),
+                    "--update-extension" => ExtensionLaunchOperation::Update(selection),
+                    _ => {
+                        let output = args
+                            .next()
+                            .filter(|value| !value.as_ref().is_empty() && !value.as_ref().starts_with("--"))
+                            .ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::InvalidInput,
+                                    "--review-extension-native requires an output path",
+                                )
+                            })?;
+                        ExtensionLaunchOperation::ReviewNative {
+                            selection,
+                            output: PathBuf::from(output.as_ref()),
+                        }
+                    }
+                });
+            }
+            "--approve-extension-native" => {
+                let missing = || {
+                    Error::new(
+                        ErrorKind::InvalidInput,
+                        "--approve-extension-native requires a review path and executable digest",
+                    )
+                };
+                let review = args
+                    .next()
+                    .filter(|value| !value.as_ref().is_empty() && !value.as_ref().starts_with("--"))
+                    .ok_or_else(missing)?;
+                let executable = args
+                    .next()
+                    .ok_or_else(missing)?
+                    .as_ref()
+                    .parse()
+                    .map_err(Error::other)?;
+                parsed.extension_launch.push(ExtensionLaunchOperation::ApproveNative {
+                    review: PathBuf::from(review.as_ref()),
+                    executable,
                 });
             }
             flag @ ("--disable-extension" | "--remove-extension") => {
@@ -781,6 +817,8 @@ fn print_usage() {
     println!("  --export-extension-registry PATH  Write the live local extension registry at startup.");
     println!("  --extension-dev PACKAGE  Authorize a local development session for one package.");
     println!("  --install-extension PATH  Stage a local extension archive.");
+    println!("  --review-extension-native PACKAGE DIGEST FILE  Write an exact native trust review.");
+    println!("  --approve-extension-native FILE EXECUTABLE_DIGEST  Trust the reviewed helper with your OS privileges.");
     println!("  --enable-extension PACKAGE DIGEST  Enable an exact installed extension revision.");
     println!("  --update-extension PACKAGE DIGEST  Replace the enabled revision with an exact installed revision.");
     println!("  --disable-extension PACKAGE  Disable an extension.");

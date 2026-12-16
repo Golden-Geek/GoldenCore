@@ -1,0 +1,18 @@
+[package]
+name = "payload-audit"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+revised = []
+
+[dependencies]
+golden_extensions = { git = "https://github.com/Golden-Geek/GoldenCore.git", rev = "dc59224918a9e571646d97587a7d1d1ccb56e526" }
+golden_io = { git = "https://github.com/Golden-Geek/GoldenCore.git", rev = "dc59224918a9e571646d97587a7d1d1ccb56e526" }
+serde_json = "1"
+
+[profile.dev]
+strip = "debuginfo"

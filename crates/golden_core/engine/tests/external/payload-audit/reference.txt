@@ -1,0 +1,1 @@
+Payload Audit checks the private reference file bundled with its native executable.

@@ -14,7 +14,7 @@ use golden_engine::app::{ProjectGeneration, ProjectLifecycle, apply_preferences_
 use golden_engine::application::{ApplicationError, AppliedUiTransaction, ProductionRuntime, UiClientLease};
 use golden_engine::engine::{Engine, EngineTime};
 use golden_engine::events::CustomEventRetention;
-use golden_engine::extensions::{PackageId, PackageSelection, PackageStore};
+use golden_engine::extensions::{ContentDigest, PackageId, PackageSelection, PackageStore};
 use golden_engine::ui_read_model::UiReadModel;
 use golden_protocol::{
     UI_PROTOCOL_VERSION, UiAck, UiApplicationInfoDto, UiClientMessage as WsClientMessage,
@@ -131,6 +131,20 @@ pub struct UiPreferencesConfig {
 pub enum ExtensionLaunchOperation {
     /// Stage a local archive without enabling it.
     Install(PathBuf),
+    /// Write a review of the exact native payload and requested privileges to a new file.
+    ReviewNative {
+        /// The installed archive to review for this host platform.
+        selection: PackageSelection,
+        /// Destination for the complete review record.
+        output: PathBuf,
+    },
+    /// Approve the reviewed native payload for this profile after confirming its executable digest.
+    ApproveNative {
+        /// The local review record produced by the host.
+        review: PathBuf,
+        /// The executable digest explicitly confirmed at launch.
+        executable: ContentDigest,
+    },
     /// Enable an exact installed selection.
     Enable(PackageSelection),
     /// Replace the selected revision of an enabled package.
@@ -605,6 +619,23 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
                 let selection = extensions.stage_file(&path).map_err(Error::other)?;
                 println!("Installed extension {} {}", selection.package, selection.digest);
             }
+            ExtensionLaunchOperation::ReviewNative { selection, output } => {
+                let (_, reviewed) = extensions.review_native_helper(&selection).map_err(Error::other)?;
+                startup::write_native_review(&output, reviewed)?;
+            }
+            ExtensionLaunchOperation::ApproveNative { review, executable } => {
+                let reviewed = startup::read_native_review(&review, executable)?;
+                let (epoch, _) = extensions
+                    .review_native_helper(&reviewed.selection)
+                    .map_err(Error::other)?;
+                extensions
+                    .approve_native_helper(&reviewed, epoch)
+                    .map_err(Error::other)?;
+                println!(
+                    "Approved native helper {} {}",
+                    reviewed.selection.package, reviewed.target.executable.sha256
+                );
+            }
             ExtensionLaunchOperation::Enable(selection) => {
                 extensions
                     .apply(ExtensionChange::Enable { selection })
@@ -625,14 +656,7 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
             }
             ExtensionLaunchOperation::ExportRegistry(path) => {
                 let report = extensions.registry_report().map_err(Error::other)?;
-                let parent = path
-                    .parent()
-                    .filter(|parent| !parent.as_os_str().is_empty())
-                    .unwrap_or_else(|| std::path::Path::new("."));
-                let mut file = tempfile::NamedTempFile::new_in(parent)?;
-                serde_json::to_writer(&mut file, &report)?;
-                file.as_file().sync_all()?;
-                file.persist_noclobber(path).map_err(|error| error.error)?;
+                startup::write_new_json(&path, &report)?;
             }
         }
     }

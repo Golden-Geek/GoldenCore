@@ -8,7 +8,8 @@ use crate::{
 };
 
 /// Exact installed revision and payloads presented for separate local approval.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeHelperTrust {
     pub selection: PackageSelection,
     pub target: NativeHelperTarget,

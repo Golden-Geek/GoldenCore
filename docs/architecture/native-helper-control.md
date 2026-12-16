@@ -268,6 +268,21 @@ enforce the host-wide budget. Retry is an explicit action after cleanup. Bulk da
 and native handles use separately negotiated streams with release and retirement
 evidence.
 
+## Local launch approval
+
+Stage the archive with `--install-extension ARCHIVE`. Request a local review
+with `--review-extension-native PACKAGE ARCHIVE_SHA256 REVIEW.json`. The review
+includes the chosen platform variant, executable and private file digests, and
+the package's requested scopes. After reviewing the executable and its declared
+access, pass `--approve-extension-native REVIEW.json EXECUTABLE_SHA256` at local
+launch. The profile reopens the exact archive and compares the full review
+before it stores approval. Enable or update the reviewed revision separately
+through the ordinary extension manager.
+
+An approved native helper runs with the user's operating-system privileges.
+Trust covers one exact archive and platform payload. A changed binary or private
+file needs a new review. Ordinary extension grants use the existing manager.
+
 ## Platform support
 
 | Platform | Ownership design and current availability |

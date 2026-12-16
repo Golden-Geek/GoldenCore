@@ -78,6 +78,50 @@ fn extension_update_and_remove_are_explicit_launch_operations() {
 }
 
 #[test]
+fn native_review_and_approval_are_explicit_local_launch_operations() {
+    let archive_digest = "01".repeat(32);
+    let executable_digest = "02".repeat(32);
+    let parsed = parse_launch_args([
+        "--headless",
+        "--review-extension-native",
+        "studio.pulse",
+        &archive_digest,
+        "review.json",
+        "--approve-extension-native",
+        "other-review.json",
+        &executable_digest,
+    ])
+    .unwrap();
+    let [
+        ExtensionLaunchOperation::ReviewNative { selection, output },
+        ExtensionLaunchOperation::ApproveNative { review, executable },
+    ] = parsed.extension_launch.as_slice()
+    else {
+        panic!("expected separate native review and approval");
+    };
+    assert_eq!(selection.package.as_str(), "studio.pulse");
+    assert_eq!(selection.digest.to_string(), archive_digest);
+    assert_eq!(output, &PathBuf::from("review.json"));
+    assert_eq!(review, &PathBuf::from("other-review.json"));
+    assert_eq!(executable.to_string(), executable_digest);
+
+    for args in [
+        vec!["--review-extension-native", "studio.pulse", &archive_digest],
+        vec![
+            "--review-extension-native",
+            "studio.pulse",
+            &archive_digest,
+            "--headless",
+        ],
+        vec!["--approve-extension-native", "other-review.json"],
+        vec!["--approve-extension-native", "", &executable_digest],
+        vec!["--approve-extension-native", "other-review.json", "not-a-digest"],
+    ] {
+        assert!(parse_launch_args(args).is_err());
+    }
+}
+
+#[test]
 fn automation_shutdown_file_is_parsed_with_standard_launch_flags() {
     let parsed = parse_launch_args([
         "--headless",

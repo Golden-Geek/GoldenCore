@@ -11,6 +11,8 @@ use super::*;
 
 mod control_failures;
 mod discovery;
+#[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+mod external_native;
 mod outbound_recovery;
 mod project_generation;
 mod request_access;
