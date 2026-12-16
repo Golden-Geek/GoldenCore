@@ -23,7 +23,7 @@ pub use session::{
     NativeCompletion, NativeDelivery, NativePeer, NativeRetirement, NativeRetirementReason, NativeRouteSchemas,
     NativeSession, NativeSessionError, NativeWrite,
 };
-pub use trust::{NativeHelperLaunch, NativeHelperTarget, NativeHelperTrust};
+pub use trust::{NativeHelperLaunch, NativeHelperTarget, NativeHelperTrust, NativeRunDirectory};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -19,7 +19,8 @@ use crate::{
         ExtensionActivationReview, ExtensionLease, ExtensionRegistryReport, GrantSet, HostPlatform, MAX_REGISTRATIONS,
         ModifierSelection, PackageArtifact, PackageId, PackageOrigin, PackageProfile, PackageSelection, PackageStore,
         Participation, PermissionKind, PermissionScope, PreparedAuthoredType, PublishedRoutes, QualifiedId,
-        RegistrySnapshot, ResolutionInput, ResolutionPlan, SdkExport, WireCounter, extension_blueprint_id,
+        RegistrySnapshot, ResolutionInput, ResolutionPlan, ResolvedPackage, SdkExport, WireCounter,
+        extension_blueprint_id,
         guest::{GuestHost, GuestProgram, GuestScript, GuestWorker, QuotaPermit, RequestQuota},
         modifier_selections,
         native_helper::NativeHelperTrust,
@@ -31,6 +32,9 @@ use crate::{
 mod development;
 use development::{DevelopmentEdit, DevelopmentRequest, DevelopmentRevisions, DevelopmentSessions, attachments};
 pub use development::{ExtensionDevelopmentCandidate, ExtensionDevelopmentSession};
+mod native;
+use native::NativeOwners;
+pub(crate) use native::NativeWorker;
 
 use super::{
     ProductionRuntime,
@@ -41,6 +45,7 @@ use super::{
 const MAX_PREPARATIONS: usize = 8;
 const MAX_RETIRING_GENERATIONS: usize = 2;
 const REMOVE_RETIREMENT_BUDGET: Duration = Duration::from_secs(2);
+const NATIVE_LAUNCH_PATH: &str = "/variants/nativeLaunch";
 
 fn native_review_platform(platform: Option<&HostPlatform>) -> ContractResult<&HostPlatform> {
     platform
@@ -61,6 +66,7 @@ pub(super) struct ManagerState {
     publishing: AtomicBool,
     closed: AtomicBool,
     guest_host: GuestHost,
+    native_owners: NativeOwners,
 }
 
 struct Progress {
@@ -127,6 +133,7 @@ impl ManagerState {
             publishing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             guest_host: GuestHost::default(),
+            native_owners: NativeOwners::default(),
         })
     }
 
@@ -192,6 +199,7 @@ impl ManagerState {
 
     pub(super) fn close(&self, registry: &RegistrySnapshot) {
         self.closed.store(true, Ordering::Release);
+        self.native_owners.close();
         for lease in registry.leases.values() {
             lease.revoke();
         }
@@ -515,8 +523,19 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             issue.package = Some(package.clone());
             Some(issue)
         }));
+        diagnostics.extend(registry.native.iter().filter_map(|(package, worker)| {
+            let mut issue = worker.fault()?;
+            issue.package = Some(package.clone());
+            Some(issue)
+        }));
         if let Some(unsaved) = &progress.unsaved {
             diagnostics.push(unsaved.failure.clone());
+        }
+        let mut retiring: Vec<_> = progress.retiring.iter().map(|entry| entry.identity.clone()).collect();
+        for owner in self.state().native_owners.retiring() {
+            if !retiring.contains(&owner) {
+                retiring.push(owner);
+            }
         }
         ExtensionStatus {
             epoch: registry.epoch(),
@@ -530,7 +549,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 .map(|(id, lease)| (id.clone(), lease.identity().clone()))
                 .collect(),
             candidate: progress.candidate.clone(),
-            retiring: progress.retiring.iter().map(|entry| entry.identity.clone()).collect(),
+            retiring,
             diagnostics,
             active_but_unsaved: progress.unsaved.is_some(),
         }
@@ -626,6 +645,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         {
             let lease = &base.leases[id];
             lease.revoke();
+            if let Some(worker) = base.native.get(id) {
+                worker.cancel();
+            }
             if let Some(worker) = base.guests.get(id) {
                 worker.cancel();
                 retiring.push(RetiringExtension {
@@ -725,6 +747,11 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 error.package = Some(package.clone());
                 return Err(error);
             }
+        }
+        if !state.native_owners.wait_for_package(package, deadline) {
+            let mut error = extension_error(DiagnosticCode::Deferred, "the native process tree is still retiring");
+            error.package = Some(package.clone());
+            return Err(error);
         }
         let store = state.store()?;
         let result = store.remove_disabled(package);
@@ -943,7 +970,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         artifacts.extend(development.values().map(|revision| revision.artifact.clone()));
         let development_attachments = attachments(development);
         let builtins: Vec<_> = base.builtin_implementations().collect();
-        let (mut plan, blueprints, authored, guests, prepare, published) = loop {
+        let mut prepared_native = BTreeMap::new();
+        let (mut plan, blueprints, authored, guests, leases, native, published) = loop {
             admission.check()?;
             let mut plan = resolve_extensions(ResolutionInput {
                 host: base.description(),
@@ -1022,7 +1050,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                         }
                     }
                 }
-                let guests = prepare_guests(&admission.manager.guest_host, &base, &plan, &artifacts, &mut prepare)?;
+                let mut guests = prepare_guests(&admission.manager.guest_host, &base, &plan, &artifacts, &mut prepare)?;
                 let modules = crate::extensions::prepare_module_contributions(
                     &base,
                     &plan,
@@ -1031,17 +1059,30 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     &development_attachments,
                     &prepare,
                 )?;
+                let mut leases = prepare_leases(&base, &plan, &guests, &prepare, admission.serial, activating);
+                let native = prepare_native_owners(
+                    store,
+                    &expected,
+                    admission,
+                    &base,
+                    &plan,
+                    activating,
+                    &mut leases,
+                    &mut guests,
+                    &mut prepared_native,
+                )?;
                 Ok((
                     blueprints,
                     authored,
                     guests,
-                    prepare,
+                    leases,
+                    native,
                     PublishedRoutes { modules, ..published },
                 ))
             })();
             match prepared {
-                Ok((blueprints, authored, guests, prepare, published)) => {
-                    break (plan, blueprints, authored, guests, prepare, published);
+                Ok((blueprints, authored, guests, leases, native, published)) => {
+                    break (plan, blueprints, authored, guests, leases, native, published);
                 }
                 Err(error) if error.package.as_ref().is_some_and(failed_before) => {
                     artifacts.retain(|artifact| Some(&artifact.manifest().id) != error.package.as_ref());
@@ -1052,28 +1093,6 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         };
         plan.diagnostics.extend(unreadable);
         sort_diagnostics(&mut plan.diagnostics);
-        let leases: BTreeMap<_, _> = plan
-            .active
-            .iter()
-            .map(|(id, package)| {
-                let lease = if prepare.contains(id) {
-                    let requests = guests
-                        .get(id)
-                        .map_or_else(RequestQuota::package, |worker| worker.request_budget());
-                    ExtensionLease::new(
-                        ActiveExtension {
-                            selection: package.selection.clone(),
-                            origin: package.origin.clone(),
-                            generation: admission.serial,
-                        },
-                        requests,
-                    )
-                } else {
-                    base.lease(id).expect("unchanged generation has a lease")
-                };
-                (id.clone(), lease)
-            })
-            .collect();
         let retire_order = base.plan().map(|plan| plan.retire_order.as_slice()).unwrap_or_default();
         let retiring = retire_order
             .iter()
@@ -1089,7 +1108,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 .ok_or_else(|| extension_error(DiagnosticCode::Deferred, "extension registry epoch exhausted"))?,
         );
         let blueprint_ids = blueprints.iter().map(|blueprint| blueprint.id.clone()).collect();
-        let next = Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids, authored, guests, published));
+        let next =
+            Arc::new(base.with_publication(epoch, plan, leases, blueprint_ids, authored, guests, native, published));
         let catalog = extension_catalog::prepare(&self.runtime, &base, fence, &next, &blueprints)?;
         Ok((
             base, next, fence, blueprints, retiring, catalog, expected, enabled, modifiers,
@@ -1223,6 +1243,18 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 cutover
                     .development
                     .check_publication(&development, development_edit.as_ref())?;
+                for (id, worker) in &next.native {
+                    if base.native.get(id).is_none_or(|old| !Arc::ptr_eq(old, worker)) && !next.leases[id].is_live() {
+                        let mut issue = worker.fault().map(Box::new).unwrap_or_else(|| {
+                            extension_error(
+                                DiagnosticCode::Unavailable,
+                                "prepared native helper exited before publication",
+                            )
+                        });
+                        issue.package = Some(id.clone());
+                        return Err(issue);
+                    }
+                }
                 for blueprint in &blueprints {
                     if state.engine.blueprint_decl(&blueprint.id).is_some() && !base.blueprints.contains(&blueprint.id)
                     {
@@ -1246,6 +1278,11 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 }
                 for (id, worker) in &base.guests {
                     if next.guests.get(id).is_none_or(|kept| !Arc::ptr_eq(kept, worker)) {
+                        worker.cancel();
+                    }
+                }
+                for (id, worker) in &base.native {
+                    if next.native.get(id).is_none_or(|kept| !Arc::ptr_eq(kept, worker)) {
                         worker.cancel();
                     }
                 }
@@ -1461,6 +1498,155 @@ fn prepare_blueprints<T: ProjectLifecycle>(
             )
         })
         .collect()
+}
+
+fn prepare_leases(
+    base: &RegistrySnapshot,
+    plan: &ResolutionPlan,
+    guests: &BTreeMap<PackageId, Arc<GuestWorker>>,
+    prepare: &BTreeSet<PackageId>,
+    generation: WireCounter,
+    activating: Option<&PackageId>,
+) -> BTreeMap<PackageId, ExtensionLease> {
+    plan.active
+        .iter()
+        .map(|(id, package)| {
+            let prior = base.lease(id);
+            let failed_native = base.native.contains_key(id)
+                && prior.as_ref().is_some_and(|lease| !lease.is_live())
+                && package
+                    .grants
+                    .iter()
+                    .any(|need| need.kind == PermissionKind::NativeHelper);
+            let retry = failed_native && activating == Some(id);
+            let lease = if prepare.contains(id) || retry {
+                let requests = guests
+                    .get(id)
+                    .map_or_else(RequestQuota::package, |worker| worker.request_budget());
+                let lease = ExtensionLease::new(
+                    ActiveExtension {
+                        selection: package.selection.clone(),
+                        origin: package.origin.clone(),
+                        generation,
+                    },
+                    requests,
+                );
+                if failed_native && !retry {
+                    lease.revoke();
+                }
+                lease
+            } else {
+                prior.expect("unchanged generation has a lease")
+            };
+            (id.clone(), lease)
+        })
+        .collect()
+}
+
+fn prepare_native_owners(
+    store: &PackageStore,
+    expected: &PackageProfile,
+    admission: &Preparation,
+    base: &RegistrySnapshot,
+    plan: &ResolutionPlan,
+    activating: Option<&PackageId>,
+    leases: &mut BTreeMap<PackageId, ExtensionLease>,
+    guests: &mut BTreeMap<PackageId, Arc<GuestWorker>>,
+    prepared: &mut BTreeMap<PackageId, PreparedNative>,
+) -> ContractResult<BTreeMap<PackageId, Arc<NativeWorker>>> {
+    let manager = &admission.manager;
+    let mut owners = BTreeMap::new();
+    for id in &plan.prepare_order {
+        let package = &plan.active[id];
+        if !package
+            .grants
+            .iter()
+            .any(|need| need.kind == PermissionKind::NativeHelper)
+        {
+            continue;
+        }
+        if activating != Some(id)
+            && let Some(previous) = base.plan()
+            && previous.desired.get(id) == Some(&package.selection)
+            && let Some(issue) = previous
+                .diagnostics
+                .iter()
+                .find(|issue| issue.package.as_ref() == Some(id) && issue.details.path == NATIVE_LAUNCH_PATH)
+        {
+            return Err(Box::new(issue.clone()));
+        }
+        // Startup can resolve the remaining graph again after another helper
+        // fails. Reuse an unchanged private generation without replaying it.
+        if let Some(previous) = prepared.get(id) {
+            if previous.package != *package || !previous.lease.is_live() {
+                let mut issue =
+                    extension_error(DiagnosticCode::Deferred, "the native candidate changed during startup");
+                issue.package = Some(id.clone());
+                issue.details.path = NATIVE_LAUNCH_PATH.into();
+                return Err(issue);
+            }
+            if let Some(guest) = &previous.guest {
+                guests.insert(id.clone(), guest.clone());
+            }
+            leases.insert(id.clone(), previous.lease.clone());
+            owners.insert(id.clone(), previous.worker.clone());
+            continue;
+        }
+        let incumbent = base.native.get(id);
+        let lease = &leases[id];
+        if let Some(worker) = incumbent
+            && (!lease.is_live() || base.leases[id].same(lease))
+        {
+            owners.insert(id.clone(), worker.clone());
+            continue;
+        }
+        let start = || {
+            let _publication = manager.begin_publish()?;
+            admission.check()?;
+            let platform = native_review_platform(base.description().platform.as_ref())?;
+            let progress = manager.progress.lock().expect("extension progress poisoned");
+            let revoked = progress.pending_revocations.iter().any(|(selection, scope)| {
+                *selection == package.selection
+                    && package.grants.iter().any(|need| PermissionScope::from(need) == *scope)
+            });
+            drop(progress);
+            if revoked || package.origin != PackageOrigin::Installed {
+                return Err(extension_error(
+                    DiagnosticCode::PermissionDenied,
+                    "native helper has no current local approval",
+                ));
+            }
+            let publication = store.publication(expected)?;
+            let launch = publication.admit_native_helper(&package.selection, platform)?;
+            manager
+                .native_owners
+                .start(lease.clone(), &launch, incumbent.map(Arc::as_ref))
+        };
+        let worker = start().map_err(|mut issue| {
+            issue.package = Some(id.clone());
+            issue.details.path = NATIVE_LAUNCH_PATH.into();
+            issue
+        })?;
+        admission.check()?;
+        prepared.insert(
+            id.clone(),
+            PreparedNative {
+                package: package.clone(),
+                lease: lease.clone(),
+                guest: guests.get(id).cloned(),
+                worker: worker.clone(),
+            },
+        );
+        owners.insert(id.clone(), worker);
+    }
+    Ok(owners)
+}
+
+struct PreparedNative {
+    package: ResolvedPackage,
+    lease: ExtensionLease,
+    guest: Option<Arc<GuestWorker>>,
+    worker: Arc<NativeWorker>,
 }
 
 fn prepare_guests(

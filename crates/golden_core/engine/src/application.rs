@@ -15,6 +15,7 @@ mod extension_catalog;
 mod extension_commands;
 mod extension_gestures;
 mod extension_manager;
+pub(crate) use extension_manager::NativeWorker;
 mod extension_observation;
 mod extension_view;
 mod extension_viewport_gesture;

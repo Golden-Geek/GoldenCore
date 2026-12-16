@@ -497,7 +497,11 @@ impl PackagePublication<'_> {
                 "this native helper requires separate local trust",
             )
         })?;
-        Ok(NativeHelperLaunch { target, artifact })
+        Ok(NativeHelperLaunch {
+            target,
+            artifact,
+            profile_root: &self.store.root,
+        })
     }
 
     /// Journals the proposed selection before cutover. A disable record is

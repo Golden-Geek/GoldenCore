@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -79,11 +79,29 @@ impl NativeHelperTrust {
 pub struct NativeHelperLaunch<'a> {
     pub(crate) target: &'a NativeHelperTarget,
     pub(crate) artifact: PackageArtifact,
+    pub(crate) profile_root: &'a Path,
+}
+
+/// Owned temporary staging for one native launch.
+pub struct NativeRunDirectory(tempfile::TempDir);
+
+impl NativeRunDirectory {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
 }
 
 impl NativeHelperLaunch<'_> {
     pub fn target(&self) -> &NativeHelperTarget {
         self.target
+    }
+
+    /// Reserves a fresh private staging directory inside the local profile.
+    pub fn create_run_directory(&self) -> io::Result<NativeRunDirectory> {
+        tempfile::Builder::new()
+            .prefix("native-run-")
+            .tempdir_in(self.profile_root)
+            .map(NativeRunDirectory)
     }
 
     pub fn executable(&self) -> &[u8] {

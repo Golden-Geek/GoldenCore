@@ -75,6 +75,7 @@ pub struct RegistrySnapshot {
     pub(crate) blueprints: Vec<crate::blueprints::BlueprintId>,
     pub(crate) authored: BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
     pub(crate) guests: BTreeMap<PackageId, Arc<guest::GuestWorker>>,
+    pub(crate) native: BTreeMap<PackageId, Arc<crate::application::NativeWorker>>,
 }
 
 impl RegistrySnapshot {
@@ -363,6 +364,7 @@ impl RegistrySnapshot {
         blueprints: Vec<crate::blueprints::BlueprintId>,
         authored: BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
         guests: BTreeMap<PackageId, Arc<guest::GuestWorker>>,
+        native: BTreeMap<PackageId, Arc<crate::application::NativeWorker>>,
         published: PublishedRoutes,
     ) -> Self {
         Self {
@@ -376,6 +378,7 @@ impl RegistrySnapshot {
             blueprints,
             authored,
             guests,
+            native,
         }
     }
 
@@ -436,6 +439,12 @@ impl RegistrySnapshot {
                 .collect(),
             guests: self
                 .guests
+                .iter()
+                .filter(|(id, _)| kept(id))
+                .map(|(id, worker)| (id.clone(), worker.clone()))
+                .collect(),
+            native: self
+                .native
                 .iter()
                 .filter(|(id, _)| kept(id))
                 .map(|(id, worker)| (id.clone(), worker.clone()))
@@ -983,6 +992,7 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         blueprints: Vec::new(),
         authored: BTreeMap::new(),
         guests: BTreeMap::new(),
+        native: BTreeMap::new(),
         published: PublishedRoutes::default(),
     })
 }
