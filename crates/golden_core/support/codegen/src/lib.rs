@@ -240,9 +240,9 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     use golden_extensions::{
         AuthoredType, AuthoredTypeIdentity, CompatibilityReport, ContractRequirement, DecisionChoice, Diagnostic,
         ExtensionItemCommand, ExtensionManagerReply, ExtensionManagerRequest, ExtensionStatus, ExtensionViewContent,
-        ExtensionViewDescriptor, ExtensionViewRequest, HostDescription, ImplementationKey, ModifierSelection,
-        PackageInspection, PackageManifest, PackageVersion, PublisherDescription, ResolutionImpact, ResolutionPlan,
-        RevokedGrant, SDK_ABI, ServiceAvailability, WireCounter,
+        ExtensionViewDescriptor, ExtensionViewRequest, ExtensionViewportFrame, ExtensionViewportInput, HostDescription,
+        ImplementationKey, ModifierSelection, PackageInspection, PackageManifest, PackageVersion, PublisherDescription,
+        ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI, ServiceAvailability, WireCounter,
     };
 
     if out_dir.exists() {
@@ -270,6 +270,8 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<ExtensionViewDescriptor>(&config, "ExtensionViewDescriptor");
     export_binding::<ExtensionViewRequest>(&config, "ExtensionViewRequest");
     export_binding::<ExtensionViewContent>(&config, "ExtensionViewContent");
+    export_binding::<ExtensionViewportFrame>(&config, "ExtensionViewportFrame");
+    export_binding::<ExtensionViewportInput>(&config, "ExtensionViewportInput");
     export_binding::<ExtensionManagerRequest>(&config, "ExtensionManagerRequest");
     export_binding::<ExtensionManagerReply>(&config, "ExtensionManagerReply");
     export_binding::<RevokedGrant>(&config, "RevokedGrant");
@@ -290,7 +292,8 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
 #[cfg(feature = "extension-contracts")]
 fn generate_extension_author_types(out_file: &Path) -> Result<(), String> {
     use golden_extensions::{
-        Diagnostic, HostDescription, PackageManifest, PublisherDescription, SDK_ABI, ServiceAvailability,
+        Diagnostic, ExtensionViewportFrame, ExtensionViewportInput, HostDescription, PackageManifest,
+        PublisherDescription, SDK_ABI, ServiceAvailability,
     };
     use std::{collections::BTreeMap, fmt::Write};
     use ts_rs::{Dependency, TypeVisitor};
@@ -321,6 +324,8 @@ fn generate_extension_author_types(out_file: &Path) -> Result<(), String> {
     declarations.visit::<PublisherDescription>();
     declarations.visit::<Diagnostic>();
     declarations.visit::<ServiceAvailability>();
+    declarations.visit::<ExtensionViewportFrame>();
+    declarations.visit::<ExtensionViewportInput>();
     let mut output = String::from("// Generated from Golden Extensions wire types. Do not edit manually.\n");
     let _ = writeln!(output, "export declare const SDK_ABI: {SDK_ABI};");
     for declaration in declarations.types.values() {

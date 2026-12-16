@@ -18,6 +18,7 @@
 		onselectionclear,
 		onkeydown: onEditorKeyDown,
 		onfocusout,
+		isEditorCaptureActive,
 		children,
 		actions
 	}: {
@@ -35,6 +36,8 @@
 		onselectionclear?(event: PointerEvent | KeyboardEvent): void;
 		onkeydown?(event: KeyboardEvent): void;
 		onfocusout?(event: FocusEvent): void;
+		/** Keeps an admitted editor drag ahead of new navigation or tool presses. */
+		isEditorCaptureActive?(): boolean;
 		children: Snippet;
 		actions?: Snippet;
 	} = $props();
@@ -121,6 +124,11 @@
 	});
 	function down(event: PointerEvent) {
 		suppressClick = false;
+		if (isEditorCaptureActive?.()) {
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
 		if (isControl(event.target)) return;
 		motion.cancel();
 		pressed ??= event.pointerId;

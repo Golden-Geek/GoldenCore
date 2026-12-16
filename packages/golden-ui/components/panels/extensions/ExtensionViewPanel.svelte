@@ -6,6 +6,7 @@
 	import { extensionViews } from '../../../store/extension-views.svelte';
 	import { appState } from '../../../store/workbench.svelte';
 	import ExtensionViewFrame from './ExtensionViewFrame.svelte';
+	import ExtensionViewportView from './ExtensionViewportView.svelte';
 
 	let { params }: PanelProps = $props();
 	let panel = $state(untrack(() => params));
@@ -123,7 +124,11 @@
 <section class="extension-editor" aria-label={view?.label ?? 'Extension Editor'}>
 	{#if key && entry?.key === key && shellUrl && view}
 		{#key key}
-			<ExtensionViewFrame {shellUrl} label={view.label} content={entry.content} />
+			{#if view.surface === 'viewport'}
+				<ExtensionViewportView identity={key} {shellUrl} label={view.label} content={entry.content} />
+			{:else}
+				<ExtensionViewFrame {shellUrl} label={view.label} content={entry.content} />
+			{/if}
 		{/key}
 	{:else if key && failure?.key === key}
 		<p role="status">{failure.message}</p>

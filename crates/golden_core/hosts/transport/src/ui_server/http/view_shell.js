@@ -9,67 +9,80 @@ function initialize(event) {
 	const port = event.ports[0];
 	let worker,
 		timer,
-		pending,
+		surface,
+		moduleUrl,
+		workerUrl,
 		busy = false;
+	const releaseSources = () => {
+		if (moduleUrl) URL.revokeObjectURL(moduleUrl);
+		if (workerUrl) URL.revokeObjectURL(workerUrl);
+		moduleUrl = workerUrl = undefined;
+	};
 	const fail = () => {
 		clearTimeout(timer);
 		worker?.terminate();
+		releaseSources();
+		port.postMessage({ kind: 'failure' });
 		port.close();
 		output.textContent = 'The extension editor stopped responding.';
 	};
-	const send = () => {
-		if (busy || !pending) return;
-		busy = true;
-		worker.postMessage(pending);
-		pending = undefined;
-		timer = setTimeout(fail, 1500);
-	};
 	port.onmessage = ({ data }) => {
+		if (
+			busy ||
+			typeof data?.title !== 'string' ||
+			!data.fields ||
+			typeof data.fields !== 'object' ||
+			!Array.isArray(data.interactions) ||
+			data.interactions.length > 32
+		)
+			return fail();
 		if (!worker) {
 			if (typeof data?.source !== 'string' || data.source.length > 262144) return fail();
-			const moduleUrl = URL.createObjectURL(new Blob([data.source], { type: 'text/javascript' }));
+			if (data.surface !== 'text' && data.surface !== 'viewport') return fail();
+			surface = data.surface;
+			moduleUrl = URL.createObjectURL(new Blob([data.source], { type: 'text/javascript' }));
 			const bootstrap = `
 				const post = self.postMessage.bind(self);
 				const listen = self.addEventListener.bind(self);
-				const revoke = URL.revokeObjectURL.bind(URL);
+				const encode = JSON.stringify.bind(JSON);
+				const slice = Function.call.bind(String.prototype.slice);
 				for (const name of ['postMessage', 'Worker', 'SharedWorker', 'BroadcastChannel']) {
 					for (let owner = self; owner; owner = Object.getPrototypeOf(owner)) {
 						if (Object.hasOwn(owner, name)) Object.defineProperty(owner, name, { value: undefined, writable: false, configurable: false });
 					}
 				}
 				const url = ${JSON.stringify(moduleUrl)};
-				const editor = import(url).finally(() => revoke(url));
+				const editor = import(url);
 				listen('message', async ({ data }) => {
 					try {
 						const { default: render } = await editor;
-						const text = await render(data);
-						post(typeof text === 'string' ? text.slice(0, 4096) : null);
+						const result = await render(data);
+						const payload = ${surface === 'viewport'} ? encode(result) : typeof result === 'string' ? slice(result, 0, 4096) : null;
+						post(typeof payload === 'string' && payload.length <= 16384 ? payload : null);
 					} catch { post(null); }
 				});`;
-			const workerUrl = URL.createObjectURL(new Blob([bootstrap], { type: 'text/javascript' }));
+			workerUrl = URL.createObjectURL(new Blob([bootstrap], { type: 'text/javascript' }));
 			try {
 				// An opaque-origin document can start a classic blob worker. The worker
 				// imports the package module inside its inherited, network-free policy.
 				worker = new Worker(workerUrl);
 			} catch {
-				URL.revokeObjectURL(moduleUrl);
 				return fail();
-			} finally {
-				URL.revokeObjectURL(workerUrl);
 			}
-			worker.onmessage = ({ data: text }) => {
-				if (!busy || typeof text !== 'string' || text.length > 4096) return fail();
+			worker.onmessage = ({ data: result }) => {
+				if (!busy || typeof result !== 'string' || result.length > 16384) return fail();
 				clearTimeout(timer);
+				releaseSources();
 				busy = false;
-				output.textContent = text;
-				send();
+				if (surface === 'text') output.textContent = result;
+				port.postMessage({ kind: 'rendered', frame: surface === 'viewport' ? result : null });
 			};
 			worker.onerror = fail;
 		}
-		if (typeof data?.title !== 'string' || !data.fields || typeof data.fields !== 'object')
-			return fail();
-		pending = { title: data.title, fields: data.fields };
-		send();
+		busy = true;
+		worker.postMessage({ title: data.title, fields: data.fields, interactions: data.interactions });
+		// First paint includes loading the isolated worker and the package module.
+		timer = setTimeout(fail, workerUrl ? 5000 : 1500);
 	};
 	port.postMessage('ready');
 }

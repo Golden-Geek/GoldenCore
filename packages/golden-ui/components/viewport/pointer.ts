@@ -40,6 +40,7 @@ export function createViewportPointer(client: Client) {
 		client.stop();
 	}
 	return {
+		point,
 		get active() {
 			return pointer !== null;
 		},

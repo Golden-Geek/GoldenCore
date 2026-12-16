@@ -60,6 +60,7 @@ impl RegistrySnapshot {
                 target: view.declaration.target.clone(),
                 generation: lease.identity().generation,
                 fields: view.declaration.fields.clone(),
+                surface: view.declaration.surface,
             })
         })
     }

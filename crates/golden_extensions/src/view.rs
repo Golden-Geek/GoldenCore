@@ -13,9 +13,100 @@ pub struct ExtensionViewDeclaration {
     pub label: String,
     pub target: QualifiedId,
     pub module: PackagePath,
+    #[serde(default, skip_serializing_if = "ExtensionViewSurface::is_text")]
+    #[ts(as = "Option<ExtensionViewSurface>", optional)]
+    pub surface: ExtensionViewSurface,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<LocalId>>", optional)]
     pub fields: Vec<LocalId>,
+}
+
+/// Selects the host-owned surface for a renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionViewSurface {
+    #[default]
+    Text,
+    Viewport,
+}
+
+impl ExtensionViewSurface {
+    fn is_text(&self) -> bool {
+        *self == Self::Text
+    }
+}
+
+/// Geometry in normalized document coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionViewportBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionViewportTone {
+    Accent,
+    Muted,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionViewportOverlay {
+    pub bounds: ExtensionViewportBounds,
+    pub tone: ExtensionViewportTone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionViewportDelivery {
+    Latest,
+    Stroke,
+}
+
+/// A finite capture rule evaluated by the workbench on the displayed canvas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionViewportTool {
+    pub id: LocalId,
+    pub label: String,
+    pub hit: ExtensionViewportBounds,
+    pub delivery: ExtensionViewportDelivery,
+}
+
+/// The next complete presentation and set of hit rules prepared by the renderer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionViewportFrame {
+    pub text: String,
+    pub aspect: f64,
+    pub overlays: Vec<ExtensionViewportOverlay>,
+    pub tools: Vec<ExtensionViewportTool>,
+    pub default_tool: Option<LocalId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionViewportPhase {
+    Begin,
+    Move,
+    End,
+    Cancel,
+}
+
+/// A workbench-owned pointer sample delivered only to the captured tool.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionViewportInput {
+    pub gesture: u32,
+    pub tool: LocalId,
+    pub phase: ExtensionViewportPhase,
+    pub x: f64,
+    pub y: f64,
 }
 
 /// A published editor and the exact package generation that provides it.
@@ -27,6 +118,7 @@ pub struct ExtensionViewDescriptor {
     pub target: QualifiedId,
     pub generation: WireCounter,
     pub fields: Vec<LocalId>,
+    pub surface: ExtensionViewSurface,
 }
 
 /// The isolated renderer receives only the explicitly projected typed values.

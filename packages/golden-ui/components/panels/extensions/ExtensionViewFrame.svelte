@@ -1,25 +1,65 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import type { ExtensionViewContent } from '../../../generated/extension_contracts/ExtensionViewContent';
+	import type { ExtensionViewportFrame } from '../../../generated/extension_contracts/ExtensionViewportFrame';
+	import type { ExtensionViewSurface } from '../../../generated/extension_contracts/ExtensionViewSurface';
+	import type { ExtensionViewportDelivery } from '../../../generated/extension_contracts/ExtensionViewportDelivery';
+	import type { ExtensionViewportInput } from '../../../generated/extension_contracts/ExtensionViewportInput';
+	import { createViewportInputQueue, readViewportFrame } from './viewport-presentation';
 
 	const {
 		shellUrl,
 		label,
-		content
-	}: { shellUrl: string; label: string; content: ExtensionViewContent } = $props();
+		content,
+		surface = 'text',
+		onFrame,
+		onFailure
+	}: {
+		shellUrl: string;
+		label: string;
+		content: ExtensionViewContent;
+		surface?: ExtensionViewSurface;
+		onFrame?(frame: ExtensionViewportFrame): void;
+		onFailure?(): void;
+	} = $props();
 	let port: MessagePort | undefined;
 	let timeout: ReturnType<typeof setTimeout> | undefined;
-	let ready = $state(false);
+	let ready = false;
 	let failed = $state(false);
 	let sentSource = false;
+	let busy = false;
+	let latest: ExtensionViewContent | undefined;
+	let dirty = false;
+	const input = createViewportInputQueue();
 
 	function close() {
 		clearTimeout(timeout);
 		port?.close();
+		input.clear();
 	}
 	function stop() {
 		close();
 		failed = true;
+		onFailure?.();
+	}
+	function flush() {
+		if (!ready || failed || busy || !port || !latest) return;
+		const interactions = input.take();
+		if (!dirty && interactions.length === 0) return;
+		const { title, fields, source } = latest;
+		busy = true;
+		dirty = false;
+		port.postMessage({ title, fields, interactions, ...(sentSource ? {} : { source, surface }) });
+		timeout = setTimeout(stop, sentSource ? 2500 : 6500);
+		sentSource = true;
+	}
+	export function sendInput(
+		sample: ExtensionViewportInput,
+		delivery: ExtensionViewportDelivery
+	): boolean {
+		if (!ready || failed || surface !== 'viewport' || !input.push(sample, delivery)) return false;
+		flush();
+		return true;
 	}
 	function connect(event: Event) {
 		const frame =
@@ -28,34 +68,41 @@
 		const channel = new MessageChannel();
 		port = channel.port1;
 		port.onmessage = ({ data }) => {
-			if (data !== 'ready' || ready) return stop();
 			clearTimeout(timeout);
-			ready = true;
+			if (!ready && data === 'ready') {
+				ready = true;
+				flush();
+				return;
+			}
+			if (!ready || !busy || data?.kind !== 'rendered') return stop();
+			busy = false;
+			if (surface === 'viewport') {
+				const frame = typeof data.frame === 'string' ? readViewportFrame(data.frame) : null;
+				if (!frame) return stop();
+				onFrame?.(frame);
+			}
+			flush();
 		};
 		timeout = setTimeout(stop, 5000);
 		frame.postMessage('golden.extension-view', '*', [channel.port2]);
 	}
 	$effect(() => {
-		if (!ready || failed) return;
-		const { title, fields, source } = content;
-		port?.postMessage({
-			title,
-			fields: $state.snapshot(fields),
-			...(sentSource ? {} : { source })
-		});
-		sentSource = true;
+		latest = { ...content, fields: $state.snapshot(content.fields) };
+		dirty = true;
+		untrack(flush);
 	});
 	onDestroy(close);
 </script>
 
-{#if failed}
+{#if failed && surface === 'text'}
 	<p role="status">The isolated extension editor could not open.</p>
-{:else}
+{:else if !failed}
 	<iframe
 		src={shellUrl}
 		title={label}
 		sandbox="allow-scripts"
 		referrerpolicy="no-referrer"
+		hidden={surface === 'viewport'}
 		onload={connect}
 		onerror={stop}></iframe>
 {/if}

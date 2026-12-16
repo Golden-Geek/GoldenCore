@@ -1,5 +1,7 @@
 import type {
 	Contribution,
+	ExtensionViewportFrame,
+	ExtensionViewportInput,
 	FeatureRequirement,
 	PackageDependency,
 	PackageManifest,
@@ -25,11 +27,20 @@ export type {
 export interface FeatureContracts {}
 export interface ServiceContracts {}
 
-/** An isolated view runs in a worker and returns text for the host to render. */
-export type ExtensionViewRenderer = (input: {
+type ExtensionViewInput = {
 	readonly title: string;
 	readonly fields: Readonly<Record<string, ParamValue>>;
-}) => string | Promise<string>;
+};
+
+/** An isolated view runs in a worker and returns text for the host to render. */
+export type ExtensionViewRenderer = (input: ExtensionViewInput) => string | Promise<string>;
+
+/** Prepares the next host-owned canvas and finite capture rules off the input path. */
+export type ExtensionViewportRenderer = (input: ExtensionViewInput & {
+	readonly interactions: readonly ExtensionViewportInput[];
+}) => ExtensionViewportFrame | Promise<ExtensionViewportFrame>;
+
+export type { ExtensionViewportFrame, ExtensionViewportInput } from './generated/wire.js';
 
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type WithDefaults<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
