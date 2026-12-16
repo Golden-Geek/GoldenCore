@@ -76,6 +76,7 @@ fn peers() -> (NativeSession, NativeSession) {
 fn offer(key: u64, slots: u8, slot_bytes: u32, overflow: NativeStreamOverflow) -> NativeStreamOffer {
     NativeStreamOffer {
         mapping_key: id(key),
+        scope: "test-data".parse().unwrap(),
         layout: NativeStreamLayout {
             format: "opaque-bytes".parse().unwrap(),
             slots,
@@ -106,7 +107,11 @@ fn open(host: &mut NativeSession, helper: &mut NativeSession, offer: NativeStrea
     let stream_id = host.open_stream(offer.clone()).unwrap();
     assert_eq!(
         exchange(host, helper),
-        Some(NativeDelivery::Stream(NativeStreamDelivery::Offer { stream_id, offer }))
+        Some(NativeDelivery::Stream(NativeStreamDelivery::Offer {
+            stream_id,
+            offer,
+            discard: false
+        }))
     );
     helper.respond_to_stream(stream_id, true).unwrap();
     assert_eq!(
@@ -132,8 +137,8 @@ fn forged(peer: &mut NativeSession, from: NativePeer, signal: NativeStreamSignal
 }
 
 #[test]
-fn negotiation_requires_v1_1_a_broker_and_room_for_stream_controls() {
-    for (minor, max_frame_bytes, broker) in [(0, 4096, true), (1, 128, true), (1, 4096, false)] {
+fn negotiation_requires_v1_2_a_broker_and_room_for_stream_controls() {
+    for (minor, max_frame_bytes, broker) in [(0, 4096, true), (1, 4096, true), (2, 128, true), (2, 4096, false)] {
         let mut hello = hello();
         hello.protocol.max_minor = minor;
         hello.max_frame_bytes = max_frame_bytes;
@@ -328,7 +333,7 @@ fn graceful_shutdown_drains_a_held_slot_and_discards_a_crossing_frame() {
 }
 
 #[test]
-fn pending_offer_crossing_helper_shutdown_is_rejected_without_consumer_work() {
+fn pending_offer_crossing_helper_shutdown_delivers_the_mapping_record_obligation() {
     let (mut host, mut helper) = peers();
     let stream_id = host
         .open_stream(offer(1, 2, 64, NativeStreamOverflow::Backpressure))
@@ -338,7 +343,14 @@ fn pending_offer_crossing_helper_shutdown_is_rejected_without_consumer_work() {
         exchange(&mut helper, &mut host),
         Some(NativeDelivery::PeerShutdown { .. })
     ));
-    assert_eq!(exchange(&mut host, &mut helper), None);
+    assert!(
+        matches!(exchange(&mut host, &mut helper), Some(NativeDelivery::Stream(NativeStreamDelivery::Offer { stream_id: id, discard: true, .. })) if id == stream_id)
+    );
+    assert!(matches!(
+        helper.respond_to_stream(stream_id, true),
+        Err(NativeSessionError::Closing)
+    ));
+    helper.respond_to_stream(stream_id, false).unwrap();
     assert_eq!(
         exchange(&mut helper, &mut host),
         Some(NativeDelivery::Stream(NativeStreamDelivery::Opened {

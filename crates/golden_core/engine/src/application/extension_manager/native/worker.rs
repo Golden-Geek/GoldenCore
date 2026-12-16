@@ -11,19 +11,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use golden_io::owned_process::{ControlPipe, ProcessSpec, SuspendedProcess};
+use golden_io::owned_process::{ControlPipe, OwnedProcess, ProcessSpec, SuspendedProcess};
 
 use crate::extensions::{
     ContentDigest, ContractResult, Diagnostic, DiagnosticCode, PackageFile,
     native_helper::{
-        MAX_NATIVE_FRAME_BYTES, NATIVE_HANDSHAKE_TIMEOUT, NativeCompletion, NativeCredit, NativeDelivery,
-        NativeFraming, NativeHelperLaunch, NativeHostFrame, NativeHostHandshake, NativeHostPolicy, NativeIdentity,
-        NativePeer, NativeRetirementReason, NativeRunDirectory, NativeSession, NativeWrite,
+        MAX_NATIVE_FRAME_BYTES, NATIVE_HANDSHAKE_TIMEOUT, NATIVE_SHARED_STREAM_FEATURE, NativeCompletion, NativeCredit,
+        NativeDelivery, NativeFeature, NativeFraming, NativeHelperLaunch, NativeHostFrame, NativeHostHandshake,
+        NativeHostPolicy, NativeIdentity, NativePeer, NativeRetirementReason, NativeRunDirectory, NativeSession,
+        NativeWrite,
     },
 };
 
 use super::{
     NativeControl, NativeRoutes, extension_error,
+    stream::{OwnerStreams, StreamRequest},
     traffic::{NATIVE_CONTROL_FRAMES, OwnerTraffic},
 };
 
@@ -117,6 +119,7 @@ pub(super) fn start(
     launch: &NativeHelperLaunch<'_>,
     routes: NativeRoutes,
     traffic: OwnerTraffic,
+    streams: mpsc::Receiver<StreamRequest>,
 ) -> ContractResult<()> {
     let bundle = Bundle::stage(launch).map_err(|error| {
         control.retired.store(true, Ordering::Release);
@@ -139,7 +142,16 @@ pub(super) fn start(
     thread::Builder::new()
         .name("golden-native-owner".into())
         .spawn(move || {
-            run(&owner, &worker_gate, &bundle, handshake, ready, routes, traffic);
+            run(
+                &owner,
+                &worker_gate,
+                &bundle,
+                handshake,
+                ready,
+                routes,
+                traffic,
+                OwnerStreams::new(streams),
+            );
             drop(bundle);
             owner.retired.store(true, Ordering::Release);
         })
@@ -174,6 +186,7 @@ fn run(
     ready: mpsc::Sender<ContractResult<()>>,
     routes: NativeRoutes,
     mut traffic: OwnerTraffic,
+    mut streams: OwnerStreams,
 ) {
     let fail = |issue: Box<Diagnostic>| {
         control.fail((*issue).clone());
@@ -220,10 +233,19 @@ fn run(
     };
     let grace = match negotiate(control, &mut pipe, identity, clock, routes) {
         Ok(mut session) => {
+            control.streams.set_negotiated(session.supports_shared_streams());
             if ready.send(Ok(())).is_err() {
                 control.cancel();
             }
-            match drive(control, &mut pipe, &mut session, clock, &mut traffic) {
+            match drive(
+                control,
+                &process,
+                &mut pipe,
+                &mut session,
+                clock,
+                &mut traffic,
+                &mut streams,
+            ) {
                 Ok(grace) => grace,
                 Err(issue) => {
                     control.fail(*issue);
@@ -236,8 +258,11 @@ fn run(
             None
         }
     };
+    control.streams.set_negotiated(false);
+    streams.disconnect();
     drop(pipe);
     retire(grace, || process.terminate(1), |time| process.wait_tree(time));
+    drop(streams);
 }
 
 fn negotiate(
@@ -249,7 +274,17 @@ fn negotiate(
 ) -> ContractResult<NativeSession> {
     let expires = clock + NATIVE_HANDSHAKE_TIMEOUT;
     let policy = NativeHostPolicy {
-        features: vec![],
+        features: control
+            .streams
+            .can_offer()
+            .then(|| NativeFeature {
+                id: NATIVE_SHARED_STREAM_FEATURE
+                    .parse()
+                    .expect("native shared stream feature ID"),
+                required: false,
+            })
+            .into_iter()
+            .collect(),
         routes: routes.fingerprints()?,
         max_frame_bytes: MAX_NATIVE_FRAME_BYTES,
         to_host_credit: CONTROL_BUDGET,
@@ -301,10 +336,12 @@ fn negotiate(
 
 fn drive(
     control: &NativeControl,
+    process: &OwnedProcess,
     pipe: &mut ControlPipe,
     session: &mut NativeSession,
     clock: Instant,
     traffic: &mut OwnerTraffic,
+    streams: &mut OwnerStreams,
 ) -> ContractResult<Option<Instant>> {
     let mut closing = None;
     loop {
@@ -320,13 +357,18 @@ fn drive(
         if let Some(report) = session.take_retirement() {
             return terminal(report.reason, closing);
         }
+        streams.advance(session, control.lease.is_live())?;
         let write = session.write_next(&mut pipe.until(now + FRAME_IO), clock.elapsed());
         if let Some(report) = session.take_retirement() {
             return terminal(report.reason, closing);
         }
         match write.map_err(protocol)? {
             NativeWrite::Sent => continue,
-            NativeWrite::StreamOffered(_) => return Err(protocol("native mapping broker is unavailable")),
+            NativeWrite::StreamOffered(id) => {
+                control.lease.check()?;
+                streams.send_mapping(id, process, pipe, now + FRAME_IO)?;
+                continue;
+            }
             NativeWrite::Expired(id) => {
                 traffic.deliver(
                     &control.traffic,
@@ -346,8 +388,10 @@ fn drive(
             if let Some(report) = session.take_retirement() {
                 return terminal(report.reason, closing);
             }
-            if let Some(delivery) = received.map_err(protocol)? {
-                traffic.deliver(&control.traffic, session, delivery)?;
+            match received.map_err(protocol)? {
+                Some(NativeDelivery::Stream(delivery)) => streams.deliver(session, delivery)?,
+                Some(delivery) => traffic.deliver(&control.traffic, session, delivery)?,
+                None => {}
             }
             traffic.collect_completed(session);
         }

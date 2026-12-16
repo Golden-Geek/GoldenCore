@@ -10,8 +10,10 @@ use arc_swap::ArcSwap;
 use golden_script::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService};
 
 use super::*;
-use crate::application::{NativeEventSubscription, NativeWorker, PendingNativeCall, ProductionRuntime};
-use crate::extensions::native_helper::{NativeDirection, NativeRouteKey, NativeRouteKind};
+use crate::application::{
+    NativeEventSubscription, NativeStreamSubscription, NativeWorker, PendingNativeCall, ProductionRuntime,
+};
+use crate::extensions::native_helper::{NativeDirection, NativeRouteKey, NativeRouteKind, NativeStreamLayout};
 
 const MAX_NESTED_CALLS: usize = 8;
 const SERVICE_REPLY_POLL: Duration = Duration::from_millis(2);
@@ -160,6 +162,41 @@ pub(crate) fn prepare_services(base: &RegistrySnapshot, plan: &ResolutionPlan) -
 }
 
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Opens a bounded native helper stream for one trusted local app consumer.
+    /// The published package must have a live grant for the requested producer scope.
+    pub fn subscribe_native_stream(
+        &self,
+        publisher: &ExtensionLease,
+        scope: &LocalId,
+        layout: NativeStreamLayout,
+    ) -> ContractResult<NativeStreamSubscription> {
+        publisher.check()?;
+        let registry = self.extension_registry();
+        let package = &publisher.identity().selection.package;
+        if !registry
+            .leases
+            .get(package)
+            .is_some_and(|active| active.same(publisher))
+        {
+            return Err(Box::new(Diagnostic::new(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::StaleGeneration,
+                "native stream publisher generation changed",
+            )));
+        }
+        registry
+            .native
+            .get(package)
+            .ok_or_else(|| {
+                Box::new(Diagnostic::new(
+                    DiagnosticPhase::Invoke,
+                    DiagnosticCode::Unavailable,
+                    "native stream publisher is unavailable",
+                ))
+            })?
+            .subscribe_stream(publisher, scope, layout)
+    }
+
     /// Subscribes one trusted app consumer to an approved native service event.
     pub fn subscribe_native_service_event(
         &self,

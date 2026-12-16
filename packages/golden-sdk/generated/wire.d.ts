@@ -103,7 +103,11 @@ export type NativeStreamOffer = {
 /**
  * Increasing session-local key for a shared mapping delivered by the platform broker.
  */
-mappingKey: WireCounter, layout: NativeStreamLayout, };
+mappingKey: WireCounter,
+/**
+ * Package permission scope and producer selector chosen by the trusted host.
+ */
+scope: LocalId, layout: NativeStreamLayout, };
 export type NativeStreamOverflow = "backpressure" | "dropNewest";
 export type NativeStreamSignal = { "kind": "open", streamId: WireCounter, offer: NativeStreamOffer, } | { "kind": "opened", streamId: WireCounter, accepted: boolean, } | { "kind": "ready", streamId: WireCounter, frame: NativeStreamFrame, } | { "kind": "release", streamId: WireCounter, slot: number, sequence: WireCounter, } | { "kind": "close", streamId: WireCounter, } | { "kind": "closed", streamId: WireCounter, };
 export type NativeVersion = { major: number, minor: number, };

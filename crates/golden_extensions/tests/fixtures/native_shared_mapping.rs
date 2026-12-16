@@ -53,6 +53,7 @@ pub(super) fn run() {
     host("--mapping-graceful");
     host("--mapping-crash");
     host("--mapping-wrong-key");
+    host("--mapping-cross-shutdown");
     println!(
         "Native shared mapping verified multi-slot bulk delivery, acknowledged detach, crash retirement and transfer-key rejection"
     );
@@ -129,6 +130,7 @@ fn host(mode: &str) {
 
     let offer = NativeStreamOffer {
         mapping_key: WireCounter::new(MAPPING_KEY.get()),
+        scope: "test-data".parse().unwrap(),
         layout: NativeStreamLayout {
             format: "opaque-bytes".parse().unwrap(),
             slots: 2,
@@ -169,6 +171,29 @@ fn host(mode: &str) {
     );
     mapping.send_to(&process, &mut pipe, key, deadline).unwrap();
 
+    if mode == "--mapping-cross-shutdown" {
+        assert!(matches!(
+            next(&mut pipe, &mut session),
+            Some(NativeDelivery::PeerShutdown { .. })
+        ));
+        assert_eq!(
+            next(&mut pipe, &mut session),
+            Some(NativeDelivery::Stream(NativeStreamDelivery::Opened {
+                stream_id: stream,
+                accepted: false
+            }))
+        );
+        assert_eq!(
+            session.write_next(&mut pipe.until(Instant::now() + WAIT), NOW).unwrap(),
+            NativeWrite::Sent
+        );
+        let report = session.take_retirement().unwrap();
+        assert_eq!(report.reason, NativeRetirementReason::GracefulShutdown);
+        assert!(report.unresolved_streams.is_empty());
+        assert!(process.wait_tree(WAIT).unwrap());
+        assert_eq!(process.snapshot().unwrap().root, RootProcessState::Exited(0));
+        return;
+    }
     if mode == "--mapping-wrong-key" {
         assert_eq!(next(&mut pipe, &mut session), None);
         assert_retired(&process, &mut session, &offer, 14);
@@ -260,11 +285,20 @@ fn helper(mut pipe: std::fs::File, mode: &str) {
     let response = codec.read_host(&mut pipe).unwrap().unwrap();
     let accepted = hello.verify_accept(response, NOW).unwrap();
     let mut session = NativeSession::new(NativePeer::Helper, accepted, vec![]).unwrap();
-    let Some(NativeDelivery::Stream(NativeStreamDelivery::Offer { stream_id, offer })) =
-        session.read_next(&mut pipe, || NOW).unwrap()
+    let crossing = mode == "--mapping-cross-shutdown";
+    if crossing {
+        session.begin_shutdown(NOW).unwrap();
+        assert_eq!(session.write_next(&mut pipe, NOW).unwrap(), NativeWrite::Sent);
+    }
+    let Some(NativeDelivery::Stream(NativeStreamDelivery::Offer {
+        stream_id,
+        offer,
+        discard,
+    })) = session.read_next(&mut pipe, || NOW).unwrap()
     else {
         panic!("missing offer immediately before the mapping record");
     };
+    assert_eq!(discard, crossing);
     let key = NonZeroU64::new(offer.mapping_key.get()).unwrap();
     // SAFETY: the inherited private endpoint is exclusively owned by this fixture following its offer.
     let mapping = unsafe { SharedMappingWriter::receive(&mut pipe, key, length(&offer)) };
@@ -273,6 +307,17 @@ fn helper(mut pipe: std::fs::File, mode: &str) {
         std::process::exit(14);
     }
     let mut mapping = mapping.unwrap();
+    if discard {
+        drop(mapping);
+        session.respond_to_stream(stream_id, false).unwrap();
+        assert_eq!(session.write_next(&mut pipe, NOW).unwrap(), NativeWrite::Sent);
+        assert_eq!(session.read_next(&mut pipe, || NOW).unwrap(), None);
+        assert_eq!(
+            session.take_retirement().unwrap().reason,
+            NativeRetirementReason::GracefulShutdown
+        );
+        return;
+    }
     assert_eq!(
         mapping
             .write_at(length(&offer).get() as usize, &[0])

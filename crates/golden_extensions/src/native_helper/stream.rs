@@ -4,7 +4,7 @@ use ts_rs::TS;
 use crate::{LocalId, WireCounter};
 
 pub const NATIVE_SHARED_STREAM_FEATURE: &str = "shared-stream";
-pub(super) const STREAM_MINOR: u16 = 1;
+pub(super) const STREAM_MINOR: u16 = 2;
 pub(super) const MIN_STREAM_CONTROL_BYTES: u32 = 512;
 pub(super) const MAX_STREAMS: usize = 4;
 pub(super) const MAX_STREAM_BYTES: u32 = 64 * 1024 * 1024;
@@ -53,6 +53,8 @@ impl NativeStreamLayout {
 pub struct NativeStreamOffer {
     /// Increasing session-local key for a shared mapping delivered by the platform broker.
     pub mapping_key: WireCounter,
+    /// Package permission scope and producer selector chosen by the trusted host.
+    pub scope: LocalId,
     pub layout: NativeStreamLayout,
 }
 
@@ -64,7 +66,7 @@ pub struct NativeStreamFrame {
     pub bytes: u32,
 }
 
-/// A v1.1 control signal. All payload bytes travel in the negotiated mapping.
+/// A v1.2 control signal. All payload bytes travel in the negotiated mapping.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -110,6 +112,8 @@ pub enum NativeStreamDelivery {
     Offer {
         stream_id: WireCounter,
         offer: NativeStreamOffer,
+        /// Consume the adjacent platform record and detach before declining this crossing offer.
+        discard: bool,
     },
     Opened {
         stream_id: WireCounter,

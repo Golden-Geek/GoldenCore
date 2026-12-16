@@ -138,8 +138,8 @@ fn handshake_rejects_wrong_role_deadline_version_schemas_and_capabilities() {
             .unwrap_err()
     };
     let mut offer = hello();
-    offer.protocol.min_minor = 2;
-    offer.protocol.max_minor = 2;
+    offer.protocol.min_minor = 3;
+    offer.protocol.max_minor = 3;
     assert_eq!(challenge(offer), NativeHandshakeError::Version);
 
     let mut offer = hello();

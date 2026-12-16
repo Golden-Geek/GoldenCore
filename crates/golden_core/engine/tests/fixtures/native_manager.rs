@@ -27,6 +27,8 @@ use serde_json::json;
 
 #[path = "native_routes.rs"]
 mod routes;
+#[path = "native_streams.rs"]
+mod streams;
 
 const WAIT: Duration = Duration::from_secs(8);
 const VARIANT: &str = if cfg!(windows) {
@@ -76,6 +78,7 @@ pub(super) fn run() {
             "Native manager verified staged launch, publication, update rollback, restart, revocation and retirement"
         );
         routes::verify();
+        streams::verify();
     }
 }
 
@@ -116,10 +119,20 @@ fn helper(args: &[std::ffi::OsString]) {
                 min_minor: 0,
                 max_minor: 0,
             }
+        } else if mode == "stream-legacy" {
+            NativeVersionRange {
+                major: 1,
+                min_minor: 0,
+                max_minor: 1,
+            }
         } else {
             NATIVE_PROTOCOL
         },
-        features: vec![],
+        features: if matches!(mode.as_str(), "stream" | "stream-legacy") {
+            vec![streams::feature()]
+        } else {
+            vec![]
+        },
         routes: routes::fingerprints(&schemas),
         max_frame_bytes: 4096,
         receive_credit: NativeCredit { frames: 4, bytes: 4096 },
@@ -138,7 +151,7 @@ fn helper(args: &[std::ffi::OsString]) {
         .routes
         .iter()
         .any(|route| route.key.kind == golden_core::extensions::native_helper::NativeRouteKind::Event);
-    if mode == "crash" {
+    if matches!(mode.as_str(), "crash" | "stream") {
         thread::spawn(|| {
             loop {
                 if Path::new("exit-now").exists() {
@@ -150,13 +163,19 @@ fn helper(args: &[std::ffi::OsString]) {
     }
     let clock = Instant::now();
     let mut session = NativeSession::new(NativePeer::Helper, receipt, schemas).unwrap();
+    let mut producer = streams::Producer::default();
     loop {
         let read = session.read_next(&mut pipe, || clock.elapsed());
         if session.take_retirement().is_some() {
             return;
         }
         if let Some(delivery) = read.unwrap() {
-            routes::handle(&mut session, delivery, clock.elapsed(), can_emit);
+            match delivery {
+                golden_core::extensions::native_helper::NativeDelivery::Stream(delivery) => {
+                    producer.deliver(&mut session, &mut pipe, delivery);
+                }
+                delivery => routes::handle(&mut session, delivery, clock.elapsed(), can_emit),
+            }
         }
         loop {
             let write = session.write_next(&mut pipe, clock.elapsed());
@@ -165,7 +184,9 @@ fn helper(args: &[std::ffi::OsString]) {
                 return;
             }
             if write.unwrap() == NativeWrite::Idle {
-                break;
+                if !producer.advance(&mut session) {
+                    break;
+                }
             }
         }
     }

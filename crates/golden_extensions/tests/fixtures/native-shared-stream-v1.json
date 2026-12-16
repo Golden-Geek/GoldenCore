@@ -8,6 +8,7 @@
         "streamId": "1",
         "offer": {
           "mappingKey": "9007199254740993",
+          "scope": "test-data",
           "layout": {
             "format": "opaque-bytes",
             "slots": 2,

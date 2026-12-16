@@ -33,7 +33,7 @@ mod development;
 use development::{DevelopmentEdit, DevelopmentRequest, DevelopmentRevisions, DevelopmentSessions, attachments};
 pub use development::{ExtensionDevelopmentCandidate, ExtensionDevelopmentSession};
 mod native;
-pub use native::NativeEventSubscription;
+pub use native::{NativeEventSubscription, NativeStreamSample, NativeStreamSubscription};
 use native::{NativeOwners, NativeRoutes};
 pub(crate) use native::{NativeWorker, PendingNativeCall, supports_native_helpers};
 

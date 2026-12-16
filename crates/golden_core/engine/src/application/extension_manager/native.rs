@@ -8,14 +8,17 @@ use std::{
 };
 
 use crate::extensions::{
-    ActiveExtension, ContractResult, Diagnostic, DiagnosticCode, ExtensionLease, FeatureBudget, PackageId,
+    ActiveExtension, ContractResult, Diagnostic, DiagnosticCode, ExtensionLease, FeatureBudget, LocalId, PackageId,
     RegistrySnapshot,
     guest::RequestQuota,
-    native_helper::{NativeHelperLaunch, NativeRouteKey},
+    native_helper::{NativeHelperLaunch, NativeRouteKey, NativeStreamLayout},
 };
 
 use super::extension_error;
+mod stream;
 mod traffic;
+use stream::StreamTraffic;
+pub use stream::{NativeStreamSample, NativeStreamSubscription};
 pub use traffic::NativeEventSubscription;
 pub(super) use traffic::NativeRoutes;
 use traffic::NativeTraffic;
@@ -36,9 +39,20 @@ pub(crate) fn supports_native_helpers() -> bool {
     return cfg!(all(windows, target_arch = "x86_64"));
 }
 
-#[derive(Default)]
 pub(super) struct NativeOwners {
     slots: Mutex<Slots>,
+    #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+    stream_budget: Arc<RequestQuota>,
+}
+
+impl Default for NativeOwners {
+    fn default() -> Self {
+        Self {
+            slots: Mutex::default(),
+            #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+            stream_budget: Arc::new(RequestQuota::new(16, 128 * 1024 * 1024)),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -53,6 +67,7 @@ struct NativeControl {
     retired: AtomicBool,
     fault: Mutex<Option<Diagnostic>>,
     traffic: NativeTraffic,
+    streams: StreamTraffic,
     registry: Mutex<Option<Weak<ArcSwap<RegistrySnapshot>>>>,
 }
 
@@ -85,6 +100,21 @@ impl NativeWorker {
 
     pub(crate) fn subscribe(&self, route: NativeRouteKey) -> ContractResult<NativeEventSubscription> {
         self.0.traffic.subscribe(&self.0.lease, route)
+    }
+
+    pub(crate) fn subscribe_stream(
+        &self,
+        publisher: &ExtensionLease,
+        scope: &LocalId,
+        layout: NativeStreamLayout,
+    ) -> ContractResult<NativeStreamSubscription> {
+        if !publisher.same(&self.0.lease) {
+            return Err(extension_error(
+                DiagnosticCode::StaleGeneration,
+                "native stream generation changed",
+            ));
+        }
+        self.0.streams.subscribe(publisher, scope, layout)
     }
 
     pub(crate) fn watch_availability(&self, registry: &Arc<ArcSwap<RegistrySnapshot>>) {
@@ -145,8 +175,9 @@ impl NativeOwners {
         #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
         {
             let (traffic, owner) = NativeTraffic::new(&routes, host_budget);
-            let control = self.reserve(lease, incumbent, traffic)?;
-            match worker::start(&control, launch, routes, owner) {
+            let (streams, mapping_owner) = StreamTraffic::new(routes.stream_scopes.clone(), self.stream_budget.clone());
+            let control = self.reserve(lease, incumbent, traffic, streams)?;
+            match worker::start(&control, launch, routes, owner, mapping_owner) {
                 Ok(()) => Ok(Arc::new(NativeWorker(control))),
                 Err(error) => {
                     control.cancel();
@@ -170,6 +201,7 @@ impl NativeOwners {
         lease: ExtensionLease,
         incumbent: Option<&NativeWorker>,
         traffic: NativeTraffic,
+        streams: StreamTraffic,
     ) -> ContractResult<Arc<NativeControl>> {
         let package = &lease.identity().selection.package;
         let mut slots = self.slots.lock().expect("native owners poisoned");
@@ -197,6 +229,7 @@ impl NativeOwners {
             retired: AtomicBool::new(false),
             fault: Mutex::new(None),
             traffic,
+            streams,
             registry: Mutex::new(None),
         });
         slots.owners.push(control.clone());

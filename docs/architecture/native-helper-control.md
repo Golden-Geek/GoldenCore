@@ -28,7 +28,7 @@ borrows the approved entry and its dependencies through the publication lock.
 Distribution review must cover the selected binary, private libraries and notices.
 Decline a variant when a deployment dependency or owner proof is unavailable.
 
-## Control wire v1.1
+## Control wire v1.2
 
 Each frame carries a 32-bit little-endian byte count followed by that many UTF-8 JSON bytes.
 Both peers reject duplicate keys, unknown envelope fields, truncated frames and trailing
@@ -51,13 +51,12 @@ and generated SDK declarations share the same message definitions. See the
 
 ## Shared streams
 
-The optional `shared-stream` feature requires v1.1 and a control frame limit of
-at least 512 bytes. A v1.0 session can still operate its negotiated service and
+The optional `shared-stream` feature requires v1.2 and a control frame limit of
+at least 512 bytes. Older sessions can still operate their negotiated service and
 event routes. The host offers a broker-owned mapping with an increasing key,
-format, slot layout and overflow policy. The helper confirms the format and
-mapping before producing frames. Each session admits up to four streams and
-64 MiB total, with at most eight fixed slots per stream. Pending offers and
-streams awaiting close retain their reservations.
+approved scope, format, slot layout and overflow policy. The helper confirms the
+format and mapping before producing frames. Each session admits up to four streams
+and 64 MiB of mapped storage, with at most eight fixed slots per stream.
 
 Only slot indices, used lengths and sequences cross the control channel. The
 helper writes to a free slot, announces readiness and waits for release of that
@@ -65,12 +64,12 @@ exact sequence before reusing the slot. A full stream applies backpressure or
 drops the new frame. The host stops delivering frames when it requests close
 and returns any slots that cross that request. The helper acknowledges close
 after it recovers every slot and detaches the mapping. Unconfirmed reservations
-are included in the terminal report for the platform owner to retire.
+are included in the terminal report for the platform owner to retire. A helper
+that initiated shutdown consumes and closes the mapping record for any crossing
+offer before declining it.
 
 The [software fixture](../../crates/golden_extensions/tests/native_streams.rs)
-uses both control sessions and a fake mapping. Production capability depends on
-a platform broker, a live generation lease, a separate shared-stream grant and
-a host-wide budget. The [wire fixture](../../crates/golden_extensions/tests/fixtures/native-shared-stream-v1.json)
+uses both control sessions and a fake mapping. The [wire fixture](../../crates/golden_extensions/tests/fixtures/native-shared-stream-v1.json)
 shows the control messages independent of the mapping implementation.
 
 Golden IO transfers the mapped object on the private endpoint immediately after
@@ -93,8 +92,19 @@ platforms pass descriptors with `SCM_RIGHTS`.
 The [owned-process mapping fixture](../../crates/golden_extensions/tests/fixtures/native_shared_mapping.rs)
 uses real mappings to verify frames larger than the control limit, slot reuse,
 detach, helper death with outstanding slots, and rejection of a mismatched key.
-Production stream admission still requires a generation-scoped budget, grants,
-and a consumer API.
+
+`ProductionRuntime::subscribe_native_stream` accepts a live publisher lease and
+an approved shared-stream scope. The native worker offers the capability only
+for a generation with a local stream grant. It reserves both its own quota and
+the host-wide quota before creating a mapping. The host charges up to 16 streams
+and 128 MiB across live and retiring owners, including rounded mapping capacity
+and queued copies. Pending offers and streams awaiting detach keep their charge.
+
+The worker copies ready frames into a bounded FIFO away from the app actor.
+The consumer takes app-owned bytes and returns the slot. Dropping the consumer
+returns unread slots. Revocation fences old consumers and starts retirement.
+An expired acknowledgement or failed transfer closes the helper channel and retains
+the mapping through verified tree retirement. [Production fixture](../../crates/golden_core/engine/tests/fixtures/native_streams.rs)
 
 ## Request accounting
 

@@ -291,11 +291,11 @@ impl NativeSession {
                 let discard = self.discard_crossing_work()?;
                 let stream = self.streams.prepare(stream_id, offer.clone(), Phase::Offered)?;
                 self.streams.insert(stream_id, stream);
-                if discard {
-                    self.respond_to_stream(stream_id, false)?;
-                    return Ok(None);
+                NativeStreamDelivery::Offer {
+                    stream_id,
+                    offer,
+                    discard,
                 }
-                NativeStreamDelivery::Offer { stream_id, offer }
             }
             NativeStreamSignal::Opened { stream_id, accepted } => {
                 self.check_stream_peer(NativePeer::Host)?;

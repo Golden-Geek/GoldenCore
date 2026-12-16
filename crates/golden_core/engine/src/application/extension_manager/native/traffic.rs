@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -11,7 +11,7 @@ use std::{
 use serde_json::Value;
 
 use crate::extensions::{
-    ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease, FeatureBudget,
+    ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease, FeatureBudget, LocalId,
     NATIVE_SERVICE_ENVELOPE_BYTES, PermissionKind, ResolutionPlan, ResolvedPackage, ServiceExecution, WireCounter,
     guest::{QuotaPermit, RequestQuota},
     native_helper::{
@@ -28,11 +28,20 @@ pub(crate) struct NativeRoutes {
     pub(super) events: BTreeMap<NativeRouteKey, u32>,
     pub(super) required_frame_bytes: u32,
     pub(super) required_request_bytes: u32,
+    pub(super) stream_scopes: BTreeSet<LocalId>,
 }
 
 impl NativeRoutes {
     pub(crate) fn prepare(plan: &ResolutionPlan, package: &ResolvedPackage) -> Self {
-        let mut routes = Self::default();
+        let mut routes = Self {
+            stream_scopes: package
+                .grants
+                .iter()
+                .filter(|grant| grant.kind == PermissionKind::SharedStream)
+                .map(|grant| grant.scope.clone())
+                .collect(),
+            ..Self::default()
+        };
         for service in &plan.services {
             if service.publisher != package.selection || service.descriptor.execution != ServiceExecution::NativeHelper
             {
@@ -407,7 +416,7 @@ impl OwnerTraffic {
             NativeDelivery::Stream(_) => {
                 return Err(issue(
                     DiagnosticCode::Rejected,
-                    "native shared stream broker is unavailable",
+                    "unexpected stream signal on a native service route",
                 ));
             }
         }
