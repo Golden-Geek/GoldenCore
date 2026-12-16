@@ -207,6 +207,11 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
                 Err(message) => write_json_error(stream, "400 Bad Request", message)?,
             }
         }
+        HttpRoute::ExtensionCommands => {
+            let registry = state.runtime.extension_registry();
+            let commands = registry.item_commands().collect::<Vec<_>>();
+            write_json(stream, "200 OK", &commands)?;
+        }
         HttpRoute::Snapshot => {
             let request_started = Instant::now();
             let payload: SnapshotRequest = if request.body.is_empty() {

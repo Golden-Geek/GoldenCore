@@ -191,7 +191,11 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         expected_project: Option<ProjectIntentTarget>,
         stop_after_failure: bool,
     ) -> Result<PendingUiTransactionBatch, ApplicationError> {
-        if let Some(operation) = intents.iter().find_map(extension_app_operation::<T>) {
+        let registry = self.extension_registry();
+        if let Some(operation) = intents
+            .iter()
+            .find_map(|intent| extension_app_operation::<T>(intent, &registry))
+        {
             let [intent] = <[UiEditIntent; 1]>::try_from(intents).map_err(|_| {
                 ApplicationError::Operation("submit an extension app operation as a single intent".into())
             })?;

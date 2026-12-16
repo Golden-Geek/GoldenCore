@@ -2,7 +2,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::sync::{Weak, mpsc};
 
 use super::*;
-use crate::extensions::{DiagnosticCode, QualifiedId, guest::RequestQuota};
+use crate::extensions::{DiagnosticCode, QualifiedId, RegistrySnapshot, guest::RequestQuota};
 use golden_protocol::UiNodeMetaDto;
 use golden_script::{ScriptAppOperationRequest, ScriptAppOperationResult};
 
@@ -162,6 +162,7 @@ impl ExtensionOperationGuard {
 
 pub(super) fn extension_app_operation<T: ProjectLifecycle>(
     intent: &UiEditIntent,
+    registry: &RegistrySnapshot,
 ) -> Option<Result<ExtensionAppOperation<T>, String>> {
     let UiEditIntent::InvokeAppOperation {
         namespace,
@@ -171,14 +172,22 @@ pub(super) fn extension_app_operation<T: ProjectLifecycle>(
     else {
         return None;
     };
-    find_extension_app_operation::<T>(namespace, operation, payload)
+    find_extension_app_operation::<T>(namespace, operation, payload, Some(registry))
 }
 
 pub(super) fn find_extension_app_operation<T: ProjectLifecycle>(
     namespace: &str,
     operation: &str,
     payload: &serde_json::Value,
+    registry: Option<&RegistrySnapshot>,
 ) -> Option<Result<ExtensionAppOperation<T>, String>> {
+    if namespace == "golden.extension-command" {
+        return Some(match (operation, registry) {
+            ("invoke", Some(registry)) => registry.item_command_operation(payload),
+            ("invoke", None) => Err("The extension command registry is unavailable.".into()),
+            _ => Err("Unknown extension command operation.".into()),
+        });
+    }
     if !app_operations::valid_names(namespace, operation)
         || (T::presets_enabled() && namespace == golden_protocol::PRESET_OPERATION_NAMESPACE)
     {

@@ -60,10 +60,40 @@ type PausedApply = (
 
 fn automation_apply(target: NodeUuid) -> UiEditIntent {
     UiEditIntent::InvokeAppOperation {
-        namespace: "fixture".into(),
-        operation: "apply-level".into(),
-        payload: serde_json::json!({ "target": target }),
+        namespace: "golden.extension-command".into(),
+        operation: "invoke".into(),
+        payload: serde_json::json!({ "id": "fixture.core:apply-level", "target": target }),
     }
+}
+
+#[test]
+fn registered_level_command_checks_its_identity_and_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = start_fixture_runtime(directory.path());
+    let registry = runtime.extension_registry();
+    let command = registry.item_commands().next().unwrap();
+    assert_eq!(command.id.to_string(), "fixture.core:apply-level");
+    assert_eq!(command.contract, level::key());
+    assert_eq!(command.target_node_type, "level");
+    let target = runtime
+        .capture_app(|engine| uuid(engine, level::choice_id(engine)))
+        .unwrap();
+    let before = runtime.history_state().unwrap();
+    let rejected = runtime
+        .apply_ui_transaction(automation_apply(target), None)
+        .unwrap()
+        .acknowledgement;
+    assert!(!rejected.success);
+    assert!(rejected.error_message.unwrap().contains("requires a level item"));
+    let unknown = UiEditIntent::InvokeAppOperation {
+        namespace: "golden.extension-command".into(),
+        operation: "invoke".into(),
+        payload: json!({"id": "studio.missing:command", "target": target}),
+    };
+    let rejected = runtime.apply_ui_transaction(unknown, None).unwrap().acknowledgement;
+    assert!(!rejected.success);
+    assert!(rejected.error_message.unwrap().contains("unavailable"));
+    assert_eq!(runtime.history_state().unwrap(), before);
 }
 
 #[test]

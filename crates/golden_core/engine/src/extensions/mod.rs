@@ -16,6 +16,7 @@ pub use native_schema::NativeSchema;
 mod live;
 pub use live::ExtensionLease;
 mod authored;
+mod commands;
 pub(crate) mod guest;
 mod modifiers;
 mod project_choices;
@@ -58,6 +59,7 @@ struct ContractEntry {
 pub struct RegistrySnapshot {
     description: Arc<HostDescription>,
     contracts: Arc<BTreeMap<ContractKey, ContractEntry>>,
+    item_commands: Arc<BTreeMap<QualifiedId, commands::RegisteredItemCommand>>,
     published: PublishedRoutes,
     pub(crate) epoch: WireCounter,
     pub(crate) plan: Option<ResolutionPlan>,
@@ -312,6 +314,7 @@ impl RegistrySnapshot {
         Self {
             description: self.description.clone(),
             contracts: self.contracts.clone(),
+            item_commands: self.item_commands.clone(),
             published,
             epoch,
             plan: Some(plan),
@@ -327,6 +330,7 @@ impl RegistrySnapshot {
         Self {
             description: self.description.clone(),
             contracts: self.contracts.clone(),
+            item_commands: self.item_commands.clone(),
             published: PublishedRoutes {
                 decisions: self
                     .published
@@ -521,6 +525,7 @@ struct DraftRegistry {
     limits: SchemaLimits,
     classes: BTreeSet<ExecutionClass>,
     contracts: BTreeMap<ContractKey, ContractEntry>,
+    item_commands: BTreeMap<QualifiedId, commands::RegisteredItemCommand>,
     registrations: usize,
 }
 
@@ -752,6 +757,7 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         limits: SchemaLimits::default(),
         classes: [ExecutionClass::Rust, ExecutionClass::QuickJs].into(),
         contracts: BTreeMap::new(),
+        item_commands: BTreeMap::new(),
         registrations: 0,
     };
     T::register_extension_modules(&mut ModuleExtensions {
@@ -762,6 +768,9 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
         owner: &id,
         registry: &mut registry,
     })?;
+    for command in registry.item_commands.values() {
+        command.check_app::<T>()?;
+    }
     let description = HostDescription {
         sdk_abi: SDK_ABI,
         id,
@@ -805,6 +814,7 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
     Ok(RegistrySnapshot {
         description: Arc::new(description),
         contracts: Arc::new(registry.contracts),
+        item_commands: Arc::new(registry.item_commands),
         epoch: WireCounter::new(0),
         plan: None,
         leases: BTreeMap::new(),

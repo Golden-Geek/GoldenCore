@@ -11,8 +11,8 @@ use golden_core::{
     edit::NodeTree,
     engine::Engine,
     extensions::{
-        ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionBuilder, ModifierScope,
-        ModifierSelection, ModifierStage, QualifiedId,
+        CommandPlacement, CommandShortcut, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase,
+        ExtensionBuilder, ExtensionItemCommand, ModifierScope, ModifierSelection, ModifierStage, QualifiedId,
     },
     node::{DeclId, Folder, Node, NodeId, NodeUuid},
     parameter::{ParamValue, Parameter, ParameterChangeCheck},
@@ -38,7 +38,29 @@ impl ProjectLifecycle for BehaviorNode {
     }
 
     fn register_extensions(builder: &mut ExtensionBuilder<'_>) -> ContractResult<()> {
-        level::register_composable_level_decision(builder)
+        level::register_composable_level_decision(builder)?;
+        builder.item_decision_command(
+            ExtensionItemCommand {
+                id: "fixture.core:apply-level".parse().unwrap(),
+                label: "Apply Level transform".into(),
+                contract: level::key(),
+                target_node_type: "level".into(),
+                placements: [
+                    CommandPlacement::Menu,
+                    CommandPlacement::Toolbar,
+                    CommandPlacement::NodeContext,
+                ]
+                .into(),
+                suggested_shortcut: Some(CommandShortcut {
+                    key: "z".into(),
+                    primary: true,
+                    alt: false,
+                    shift: false,
+                }),
+            },
+            observe,
+            propose,
+        )
     }
 
     fn project_settings_tree() -> Option<NodeTree> {

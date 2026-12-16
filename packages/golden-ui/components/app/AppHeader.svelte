@@ -7,6 +7,7 @@
 	import { projectFileDisplayName, projectFileState } from '../../store/project-files.svelte';
 	import { requestWindowExit } from '../../store/window-exit.svelte';
 	import FileMenu from './FileMenu.svelte';
+	import ExtensionCommands from './ExtensionCommands.svelte';
 	import DesktopUpdate from './DesktopUpdate.svelte';
 	import IconButton from '../common/IconButton.svelte';
 	import { executeCommand } from '../../store/commands.svelte';
@@ -167,6 +168,7 @@
 	use:bindHeaderInteraction>
 	<div class="header-start">
 		<FileMenu {hasProjectSettings} checkUpdates={desktopUpdate?.openCheck} />
+		{#if session}<ExtensionCommands {session} />{/if}
 		{@render menus?.()}
 		{#if icon}<img class="app-icon" src={icon} alt="" draggable="false" />{/if}
 		<div class="app-title">

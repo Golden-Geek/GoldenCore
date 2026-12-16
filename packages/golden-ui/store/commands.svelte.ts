@@ -1,6 +1,8 @@
 import { platform } from './platform.svelte';
+import type { CommandShortcut } from '../generated/extension_contracts/CommandShortcut';
+import { loadPersistedExtensionShortcuts, savePersistedExtensionShortcuts } from './ui-persistence';
 
-export type CommandId =
+type BuiltinCommandId =
 	| 'edit.deleteSelection'
 	| 'view.frame'
 	| 'view.home'
@@ -20,9 +22,13 @@ export type CommandId =
 	| 'file.preferences'
 	| 'file.projectSettings';
 
+export type ExtensionCommandId = `${string}:${string}`;
+export type CommandId = BuiltinCommandId | ExtensionCommandId;
+
 export interface CommandExecuteContext {
 	source: 'keyboard' | 'menu' | 'api';
 	event?: KeyboardEvent | null;
+	targetUuid?: string;
 }
 
 type CommandHandlerResult = boolean | void | Promise<boolean | void>;
@@ -43,7 +49,7 @@ interface Shortcut {
 }
 
 interface CommandDefinition {
-	id: CommandId;
+	id: BuiltinCommandId;
 	label: string;
 	shortcuts: Shortcut[];
 }
@@ -151,6 +157,8 @@ const commandDefinitions: CommandDefinition[] = [
 const commandDefinitionById = new Map<CommandId, CommandDefinition>(
 	commandDefinitions.map((entry) => [entry.id, entry])
 );
+const extensionLabels = new Map<ExtensionCommandId, string>();
+let extensionShortcuts = $state<Record<string, CommandShortcut>>({});
 
 const handlersByCommand = new Map<CommandId, CommandHandlerEntry[]>();
 let nextHandlerId = 1;
@@ -207,6 +215,16 @@ const commandIdForKeyboardEvent = (event: KeyboardEvent): CommandId | null => {
 			}
 		}
 	}
+	for (const id of extensionLabels.keys()) {
+		const shortcut = extensionShortcuts[id];
+		if (
+			shortcut &&
+			!extensionShortcutConflict(id, shortcut) &&
+			isShortcutMatch(event, toShortcut(shortcut))
+		) {
+			return id;
+		}
+	}
 	return null;
 };
 
@@ -242,6 +260,90 @@ export const registerCommandHandler = (
 	};
 };
 
+export const isExtensionCommandId = (id: string): id is ExtensionCommandId => id.includes(':');
+
+export const registerExtensionCommand = (
+	id: ExtensionCommandId,
+	label: string,
+	handler: CommandHandler
+): (() => void) => {
+	extensionLabels.set(id, label);
+	const unregister = registerCommandHandler(id, handler);
+	return () => {
+		unregister();
+		extensionLabels.delete(id);
+	};
+};
+
+const toShortcut = ({ key, primary, alt, shift }: CommandShortcut): Shortcut => ({
+	key,
+	mod: primary,
+	alt,
+	shift
+});
+
+const isExtensionShortcutKey = (key: string) =>
+	/^(?:[\x21-\x7e]|backspace|delete|enter|arrow(?:up|down|left|right)|f(?:[1-9]|1[0-2]))$/.test(
+		key
+	);
+
+export const shortcutFromEvent = (event: KeyboardEvent): CommandShortcut | null => {
+	const key = normalizeKey(event.key);
+	if (!isExtensionShortcutKey(key) || event.isComposing || event.getModifierState('AltGraph'))
+		return null;
+	return { key, primary: event.ctrlKey || event.metaKey, alt: event.altKey, shift: event.shiftKey };
+};
+
+const overlaps = (left: Shortcut, right: Shortcut): boolean =>
+	normalizeKey(left.key) === normalizeKey(right.key) &&
+	Boolean(left.mod) === Boolean(right.mod) &&
+	Boolean(left.alt) === Boolean(right.alt) &&
+	Boolean(left.shift) === Boolean(right.shift);
+
+export const extensionShortcutConflict = (
+	id: ExtensionCommandId,
+	shortcut: CommandShortcut
+): string | null => {
+	const key = toShortcut(shortcut);
+	const builtin = commandDefinitions.find((definition) =>
+		definition.shortcuts.some((item) => overlaps(key, item))
+	);
+	if (builtin) return builtin.label;
+	const conflict = Object.entries(extensionShortcuts).find(
+		([otherId, other]) => otherId !== id && overlaps(key, toShortcut(other))
+	);
+	return conflict ? getCommandLabel(conflict[0] as ExtensionCommandId) : null;
+};
+
+export const restoreExtensionShortcuts = (): void => {
+	extensionShortcuts = Object.fromEntries(
+		Object.entries(loadPersistedExtensionShortcuts()).filter(
+			([id, value]) => isExtensionCommandId(id) && isExtensionShortcutKey(value.key)
+		)
+	);
+};
+
+export const getExtensionShortcut = (id: ExtensionCommandId): CommandShortcut | undefined =>
+	extensionShortcuts[id];
+
+export const setExtensionShortcut = (
+	id: ExtensionCommandId,
+	shortcut: CommandShortcut | null
+): boolean => {
+	if (
+		!extensionLabels.has(id) ||
+		(shortcut && (!isExtensionShortcutKey(shortcut.key) || extensionShortcutConflict(id, shortcut)))
+	) {
+		return false;
+	}
+	const next = { ...extensionShortcuts };
+	if (shortcut) next[id] = shortcut;
+	else delete next[id];
+	extensionShortcuts = next;
+	savePersistedExtensionShortcuts(next);
+	return true;
+};
+
 export const executeCommand = async (
 	commandId: CommandId,
 	context: CommandExecuteContext
@@ -261,6 +363,7 @@ export const handleCommandShortcut = async (event: KeyboardEvent): Promise<boole
 	if (!commandId) {
 		return false;
 	}
+	if (isExtensionCommandId(commandId) && event.repeat) return false;
 	event.preventDefault();
 	return executeCommand(commandId, { source: 'keyboard', event });
 };
@@ -304,11 +407,24 @@ const shortcutLabel = (shortcut: Shortcut): string => {
 	return parts.join('+');
 };
 
+export const extensionShortcutLabel = (shortcut: CommandShortcut): string =>
+	shortcutLabel(toShortcut(shortcut));
+
 export const getCommandLabel = (commandId: CommandId): string => {
-	return commandDefinitionById.get(commandId)?.label ?? commandId;
+	return (
+		commandDefinitionById.get(commandId)?.label ??
+		(isExtensionCommandId(commandId) ? extensionLabels.get(commandId) : undefined) ??
+		commandId
+	);
 };
 
 export const getCommandShortcutHint = (commandId: CommandId): string | undefined => {
+	if (isExtensionCommandId(commandId)) {
+		const shortcut = getExtensionShortcut(commandId);
+		return shortcut && !extensionShortcutConflict(commandId, shortcut)
+			? extensionShortcutLabel(shortcut)
+			: undefined;
+	}
 	const definition = commandDefinitionById.get(commandId);
 	if (!definition || definition.shortcuts.length === 0) {
 		return undefined;

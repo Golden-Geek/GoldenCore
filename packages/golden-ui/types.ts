@@ -796,6 +796,10 @@ export type UiBrowserPreview = (
 } | null>;
 
 export interface UiClient {
+	/** App-owned extension item commands on the current host. */
+	extensionCommands?(): Promise<
+		import('./generated/extension_contracts/ExtensionItemCommand').ExtensionItemCommand[]
+	>;
 	/** Read-only typed destinations for the visible workbench hover. */
 	presetPreview?(
 		request: import('./generated/rust_protocol/UiPresetPreviewRequest').UiPresetPreviewRequest,

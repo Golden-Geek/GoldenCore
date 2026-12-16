@@ -125,9 +125,12 @@ fn poll_operation<T: ProjectLifecycle>(
         }
         Some(EditCompletionStatus::Applied) => {}
     }
-    let Some(operation) =
-        find_extension_app_operation::<T>(request.namespace(), request.operation(), request.payload())
-    else {
+    let Some(operation) = find_extension_app_operation::<T>(
+        request.namespace(),
+        request.operation(),
+        request.payload(),
+        engine.extension_registry(),
+    ) else {
         let result = app_operations::execute(
             engine,
             request.namespace(),

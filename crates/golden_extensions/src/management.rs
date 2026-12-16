@@ -103,6 +103,38 @@ pub struct ExtensionProjectChoice {
     pub editable: bool,
 }
 
+/// Workbench surfaces in which an item command may appear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandPlacement {
+    Menu,
+    Toolbar,
+    NodeContext,
+}
+
+/// A shortcut suggestion. The editor must obtain a local assignment before using it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandShortcut {
+    pub key: String,
+    pub primary: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+/// A registered project command that applies one typed decision to a target item UUID.
+/// The contract supplies the decision input and output schemas.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionItemCommand {
+    pub id: QualifiedId,
+    pub label: String,
+    pub contract: ContractKey,
+    pub target_node_type: String,
+    pub placements: BTreeSet<CommandPlacement>,
+    pub suggested_shortcut: Option<CommandShortcut>,
+}
+
 /// Requests from the trusted local desktop manager. File choices belong to the desktop host.
 #[derive(Clone, Debug, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]

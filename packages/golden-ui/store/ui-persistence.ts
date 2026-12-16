@@ -1,11 +1,13 @@
 import type { SerializedDockview } from 'dockview-core';
 import type { NodeId } from '../types';
 import { applicationStorageKey } from './application.svelte';
+import type { CommandShortcut } from '../generated/extension_contracts/CommandShortcut';
 
 const layoutKey = (): string | null => applicationStorageKey('layout.v1');
 const selectionKey = (): string | null => applicationStorageKey('selection.v1');
 const legacyProjectPathKey = (): string | null => applicationStorageKey('project-path.v1');
 const recentProjectPathsKey = (): string | null => applicationStorageKey('recent-projects.v1');
+const extensionShortcutsKey = (): string | null => applicationStorageKey('extension-shortcuts.v1');
 const PERSISTENCE_VERSION = 1;
 export const RECENT_PROJECT_LIMIT = 10;
 
@@ -138,6 +140,34 @@ export const savePersistedRecentProjectPaths = (paths: readonly string[]): void 
 	writeStoredJson(recentProjectPathsKey(), paths);
 };
 
+export const loadPersistedExtensionShortcuts = (): Record<string, CommandShortcut> => {
+	const payload = readStoredPayload(extensionShortcutsKey());
+	if (!isRecord(payload)) return {};
+	const shortcuts: Array<[string, CommandShortcut]> = [];
+	for (const [id, value] of Object.entries(payload).slice(0, 256)) {
+		if (
+			!id.includes(':') ||
+			!isRecord(value) ||
+			typeof value.key !== 'string' ||
+			typeof value.primary !== 'boolean' ||
+			typeof value.shift !== 'boolean' ||
+			typeof value.alt !== 'boolean'
+		)
+			continue;
+		shortcuts.push([
+			id,
+			{ key: value.key, primary: value.primary, shift: value.shift, alt: value.alt }
+		]);
+	}
+	return Object.fromEntries(shortcuts);
+};
+
+export const savePersistedExtensionShortcuts = (
+	shortcuts: Record<string, CommandShortcut>
+): void => {
+	writeStoredJson(extensionShortcutsKey(), shortcuts);
+};
+
 export const clearPersistedUiState = (): void => {
 	if (!hasLocalStorage()) {
 		return;
@@ -148,7 +178,8 @@ export const clearPersistedUiState = (): void => {
 			layoutKey(),
 			selectionKey(),
 			legacyProjectPathKey(),
-			recentProjectPathsKey()
+			recentProjectPathsKey(),
+			extensionShortcutsKey()
 		]) {
 			if (key !== null) window.localStorage.removeItem(key);
 		}

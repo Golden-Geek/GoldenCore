@@ -230,7 +230,12 @@ function level(snapshot) {
 	return { root, value, choice };
 }
 
-const apply = (target) => ({ kind: 'invokeAppOperation', namespace: 'fixture', operation: 'apply-level', payload: { target } });
+const apply = (target) => ({
+	kind: 'invokeAppOperation',
+	namespace: 'golden.extension-command',
+	operation: 'invoke',
+	payload: { id: 'fixture.core:apply-level', target }
+});
 const getValue = (snapshot) => level(snapshot).value.data.param.value.Float;
 
 async function eventsSince(snapshot) {
