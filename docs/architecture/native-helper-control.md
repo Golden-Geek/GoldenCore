@@ -18,9 +18,15 @@ in-memory streams.
 | Shared streams and external GPU handles | Require separate sharing grants and negotiate a backend, format, capacity, adapter identity and synchronization. Host leases hold mappings and imported resources until release or verified retirement. |
 
 Use the [package manifest](../../crates/golden_extensions/src/package.rs)
-for platform variants and declared files. Distribution review must cover the selected
-binary, private libraries and notices. Decline a variant when a deployment dependency or
-owner proof is unavailable.
+for platform variants and declared files. Each native target identifies one entry and
+its private dependencies in the archive file table. The trusted local manager presents
+the selected target, checked file sizes and digests, and normalized declared privileges
+for approval. The local profile persists the decision for the archive digest and this
+exact target. Ordinary grants cannot create native trust. Revocation uses the same
+profile lock as launch admission. Admission reopens and verifies the archive and
+borrows the approved entry and its dependencies through the publication lock.
+Distribution review must cover the selected binary, private libraries and notices.
+Decline a variant when a deployment dependency or owner proof is unavailable.
 
 ## Control wire v1.0
 
@@ -89,7 +95,7 @@ evidence.
 
 | Platform | Ownership design and current availability |
 | --- | --- |
-| Windows | Golden IO creates children suspended in an owned Job Object. The control launch inherits just the child endpoint of a local duplex pipe. The Windows x64 fixture verifies the protocol exchange and descendant retirement. Manager launch and trust approval remain to be integrated before capability advertisement. [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Process handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance) |
+| Windows | Golden IO creates children suspended in an owned Job Object. The control launch inherits just the child endpoint of a local duplex pipe. The Windows x64 fixture verifies the protocol exchange and descendant retirement. Windows x64 has a trusted local Rust review path and package admission checks. Manager launch, resource ownership and external package qualification remain before capability advertisement. [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Process handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance) |
 | Linux | An unnamed socket pair with close-on-exec defaults can carry IPC. A dedicated cgroup v2 is a candidate for an owned process tree where deployment permits its use. Verify attachment before any helper work and verify the group is empty before reuse. Native extensions remain unadvertised. [Linux socketpair](https://man7.org/linux/man-pages/man2/socketpair.2.html) · [Linux cgroup v2](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#core-interface-files) |
 | macOS | An unnamed socket pair can carry IPC. A process group alone leaves descendant retirement unproven. A separate owner and a termination test are required before launch support. Native extensions remain unadvertised. [Apple socketpair](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/socketpair.2.html) · [Apple process groups](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setpgid.2.html) |
 

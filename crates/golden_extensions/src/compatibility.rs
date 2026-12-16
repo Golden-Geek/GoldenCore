@@ -5,9 +5,11 @@ use ts_rs::TS;
 
 use crate::{
     ContentDigest, ContractAvailability, ContractDescriptor, ContractKey, ContractResult, Contribution, Diagnostic,
-    DiagnosticCode, DiagnosticPhase, ExecutionClass, FeatureRequirement, HostDescription, LocalId, Namespace,
-    PackageArtifact, PackageId, PackageManifest, PackageRevision, PackageVersion, PermissionKind, PermissionScope,
-    QualifiedId, ServiceDescriptor, ServiceRequirement, archive::MANIFEST_PATH,
+    DiagnosticCode, DiagnosticPhase, ExecutionClass, FeatureRequirement, HostDescription, HostPlatform, LocalId,
+    Namespace, PackageArtifact, PackageId, PackageManifest, PackageRevision, PackageVersion, PermissionKind,
+    PermissionScope, QualifiedId, ServiceDescriptor, ServiceRequirement,
+    archive::MANIFEST_PATH,
+    native_helper::{NativeHelperTarget, NativeHelperTrust},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -16,6 +18,8 @@ struct Approval {
     package: PackageId,
     digest: ContentDigest,
     permission: PermissionScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native: Option<NativeHelperTarget>,
 }
 
 /// Local decisions for exact package bytes. Package metadata cannot create approvals.
@@ -30,11 +34,13 @@ impl GrantSet {
 
     /// Removes approval for one exact archive and scope, even when its bytes are unavailable.
     pub fn revoke(&mut self, selection: &crate::PackageSelection, permission: &PermissionScope) -> bool {
-        self.0.remove(&Approval {
-            package: selection.package.clone(),
-            digest: selection.digest,
-            permission: permission.clone(),
-        })
+        let previous = self.0.len();
+        self.0.retain(|approval| {
+            approval.package != selection.package
+                || approval.digest != selection.digest
+                || approval.permission != *permission
+        });
+        previous != self.0.len()
     }
 
     /// Records a local decision for one of the artifact's declared scopes.
@@ -44,6 +50,14 @@ impl GrantSet {
         permission: &PermissionScope,
         approved: bool,
     ) -> ContractResult<()> {
+        if permission.kind == PermissionKind::NativeHelper {
+            return Err(Box::new(issue(
+                artifact.manifest(),
+                DiagnosticCode::PermissionDenied,
+                "/permissions",
+                "native helper trust requires separate approval",
+            )));
+        }
         if !artifact
             .manifest()
             .permissions
@@ -61,6 +75,7 @@ impl GrantSet {
             package: artifact.manifest().id.clone(),
             digest: artifact.digest(),
             permission: permission.clone(),
+            native: None,
         };
         if approved {
             self.0.insert(approval);
@@ -71,7 +86,45 @@ impl GrantSet {
     }
 
     pub fn allows(&self, artifact: &PackageArtifact, permission: &PermissionScope) -> bool {
+        if permission.kind == PermissionKind::NativeHelper {
+            return artifact
+                .manifest()
+                .variants
+                .iter()
+                .find(|variant| variant.id == permission.scope && variant.execution == ExecutionClass::NativeHelper)
+                .is_some_and(|variant| {
+                    let platform = HostPlatform {
+                        os: variant.os.clone(),
+                        arch: variant.arch.clone(),
+                    };
+                    NativeHelperTrust::review(artifact, &platform)
+                        .is_ok_and(|review| self.native_target(&review).is_some())
+                });
+        }
         self.allows_revision(&artifact.manifest().id, artifact.digest(), permission)
+    }
+
+    pub(crate) fn set_native(&mut self, trust: NativeHelperTrust) {
+        let permission = trust.permission();
+        self.revoke(&trust.selection, &permission);
+        self.0.insert(Approval {
+            package: trust.selection.package,
+            digest: trust.selection.digest,
+            permission,
+            native: Some(trust.target),
+        });
+    }
+
+    pub(crate) fn native_target(&self, trust: &NativeHelperTrust) -> Option<&NativeHelperTarget> {
+        self.0
+            .get(&Approval {
+                package: trust.selection.package.clone(),
+                digest: trust.selection.digest,
+                permission: trust.permission(),
+                native: Some(trust.target.clone()),
+            })?
+            .native
+            .as_ref()
     }
 
     pub(crate) fn allows_revision(
@@ -80,10 +133,22 @@ impl GrantSet {
         digest: ContentDigest,
         permission: &PermissionScope,
     ) -> bool {
+        if permission.kind == PermissionKind::NativeHelper {
+            return self.0.iter().any(|approval| {
+                &approval.package == package
+                    && approval.digest == digest
+                    && approval.permission == *permission
+                    && approval
+                        .native
+                        .as_ref()
+                        .is_some_and(|target| target.variant == permission.scope)
+            });
+        }
         self.0.contains(&Approval {
             package: package.clone(),
             digest,
             permission: permission.clone(),
+            native: None,
         })
     }
 }
@@ -385,8 +450,31 @@ impl PackageArtifact {
             .collect();
 
         let mut denied = BTreeSet::new();
+        let native_variant = host.platform.as_ref().and_then(|platform| {
+            manifest
+                .variants
+                .iter()
+                .find(|variant| variant.matches_native(platform))
+        });
         for need in &manifest.permissions {
             let permission = PermissionScope::from(need);
+            if need.kind == PermissionKind::NativeHelper
+                && !native_variant.is_some_and(|variant| variant.id == need.scope)
+            {
+                if native_variant.is_none() && need.required {
+                    report.add(
+                        issue(
+                            manifest,
+                            DiagnosticCode::Unsupported,
+                            "/variants",
+                            "no required native helper matches the host platform",
+                        ),
+                        true,
+                    );
+                }
+                denied.insert(permission);
+                continue;
+            }
             if grants.is_some_and(|grants| !grants.allows(self, &permission)) {
                 let mut diagnostic = issue(
                     manifest,
@@ -398,8 +486,11 @@ impl PackageArtifact {
                     ),
                 );
                 diagnostic.declaration = Some(need.scope.to_string());
-                diagnostic.details.recovery =
-                    Some("Review this revision's requested scopes in the local profile.".into());
+                diagnostic.details.recovery = Some(if need.kind == PermissionKind::NativeHelper {
+                    "Review the exact native executable, private dependencies and privileges for separate local trust."
+                } else {
+                    "Review this revision's requested scopes in the local profile."
+                }.into());
                 report.add(diagnostic, need.required);
                 denied.insert(permission);
             }

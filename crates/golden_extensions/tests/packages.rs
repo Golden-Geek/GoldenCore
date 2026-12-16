@@ -400,6 +400,7 @@ fn offline_report_checks_platform_variants_and_host_archive_limits() {
         arch: "x86_64".parse().unwrap(),
         execution: ExecutionClass::Wasm,
         path: "assets/handler.wasm".parse().unwrap(),
+        dependencies: Vec::new(),
     });
     let payloads = [("assets/handler.wasm".parse().unwrap(), b"opaque wasm payload".to_vec())].into();
     let artifact = pack(definition, payloads);

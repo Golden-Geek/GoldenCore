@@ -306,6 +306,17 @@ pub fn resolve_extensions(input: ResolutionInput<'_>) -> ContractResult<Resoluti
                 grants: manifest
                     .permissions
                     .iter()
+                    .filter(|need| {
+                        need.kind != crate::PermissionKind::NativeHelper
+                            || manifest.variants.iter().any(|variant| {
+                                variant.id == need.scope
+                                    && input
+                                        .host
+                                        .platform
+                                        .as_ref()
+                                        .is_some_and(|platform| variant.matches_native(platform))
+                            })
+                    })
                     .filter(|need| candidate.grants.allows(candidate.artifact, &(*need).into()))
                     .cloned()
                     .collect(),

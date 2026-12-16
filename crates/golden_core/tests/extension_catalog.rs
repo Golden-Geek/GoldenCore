@@ -111,6 +111,70 @@ fn local_review_approves_exact_scopes_and_fences_activation() {
 }
 
 #[test]
+fn native_review_is_separate_and_fenced_by_the_local_manager() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = || PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap();
+    let host = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(store()),
+    )
+    .unwrap();
+    let manager = host.extensions();
+    let manifest = serde_json::from_value(serde_json::json!({
+        "format": "golden.package/1",
+        "sdkAbi": 1,
+        "id": "fixture.native",
+        "name": "Native Review Fixture",
+        "version": "1.0.0",
+        "permissions": [{"kind":"nativeHelper","scope":"windows-x64","required":true}],
+        "variants": [{"id":"windows-x64","os":"windows","arch":"x86_64","execution":"nativeHelper","path":"helper.exe"}]
+    }))
+    .unwrap();
+    let artifact = PackageArtifact::pack(
+        manifest,
+        [("helper.exe".parse().unwrap(), b"review fixture".to_vec())].into(),
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    let selection = manager.stage(artifact.archive_bytes().to_vec()).unwrap();
+    let ordinary = manager.review_activation(&selection).unwrap();
+    let permission = PermissionScope::from(&artifact.manifest().permissions[0]);
+    assert_eq!(
+        manager
+            .approve_activation(&selection, ordinary.epoch, &[permission.clone()].into())
+            .unwrap_err()
+            .code,
+        DiagnosticCode::Unsupported
+    );
+    if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        assert_eq!(
+            manager.review_native_helper(&selection).unwrap_err().code,
+            DiagnosticCode::Unsupported
+        );
+        return;
+    }
+
+    let (epoch, review) = manager.review_native_helper(&selection).unwrap();
+    let independent = fixture::artifact("1.0.0", "Active");
+    let independent = manager.stage(independent.archive_bytes().to_vec()).unwrap();
+    manager
+        .apply(ExtensionChange::Enable { selection: independent })
+        .unwrap();
+    assert_eq!(
+        manager.approve_native_helper(&review, epoch).unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+    let (epoch, review) = manager.review_native_helper(&selection).unwrap();
+    assert_eq!(review.target.executable.bytes as usize, b"review fixture".len());
+    manager.approve_native_helper(&review, epoch).unwrap();
+    assert!(store().grants().unwrap().allows(&artifact, &permission));
+    assert!(!manager.status().active.contains_key(&selection.package));
+    manager.revoke_grant(&selection, &permission).unwrap();
+    assert!(!store().grants().unwrap().allows(&artifact, &permission));
+}
+
+#[test]
 fn a_newer_candidate_finishes_while_older_preflight_is_suspended() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = ProductionRuntime::with_extension_store(

@@ -16,9 +16,9 @@ use ts_rs::TS;
 use crate::{
     ArchiveLimits, AuthoredDefinition, AuthoredType, ContentDigest, ContractDescriptor, ContractId, ContractKey,
     ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass, ExtensionViewDeclaration,
-    InvalidIdentity, LocalId, MAX_REGISTRATIONS, MAX_VIEW_FIELDS, MAX_VIEW_SOURCE_BYTES, Namespace, PackageId,
-    PackagePath, PackageVersion, Participation, PermissionKind, PermissionNeed, SchemaLimits, ServiceDescriptor,
-    ServiceRequirement,
+    HostPlatform, InvalidIdentity, LocalId, MAX_REGISTRATIONS, MAX_VIEW_FIELDS, MAX_VIEW_SOURCE_BYTES, Namespace,
+    PackageId, PackagePath, PackageVersion, Participation, PermissionKind, PermissionNeed, SchemaLimits,
+    ServiceDescriptor, ServiceRequirement,
     archive::{self, MANIFEST_PATH},
     canonical::canonical_serialized,
     payload::decode_bounded_json,
@@ -207,9 +207,18 @@ pub struct PlatformVariant {
     pub arch: LocalId,
     pub execution: ExecutionClass,
     pub path: PackagePath,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<PackagePath>>", optional)]
+    pub dependencies: Vec<PackagePath>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+impl PlatformVariant {
+    pub(crate) fn matches_native(&self, platform: &HostPlatform) -> bool {
+        self.execution == ExecutionClass::NativeHelper && self.os == platform.os && self.arch == platform.arch
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackageFile {
     pub path: PackagePath,
@@ -397,6 +406,7 @@ impl PackageManifest {
             ));
         }
         let variants = index_unique("/variants", &self.variants, |variant| &variant.id)?;
+        let mut native_platforms = BTreeSet::new();
         for variant in &self.variants {
             if matches!(variant.execution, ExecutionClass::Rust | ExecutionClass::QuickJs)
                 || !file_table.contains_key(&variant.path)
@@ -405,6 +415,48 @@ impl PackageManifest {
                 return Err(invalid_package(
                     "/variants",
                     format!("invalid payload or class for variant {}", variant.id),
+                ));
+            }
+            if variant.execution == ExecutionClass::NativeHelper {
+                if !native_platforms.insert((&variant.os, &variant.arch)) {
+                    return Err(invalid_package("/variants", "multiple native entries for one platform"));
+                }
+                let permission = PermissionScope {
+                    kind: PermissionKind::NativeHelper,
+                    scope: variant.id.clone(),
+                };
+                let dependencies = index_unique("/variants/dependencies", &variant.dependencies, |path| path)?;
+                if !declared_scopes.contains(&permission)
+                    || file_table[&variant.path].bytes == 0
+                    || dependencies.keys().any(|path| {
+                        *path == &variant.path
+                            || self.behavior.as_ref() == Some(*path)
+                            || !file_table.contains_key(*path)
+                    })
+                {
+                    return Err(invalid_package(
+                        "/variants",
+                        "native entry requires its own permission, a nonempty executable and separate declared dependencies",
+                    ));
+                }
+            } else if !variant.dependencies.is_empty() {
+                return Err(invalid_package(
+                    "/variants",
+                    "private dependencies require a native helper",
+                ));
+            }
+        }
+        for scope in declared_scopes
+            .iter()
+            .filter(|scope| scope.kind == PermissionKind::NativeHelper)
+        {
+            if !variants
+                .get(&scope.scope)
+                .is_some_and(|variant| variant.execution == ExecutionClass::NativeHelper)
+            {
+                return Err(invalid_package(
+                    "/permissions",
+                    "native helper scope must name a native variant",
                 ));
             }
         }

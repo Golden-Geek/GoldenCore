@@ -16,13 +16,15 @@ use crate::{
     blueprints::BlueprintDecl,
     extensions::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
-        ExtensionActivationReview, ExtensionLease, ExtensionRegistryReport, GrantSet, MAX_REGISTRATIONS,
+        ExtensionActivationReview, ExtensionLease, ExtensionRegistryReport, GrantSet, HostPlatform, MAX_REGISTRATIONS,
         ModifierSelection, PackageArtifact, PackageId, PackageOrigin, PackageProfile, PackageSelection, PackageStore,
         Participation, PermissionKind, PermissionScope, PreparedAuthoredType, PublishedRoutes, QualifiedId,
         RegistrySnapshot, ResolutionInput, ResolutionPlan, SdkExport, WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestProgram, GuestScript, GuestWorker, QuotaPermit, RequestQuota},
-        modifier_selections, prepare_published_decisions, prepare_services, prepare_views, resolve_extensions,
-        sort_diagnostics, validate_modifier_candidate,
+        modifier_selections,
+        native_helper::NativeHelperTrust,
+        prepare_published_decisions, prepare_services, prepare_views, resolve_extensions, sort_diagnostics,
+        validate_modifier_candidate,
     },
 };
 
@@ -39,6 +41,17 @@ use super::{
 const MAX_PREPARATIONS: usize = 8;
 const MAX_RETIRING_GENERATIONS: usize = 2;
 const REMOVE_RETIREMENT_BUDGET: Duration = Duration::from_secs(2);
+
+fn native_review_platform(platform: Option<&HostPlatform>) -> ContractResult<&HostPlatform> {
+    platform
+        .filter(|platform| cfg!(windows) && platform.os.as_str() == "windows" && platform.arch.as_str() == "x86_64")
+        .ok_or_else(|| {
+            extension_error(
+                DiagnosticCode::Unsupported,
+                "native helper ownership is unavailable on this host",
+            )
+        })
+}
 
 pub(super) struct ManagerState {
     store: Option<PackageStore>,
@@ -387,7 +400,37 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 "native helper trust requires separate approval",
             ));
         }
-        if state
+        self.check_review_writable()?;
+        state.store()?.approve_staged(selection, permissions)
+    }
+
+    /// Trusted local review of the exact native payload and its declared privileges.
+    pub fn review_native_helper(
+        &self,
+        selection: &PackageSelection,
+    ) -> ContractResult<(WireCounter, NativeHelperTrust)> {
+        let state = self.state();
+        let _publication = state.begin_publish()?;
+        let registry = self.runtime.extension_registry();
+        let platform = native_review_platform(registry.description().platform.as_ref())?;
+        let review = state.store()?.review_native_helper(selection, platform)?;
+        Ok((registry.epoch(), review))
+    }
+
+    /// Trusted local consent to running the reviewed executable with the user's OS privileges.
+    pub fn approve_native_helper(&self, reviewed: &NativeHelperTrust, epoch: WireCounter) -> ContractResult<()> {
+        let state = self.state();
+        let _publication = state.begin_publish()?;
+        self.check_review_epoch(epoch)?;
+        self.check_review_writable()?;
+        let registry = self.runtime.extension_registry();
+        let platform = native_review_platform(registry.description().platform.as_ref())?;
+        state.store()?.approve_native_helper(reviewed, platform)
+    }
+
+    fn check_review_writable(&self) -> ContractResult<()> {
+        if self
+            .state()
             .progress
             .lock()
             .expect("extension progress poisoned")
@@ -399,7 +442,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 "confirm the current registry before approving a revision",
             ));
         }
-        state.store()?.approve_staged(selection, permissions)
+        Ok(())
     }
 
     /// Enables or updates an exact reviewed revision through the ordinary publication fence.

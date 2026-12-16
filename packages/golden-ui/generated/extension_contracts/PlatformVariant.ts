@@ -3,4 +3,4 @@ import type { ExecutionClass } from "./ExecutionClass";
 import type { LocalId } from "./LocalId";
 import type { PackagePath } from "./PackagePath";
 
-export type PlatformVariant = { id: LocalId, os: LocalId, arch: LocalId, execution: ExecutionClass, path: PackagePath, };
+export type PlatformVariant = { id: LocalId, os: LocalId, arch: LocalId, execution: ExecutionClass, path: PackagePath, dependencies?: Array<PackagePath>, };

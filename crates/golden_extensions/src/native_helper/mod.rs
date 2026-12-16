@@ -13,6 +13,7 @@ use crate::{
 mod framing;
 mod handshake;
 mod session;
+mod trust;
 
 pub use framing::{MAX_NATIVE_FRAME_BYTES, NativeFrameError, NativeFraming};
 pub use handshake::{
@@ -22,6 +23,7 @@ pub use session::{
     NativeCompletion, NativeDelivery, NativePeer, NativeRetirement, NativeRetirementReason, NativeRouteSchemas,
     NativeSession, NativeSessionError, NativeWrite,
 };
+pub use trust::{NativeHelperLaunch, NativeHelperTarget, NativeHelperTrust};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

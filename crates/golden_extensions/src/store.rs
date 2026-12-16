@@ -9,8 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ArchiveLimits, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, GrantSet,
-    HostDescription, PackageArtifact, PackageId, PackageSelection, PermissionScope, canonical::canonical_serialized,
-    compatibility::issue, package::decode_document,
+    HostDescription, HostPlatform, PackageArtifact, PackageId, PackageSelection, PermissionScope,
+    canonical::canonical_serialized,
+    compatibility::issue,
+    native_helper::{NativeHelperLaunch, NativeHelperTrust},
+    package::decode_document,
 };
 
 const PROFILE_BYTES: usize = 4 * 1024 * 1024;
@@ -330,6 +333,40 @@ impl PackageStore {
         self.write_profile(&profile)
     }
 
+    /// Reviews the executable and private files from a verified installed archive.
+    pub fn review_native_helper(
+        &self,
+        selection: &PackageSelection,
+        platform: &HostPlatform,
+    ) -> ContractResult<NativeHelperTrust> {
+        let artifact = self.staged(&selection.package, selection.digest)?;
+        NativeHelperTrust::review(&artifact, platform)
+    }
+
+    /// Persists separate OS-level trust after reopening the exact reviewed archive.
+    pub fn approve_native_helper(&self, reviewed: &NativeHelperTrust, platform: &HostPlatform) -> ContractResult<()> {
+        let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        let selection = &reviewed.selection;
+        if profile.confirmed.get(&selection.package) == Some(&selection.digest) {
+            return Err(store_error(
+                DiagnosticCode::Conflict,
+                "disable this revision before granting native helper trust",
+            ));
+        }
+        check_installed(&profile, &selection.package, selection.digest)?;
+        let artifact = self.open_content(&selection.package, selection.digest)?;
+        let current = NativeHelperTrust::review(&artifact, platform)?;
+        if current != *reviewed {
+            return Err(store_error(
+                DiagnosticCode::StaleGeneration,
+                "native executable, dependencies or privileges changed. Review the revision again",
+            ));
+        }
+        profile.grants.set_native(current);
+        self.write_profile(&profile)
+    }
+
     /// Confirms a staged revision with compare-and-swap semantics. A host should
     /// call this only after live preparation and publication have succeeded.
     pub fn confirm(
@@ -444,6 +481,25 @@ impl PackageStore {
 }
 
 impl PackagePublication<'_> {
+    /// Admits only the exact approved variant. Keep the publication lock through
+    /// preparation of the owned child so revocation cannot race the launch.
+    pub fn admit_native_helper(
+        &self,
+        selection: &PackageSelection,
+        platform: &HostPlatform,
+    ) -> ContractResult<NativeHelperLaunch<'_>> {
+        check_installed(&self.profile, &selection.package, selection.digest)?;
+        let artifact = self.store.open_content(&selection.package, selection.digest)?;
+        let trust = NativeHelperTrust::review(&artifact, platform)?;
+        let target = self.profile.grants.native_target(&trust).ok_or_else(|| {
+            store_error(
+                DiagnosticCode::PermissionDenied,
+                "this native helper requires separate local trust",
+            )
+        })?;
+        Ok(NativeHelperLaunch { target, artifact })
+    }
+
     /// Journals the proposed selection before cutover. A disable record is
     /// recovered fail-closed if the host exits before it can abort or confirm.
     pub fn record(&mut self, enabled: BTreeMap<PackageId, ContentDigest>, disable: bool) -> ContractResult<()> {

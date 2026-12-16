@@ -192,7 +192,7 @@ export type PermissionNeed = { kind: PermissionKind,
  */
 scope: LocalId, required: boolean, };
 export type PermissionScope = { kind: PermissionKind, scope: LocalId, };
-export type PlatformVariant = { id: LocalId, os: LocalId, arch: LocalId, execution: ExecutionClass, path: PackagePath, };
+export type PlatformVariant = { id: LocalId, os: LocalId, arch: LocalId, execution: ExecutionClass, path: PackagePath, dependencies?: Array<PackagePath>, };
 export type PreparationPolicy = "direct" | "prepare";
 export type PublisherDescription = { sdkAbi: number, package: PackageId, name: string, version: PackageVersion, digest: ContentDigest, contracts: Array<ContractDescriptor>, services: Array<ServiceDescriptor>, };
 export type QualifiedId = string;
