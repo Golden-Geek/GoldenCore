@@ -16,6 +16,7 @@
 		readOnly = false,
 		onStartEdit = null,
 		onEndEdit = null,
+		onInterruptEdit = null,
 		onValueChange = null,
 		bgColor = 'var(--gc-color-slider-bg)',
 		fgColor = 'var(--gc-color-slider-fg)',
@@ -83,7 +84,7 @@
 		initialValue = rawValue = value;
 		onStartEdit?.();
 	}
-	function finish(cancel = false) {
+	function finish(restore = false, interrupted = false) {
 		if (!isDragging) return;
 		isDragging = false;
 		const element = owner,
@@ -94,7 +95,11 @@
 		releaseMouse = null;
 		release?.();
 		if (id !== null && element?.hasPointerCapture(id)) element.releasePointerCapture(id);
-		if (cancel) publish(initialValue);
+		if (interrupted && onInterruptEdit) {
+			onInterruptEdit();
+			return;
+		}
+		if (restore) publish(initialValue);
 		onEndEdit?.();
 	}
 	function dragPosition(event: PointerEvent) {
@@ -135,7 +140,7 @@
 					if (releaseMouse !== release) unlock();
 				} else if (acquired) {
 					listeners.abort();
-					finish(true);
+					finish(true, true);
 				}
 			},
 			{ signal: listeners.signal }
@@ -233,17 +238,17 @@
 					: value + direction * amount
 		);
 	}
-	function pointerFinish(event: PointerEvent, cancel = false) {
-		if (event.pointerId === pointer) finish(cancel);
+	function pointerFinish(event: PointerEvent, interrupted = false) {
+		if (event.pointerId === pointer) finish(interrupted, interrupted);
 	}
 	function lostPointerCapture(event: PointerEvent) {
 		// Taking pointer lock releases any previous pointer capture.
 		if (owner?.ownerDocument.pointerLockElement !== owner) pointerFinish(event, true);
 	}
 	$effect(() => {
-		if (disabled || readOnly) finish();
+		if (disabled || readOnly) finish(false, true);
 	});
-	onDestroy(() => finish());
+	onDestroy(() => finish(false, true));
 </script>
 
 {#if infiniteMode}
@@ -270,7 +275,7 @@
 		onkeyup={() => {
 			if (pointer === null) finish();
 		}}
-		onblur={() => finish()}
+		onblur={() => finish(false, true)}
 		onclick={(event) => event.stopPropagation()}>
 		{#if displayPreview}
 			<span id={previewDescriptionId} hidden>{displayPreview.label}</span>
@@ -295,7 +300,7 @@
 		onkeyup={() => {
 			if (pointer === null) finish();
 		}}
-		onblur={() => finish()}
+		onblur={() => finish(false, true)}
 		onclick={(event) => event.stopPropagation()}
 		role="slider"
 		aria-label={accessibleLabel}

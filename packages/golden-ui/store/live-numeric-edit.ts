@@ -123,6 +123,9 @@ export function openLiveNumericEdit(
 		finish(restore = false) {
 			if (restore) void operation.work.update(initial).catch(report);
 			void operation.confirm().catch(report);
+		},
+		cancel() {
+			void operation.cancel().catch(report);
 		}
 	};
 }

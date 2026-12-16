@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
 	import Slider from '../../../common/Slider.svelte';
 	import { appState } from '../../../../store/workbench.svelte';
 	import { observePresetPreview } from '../../../../store/session/preset-preview.svelte';
-	import { createUiEditSession, sendSetParamIntent } from '../../../../store/ui-intents';
+	import { openLiveNumericEdit } from '../../../../store/live-numeric-edit';
+	import { sendSetParamIntent } from '../../../../store/ui-intents';
 	import type { UiNodeDto, UiRangeConstraint } from '../../../../types';
 	import { formatTimeValue, parseTimeValue, timeFractionDigits } from './time-value';
 
@@ -35,6 +35,7 @@
 
 	let session = $derived(appState.session);
 	let liveNode = $derived(session?.graph.state.nodesById.get(node.node_id) ?? node);
+	const gestureTarget = $derived(liveNode.uuid);
 	const previewRow = $derived(
 		presentation.show_preset_preview === false
 			? undefined
@@ -94,7 +95,7 @@
 	let draftValue = $state(0);
 	let isEditing = $state(false);
 	let fieldFocused = $state(false);
-	let editSession = createUiEditSession('Edit number', 'param-number');
+	let gesture: ReturnType<typeof openLiveNumericEdit> = null;
 	const NUMERIC_EPSILON = 1e-9;
 	let forceSlider = $derived(presentation.show_slider === true || timeSliderWidget);
 	let fieldOnlyWidget = $derived(
@@ -142,8 +143,10 @@
 		draftValue = value;
 	});
 
-	onDestroy(() => {
-		void editSession.end();
+	$effect(() => {
+		void session;
+		void gestureTarget;
+		return cancelEdit;
 	});
 
 	const normalizeValue = (candidate: number): number | null => {
@@ -252,19 +255,34 @@
 	}
 
 	const startEdit = (): void => {
-		if (readOnly || !enabled) {
-			return;
-		}
-		isEditing = true;
-		void editSession.begin();
+		if (!session || readOnly || !enabled) return;
+		gesture = openLiveNumericEdit(session, 'Edit number', [liveNode.node_id], (error) => {
+			console.error('[number-editor] Could not edit parameter', error);
+		});
+		isEditing = gesture !== null;
 	};
 
-	const endEdit = (): void => {
-		if (!isEditing) {
-			return;
-		}
+	const updateEdit = (candidate: number): void => {
+		if (!gesture || readOnly || !enabled) return;
+		const nextValue = normalizeValue(candidate);
+		if (nextValue === null) return;
+		draftValue = nextValue;
+		gesture.update([nextValue]);
+	};
+
+	const takeEdit = () => {
+		const active = gesture;
+		gesture = null;
 		isEditing = false;
-		void editSession.end();
+		return active;
+	};
+
+	function cancelEdit() {
+		takeEdit()?.cancel();
+	}
+
+	const endEdit = (): void => {
+		takeEdit()?.finish();
 	};
 </script>
 
@@ -305,10 +323,9 @@
 				forceInfinite={isInteger || (timeWidget && !timeSliderWidget)}
 				dragStep={timeWidget ? (timeUnit === 'ms' ? 1 : 0.001) : undefined}
 				accessibleLabel={accessibleLabel ?? `Adjust ${liveNode.meta.label}`}
-				onValueChange={(nextValue: number) => {
-					commitValue(nextValue);
-				}}
+				onValueChange={updateEdit}
 				onStartEdit={startEdit}
+				onInterruptEdit={cancelEdit}
 				onEndEdit={endEdit} />
 		</div>
 	{/if}

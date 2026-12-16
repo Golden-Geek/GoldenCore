@@ -11,10 +11,11 @@ use golden_core::{
     edit::NodeTree,
     engine::Engine,
     extensions::{
-        CommandPlacement, CommandShortcut, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase,
-        ExtensionBuilder, ExtensionItemCommand, ModifierScope, ModifierSelection, ModifierStage, QualifiedId,
+        AUTHORED_ITEM_KIND, CommandPlacement, CommandShortcut, ContractResult, Diagnostic, DiagnosticCode,
+        DiagnosticPhase, ExtensionBuilder, ExtensionItemCommand, ModifierScope, ModifierSelection, ModifierStage,
+        QualifiedId,
     },
-    node::{DeclId, Folder, Node, NodeId, NodeUuid},
+    node::{DeclId, Folder, Node, NodeId, NodeUuid, UserContainerRules},
     parameter::{ParamValue, Parameter, ParameterChangeCheck},
     script::{ScriptNode, ScriptNodeConfig, ScriptSource},
     ui_sync::UiEditIntent,
@@ -26,15 +27,32 @@ pub const LEVEL_DRIVER: &str = "level_driver";
 pub const LEVEL_REPLY: &str = "fixture-level-reply";
 const MODIFIER_ROWS: [&str; 2] = ["plus-one", "times-two"];
 
+#[golden_core::node("level_workbench_root")]
+pub struct Root {}
+
+#[golden_core::node("level_workbench_root", from_struct)]
+impl Node for Root {
+    fn user_container_rules(&self) -> Option<UserContainerRules> {
+        Some(UserContainerRules::new(&["folder", AUTHORED_ITEM_KIND]))
+    }
+}
+
 golden_core::define_node_enum!(
     pub enum BehaviorNode {
         Level,
+        Root,
     }
 );
 
 impl ProjectLifecycle for BehaviorNode {
     fn application_id() -> &'static str {
         "fixture"
+    }
+
+    fn create_project_root() -> Self {
+        let mut root = Root::new();
+        root.node_data_mut().meta.label = "Root".into();
+        root.into()
     }
 
     fn register_extensions(builder: &mut ExtensionBuilder<'_>) -> ContractResult<()> {
