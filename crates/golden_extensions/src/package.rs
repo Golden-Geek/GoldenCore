@@ -647,7 +647,11 @@ fn check_contribution_binding(
                 && entry.kind == Participation::Contribute
                 && entry.data.is_some()
                 && entry.permissions.iter().any(|right| right.kind == PermissionKind::Gpu) => {}
-        (Some(class), Some(_), Some(variant)) if class == variant.execution => {
+        (Some(ExecutionClass::Audio), None, None)
+            if entry.variant.is_none()
+                && matches!(entry.kind, Participation::Provide | Participation::Replace)
+                && entry.data.is_some() => {}
+        (Some(class), Some(_), Some(variant)) if class == variant.execution && class != ExecutionClass::Audio => {
             if class == ExecutionClass::NativeHelper
                 && !entry
                     .permissions

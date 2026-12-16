@@ -3,7 +3,7 @@ use crate::AnalysisRenderer;
 use crate::{AudioChannelId, AudioError, AudioErrorCategory, AudioRouteId, GainDb};
 
 use super::{
-    GainSmoother, PlanarBuffer, RenderPlan,
+    GainSmoother, PlanarBuffer, PreparedGainTrim, RenderPlan,
     route_kernel::{RouteMatrixState, RouteMix, mix_routes},
 };
 
@@ -147,6 +147,25 @@ impl RenderProcessor {
         physical_outputs: &mut PlanarBuffer,
         frames: usize,
     ) -> Result<RenderProcessorMetrics, AudioError> {
+        self.render_with_gain_trim(
+            physical_inputs,
+            playback_inputs,
+            physical_outputs,
+            frames,
+            &PreparedGainTrim::UNITY,
+        )
+    }
+
+    /// Renders through the normal routing, gain, analysis and output stages. Samples the
+    /// prepared extension trim once per internal block, outside the per-sample gain loop.
+    pub fn render_with_gain_trim(
+        &mut self,
+        physical_inputs: &PlanarBuffer,
+        playback_inputs: &PlanarBuffer,
+        physical_outputs: &mut PlanarBuffer,
+        frames: usize,
+        trim: &PreparedGainTrim,
+    ) -> Result<RenderProcessorMetrics, AudioError> {
         self.validate_io(physical_inputs, playback_inputs, physical_outputs, frames)?;
         physical_outputs.zero(frames)?;
         let block_frames = self.plan.internal_block_frames.get() as usize;
@@ -159,6 +178,7 @@ impl RenderProcessor {
                 physical_outputs,
                 frame_offset,
                 chunk_frames,
+                trim.linear(),
             )?;
             frame_offset += chunk_frames;
             self.metrics.rendered_blocks = self.metrics.rendered_blocks.saturating_add(1);
@@ -174,6 +194,7 @@ impl RenderProcessor {
         physical_outputs: &mut PlanarBuffer,
         frame_offset: usize,
         frames: usize,
+        trim: f32,
     ) -> Result<(), AudioError> {
         mix_routes(
             &self.plan.input_patch,
@@ -219,7 +240,7 @@ impl RenderProcessor {
                 clear_destination: false,
             },
         )?;
-        self.apply_output_and_master_gains(frames);
+        self.apply_output_and_master_gains(frames, trim);
         #[cfg(feature = "analysis")]
         if let Some(analysis) = &mut self.analysis {
             analysis.capture_outputs(
@@ -242,9 +263,9 @@ impl RenderProcessor {
         )
     }
 
-    fn apply_output_and_master_gains(&mut self, frames: usize) {
+    fn apply_output_and_master_gains(&mut self, frames: usize, trim: f32) {
         for frame in 0..frames {
-            let master = self.master_gain.next_gain();
+            let master = self.master_gain.next_gain() * trim;
             for channel in 0..self.virtual_outputs.channels() {
                 let gain = self.output_gains[channel].next_gain() * master;
                 let sample = self.virtual_outputs.sample(channel, frame) * gain;

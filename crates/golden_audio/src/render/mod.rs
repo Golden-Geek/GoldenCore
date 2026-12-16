@@ -3,6 +3,7 @@ mod clock;
 mod compiler;
 mod convert;
 mod gain;
+mod master_trim;
 mod offline;
 mod plan;
 mod processor;
@@ -14,6 +15,7 @@ pub use clock::OfflineClock;
 pub use compiler::{RenderCompileContext, RenderPlanCompilation, RenderPlanCompiler};
 pub use convert::{ConversionStats, InterleavedInput, InterleavedOutput, deinterleave, interleave};
 pub use gain::GainSmoother;
+pub use master_trim::PreparedGainTrim;
 pub use offline::OfflineRenderer;
 pub use plan::{
     CompiledAnalysisTap, CompiledRoute, CompiledRouteMatrix, RenderPlan, RenderWarning, RenderWarningCode, RouteSpan,

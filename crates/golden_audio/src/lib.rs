@@ -107,7 +107,7 @@ pub use render::virtual_output_tap::{
 };
 pub use render::{
     CompiledAnalysisTap, CompiledRoute, CompiledRouteMatrix, ConversionStats, GainSmoother, InterleavedInput,
-    InterleavedOutput, OfflineClock, OfflineRenderer, PlanarBuffer, RenderCompileContext, RenderPlan,
+    InterleavedOutput, OfflineClock, OfflineRenderer, PlanarBuffer, PreparedGainTrim, RenderCompileContext, RenderPlan,
     RenderPlanCompilation, RenderPlanCompiler, RenderProcessor, RenderProcessorMetrics, RenderWarning,
     RenderWarningCode, RouteSpan, deinterleave, interleave, render_scalar_reference,
 };

@@ -1,12 +1,12 @@
 use std::{any::Any, collections::BTreeMap, sync::Arc};
 
 use super::{
-    ContractResult, DevelopmentAttachment, DiagnosticCode, DiagnosticPhase, ExtensionLease, GrantSet,
-    ImplementationKey, PackageArtifact, PackageOrigin, PackageSelection, RegistrySnapshot, ResolutionPlan,
-    ResolvedContribution, diagnostic,
+    ChoiceRequest, ContractKey, ContractResult, DecisionChoice, DevelopmentAttachment, DiagnosticCode, DiagnosticPhase,
+    ExtensionLease, GrantSet, ImplementationKey, PackageArtifact, PackageOrigin, PackageSelection, RegistrySnapshot,
+    ResolutionPlan, ResolvedContribution, diagnostic, resolve_implementation,
 };
 
-type Value = dyn Any + Send + Sync;
+pub(super) type Value = dyn Any + Send + Sync;
 
 pub(super) type Prepare = Box<dyn Fn(ContributionInput<'_>) -> ContractResult<Arc<Value>> + Send + Sync>;
 pub(crate) type PreparedModules = BTreeMap<ImplementationKey, Prepared>;
@@ -33,6 +33,29 @@ pub struct PreparedContribution<T> {
     value: Arc<T>,
 }
 
+/// One selected prepared value, with its exact choice and any package authority.
+pub struct PreparedDecision<T> {
+    /// Effective implementation, including default and fallback status.
+    pub choice: DecisionChoice,
+    value: Arc<T>,
+    lease: Option<ExtensionLease>,
+}
+
+impl<T> PreparedDecision<T> {
+    /// Generation to fence if the selected implementation came from a package.
+    pub fn lease(&self) -> Option<&ExtensionLease> {
+        self.lease.as_ref()
+    }
+
+    /// Borrows the typed decision when its owner can still admit work.
+    pub fn value(&self) -> ContractResult<&T> {
+        if let Some(lease) = &self.lease {
+            lease.check()?;
+        }
+        Ok(&self.value)
+    }
+}
+
 impl<T> PreparedContribution<T> {
     /// Liveness and identity of the package generation that prepared this value.
     pub fn lease(&self) -> &ExtensionLease {
@@ -47,6 +70,58 @@ impl<T> PreparedContribution<T> {
 }
 
 impl RegistrySnapshot {
+    /// Resolves one module's ready decision with the ordinary built-in fallback policy.
+    /// This lookup belongs on the control path before publishing work to the module.
+    pub fn select_prepared_decision<T: Send + Sync + 'static>(
+        &self,
+        key: &ContractKey,
+        request: ChoiceRequest<'_>,
+    ) -> ContractResult<PreparedDecision<T>> {
+        let missing = || {
+            diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unavailable,
+                key,
+                "prepared module decision is unavailable",
+            )
+        };
+        let entry = self
+            .contracts
+            .get(key)
+            .filter(|entry| entry.module_prepare.is_some() && !entry.implementations.is_empty())
+            .ok_or_else(missing)?;
+        let implementation_key = |id: &super::QualifiedId| ImplementationKey {
+            contract: key.clone(),
+            implementation: id.clone(),
+        };
+        let choice = resolve_implementation(&entry.advertised.descriptor, request, |id| {
+            if entry.implementations.contains_key(id) {
+                return Some(true);
+            }
+            let prepared = self.published.modules.get(&implementation_key(id))?;
+            self.lease(&prepared.selection.package)?.is_live().then_some(false)
+        });
+        let effective = choice.effective.as_ref().ok_or_else(missing)?;
+        let (value, lease) = if let Some(builtin) = entry.implementations.get(effective) {
+            let value = builtin
+                .downcast_ref::<Arc<Value>>()
+                .and_then(|value| value.clone().downcast::<T>().ok())
+                .ok_or_else(|| {
+                    diagnostic(
+                        DiagnosticPhase::Invoke,
+                        DiagnosticCode::InvalidContract,
+                        key,
+                        "prepared built-in type differs from its module registration",
+                    )
+                })?;
+            (value, None)
+        } else {
+            let prepared = self.prepared_contribution(&implementation_key(effective))?;
+            (prepared.value, Some(prepared.lease))
+        };
+        Ok(PreparedDecision { choice, value, lease })
+    }
+
     /// Resolves an exact selected module implementation and its generation lease.
     pub fn prepared_contribution<T: Send + Sync + 'static>(
         &self,

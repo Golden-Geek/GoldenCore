@@ -2597,6 +2597,7 @@ name = "golden_core"
 version = "0.1.0"
 dependencies = [
  "golden_application",
+ "golden_audio",
  "golden_context",
  "golden_core_macros",
  "golden_engine",

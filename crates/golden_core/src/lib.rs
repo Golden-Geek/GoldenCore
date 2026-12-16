@@ -134,10 +134,14 @@ pub mod app {
 pub mod extensions {
     pub use golden_engine::extensions::*;
 
+    #[cfg(feature = "audio-extensions")]
+    pub use crate::audio_extensions::{SelectedMasterGainTrim, prepare_master_gain_trim, register_audio_extensions};
     #[cfg(any(all(windows, feature = "video-extensions-d3d11"), feature = "video-extensions-wgpu"))]
     pub use crate::video_extensions::register_video_extensions;
 }
 
+#[cfg(feature = "audio-extensions")]
+mod audio_extensions;
 #[cfg(any(all(windows, feature = "video-extensions-d3d11"), feature = "video-extensions-wgpu"))]
 mod video_extensions;
 

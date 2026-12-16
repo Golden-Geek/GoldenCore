@@ -16,9 +16,9 @@ use crate::{
     AudioEngineConfig, AudioError, AudioErrorCategory, AudioStreamHandler, ClockBridgeConfig, CommandSequence,
     ConfigGeneration, DriftControllerConfig, EngineLimits, GainDb, InputClockReader, InputClockWriter, InputReadError,
     InputWriteError, InterleavedInput, InterleavedOutput, PcmPlaybackReader, PlanPublishError, PlanarBuffer,
-    PlaybackRendererRetirement, PlaybackVoiceRenderer, RealtimePlanRetirement, RealtimePlanSlot, RealtimeScope,
-    RenderPlan, RenderPlanPublisher, RenderProcessor, RenderRuntimeObservation, acknowledged_plan_exchange,
-    analysis_pipeline, input_clock_bridge,
+    PlaybackRendererRetirement, PlaybackVoiceRenderer, PreparedGainTrim, RealtimePlanRetirement, RealtimePlanSlot,
+    RealtimeScope, RenderPlan, RenderPlanPublisher, RenderProcessor, RenderRuntimeObservation,
+    acknowledged_plan_exchange, analysis_pipeline, input_clock_bridge,
 };
 
 mod controls;
@@ -130,6 +130,7 @@ struct RuntimeThreadRetirement {
     inputs: RealtimePlanRetirement<Option<InputRuntimeBridge>>,
     outputs: RealtimePlanRetirement<Option<OutputRuntimeBridge>>,
     playback: PlaybackRendererRetirement,
+    trim: Option<RealtimePlanRetirement<PreparedGainTrim>>,
 }
 
 struct PlaybackBus {
@@ -137,6 +138,7 @@ struct PlaybackBus {
     pcm: Option<PcmPlaybackReader>,
     buffer: PlanarBuffer,
     virtual_output_tap: Option<crate::VirtualOutputTapWriter>,
+    trim: Option<RealtimePlanSlot<PreparedGainTrim>>,
 }
 
 #[derive(Debug)]
@@ -161,6 +163,7 @@ impl ManagedRenderRuntime {
         playback: PlaybackVoiceRenderer,
         pcm: Option<PcmPlaybackReader>,
         virtual_output_tap: Option<crate::VirtualOutputTapWriter>,
+        trim: Option<RealtimePlanSlot<PreparedGainTrim>>,
     ) -> Result<Self, AudioError> {
         let (input_publisher, inputs) = acknowledged_plan_exchange(Box::new(None));
         let (output_publisher, outputs) = acknowledged_plan_exchange(Box::new(None));
@@ -182,6 +185,7 @@ impl ManagedRenderRuntime {
             pcm,
             buffer: PlanarBuffer::new(usize::from(limits.max_virtual_outputs), block_frames)?,
             virtual_output_tap,
+            trim,
         };
         let (priority_sender, priority_receiver) = sync_channel(1);
         let worker = thread::Builder::new()
@@ -344,6 +348,9 @@ impl ManagedRenderRuntime {
         retirement.inputs.reclaim();
         retirement.outputs.reclaim();
         retirement.playback.reclaim();
+        if let Some(trim) = retirement.trim {
+            trim.reclaim();
+        }
         Ok(())
     }
 
@@ -643,6 +650,7 @@ fn run_render_thread(
         inputs: inputs.retire(),
         outputs: outputs.retire(),
         playback: playback.voices.into_retirement(),
+        trim: playback.trim.map(RealtimePlanSlot::retire),
     }
 }
 
@@ -682,11 +690,16 @@ fn render_block(
     }
     if let Some(plan) = plan {
         fill_physical_input(plan, input.as_mut(), block_frames, observation);
-        let rendered = plan.processor.render(
+        let trim = playback.trim.as_mut().map_or(&PreparedGainTrim::UNITY, |slot| {
+            slot.begin_block();
+            slot.active()
+        });
+        let rendered = plan.processor.render_with_gain_trim(
             &plan.physical_inputs,
             &playback.buffer,
             &mut plan.physical_outputs,
             block_frames,
+            trim,
         );
         if rendered.is_ok()
             && let Some(tap) = &mut playback.virtual_output_tap

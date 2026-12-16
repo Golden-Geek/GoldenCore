@@ -80,6 +80,8 @@ pub struct AudioEngineBuilder {
     pcm_playback: Option<crate::PcmPlaybackReader>,
     #[cfg(all(feature = "analysis", feature = "playback"))]
     virtual_output_tap: Option<crate::VirtualOutputTapWriter>,
+    #[cfg(all(feature = "analysis", feature = "playback"))]
+    master_gain_trim: Option<crate::RealtimePlanSlot<crate::PreparedGainTrim>>,
     ordered_events: bool,
 }
 
@@ -95,6 +97,8 @@ impl Default for AudioEngineBuilder {
             pcm_playback: None,
             #[cfg(all(feature = "analysis", feature = "playback"))]
             virtual_output_tap: None,
+            #[cfg(all(feature = "analysis", feature = "playback"))]
+            master_gain_trim: None,
             ordered_events: false,
         }
     }
@@ -166,6 +170,16 @@ impl AudioEngineBuilder {
         self
     }
 
+    /// Attaches a preallocated trim reader to the managed renderer. Publish prepared
+    /// trims and reclaim acknowledged ownership on the control side of the exchange.
+    #[cfg(all(feature = "analysis", feature = "playback"))]
+    #[must_use]
+    pub fn with_master_gain_trim(mut self, trim: crate::RealtimePlanSlot<crate::PreparedGainTrim>) -> Self {
+        self.managed_render_runtime = true;
+        self.master_gain_trim = Some(trim);
+        self
+    }
+
     pub fn build(self) -> Result<AudioEngine, AudioError> {
         self.config.validate()?;
         self.limits.validate()?;
@@ -217,6 +231,7 @@ impl AudioEngineBuilder {
                     .expect("playback renderer is present during engine construction"),
                 self.pcm_playback,
                 self.virtual_output_tap,
+                self.master_gain_trim,
             )?)
         } else {
             None

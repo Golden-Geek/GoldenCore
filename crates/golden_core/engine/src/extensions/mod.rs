@@ -32,7 +32,7 @@ pub(crate) use modifiers::{
     DecisionModifiers, modifier_selection_changed, modifier_selections, validate_modifier_candidate,
 };
 pub(crate) use prepared::prepare_module_contributions;
-pub use prepared::{ContributionInput, PreparedContribution};
+pub use prepared::{ContributionInput, PreparedContribution, PreparedDecision};
 pub(crate) use published::prepare_published_decisions;
 pub use published::{PublishedDecision, PublishedDecisionDescription};
 pub(crate) use service::prepare_services;
@@ -808,16 +808,64 @@ impl ModuleExtensions<'_> {
                 "module preparation requires one media execution class and a contribution schema",
             ));
         }
+        self.register_preparation(descriptor, None, prepare)
+    }
+
+    /// Registers an Audio decision whose selected value is prepared before it reaches
+    /// the realtime module. The registered default is a native fallback value.
+    pub fn prepared_decision<T: Send + Sync + 'static>(
+        &mut self,
+        descriptor: ContractDescriptor,
+        builtin: T,
+        prepare: impl Fn(ContributionInput<'_>) -> ContractResult<T> + Send + Sync + 'static,
+    ) -> ContractResult<()> {
+        if descriptor.classes != [ExecutionClass::Audio].into()
+            || descriptor.cardinality != Cardinality::Single
+            || descriptor.participation.is_empty()
+            || !descriptor
+                .participation
+                .iter()
+                .all(|mode| matches!(mode, Participation::Provide | Participation::Replace))
+            || descriptor.contribution.is_none()
+            || descriptor.default_implementation.is_none()
+            || descriptor.selection == SelectionScope::None
+            || descriptor.preparation != PreparationPolicy::Prepare
+        {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::InvalidContract,
+                &descriptor.key,
+                "prepared audio decisions require a default, a selection scope and a contribution schema",
+            ));
+        }
+        self.register_preparation(descriptor, Some(builtin), prepare)
+    }
+
+    fn register_preparation<T: Send + Sync + 'static>(
+        &mut self,
+        descriptor: ContractDescriptor,
+        builtin: Option<T>,
+        prepare: impl Fn(ContributionInput<'_>) -> ContractResult<T> + Send + Sync + 'static,
+    ) -> ContractResult<()> {
         let owner = descriptor.owner.clone();
+        let key = descriptor.key.clone();
+        let class = *descriptor.classes.first().expect("checked module class");
+        let default = descriptor.default_implementation.clone();
         self.register(&owner, |builder| {
             builder.insert(descriptor, ContractAvailability::Available, None)?;
-            builder.registry.classes.insert(class.expect("checked module class"));
-            builder
+            builder.registry.classes.insert(class);
+            let entry = builder
                 .registry
                 .contracts
                 .get_mut(&key)
-                .expect("registered module contract")
-                .module_prepare = Some(Box::new(move |input| prepare(input).map(|value| Arc::new(value) as _)));
+                .expect("registered module contract");
+            entry.module_prepare = Some(Box::new(move |input| prepare(input).map(|value| Arc::new(value) as _)));
+            if let Some(builtin) = builtin {
+                entry.implementations.insert(
+                    default.expect("checked prepared default"),
+                    Box::new(Arc::new(builtin) as Arc<prepared::Value>),
+                );
+            }
             Ok(())
         })
     }
