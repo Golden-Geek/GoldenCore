@@ -140,14 +140,15 @@ const id = "studio.portable";
 const dto = s.document(s.record([s.field("value", s.number(-2, 20))]));
 const feature = {
   owner: id, key: "studio.portable.mix@1", minor: 2, documentation: "Mix levels.",
-  input: dto, output: dto, contribution: null, participation: ["provide"], cardinality: "single",
+  input: dto, output: dto, contribution: s.document(s.record([s.field("preset", s.string(24))])),
+  participation: ["provide"], cardinality: "single",
   selection: "project", classes: ["quickJs"], budget: { maxInputBytes: 64, maxOutputBytes: 64, timeoutMs: 200 },
   permissions: [], defaultImplementation: "studio.portable:original", fallback: "rejectInvocation",
   preparation: "prepare", retirement: "cancel"
 } as const;
 export default define({
   id, name: "Portable", version: "1.0.0", publishes: [feature],
-  contributes: [{ id: "original", contract: "studio.portable.mix", major: 1, kind: "provide", handler: "original" }],
+  contributes: [{ id: "original", contract: "studio.portable.mix", major: 1, kind: "provide", handler: "original", data: { preset: "basic" } }],
   activate(ctx) { ctx.features.bind("original", ({ value }) => ({ value })); },
   assets: ["assets/guide.txt"],
   ui: [{ entry: "view.ts", path: "ui/view.js" }]
@@ -169,6 +170,7 @@ assert.deepEqual(command(['pack', copies, '--host', host, '--out', debugRepeat, 
 assert.deepEqual(await readFile(debugRepeat), publisherBytes);
 assert.deepEqual(publisherReport.inspection.manifest.files.map(({ path }) => path),
 	['assets/guide.txt', 'behavior.js', 'behavior.js.map', 'ui/view.js', 'ui/view.js.map']);
+assert.deepEqual(publisherReport.inspection.manifest.contributes[0].data, { preset: 'basic' });
 assert.equal(payload(publisherBytes, 'assets/guide.txt').toString(), publisherFiles['assets/guide.txt']);
 assert.doesNotMatch(payload(publisherBytes, 'behavior.js').toString(), /querySelector|Independent Golden browser bundle/);
 const map = JSON.parse(payload(publisherBytes, 'behavior.js.map'));

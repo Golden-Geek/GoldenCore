@@ -47,10 +47,11 @@ type WithDefaults<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 type AuthorRequirement = WithDefaults<FeatureRequirement, 'minMinor' | 'owner'>;
 type AuthorDependency = WithDefaults<PackageDependency, 'optional'>;
 type AuthorServiceRequirement = ReadonlyData<WithDefaults<ServiceRequirement, 'minMinor' | 'optional'>>;
+type AuthorJson = null | boolean | number | string | readonly AuthorJson[] | { readonly [key: string]: AuthorJson };
 type AuthorContribution = ReadonlyData<
 	Pick<Contribution, 'id' | 'contract' | 'major' | 'kind'> &
-		Partial<Omit<Contribution, 'id' | 'contract' | 'major' | 'kind'>>
->;
+		Partial<Omit<Contribution, 'id' | 'contract' | 'major' | 'kind' | 'data'>>
+> & { readonly data?: AuthorJson };
 type Metadata = ReadonlyData<
 	Pick<PackageManifest, 'id' | 'name' | 'version'> &
 		Partial<Omit<PackageManifest,
