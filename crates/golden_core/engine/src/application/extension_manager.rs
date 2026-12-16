@@ -74,6 +74,7 @@ pub(super) struct ManagerState {
     closed: AtomicBool,
     guest_host: GuestHost,
     native_owners: NativeOwners,
+    pub(crate) files: Arc<crate::extensions::file_broker::FileBroker>,
 }
 
 struct Progress {
@@ -141,6 +142,7 @@ impl ManagerState {
             closed: AtomicBool::new(false),
             guest_host: GuestHost::default(),
             native_owners: NativeOwners::default(),
+            files: Arc::default(),
         })
     }
 
@@ -207,6 +209,7 @@ impl ManagerState {
     pub(super) fn close(&self, registry: &RegistrySnapshot) {
         self.closed.store(true, Ordering::Release);
         self.native_owners.close();
+        self.files.shutdown();
         for lease in registry.leases.values() {
             lease.revoke();
         }
@@ -296,6 +299,41 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     fn state(&self) -> &Arc<ManagerState> {
         &self.runtime.inner.extension_manager
+    }
+
+    /// Bind an explicitly selected local directory and access mode to a file scope
+    /// declared by this exact staged package. Local grant approval is separate.
+    pub fn bind_file_root(
+        &self,
+        selection: &PackageSelection,
+        scope: &crate::extensions::LocalId,
+        directory: &Path,
+        access: crate::extensions::FileRootAccess,
+    ) -> ContractResult<()> {
+        let artifact = self.state().store()?.staged(&selection.package, selection.digest)?;
+        if !artifact
+            .manifest()
+            .permissions
+            .iter()
+            .any(|need| need.kind == PermissionKind::File && &need.scope == scope)
+        {
+            return Err(extension_error(
+                DiagnosticCode::PermissionDenied,
+                "the package does not declare this file scope",
+            ));
+        }
+        self.state()
+            .files
+            .bind(selection.clone(), scope.clone(), directory, access)
+    }
+
+    /// Withdraw this local directory binding, including from active calls.
+    pub fn unbind_file_root(&self, selection: &PackageSelection, scope: &crate::extensions::LocalId) {
+        self.state().files.unbind(selection, scope);
+    }
+
+    pub(crate) fn file_broker(&self) -> &Arc<crate::extensions::file_broker::FileBroker> {
+        &self.state().files
     }
 
     /// Attach the application's native renderer and its GPU storage allowance. Only a live
@@ -595,6 +633,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let publication = state.begin_publish()?;
         let store = state.store()?;
         let base = self.runtime.extension_registry();
+        if permission.kind == PermissionKind::File {
+            state.files.unbind(selection, &permission.scope);
+        }
         let revocation = (selection.clone(), permission.clone());
         let roots = {
             let mut progress = state.progress.lock().expect("extension progress poisoned");

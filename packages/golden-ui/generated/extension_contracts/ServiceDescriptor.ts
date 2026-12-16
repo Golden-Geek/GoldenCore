@@ -8,6 +8,6 @@ import type { ServiceExecution } from "./ServiceExecution";
 import type { ServiceMethod } from "./ServiceMethod";
 
 /**
- * A package-owned read-only data service. Methods run in the publishing generation.
+ * A package-owned service. Methods run in the publishing generation.
  */
 export type ServiceDescriptor = { owner: PackageId, key: ContractKey, minor: number, effect: ServiceEffect, cancellation: ServiceCancellation, methods: Array<ServiceMethod>, execution?: ServiceExecution, events?: Array<NativeServiceEvent>, };

@@ -10,6 +10,7 @@ mod queue;
 mod recovery;
 mod retirement;
 mod revision;
+pub mod scoped_file;
 mod worker;
 
 pub mod testkit;

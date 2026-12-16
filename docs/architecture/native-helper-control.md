@@ -14,7 +14,7 @@ in-memory streams.
 | Executable launch | Local approval of the archive digest, selected OS and architecture variant, executable digest and normalized privilege scopes. Resolve the entry and private dependencies from the verified archive. Require a fresh approval after changes to the archive, executable or privileges. Show that the executable runs with the user's OS privileges. |
 | Services and events | Match the direction, contract, method or event, and schema digest against routes admitted for the selected generation. Check grants, live owner, payload limits and the route schema again at dispatch or delivery. |
 | Project reads, writes and commands | Use the node, field and action scopes of the receiving app. Validate proposed side effects through the ordinary Golden actor. Project documents, panels and helpers cannot grant native trust or expand their grants. |
-| File, network and device brokers | Bind the grant to the selected root and access mode, endpoint or device. Own quotas, cancellation and revocation in the host. A native executable running with the user's privileges can also access OS facilities directly. |
+| File, network and device brokers | Bind the grant to the selected root and access mode, endpoint or device. Own quotas, cancellation and revocation in the host. A native executable running with the user's privileges can also access OS facilities directly. See [local file authority](#local-file-authority). |
 | Shared streams and external GPU handles | Require separate sharing grants and negotiate a backend, format, capacity, adapter identity and synchronization. Host leases hold mappings and imported resources until release or verified retirement. |
 
 Use the [package manifest](../../crates/golden_extensions/src/package.rs)
@@ -27,6 +27,30 @@ profile lock as launch admission. Admission reopens and verifies the archive and
 borrows the approved entry and its dependencies through the publication lock.
 Distribution review must cover the selected binary, private libraries and notices.
 Decline a variant when a deployment dependency or owner proof is unavailable.
+
+## Local file authority
+
+The local application calls `ExtensionManager::bind_file_root` with a staged
+package selection, a declared file scope, an explicitly chosen directory,
+and a read or write mode. Bindings live in the host session. The installed
+grant stays in the local profile, and approval alone leaves the root unbound.
+Only a trusted app call through `start_published_service_with_file_scopes`
+supplies those scopes to a QuickJS publisher. A service marked `localResource`
+requires this entry point for mutation. Read-only services can receive file
+read authority through the same entry point. Nested calls and activation
+receive no file authority.
+
+`ctx.resources.openFile` accepts a relative path and returns a handle for the
+current invocation. The filesystem owner opens directories by capability,
+rejects symlinks and aliased files, and checks the caller, publisher, and root
+lifetimes again before IO and before publishing a write. Reads and writes
+use chunks of at most 4 KiB, four open files per invocation, and at most a
+256 KiB draft per writer. A writer's `close` commits a staged same-directory
+replacement. `discard`, cancellation before commit, and invocation retirement
+reclaim drafts. A replacement has fresh file metadata. Revoking the file grant
+also clears its local root selection.
+[Filesystem capability](https://docs.rs/cap-std/4.0.3/cap_std/fs/struct.Dir.html)
+· [Production fixture](../../crates/golden_core/engine/tests/extension_file_broker.rs)
 
 ## Control wire v1.3
 

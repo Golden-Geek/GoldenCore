@@ -103,9 +103,33 @@ type MethodSignature<K, M> = SignatureAt<SignatureAt<ServiceContracts, K>, M>;
 type RegisteredSignature<R> = R extends { key: infer K; id: infer M } ? MethodSignature<K, M> : never;
 type RequiredMethods<U extends readonly AuthorServiceRequirement[], K> =
 	Extract<U[number], { key: K }>['methods'][number];
+
+interface FileResource {
+	/** Close this file. For a writer, this publishes the complete draft atomically. */
+	close(): Promise<void>;
+	/** Close and discard any pending writes. */
+	discard(): Promise<void>;
+}
+
+export interface ReadableFileResource extends FileResource {
+	/** Read up to 4096 bytes. An empty array indicates end of file. */
+	read(length: number): Promise<Uint8Array>;
+}
+
+export interface WritableFileResource extends FileResource {
+	/** Append a chunk of up to 4096 bytes to the private draft. */
+	write(bytes: Uint8Array): Promise<void>;
+}
+
 type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
 	readonly features: {
 		candidates(contract: keyof FeatureContracts & string): readonly string[];
+	};
+	readonly resources: {
+		/** Open a relative path under a local scope approved for this call. Unclosed files are discarded when the call ends. */
+		openFile(scope: string, path: string, mode: 'read'): Promise<ReadableFileResource>;
+		openFile(scope: string, path: string, mode: 'write'): Promise<WritableFileResource>;
+		openFile(scope: string, path: string, mode: 'read' | 'write'): Promise<ReadableFileResource | WritableFileResource>;
 	};
 	readonly services: {
 		resolve<K extends U[number]['key'] & keyof ServiceContracts,

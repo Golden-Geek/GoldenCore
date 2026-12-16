@@ -9,6 +9,7 @@ use std::{
 use arc_swap::ArcSwap;
 use golden_script::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService};
 
+use super::file_broker::FileTurn;
 use super::*;
 use crate::application::{
     NativeEventSubscription, NativeStreamSubscription, NativeWorker, PendingNativeCall, ProductionRuntime,
@@ -49,7 +50,8 @@ impl ServiceWatch {
                 })
                 .flat_map(|service| {
                     service.methods.iter().map(|method| {
-                        let status = match registry.resolve_service_method(&self.consumer, &service.key, method) {
+                        let status = match registry.resolve_nested_service_method(&self.consumer, &service.key, method)
+                        {
                             Ok(Some(handle)) => ServiceAvailabilityStatus::Available {
                                 generation: handle.publisher.identity().generation,
                             },
@@ -276,7 +278,54 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         handle: &PublishedServiceMethod,
         input: &[u8],
     ) -> ContractResult<PublishedServiceCall> {
-        start_service(self.extension_registry_ref(), handle, Cow::Borrowed(input), None).map(PublishedServiceCall)
+        start_service(self.extension_registry_ref(), handle, Cow::Borrowed(input), None, None).map(PublishedServiceCall)
+    }
+
+    /// Allow a trusted local action to expose specific approved file scopes to one
+    /// published QuickJS service call. Nested calls do not inherit this authority.
+    pub fn start_published_service_with_file_scopes(
+        &self,
+        handle: &PublishedServiceMethod,
+        input: &[u8],
+        scopes: &BTreeSet<LocalId>,
+    ) -> ContractResult<PublishedServiceCall> {
+        let registry = self.extension_registry();
+        let (service, _, _, worker) = registry.service_method(handle)?;
+        if !matches!(worker, ServiceWorker::Guest(_)) {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unsupported,
+                &handle.key,
+                "file scopes require a QuickJS service",
+            ));
+        }
+        let publisher = registry.current_published_package(&handle.publisher, &handle.key)?;
+        if scopes.iter().any(|scope| {
+            !publisher
+                .grants
+                .iter()
+                .any(|grant| grant.kind == PermissionKind::File && &grant.scope == scope)
+        }) {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::PermissionDenied,
+                &handle.key,
+                "the publisher lacks an approved file scope",
+            ));
+        }
+        let turn = self.extensions().file_broker().turn(
+            handle.publisher.clone(),
+            scopes,
+            service.descriptor.effect == ServiceEffect::LocalResource,
+        )?;
+        start_service(
+            self.extension_registry_ref(),
+            handle,
+            Cow::Borrowed(input),
+            None,
+            Some(turn),
+        )
+        .map(PublishedServiceCall)
     }
 }
 
@@ -344,7 +393,15 @@ impl ServiceFrame {
     }
 }
 
-struct GuestServiceHost(Arc<ServiceFrame>);
+struct GuestServiceHost(Arc<ServiceFrame>, Option<Arc<FileTurn>>);
+
+impl Drop for GuestServiceHost {
+    fn drop(&mut self) {
+        if let Some(files) = &self.1 {
+            files.end();
+        }
+    }
+}
 
 impl BehaviorServiceHost for GuestServiceHost {
     fn feature_candidates(&self, key: &str) -> BehaviorServiceReply {
@@ -367,7 +424,7 @@ impl BehaviorServiceHost for GuestServiceHost {
         let method = method.parse().map_err(|_| bad_selector())?;
         let registry = live_registry(&frame.registry, &key).map_err(wire_error)?;
         registry
-            .resolve_service_method(&frame.handle.publisher, &key, &method)
+            .resolve_nested_service_method(&frame.handle.publisher, &key, &method)
             .map(|handle| handle.map(|handle| Box::new(handle) as BehaviorServiceHandle))
             .map_err(wire_error)
     }
@@ -389,9 +446,28 @@ impl BehaviorServiceHost for GuestServiceHost {
                 "service handle belongs to another calling generation",
             )));
         }
-        start_service(frame.registry.clone(), handle, Cow::Owned(input), Some(frame.clone()))
-            .map(|call| Box::new(call) as Box<dyn PendingBehaviorService>)
-            .map_err(wire_error)
+        start_service(
+            frame.registry.clone(),
+            handle,
+            Cow::Owned(input),
+            Some(frame.clone()),
+            None,
+        )
+        .map(|call| Box::new(call) as Box<dyn PendingBehaviorService>)
+        .map_err(wire_error)
+    }
+
+    fn start_resource(&self, input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        let files = self.1.as_ref().ok_or_else(|| {
+            wire_error(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::PermissionDenied,
+                &self.0.handle.key,
+                "this call has no local file authority",
+            ))
+        })?;
+        let frame = self.0.clone();
+        files.start(input, Arc::new(move || frame.check())).map_err(wire_error)
     }
 
     fn is_cancelled(&self) -> bool {
@@ -414,6 +490,7 @@ fn start_service(
     handle: &PublishedServiceMethod,
     input: Cow<'_, [u8]>,
     parent: Option<Arc<ServiceFrame>>,
+    files: Option<Arc<FileTurn>>,
 ) -> ContractResult<PendingServiceCall> {
     let started = Instant::now();
     if let Some(parent) = &parent {
@@ -422,6 +499,14 @@ fn start_service(
     }
     let live = live_registry(&registry, &handle.key)?;
     let (service, method, wire, worker) = live.service_method(handle)?;
+    if service.descriptor.effect == ServiceEffect::LocalResource && files.is_none() {
+        return Err(service_error(
+            service,
+            DiagnosticPhase::Invoke,
+            DiagnosticCode::PermissionDenied,
+            "this service requires explicit local resource authority",
+        ));
+    }
     if input.len() > method.budget.max_input_bytes as usize {
         return Err(service_error(
             service,
@@ -465,7 +550,7 @@ fn start_service(
                 input.into_owned(),
                 method.budget,
                 deadline,
-                Arc::new(GuestServiceHost(frame.clone())),
+                Arc::new(GuestServiceHost(frame.clone(), files)),
             )?,
         ),
         ServiceWorker::Native(worker) => ServicePending::Native(worker.start_service(
@@ -616,6 +701,29 @@ impl RegistrySnapshot {
             Err(error) if !binding.required && error.code == DiagnosticCode::Unavailable => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn resolve_nested_service_method(
+        &self,
+        consumer: &ExtensionLease,
+        key: &ContractKey,
+        method: &LocalId,
+    ) -> ContractResult<Option<PublishedServiceMethod>> {
+        let handle = self.resolve_service_method(consumer, key, method)?;
+        if handle.is_some()
+            && self
+                .plan()
+                .and_then(|plan| plan.service(key))
+                .is_some_and(|service| service.descriptor.effect == ServiceEffect::LocalResource)
+        {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::PermissionDenied,
+                key,
+                "this service requires explicit local resource authority",
+            ));
+        }
+        Ok(handle)
     }
 
     fn service_method(

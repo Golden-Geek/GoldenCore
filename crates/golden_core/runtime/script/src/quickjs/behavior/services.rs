@@ -7,6 +7,27 @@ use super::*;
 const MAX_CALLS: usize = 64;
 const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
+const FILE_API: &str = r#"
+    (request) => ({
+        async openFile(scope, path, mode) {
+            const id = await request({ op: 'open', scope, path, mode });
+            const close = async () => { await request({ op: 'close', id }); };
+            const discard = async () => { await request({ op: 'discard', id }); };
+            if (mode === 'read') {
+                return { close, discard, async read(length) {
+                    return new Uint8Array(await request({ op: 'read', id, length }));
+                }};
+            }
+            return { close, discard, async write(bytes) {
+                if (!(bytes instanceof Uint8Array) || bytes.length > 4096) {
+                    throw new TypeError('Expected a Uint8Array of at most 4096 bytes');
+                }
+                await request({ op: 'write', id, bytes: Array.from(bytes) });
+            }};
+        }
+    })
+"#;
+
 /// A host token exposed to the guest as a callable proxy.
 pub type BehaviorServiceHandle = Box<dyn Any + Send + Sync>;
 /// A checked JSON reply or a host diagnostic encoded as JSON.
@@ -21,6 +42,13 @@ pub trait BehaviorServiceHost: Send + Sync {
     /// Validates and admits an invocation to the provider worker.
     fn start(&self, handle: &BehaviorServiceHandle, input: Vec<u8>)
     -> Result<Box<dyn PendingBehaviorService>, Vec<u8>>;
+    /// Admits a resource operation under authority supplied by the trusted local caller.
+    fn start_resource(&self, _input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        Err(
+            br#"{"code":"permission_denied","phase":"invoke","message":"this call has no local resource authority"}"#
+                .to_vec(),
+        )
+    }
     /// Reports revoked authority or an abandoned request in the call chain.
     fn is_cancelled(&self) -> bool;
 }
@@ -144,12 +172,20 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
         };
         let slot = resolve_slot.clone();
         QuickJsFunction::new(ctx.clone(), move |input: QuickJsValue<'js>| {
-            start_call(input, &slot, &handle)
+            start_call(input, &slot, |host, bytes| host.start(&handle, bytes))
         })
         .map(QuickJsFunction::into_value)
     })?;
     services.set("resolve", resolve)?;
     api.set("services", services)?;
+    let resource_slot = slot.clone();
+    let request = QuickJsFunction::new(ctx.clone(), move |input: QuickJsValue<'js>| {
+        start_call(input, &resource_slot, |host, bytes| host.start_resource(bytes))
+    })?;
+    let resources = ctx
+        .eval::<QuickJsFunction, _>(FILE_API)?
+        .call::<_, QuickJsObject>((request,))?;
+    api.set("resources", resources)?;
     let features = QuickJsObject::new(ctx.clone())?;
     features.set(
         "candidates",
@@ -175,7 +211,7 @@ fn current_host(ctx: &QuickJsCtx<'_>, slot: &ServiceSlot) -> Result<Arc<dyn Beha
 fn start_call<'js>(
     input: QuickJsValue<'js>,
     slot: &ServiceSlot,
-    handle: &BehaviorServiceHandle,
+    start: impl FnOnce(&dyn BehaviorServiceHost, Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>>,
 ) -> Result<Promise<'js>, QuickJsError> {
     let ctx = input.ctx().clone();
     let host = current_host(&ctx, slot)?;
@@ -192,7 +228,7 @@ fn start_call<'js>(
         return Err(Exception::throw_type(&ctx, "service call budget exhausted"));
     }
     turn.started += 1;
-    match host.start(handle, incoming) {
+    match start(host.as_ref(), incoming) {
         Ok(call) => turn.pending.push(PendingPromise {
             call,
             resolve: Persistent::save(&ctx, resolve),

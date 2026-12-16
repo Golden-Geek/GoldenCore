@@ -12,6 +12,8 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 pub enum ServiceEffect {
     ReadOnly,
+    /// May change a resource explicitly selected by a trusted local caller.
+    LocalResource,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -69,7 +71,7 @@ pub struct NativeServiceEvent {
 pub const NATIVE_SERVICE_ENVELOPE_BYTES: u32 = 1024;
 const MAX_NATIVE_SERVICE_PAYLOAD: u32 = MAX_NATIVE_FRAME_BYTES - NATIVE_SERVICE_ENVELOPE_BYTES;
 
-/// A package-owned read-only data service. Methods run in the publishing generation.
+/// A package-owned service. Methods run in the publishing generation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceDescriptor {
@@ -94,6 +96,12 @@ impl ServiceDescriptor {
 
     pub(crate) fn checked_fields(&self, limits: SchemaLimits) -> ContractResult<u32> {
         let native = self.execution == ServiceExecution::NativeHelper;
+        if native && self.effect != ServiceEffect::ReadOnly {
+            return Err(invalid_contract(
+                "/effect",
+                "local resource effects require a QuickJS service",
+            ));
+        }
         if !Namespace::from(self.owner.clone()).owns(self.key.id())
             || (self.methods.is_empty() && self.events.is_empty())
             || (!native && !self.events.is_empty())

@@ -17,6 +17,8 @@ mod live;
 pub use live::ExtensionLease;
 mod authored;
 mod commands;
+pub(crate) mod file_broker;
+pub use file_broker::FileRootAccess;
 pub(crate) mod guest;
 mod modifiers;
 mod prepared;
