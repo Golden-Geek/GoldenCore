@@ -656,21 +656,15 @@ where
 
     wait_for_ui_server(&endpoint.connect_addr, UI_STARTUP_TIMEOUT)?;
 
-    let (development, background, presentation) =
-        if development.is_some() || background.is_some() || presentation.is_some() {
-            let runtime = runtime_rx
-                .recv_timeout(UI_STARTUP_TIMEOUT)
-                .map_err(|error| Error::other(format!("authoritative runtime was not ready: {error}")))?;
-            (
-                development
-                    .map(|package| DevelopmentServer::start(runtime.clone(), package))
-                    .transpose()?,
-                background.map(|factory| factory(runtime.clone())).transpose()?,
-                presentation.map(|factory| factory(runtime)).transpose()?,
-            )
-        } else {
-            (None, None, None)
-        };
+    let runtime = runtime_rx
+        .recv_timeout(UI_STARTUP_TIMEOUT)
+        .map_err(|error| Error::other(format!("authoritative runtime was not ready: {error}")))?;
+    let extension_host = std::sync::Arc::new(runtime.extension_registry().description().clone());
+    let development = development
+        .map(|package| DevelopmentServer::start(runtime.clone(), package))
+        .transpose()?;
+    let background = background.map(|factory| factory(runtime.clone())).transpose()?;
+    let presentation = presentation.map(|factory| factory(runtime)).transpose()?;
 
     let dev_server_process = if args.dev && configured_frontend_url.is_none() {
         spawn_frontend_dev_server(dev_server, &frontend_url, &endpoint.connect_addr, args.show_output)?
@@ -696,6 +690,7 @@ where
             webview_debug_port: args.automation_webview_debug_port,
         },
         WindowServices {
+            extension_host,
             native_presentation: presentation,
             plugins: desktop_plugins,
             updates: desktop_updates.filter(|_| !frontend_assets.is_empty() && configured_frontend_url.is_none()),

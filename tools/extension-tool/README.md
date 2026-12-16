@@ -19,6 +19,14 @@ launcher and a SHA-256 inventory. Copy the full directory to use it offline.
 Add it to `PATH` or run its `golden_extension` launcher by path. The shipped
 SDK tarball makes a generated project's npm lockfile installable offline.
 
+On the desktop, use **File → Create Extension…** and enter a package ID.
+Choose the portable tool directory when prompted, then choose a parent
+folder for the project. The action exports the running host's SDK into the
+generated starter. A host can provide the bundle in its `golden-author-tool`
+resource directory or set `GOLDEN_EXTENSION_TOOL_ROOT` to an existing bundle.
+When using the shared Golden desktop host, allow `create_extension` in the
+main workbench window's Tauri permissions.
+
 The assembler builds a fresh directory from the supplied binaries and the
 locked workspace dependencies. File times and permissions are normalized so
 the same inputs produce the same inventory and bytes in a different location.

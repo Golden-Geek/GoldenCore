@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 
 	export interface ConfirmationDialogAction {
 		id: string;
@@ -14,17 +14,19 @@
 	let {
 		open,
 		title,
-		message,
+		message = '',
 		errorMessage = null,
 		actions,
-		titleId = 'gc-confirmation-title'
+		titleId = 'gc-confirmation-title',
+		children
 	}: {
 		open: boolean;
 		title: string;
-		message: string;
+		message?: string;
 		errorMessage?: string | null;
 		actions: ConfirmationDialogAction[];
 		titleId?: string;
+		children?: Snippet;
 	} = $props();
 
 	let dialogElement: HTMLDivElement | null = $state(null);
@@ -69,8 +71,11 @@
 
 	$effect(() => {
 		if (!open) return;
+		const focusTitle = title;
 		void tick().then(() => {
+			if (!open || title !== focusTitle) return;
 			const target =
+				dialogElement?.querySelector<HTMLElement>('[data-dialog-focus]') ??
 				dialogElement?.querySelector<HTMLButtonElement>('[data-default-focus="true"]') ??
 				dialogElement?.querySelector<HTMLButtonElement>('button:not(:disabled)');
 			target?.focus();
@@ -88,7 +93,8 @@
 			aria-labelledby={titleId}>
 			<div class="gc-confirmation-copy">
 				<h2 id={titleId}>{title}</h2>
-				<p>{message}</p>
+				{#if message}<p>{message}</p>{/if}
+				{@render children?.()}
 				{#if errorMessage}
 					<p class="gc-confirmation-error" role="alert" aria-live="assertive">
 						{errorMessage}
@@ -159,6 +165,7 @@
 		font-size: 0.86rem;
 		line-height: 1.5;
 		color: rgb(from var(--gc-color-text) r g b / 72%);
+		overflow-wrap: anywhere;
 	}
 
 	.gc-confirmation-error {

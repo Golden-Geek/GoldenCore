@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { executeCommand, getCommandLabel, type CommandId } from '../../store/commands.svelte';
 	import HeaderMenu from './HeaderMenu.svelte';
+	import CreateExtensionDialog from './CreateExtensionDialog.svelte';
 	import type { ContextMenuItem } from '../common/context-menu';
 	import {
 		browserProjectDirectoryLabel,
@@ -21,6 +22,7 @@
 		checkUpdates
 	}: { hasProjectSettings?: boolean; checkUpdates?: () => void } = $props();
 	let uploadInputElement: HTMLInputElement | null = $state(null);
+	let createExtensionOpen = $state(false);
 
 	const hasDesktopDialogs = hasDesktopHost();
 
@@ -107,6 +109,13 @@
 				commandMenuItem('file.save', fileActionsBlocked),
 				commandMenuItem('file.saveAs', fileActionsBlocked),
 				{ separator: true },
+				{
+					label: 'Create Extension…',
+					action: () => {
+						createExtensionOpen = true;
+					}
+				},
+				{ separator: true },
 				...settings,
 				...(checkUpdates
 					? [{ separator: true } as const, { label: 'Check for Updates…', action: checkUpdates }]
@@ -151,6 +160,12 @@
 </script>
 
 <HeaderMenu label="File" items={menuItems} disabled={!formatReady} />
+{#if createExtensionOpen}
+	<CreateExtensionDialog
+		close={() => {
+			createExtensionOpen = false;
+		}} />
+{/if}
 <input
 	bind:this={uploadInputElement}
 	type="file"

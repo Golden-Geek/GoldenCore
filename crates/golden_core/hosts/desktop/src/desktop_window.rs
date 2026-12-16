@@ -10,6 +10,7 @@ use tauri::window::Color;
 use tauri::{Manager, Runtime, Url, WebviewUrl};
 
 use crate::desktop_update::{self, DesktopUpdateConfig};
+use crate::extension_authoring::{self, ExtensionAuthoring};
 use crate::native_presentation::{
     NativePresentation,
     host::{ExitAction, PresentationHost, validate_platform},
@@ -24,6 +25,7 @@ pub(super) struct WindowAutomation {
 }
 
 pub(super) struct WindowServices<R: Runtime> {
+    pub extension_host: Arc<golden_engine::extensions::HostDescription>,
     pub native_presentation: Option<NativePresentation<R>>,
     pub plugins: Vec<tauri::plugin::TauriPlugin<R>>,
     pub updates: Option<DesktopUpdateConfig>,
@@ -36,6 +38,7 @@ pub(super) fn run_tauri<R: Runtime>(
     window_state_path: PathBuf,
     automation: WindowAutomation,
     WindowServices {
+        extension_host,
         native_presentation,
         plugins,
         updates,
@@ -75,7 +78,9 @@ pub(super) fn run_tauri<R: Runtime>(
         .map(|_| Arc::new(PresentationHost::default()));
     let close_presentation = presentation_host.clone();
     let setup_presentation = presentation_host.clone();
-    let mut builder = tauri::Builder::<R>::new().manage(window_state.clone());
+    let mut builder = tauri::Builder::<R>::new()
+        .manage(window_state.clone())
+        .manage(ExtensionAuthoring::new(extension_host, external_url.clone()));
     if let Some(config) = updates {
         builder = desktop_update::attach(builder, config, &mut tauri_context, external_url.clone());
     }
@@ -146,6 +151,7 @@ pub(super) fn run_tauri<R: Runtime>(
             crate::desktop_commands::save_file_dialog,
             crate::desktop_commands::write_app_data_file,
             crate::desktop_commands::write_file_in_directory,
+            extension_authoring::create_extension,
             desktop_update::check_app_update,
             desktop_update::download_app_update,
             desktop_update::cancel_app_update_download,

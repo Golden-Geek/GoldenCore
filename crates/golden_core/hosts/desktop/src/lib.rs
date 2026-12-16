@@ -7,6 +7,7 @@ mod desktop_commands;
 mod desktop_update;
 mod desktop_window;
 mod displays;
+mod extension_authoring;
 mod extension_development;
 #[cfg(target_os = "windows")]
 mod file_drop;
