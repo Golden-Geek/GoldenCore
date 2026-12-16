@@ -4,8 +4,8 @@ use super::{ApplicationError, ProductionRuntime, ProductionState, ProjectLifecyc
 use crate::{
     engine::NodeAttachment,
     extensions::{
-        Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease, ExtensionViewContent, ExtensionViewRequest,
-        PreparedView, WireCounter,
+        Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease, ExtensionViewContent, ExtensionViewFailureRequest,
+        ExtensionViewRequest, PreparedView, WireCounter, resolve_bundle_source,
     },
     node::NodeUuid,
 };
@@ -13,6 +13,37 @@ use crate::{
 const MAX_PROJECTED_BYTES: usize = 64 * 1024;
 
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Maps a renderer position through the debug data of its authorized package revision.
+    pub fn resolve_extension_view_failure(
+        &self,
+        request: ExtensionViewFailureRequest,
+    ) -> Result<Diagnostic, ApplicationError> {
+        let ExtensionViewFailureRequest { view, position } = request;
+        if view.include_source || view.attachment.is_none() || position.line == 0 || position.column == 0 {
+            return Err(reject(
+                DiagnosticCode::InvalidPayload,
+                "the renderer fault requires an attached view and position",
+            ));
+        }
+        let (package, map) = self.call_state(move |state| {
+            let (current, _, _) = authorize_view(state, &view)?;
+            Ok::<_, ApplicationError>((current.package.clone(), current.source_map.clone()))
+        })??;
+        let mut diagnostic = Diagnostic::new(
+            DiagnosticPhase::Invoke,
+            DiagnosticCode::GuestFault,
+            "The extension renderer stopped.",
+        );
+        diagnostic.package = Some(package);
+        diagnostic.details.source = map
+            .as_deref()
+            .and_then(|map| resolve_bundle_source(map, position.line, position.column));
+        if diagnostic.details.source.is_some() {
+            diagnostic.details.recovery = Some("Correct the renderer source and reload the extension.".into());
+        }
+        Ok(diagnostic)
+    }
+
     /// Resolves one view entry and projects only its granted fields from the actual live item.
     pub fn read_extension_view(&self, request: ExtensionViewRequest) -> Result<ExtensionViewContent, ApplicationError> {
         self.call_state(move |state| {

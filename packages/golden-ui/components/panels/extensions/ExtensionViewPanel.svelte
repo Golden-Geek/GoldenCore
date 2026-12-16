@@ -2,6 +2,8 @@
 	import { onDestroy, untrack } from 'svelte';
 	import type { PanelProps, PanelState } from '../../../dockview/panel-types';
 	import type { ExtensionViewContent } from '../../../generated/extension_contracts/ExtensionViewContent';
+	import type { Diagnostic } from '../../../generated/extension_contracts/Diagnostic';
+	import type { ExtensionViewPosition } from '../../../generated/extension_contracts/ExtensionViewPosition';
 	import type { ExtensionViewRequest } from '../../../generated/extension_contracts/ExtensionViewRequest';
 	import type { ExtensionViewportGestureRequest } from '../../../generated/extension_contracts/ExtensionViewportGestureRequest';
 	import { extensionViews } from '../../../store/extension-views.svelte';
@@ -33,11 +35,12 @@
 		)
 	);
 	const parent = $derived(target ? session?.graph.state.parentById.get(target.node_id) : undefined);
-	const key = $derived(
+	const identity = $derived(
 		active && view && target && session?.projectGeneration
-			? `${session.snapshotGeneration}:${session.projectGeneration}:${view.id}:${view.generation}:${target.uuid}:${target.node_id}:${parent ?? ''}`
+			? `${session.snapshotGeneration}:${session.projectGeneration}:${view.id}:${target.uuid}:${target.node_id}:${parent ?? ''}`
 			: null
 	);
+	const key = $derived(identity && view ? `${identity}:${view.generation}` : null);
 	const signature = $derived.by(() => {
 		if (!target || !view || !session) return '';
 		const fields = target.children
@@ -57,6 +60,12 @@
 	let closed = false;
 	let entry = $state<{ key: string; request: Read['request']; content: ExtensionViewContent }>();
 	let failure = $state<{ key: string; message: string }>();
+	let rendererFault = $state<{ key: string; issue: Diagnostic }>();
+	const current = $derived(entry?.key === key ? entry : undefined);
+	const rendererKey = $derived(key && current ? `${key}:${current.content.attachment}` : key);
+	const attachedView = $derived(current && {
+		...current.request, attachment: current.content.attachment, includeSource: false
+	});
 	const shellUrl = $derived(session?.client.extensionViewShellUrl?.());
 
 	async function drain() {
@@ -104,6 +113,17 @@
 		});
 	}
 
+	async function reportRendererFailure(position: ExtensionViewPosition | undefined, attachedKey: string) {
+		const resolve = session?.client.resolveExtensionViewFailure;
+		if (!position || !resolve || !attachedView || rendererKey !== attachedKey) return;
+		try {
+			const issue = await resolve({ view: attachedView, position });
+			if (!closed && rendererKey === attachedKey) rendererFault = { key: attachedKey, issue };
+		} catch {
+			// The panel already shows its failure and may have lost its attachment.
+		}
+	}
+
 	$effect(() => {
 		void signature;
 		if (!key || !view || !target || !session?.client.readExtensionView) {
@@ -134,20 +154,25 @@
 </script>
 
 <section class="extension-editor" aria-label={view?.label ?? 'Extension Editor'}>
-	{#if key && entry?.key === key && shellUrl && view}
-		{#key key}
-			{#if view.surface === 'viewport'}
-				<ExtensionViewportView
-					identity={key}
-					{shellUrl}
-					label={view.label}
-					content={entry.content}
-					view={{ ...entry.request, attachment: entry.content.attachment, includeSource: false }}
-					editableTools={view.editableTools}
-					{sendGesture} />
-			{:else}
-				<ExtensionViewFrame {shellUrl} label={view.label} content={entry.content} />
-			{/if}
+	{#if identity && shellUrl && view?.surface === 'viewport' && failure?.key !== key}
+		<ExtensionViewportView
+			{identity}
+			{rendererKey}
+			{shellUrl}
+			label={view.label}
+			content={current?.content}
+			view={attachedView}
+			editableTools={view.editableTools}
+			{sendGesture}
+			onFailure={reportRendererFailure} />
+	{:else if rendererKey && current && shellUrl && view}
+		{#key rendererKey}
+			<ExtensionViewFrame
+				{shellUrl}
+				label={view.label}
+				content={current.content}
+				{rendererKey}
+				onFailure={reportRendererFailure} />
 		{/key}
 	{:else if key && failure?.key === key}
 		<p role="status">{failure.message}</p>
@@ -158,6 +183,14 @@
 	{:else}
 		<p role="status">Opening extension editor…</p>
 	{/if}
+	{#if rendererFault && rendererFault.key === rendererKey && rendererFault.issue.details.source}
+		{@const source = rendererFault.issue.details.source}
+		<details>
+			<summary>Renderer source location</summary>
+			<code>{source.file}:{source.line}:{source.column}</code>
+			<p>{rendererFault.issue.details.recovery}</p>
+		</details>
+	{/if}
 </section>
 
 <style>
@@ -165,8 +198,13 @@
 		display: grid;
 		inline-size: 100%;
 		block-size: 100%;
+		grid-template-rows: minmax(0, 1fr) auto;
 	}
 	p {
 		margin: 0.75rem;
+	}
+	details {
+		padding: 0.35rem 0.6rem;
+		overflow-wrap: anywhere;
 	}
 </style>

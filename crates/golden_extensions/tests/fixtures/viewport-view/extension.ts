@@ -4,6 +4,10 @@ export default defineExtension({
 	id: 'studio.views',
 	name: 'Isolated views',
 	version: '1.0.0',
+	requires: [{ id: 'fixture.level.transform', major: 1, minMinor: 0 }],
+	contributes: [
+		{ id: 'view-count', contract: 'fixture.level.transform', major: 1, kind: 'provide', handler: 'view-count' }
+	],
 	permissions: [
 		{ kind: 'projectRead', scope: 'meter', required: true },
 		{ kind: 'command', scope: 'meter', required: false },
@@ -48,5 +52,9 @@ export default defineExtension({
 			fields: ['gain'],
 			edits: [{ tool: 'position', field: 'gain', axis: 'x', min: 0, max: 10 }]
 		}
-	]
+	],
+	activate(ctx) {
+		let calls = 0;
+		ctx.features.bind('view-count', ({ value }) => ({ value: value + ++calls }));
+	}
 });

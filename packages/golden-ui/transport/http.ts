@@ -10,6 +10,8 @@ import type {
 import type { ExtensionItemCommand } from '../generated/extension_contracts/ExtensionItemCommand';
 import type { ExtensionViewDescriptor } from '../generated/extension_contracts/ExtensionViewDescriptor';
 import type { ExtensionViewContent } from '../generated/extension_contracts/ExtensionViewContent';
+import type { Diagnostic } from '../generated/extension_contracts/Diagnostic';
+import type { ExtensionViewFailureRequest } from '../generated/extension_contracts/ExtensionViewFailureRequest';
 import type { ExtensionViewRequest } from '../generated/extension_contracts/ExtensionViewRequest';
 import type { ScriptUiState as RustScriptState } from '../generated/rust_protocol/ScriptUiState';
 import type { UiParamControlInfoDto as RustUiParamControlInfoResponse } from '../generated/rust_protocol/UiParamControlInfoDto';
@@ -88,6 +90,7 @@ interface PostJsonOptions {
 export interface UiHttpAuxiliaryClient {
 	extensionViews(): Promise<ExtensionViewDescriptor[]>;
 	readExtensionView(request: ExtensionViewRequest): Promise<ExtensionViewContent>;
+	resolveExtensionViewFailure(request: ExtensionViewFailureRequest): Promise<Diagnostic>;
 	extensionViewShellUrl(): string;
 	extensionCommands(): Promise<ExtensionItemCommand[]>;
 	browserPreview: UiBrowserPreview;
@@ -208,6 +211,8 @@ export const createHttpAuxiliaryClient = (
 			return response.json();
 		},
 		readExtensionView: (request) => postJson<ExtensionViewContent>('/extension-view', request),
+		resolveExtensionViewFailure: (request) =>
+			postJson<Diagnostic>('/extension-view/failure', request),
 		extensionViewShellUrl: () => new URL('/.well-known/golden-extension-view', baseUrl).href,
 		async extensionCommands(): Promise<ExtensionItemCommand[]> {
 			const response = await authenticatedFetch('/extension-commands', {

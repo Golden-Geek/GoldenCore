@@ -12,6 +12,7 @@ pub(super) enum HttpRoute {
     ExtensionCommands,
     ExtensionViews,
     ExtensionView,
+    ExtensionViewFailure,
     ExtensionViewShell,
     BrowserPreview,
     PresetPreview,
@@ -46,6 +47,7 @@ impl HttpRoute {
             ("GET", "/api/ui/extension-commands") => Self::ExtensionCommands,
             ("GET", "/api/ui/extension-views") => Self::ExtensionViews,
             ("POST", "/api/ui/extension-view") => Self::ExtensionView,
+            ("POST", "/api/ui/extension-view/failure") => Self::ExtensionViewFailure,
             ("GET", "/.well-known/golden-extension-view") => Self::ExtensionViewShell,
             ("POST", "/api/ui/browser-preview") => Self::BrowserPreview,
             ("POST", "/api/ui/preset-preview") => Self::PresetPreview,
@@ -80,6 +82,7 @@ impl HttpRoute {
             | Self::ExtensionCommands
             | Self::ExtensionViews
             | Self::ExtensionView
+            | Self::ExtensionViewFailure
             | Self::Snapshot
             | Self::Replay
             | Self::ReferenceTargets

@@ -4,6 +4,7 @@ let last: ExtensionViewportInput | undefined;
 let moves = 0;
 let cancels = 0;
 let monotonic = true;
+const revisionSuffix = '';
 
 const meter: ExtensionViewportRenderer = async ({ title, fields, interactions }) => {
 	if (interactions.length) await new Promise((resolve) => setTimeout(resolve, 120));
@@ -25,7 +26,7 @@ const meter: ExtensionViewportRenderer = async ({ title, fields, interactions })
 		: ' | idle';
 	const hit = { x: 0.2, y: 0.25, width: 0.25, height: 0.5 };
 	return {
-		text: `${title} · Gain ${gain && 'Float' in gain ? gain.Float : 'unavailable'} · ${Object.keys(fields).join(', ')}${report}`,
+		text: `${title} · Gain ${gain && 'Float' in gain ? gain.Float : 'unavailable'} · ${Object.keys(fields).join(', ')}${report}${revisionSuffix}`,
 		aspect: 1.6,
 		overlays: [
 			{ bounds: hit, tone: 'muted' },

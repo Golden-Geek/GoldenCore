@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import type { ExtensionViewContent } from '../../../generated/extension_contracts/ExtensionViewContent';
+	import type { ExtensionViewPosition } from '../../../generated/extension_contracts/ExtensionViewPosition';
 	import type { ExtensionViewportFrame } from '../../../generated/extension_contracts/ExtensionViewportFrame';
 	import type { ExtensionViewSurface } from '../../../generated/extension_contracts/ExtensionViewSurface';
 	import type { ExtensionViewportDelivery } from '../../../generated/extension_contracts/ExtensionViewportDelivery';
@@ -10,6 +11,7 @@
 	const {
 		shellUrl,
 		label,
+		rendererKey,
 		content,
 		surface = 'text',
 		onFrame,
@@ -17,11 +19,13 @@
 	}: {
 		shellUrl: string;
 		label: string;
+		rendererKey: string;
 		content: ExtensionViewContent;
 		surface?: ExtensionViewSurface;
 		onFrame?(frame: ExtensionViewportFrame): void;
-		onFailure?(): void;
+		onFailure?(position: ExtensionViewPosition | undefined, key: string): void;
 	} = $props();
+	const attachedKey = untrack(() => rendererKey);
 	let port: MessagePort | undefined;
 	let timeout: ReturnType<typeof setTimeout> | undefined;
 	let ready = false;
@@ -37,10 +41,10 @@
 		port?.close();
 		input.clear();
 	}
-	function stop() {
+	function stop(position?: ExtensionViewPosition) {
 		close();
 		failed = true;
-		onFailure?.();
+		onFailure?.(position, attachedKey);
 	}
 	function flush() {
 		if (!ready || failed || busy || !port || !latest) return;
@@ -74,6 +78,14 @@
 				flush();
 				return;
 			}
+			if (ready && busy && data?.kind === 'failure') {
+				const { line, column } = data.position ?? {};
+				return stop(
+					[line, column].every((n) => Number.isInteger(n) && n > 0 && n <= 0xffffffff)
+						? { line, column }
+						: undefined
+				);
+			}
 			if (!ready || !busy || data?.kind !== 'rendered') return stop();
 			busy = false;
 			if (surface === 'viewport') {
@@ -104,7 +116,7 @@
 		referrerpolicy="no-referrer"
 		hidden={surface === 'viewport'}
 		onload={connect}
-		onerror={stop}></iframe>
+		onerror={() => stop()}></iframe>
 {/if}
 
 <style>

@@ -801,6 +801,9 @@ export interface UiClient {
 	readExtensionView?(
 		request: import('./generated/extension_contracts/ExtensionViewRequest').ExtensionViewRequest
 	): Promise<import('./generated/extension_contracts/ExtensionViewContent').ExtensionViewContent>;
+	resolveExtensionViewFailure?(
+		request: import('./generated/extension_contracts/ExtensionViewFailureRequest').ExtensionViewFailureRequest
+	): Promise<import('./generated/extension_contracts/Diagnostic').Diagnostic>;
 	extensionViewShellUrl?(): string;
 	/** App-owned extension item commands on the current host. */
 	extensionCommands?(): Promise<

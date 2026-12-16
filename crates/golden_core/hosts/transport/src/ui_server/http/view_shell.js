@@ -18,11 +18,11 @@ function initialize(event) {
 		if (workerUrl) URL.revokeObjectURL(workerUrl);
 		moduleUrl = workerUrl = undefined;
 	};
-	const fail = () => {
+	const fail = (position) => {
 		clearTimeout(timer);
 		worker?.terminate();
 		releaseSources();
-		port.postMessage({ kind: 'failure' });
+		port.postMessage({ kind: 'failure', position });
 		port.close();
 		output.textContent = 'The extension editor stopped responding.';
 	};
@@ -46,6 +46,13 @@ function initialize(event) {
 				const listen = self.addEventListener.bind(self);
 				const encode = JSON.stringify.bind(JSON);
 				const slice = Function.call.bind(String.prototype.slice);
+				const indexOf = Function.call.bind(String.prototype.indexOf);
+				const exec = Function.call.bind(RegExp.prototype.exec);
+				const getOwn = Object.getOwnPropertyDescriptor;
+				const stackGetter = (getOwn(new Error(), 'stack') ?? getOwn(Error.prototype, 'stack'))?.get;
+				const readStack = stackGetter
+					? Function.call.bind(stackGetter)
+					: (error) => getOwn(error, 'stack')?.value;
 				for (const name of ['postMessage', 'Worker', 'SharedWorker', 'BroadcastChannel']) {
 					for (let owner = self; owner; owner = Object.getPrototypeOf(owner)) {
 						if (Object.hasOwn(owner, name)) Object.defineProperty(owner, name, { value: undefined, writable: false, configurable: false });
@@ -53,13 +60,24 @@ function initialize(event) {
 				}
 				const url = ${JSON.stringify(moduleUrl)};
 				const editor = import(url);
+				void editor.catch(() => {});
+				function position(error) {
+					try {
+						const stack = readStack(error);
+						if (typeof stack !== 'string' || stack.length > 8192) return null;
+						const offset = indexOf(stack, url + ':');
+						if (offset < 0) return null;
+						const coordinates = exec(/^:(\\d{1,10}):(\\d{1,10})(?:[\\s)]|$)/, slice(stack, offset + url.length));
+						return coordinates ? { line: +coordinates[1], column: +coordinates[2] } : null;
+					} catch { return null; }
+				}
 				listen('message', async ({ data }) => {
 					try {
 						const { default: render } = await editor;
 						const result = await render(data);
 						const payload = ${surface === 'viewport'} ? encode(result) : typeof result === 'string' ? slice(result, 0, 4096) : null;
 						post(typeof payload === 'string' && payload.length <= 16384 ? payload : null);
-					} catch { post(null); }
+					} catch (error) { post(position(error)); }
 				});`;
 			workerUrl = URL.createObjectURL(new Blob([bootstrap], { type: 'text/javascript' }));
 			try {
@@ -70,14 +88,21 @@ function initialize(event) {
 				return fail();
 			}
 			worker.onmessage = ({ data: result }) => {
-				if (!busy || typeof result !== 'string' || result.length > 16384) return fail();
+				if (!busy) return fail();
+				if (typeof result !== 'string') {
+					const { line, column } = result ?? {};
+					return fail([line, column].every((n) => Number.isInteger(n) && n > 0 && n <= 0xffffffff)
+						? { line, column }
+						: undefined);
+				}
+				if (result.length > 16384) return fail();
 				clearTimeout(timer);
 				releaseSources();
 				busy = false;
 				if (surface === 'text') output.textContent = result;
 				port.postMessage({ kind: 'rendered', frame: surface === 'viewport' ? result : null });
 			};
-			worker.onerror = fail;
+			worker.onerror = () => fail();
 		}
 		busy = true;
 		worker.postMessage({ title: data.title, fields: data.fields, interactions: data.interactions });

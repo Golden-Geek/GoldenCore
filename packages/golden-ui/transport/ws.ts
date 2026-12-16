@@ -939,6 +939,7 @@ export const createWebSocketUiClient = (options: WebSocketUiClientOptions = {}):
 		extensionCommands: httpClient.extensionCommands,
 		extensionViews: httpClient.extensionViews,
 		readExtensionView: httpClient.readExtensionView,
+		resolveExtensionViewFailure: httpClient.resolveExtensionViewFailure,
 		extensionViewShellUrl: httpClient.extensionViewShellUrl,
 		checkReferenceDrop: httpClient.checkReferenceDrop,
 		browserPreview: httpClient.browserPreview,

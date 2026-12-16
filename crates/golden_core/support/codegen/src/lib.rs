@@ -240,10 +240,10 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     use golden_extensions::{
         AuthoredType, AuthoredTypeIdentity, CompatibilityReport, ContractRequirement, DecisionChoice, Diagnostic,
         ExtensionItemCommand, ExtensionManagerReply, ExtensionManagerRequest, ExtensionStatus, ExtensionViewContent,
-        ExtensionViewDescriptor, ExtensionViewRequest, ExtensionViewportFrame, ExtensionViewportGestureRequest,
-        ExtensionViewportInput, HostDescription, ImplementationKey, ModifierSelection, PackageInspection,
-        PackageManifest, PackageVersion, PublisherDescription, ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI,
-        ServiceAvailability, WireCounter,
+        ExtensionViewDescriptor, ExtensionViewFailureRequest, ExtensionViewRequest, ExtensionViewportFrame,
+        ExtensionViewportGestureRequest, ExtensionViewportInput, HostDescription, ImplementationKey, ModifierSelection,
+        PackageInspection, PackageManifest, PackageVersion, PublisherDescription, ResolutionImpact, ResolutionPlan,
+        RevokedGrant, SDK_ABI, ServiceAvailability, WireCounter,
     };
 
     if out_dir.exists() {
@@ -270,6 +270,7 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<ExtensionItemCommand>(&config, "ExtensionItemCommand");
     export_binding::<ExtensionViewDescriptor>(&config, "ExtensionViewDescriptor");
     export_binding::<ExtensionViewRequest>(&config, "ExtensionViewRequest");
+    export_binding::<ExtensionViewFailureRequest>(&config, "ExtensionViewFailureRequest");
     export_binding::<ExtensionViewportGestureRequest>(&config, "ExtensionViewportGestureRequest");
     export_binding::<ExtensionViewContent>(&config, "ExtensionViewContent");
     export_binding::<ExtensionViewportFrame>(&config, "ExtensionViewportFrame");

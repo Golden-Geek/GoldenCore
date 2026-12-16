@@ -190,5 +190,21 @@ pub struct ExtensionViewRequest {
     pub include_source: bool,
 }
 
+/// One-based position in the isolated renderer's generated module.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionViewPosition {
+    pub line: u32,
+    pub column: u32,
+}
+
+/// Resolves a renderer fault for the exact attached view that reported it.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionViewFailureRequest {
+    pub view: ExtensionViewRequest,
+    pub position: ExtensionViewPosition,
+}
+
 pub const MAX_VIEW_SOURCE_BYTES: u32 = 256 * 1024;
 pub const MAX_VIEW_FIELDS: usize = 16;

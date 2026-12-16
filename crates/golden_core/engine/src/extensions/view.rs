@@ -7,6 +7,7 @@ pub(crate) struct PreparedView {
     pub(crate) package: PackageId,
     pub(crate) declaration: Arc<ExtensionViewDeclaration>,
     pub(crate) source: Arc<str>,
+    pub(crate) source_map: Option<Arc<[u8]>>,
 }
 
 pub(crate) fn prepare_views(plan: &ResolutionPlan, artifacts: &[PackageArtifact]) -> ContractResult<PublishedViews> {
@@ -21,6 +22,7 @@ pub(crate) fn prepare_views(plan: &ResolutionPlan, artifacts: &[PackageArtifact]
         {
             continue;
         }
+        let mut source_maps = BTreeMap::new();
         for declaration in &manifest.views {
             if views.len() >= MAX_REGISTRATIONS {
                 let mut diagnostic = Diagnostic::new(
@@ -36,12 +38,17 @@ pub(crate) fn prepare_views(plan: &ResolutionPlan, artifacts: &[PackageArtifact]
                 .file(declaration.module.as_str())
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
                 .expect("checked archive has the declared UTF-8 module");
+            let source_map = source_maps
+                .entry(&declaration.module)
+                .or_insert_with(|| artifact.bundle_source_map(&declaration.module).map(Arc::from))
+                .clone();
             views.insert(
                 id,
                 PreparedView {
                     package: package.clone(),
                     declaration: Arc::new(declaration.clone()),
                     source: Arc::from(source),
+                    source_map,
                 },
             );
         }

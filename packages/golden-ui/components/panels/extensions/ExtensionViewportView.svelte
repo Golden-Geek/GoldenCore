@@ -2,6 +2,7 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { usePanelVisibility } from '../../../dockview/panel-visibility.svelte';
 	import type { ExtensionViewContent } from '../../../generated/extension_contracts/ExtensionViewContent';
+	import type { ExtensionViewPosition } from '../../../generated/extension_contracts/ExtensionViewPosition';
 	import type { ExtensionViewRequest } from '../../../generated/extension_contracts/ExtensionViewRequest';
 	import type { ExtensionViewportFrame } from '../../../generated/extension_contracts/ExtensionViewportFrame';
 	import type { ExtensionViewportGestureRequest } from '../../../generated/extension_contracts/ExtensionViewportGestureRequest';
@@ -16,25 +17,30 @@
 
 	const {
 		identity,
+		rendererKey,
 		shellUrl,
 		label,
 		content,
 		view,
 		editableTools,
-		sendGesture
+		sendGesture,
+		onFailure
 	}: {
 		identity: string;
+		rendererKey: string | null;
 		shellUrl: string;
 		label: string;
-		content: ExtensionViewContent;
-		view: ExtensionViewRequest;
+		content?: ExtensionViewContent;
+		view?: ExtensionViewRequest;
 		editableTools?: string[];
 		sendGesture: (request: ExtensionViewportGestureRequest) => Promise<void>;
+		onFailure: (position: ExtensionViewPosition | undefined, key: string) => void;
 	} = $props();
 	const visibility = usePanelVisibility();
-	let bridge: ReturnType<typeof ExtensionViewFrame> | undefined;
+	let bridge = $state<ReturnType<typeof ExtensionViewFrame>>();
 	let canvas: HTMLDivElement;
 	let frame = $state<ExtensionViewportFrame>();
+	let aspect = $state(1);
 	let selected = $state<string | null>(null);
 	let capture = $state<{
 		tool: ExtensionViewportTool;
@@ -90,6 +96,7 @@
 		const tool = at ? hitViewportTool(prepared, selected, at) : undefined;
 		if (!tool) return;
 		const editable = editableTools?.includes(tool.id) ?? false;
+		const attachedRenderer = rendererKey;
 		pointer.start(event, {
 			selectable: true,
 			editable: true,
@@ -101,12 +108,13 @@
 					capture = undefined;
 					return false;
 				}
-				if (editable) {
+				if (editable && view) {
 					edit = startViewportEdit(
 						sendGesture,
 						view,
 						tool.id,
 						(error) => {
+							if (rendererKey !== attachedRenderer) return;
 							editFailure = error instanceof Error ? error.message : String(error);
 							pointer.cancel();
 						},
@@ -119,13 +127,25 @@
 	}
 	function accept(next: ExtensionViewportFrame) {
 		frame = next;
+		aspect = next.aspect;
 		if (!next.tools.some((tool) => tool.id === selected)) selected = null;
 	}
-	function stop() {
+	function stop(position: ExtensionViewPosition | undefined, key: string) {
+		if (key !== rendererKey) return;
 		pointer.cancel();
 		frame = undefined;
 		failure = true;
+		onFailure(position, key);
 	}
+	$effect.pre(() => {
+		void rendererKey;
+		untrack(() => {
+			pointer.cancel();
+			frame = undefined;
+			failure = false;
+			editFailure = undefined;
+		});
+	});
 	$effect(() => {
 		const tool = capture?.tool.id;
 		if (!visibility.visible || (tool && edit && !editableTools?.includes(tool))) {
@@ -136,18 +156,23 @@
 </script>
 
 <svelte:window onblur={pointer.cancel} />
-<ExtensionViewFrame
-	bind:this={bridge}
-	{shellUrl}
-	{label}
-	{content}
-	surface="viewport"
-	onFrame={accept}
-	onFailure={stop} />
+{#if rendererKey && content}
+	{#key rendererKey}
+		<ExtensionViewFrame
+			bind:this={bridge}
+			{shellUrl}
+			{label}
+			{content}
+			{rendererKey}
+			surface="viewport"
+			onFrame={accept}
+			onFailure={stop} />
+	{/key}
+{/if}
 
 <div class="extension-viewport">
 	<Viewport2D
-		aspect={capture?.aspect ?? frame?.aspect ?? 1}
+		aspect={capture?.aspect ?? aspect}
 		{identity}
 		label={`${label} viewport`}
 		isEditorCaptureActive={() => pointer.active}

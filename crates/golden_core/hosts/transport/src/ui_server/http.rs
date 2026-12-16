@@ -228,6 +228,15 @@ pub(super) fn handle_connection<T: ProjectLifecycle>(
             }
         }
         HttpRoute::ExtensionViewShell => view_shell::write_shell(stream)?,
+        HttpRoute::ExtensionViewFailure => {
+            let Ok(payload) = serde_json::from_slice(&request.body) else {
+                return write_json_error(stream, "400 Bad Request", "invalid extension renderer fault");
+            };
+            match state.runtime.resolve_extension_view_failure(payload) {
+                Ok(diagnostic) => write_json(stream, "200 OK", &diagnostic)?,
+                Err(error) => write_application_error(stream, &error)?,
+            }
+        }
         HttpRoute::Snapshot => {
             let request_started = Instant::now();
             let payload: SnapshotRequest = if request.body.is_empty() {
