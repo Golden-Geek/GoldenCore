@@ -46,6 +46,11 @@ pub struct SharedTextureReader {
 }
 
 impl SharedTextureReader {
+    /// Logical bytes charged for helper input slots and the immutable render pool.
+    pub fn required_storage_bytes(descriptor: TextureDescriptor, count: usize) -> Result<u64, SharedTextureError> {
+        let input = checked_bytes(descriptor, count)?;
+        Ok(input + input / count as u64 * super::shared_texture::PUBLICATION_SLOTS as u64)
+    }
     /// Admit both input and render storage against the caller's live adapter budget.
     pub fn new(
         adapter: AdapterId,
@@ -82,6 +87,12 @@ impl SharedTextureReader {
         shared_handles::send(process, pipe, key, &handles, deadline)
     }
 
+    /// Duplicate the bounded transfer handles for the helper's control-channel owner.
+    /// The texture owner must still retain the reader through detach or process retirement.
+    pub fn duplicate_handles(&self) -> std::io::Result<Vec<OwnedHandle>> {
+        self.slots.iter().map(|slot| slot.surface.handle.try_clone()).collect()
+    }
+
     /// Bounded immutable publication for Golden's render workers.
     pub fn stream(&self) -> GpuFrameStream {
         self.publisher.stream()
@@ -92,7 +103,7 @@ impl SharedTextureReader {
     pub fn copy_frame(&mut self, slot: u8) -> Result<bool, SharedTextureError> {
         let input = self.slots.get(usize::from(slot)).ok_or(SharedTextureError::Layout)?;
         self.publisher
-            .copy_keyed(input.surface.handle.as_handle(), [0, 0], READER_KEY, WRITER_KEY)
+            .copy_stream_slot(input.surface.handle.as_handle(), READER_KEY, WRITER_KEY)
     }
 
     /// Return an announced slot without publishing an image. Wire release still

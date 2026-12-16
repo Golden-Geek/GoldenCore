@@ -2647,7 +2647,9 @@ dependencies = [
  "golden_runtime",
  "golden_script",
  "golden_script_contract",
+ "golden_time",
  "golden_values",
+ "golden_video",
  "golden_wasm",
  "serde",
  "serde_json",
@@ -2655,6 +2657,7 @@ dependencies = [
  "tempfile",
  "ts-rs",
  "uuid",
+ "windows 0.61.3",
 ]
 
 [[package]]

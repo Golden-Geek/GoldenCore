@@ -29,6 +29,8 @@ pub(crate) struct NativeRoutes {
     pub(super) required_frame_bytes: u32,
     pub(super) required_request_bytes: u32,
     pub(super) stream_scopes: BTreeSet<LocalId>,
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    pub(super) d3d11_scopes: BTreeSet<LocalId>,
 }
 
 impl NativeRoutes {
@@ -42,6 +44,20 @@ impl NativeRoutes {
                 .collect(),
             ..Self::default()
         };
+        #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+        for scope in &routes.stream_scopes {
+            if [PermissionKind::Gpu, PermissionKind::ExternalHandle]
+                .into_iter()
+                .all(|kind| {
+                    package
+                        .grants
+                        .iter()
+                        .any(|grant| grant.kind == kind && &grant.scope == scope)
+                })
+            {
+                routes.d3d11_scopes.insert(scope.clone());
+            }
+        }
         for service in &plan.services {
             if service.publisher != package.selection || service.descriptor.execution != ServiceExecution::NativeHelper
             {

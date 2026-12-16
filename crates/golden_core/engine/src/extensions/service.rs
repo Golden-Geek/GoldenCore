@@ -170,6 +170,25 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         scope: &LocalId,
         layout: NativeStreamLayout,
     ) -> ContractResult<NativeStreamSubscription> {
+        self.native_stream_worker(publisher)?
+            .subscribe_stream(publisher, scope, layout)
+    }
+
+    /// Open a bounded live BGRA8 sRGB stream with straight alpha on the application's
+    /// negotiated D3D11 backend. Saturated slots drop the newest live frame.
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    pub fn subscribe_native_d3d11(
+        &self,
+        publisher: &ExtensionLease,
+        scope: &LocalId,
+        extent: golden_video::Extent2D,
+        slots: u8,
+    ) -> ContractResult<crate::application::NativeD3d11Subscription> {
+        self.native_stream_worker(publisher)?
+            .subscribe_d3d11(publisher, scope, extent, slots)
+    }
+
+    fn native_stream_worker(&self, publisher: &ExtensionLease) -> ContractResult<Arc<NativeWorker>> {
         publisher.check()?;
         let registry = self.extension_registry();
         let package = &publisher.identity().selection.package;
@@ -184,17 +203,13 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 "native stream publisher generation changed",
             )));
         }
-        registry
-            .native
-            .get(package)
-            .ok_or_else(|| {
-                Box::new(Diagnostic::new(
-                    DiagnosticPhase::Invoke,
-                    DiagnosticCode::Unavailable,
-                    "native stream publisher is unavailable",
-                ))
-            })?
-            .subscribe_stream(publisher, scope, layout)
+        registry.native.get(package).cloned().ok_or_else(|| {
+            Box::new(Diagnostic::new(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Unavailable,
+                "native stream publisher is unavailable",
+            ))
+        })
     }
 
     /// Subscribes one trusted app consumer to an approved native service event.

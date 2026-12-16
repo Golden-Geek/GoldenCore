@@ -8,6 +8,7 @@ repository.workspace = true
 
 [features]
 wasm-extensions = ["dep:golden_wasm"]
+native-d3d11-streams = ["dep:golden_video", "golden_video/d3d11"]
 
 [dependencies]
 golden_application.workspace = true
@@ -31,9 +32,16 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 golden_core_macros = { path = "../support/macros" }
 ts-rs.workspace = true
 
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+golden_video = { path = "../../golden_video", optional = true }
+
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
 tempfile.workspace = true
+golden_time.workspace = true
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dev-dependencies]
+windows = { version = "=0.61.3", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 
 [[bench]]
 name = "tick"

@@ -234,6 +234,8 @@ fn run(
     let grace = match negotiate(control, &mut pipe, identity, clock, routes) {
         Ok(mut session) => {
             control.streams.set_negotiated(session.supports_shared_streams());
+            #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+            control.streams.gpu.set_negotiated(session.supports_d3d11_streams());
             if ready.send(Ok(())).is_err() {
                 control.cancel();
             }
@@ -259,6 +261,8 @@ fn run(
         }
     };
     control.streams.set_negotiated(false);
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    control.streams.gpu.set_negotiated(false);
     streams.disconnect();
     drop(pipe);
     retire(grace, || process.terminate(1), |time| process.wait_tree(time));
@@ -273,18 +277,23 @@ fn negotiate(
     routes: NativeRoutes,
 ) -> ContractResult<NativeSession> {
     let expires = clock + NATIVE_HANDSHAKE_TIMEOUT;
+    let features = [
+        control.streams.can_offer().then(|| NativeFeature {
+            id: NATIVE_SHARED_STREAM_FEATURE
+                .parse()
+                .expect("native shared stream feature ID"),
+            required: false,
+        }),
+        #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+        control.streams.gpu.can_offer().then(|| NativeFeature {
+            id: crate::extensions::native_helper::NATIVE_D3D11_STREAM_FEATURE
+                .parse()
+                .expect("native D3D11 feature ID"),
+            required: false,
+        }),
+    ];
     let policy = NativeHostPolicy {
-        features: control
-            .streams
-            .can_offer()
-            .then(|| NativeFeature {
-                id: NATIVE_SHARED_STREAM_FEATURE
-                    .parse()
-                    .expect("native shared stream feature ID"),
-                required: false,
-            })
-            .into_iter()
-            .collect(),
+        features: features.into_iter().flatten().collect(),
         routes: routes.fingerprints()?,
         max_frame_bytes: MAX_NATIVE_FRAME_BYTES,
         to_host_credit: CONTROL_BUDGET,
@@ -366,7 +375,7 @@ fn drive(
             NativeWrite::Sent => continue,
             NativeWrite::StreamOffered(id) => {
                 control.lease.check()?;
-                streams.send_mapping(id, process, pipe, now + FRAME_IO)?;
+                streams.send_backing(id, process, pipe, now + FRAME_IO)?;
                 continue;
             }
             NativeWrite::Expired(id) => {

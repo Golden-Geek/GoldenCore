@@ -13,6 +13,9 @@ use crate::extensions::{
     native_helper::{NativeStreamFrame, NativeStreamLayout},
 };
 
+#[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+pub(in super::super) mod gpu;
+
 #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
 mod owner;
 #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
@@ -87,14 +90,22 @@ pub(super) struct StreamTraffic {
     requests: mpsc::SyncSender<StreamRequest>,
     owner_budget: Arc<RequestQuota>,
     host_budget: Arc<RequestQuota>,
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    pub(super) gpu: gpu::GpuTraffic,
 }
 
 pub(super) struct StreamRequest {
     scope: LocalId,
     layout: NativeStreamLayout,
-    mailbox: Arc<Mutex<Mailbox>>,
+    backing: RequestBacking,
     // Both permits stay in the owner until explicit detach or verified tree retirement.
     _permits: [QuotaPermit; 2],
+}
+
+enum RequestBacking {
+    Mapping(Arc<Mutex<Mailbox>>),
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    Gpu(gpu::GpuRequest),
 }
 
 impl StreamTraffic {
@@ -102,6 +113,7 @@ impl StreamTraffic {
     pub(super) fn new(
         scopes: BTreeSet<LocalId>,
         host_budget: Arc<RequestQuota>,
+        #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))] gpu: gpu::GpuTraffic,
     ) -> (Self, mpsc::Receiver<StreamRequest>) {
         let (requests, receiver) = mpsc::sync_channel(STREAMS_PER_HELPER);
         (
@@ -111,6 +123,8 @@ impl StreamTraffic {
                 requests,
                 owner_budget: Arc::new(RequestQuota::new(STREAMS_PER_HELPER, MAPPING_BUDGET_PER_HELPER)),
                 host_budget,
+                #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+                gpu,
             },
             receiver,
         )
@@ -151,16 +165,32 @@ impl StreamTraffic {
             as usize;
         // Charge both the mapped pages and the worst-case copy queue of one frame per slot.
         let bytes = capacity.next_multiple_of(MAPPING_GRANULARITY) + capacity;
+        let mailbox = Arc::new(Mutex::new(Mailbox::default()));
+        self.enqueue(scope, layout, RequestBacking::Mapping(mailbox.clone()), bytes)?;
+        let subscription = NativeStreamSubscription {
+            lease: lease.clone(),
+            mailbox,
+        };
+        lease.check()?;
+        Ok(subscription)
+    }
+
+    fn enqueue(
+        &self,
+        scope: &LocalId,
+        layout: NativeStreamLayout,
+        backing: RequestBacking,
+        bytes: usize,
+    ) -> ContractResult<()> {
         let reserve = |quota: &Arc<RequestQuota>| {
             quota
                 .reserve(bytes)
                 .map_err(|_| issue(DiagnosticCode::Busy, "native stream capacity exhausted"))
         };
-        let mailbox = Arc::new(Mutex::new(Mailbox::default()));
         let request = StreamRequest {
             scope: scope.clone(),
             layout,
-            mailbox: mailbox.clone(),
+            backing,
             _permits: [reserve(&self.owner_budget)?, reserve(&self.host_budget)?],
         };
         self.requests.try_send(request).map_err(|error| match error {
@@ -168,13 +198,7 @@ impl StreamTraffic {
             mpsc::TrySendError::Disconnected(_) => {
                 issue(DiagnosticCode::Unavailable, "native stream owner disconnected")
             }
-        })?;
-        let subscription = NativeStreamSubscription {
-            lease: lease.clone(),
-            mailbox,
-        };
-        lease.check()?;
-        Ok(subscription)
+        })
     }
 }
 

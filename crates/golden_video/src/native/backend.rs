@@ -627,6 +627,7 @@ impl Backend for D3d11Backend {
             }
             let native = self.native.as_mut().ok_or(BackendError::DeviceLost)?;
             if native.device.removed() {
+                self.control.withdraw_shared_texture_target();
                 return Err(BackendError::DeviceLost);
             }
             native.inputs.ensure(plan)?;
@@ -640,6 +641,7 @@ impl Backend for D3d11Backend {
             )
             .map_err(|_| {
                 if native.device.removed() {
+                    self.control.withdraw_shared_texture_target();
                     BackendError::DeviceLost
                 } else {
                     BackendError::AllocationFailed
@@ -787,7 +789,11 @@ impl D3d11Backend {
             time
         };
         let native = self.native.as_mut().ok_or(BackendError::DeviceLost)?;
-        if token.device != self.generation || native.device.removed() {
+        if token.device != self.generation {
+            return Err(BackendError::DeviceLost);
+        }
+        if native.device.removed() {
+            self.control.withdraw_shared_texture_target();
             return Err(BackendError::DeviceLost);
         }
         if !native.completion.can_submit() {
@@ -1126,12 +1132,17 @@ impl D3d11Backend {
                 completion,
             }));
         }
-        if removed { Err(BackendError::DeviceLost) } else { Ok(()) }
+        if removed {
+            self.control.withdraw_shared_texture_target();
+            return Err(BackendError::DeviceLost);
+        }
+        Ok(())
     }
 
     fn observe_completion(&mut self) -> Result<CompletionToken, BackendError> {
         let native = self.native.as_mut().ok_or(BackendError::DeviceLost)?;
         if native.device.removed() {
+            self.control.withdraw_shared_texture_target();
             return Err(BackendError::DeviceLost);
         }
         let completed = native
@@ -1139,6 +1150,7 @@ impl D3d11Backend {
             .completed(&native.device, self.generation)
             .map_err(|_| {
                 if native.device.removed() {
+                    self.control.withdraw_shared_texture_target();
                     BackendError::DeviceLost
                 } else {
                     BackendError::SubmissionFailed
@@ -1165,6 +1177,7 @@ impl D3d11Backend {
     }
 
     fn reset_native(&mut self, device: DeviceGeneration) -> Result<(), BackendError> {
+        self.control.withdraw_shared_texture_target();
         // SAFETY: metadata query on this worker's retained old device, before its destruction.
         #[cfg(all(test, feature = "qualification"))]
         if let Some(native) = &self.native
@@ -1183,6 +1196,7 @@ impl D3d11Backend {
 
 impl Drop for D3d11Backend {
     fn drop(&mut self) {
+        self.control.withdraw_shared_texture_target();
         if let Some(request) = self.control.topology.take() {
             let _ = request
                 .result

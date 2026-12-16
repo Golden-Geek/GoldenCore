@@ -10,7 +10,8 @@ repository.workspace = true
 audio-extensions = ["dep:golden_audio", "golden_audio/analysis", "golden_audio/playback", "dep:serde", "dep:serde_json"]
 graph-extensions = ["dep:serde", "dep:uuid"]
 wasm-extensions = ["golden_engine/wasm-extensions"]
-video-extensions-d3d11 = ["dep:golden_video", "golden_video/extensions", "golden_video/d3d11"]
+video-extensions-d3d11 = ["dep:golden_video", "golden_video/extensions", "golden_video/d3d11", "golden_engine/native-d3d11-streams"]
+native-d3d11-streams = ["golden_engine/native-d3d11-streams"]
 video-extensions-wgpu = ["dep:golden_video", "golden_video/extensions", "golden_video/wgpu-backend"]
 
 [dependencies]

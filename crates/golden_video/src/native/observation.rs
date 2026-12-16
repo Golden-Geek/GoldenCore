@@ -148,9 +148,29 @@ pub struct D3d11Control {
     pub(super) source_notifier: Arc<Mutex<Option<golden_io::WorkerNotifier>>>,
     output_notifier: Arc<Mutex<Option<golden_io::WorkerNotifier>>>,
     state: Arc<Mutex<D3d11Snapshot>>,
+    shared_texture_revision: Arc<golden_io::RevisionSource>,
     sources: Arc<Mutex<Vec<SourceRegistration>>>,
     outputs: Arc<Mutex<OutputRegistry>>,
     pub(super) texture_allocations: super::allocations::TextureAllocations,
+}
+
+/// Admits texture sharing on one initialized renderer device lifetime.
+#[derive(Clone, Debug)]
+pub struct SharedTextureTarget {
+    adapter: AdapterId,
+    revision: golden_io::RevisionGuard,
+}
+
+impl SharedTextureTarget {
+    /// Exact hardware adapter of the admitted renderer device.
+    pub fn adapter(&self) -> AdapterId {
+        self.adapter
+    }
+
+    /// Checks device identity without waiting for the renderer.
+    pub fn is_live(&self) -> bool {
+        self.revision.is_current()
+    }
 }
 
 #[derive(Clone)]
@@ -288,6 +308,20 @@ impl D3d11Control {
         *self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    /// Capture the exact initialized adapter and a fence that expires on device replacement or shutdown.
+    pub fn shared_texture_target(&self) -> Option<SharedTextureTarget> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if !state.initialized || state.device.is_none() {
+            return None;
+        }
+        let adapter = state.adapter?;
+        let reader = self.shared_texture_revision.reader();
+        Some(SharedTextureTarget {
+            adapter,
+            revision: reader.guard_at(reader.current()),
+        })
+    }
+
     /// Copies metadata for the fixed configured consumers, without GPU polling or native
     /// resources. Busy, unavailable and failed deliveries never advance these acceptance tokens.
     pub fn output_snapshots(&self) -> Vec<OutputSnapshot> {
@@ -408,7 +442,16 @@ impl D3d11Control {
     }
 
     pub(super) fn update(&self, update: impl FnOnce(&mut D3d11Snapshot)) {
-        update(&mut self.state.lock().unwrap_or_else(|error| error.into_inner()));
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let previous = (state.initialized, state.adapter, state.device);
+        update(&mut state);
+        if previous != (state.initialized, state.adapter, state.device) {
+            self.shared_texture_revision.advance();
+        }
+    }
+
+    pub(super) fn withdraw_shared_texture_target(&self) {
+        self.update(|state| state.initialized = false);
     }
 
     /// Bounded source metadata. This does not poll any native endpoint or retain GPU objects.

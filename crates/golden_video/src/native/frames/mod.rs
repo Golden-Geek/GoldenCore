@@ -159,6 +159,7 @@ pub struct GpuFrameStream {
     clock: Option<Arc<dyn GpuFrameClock>>,
     sampling: GpuFrameSampling,
     timing: Option<super::timing::Clock>,
+    live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// Writers serialize their bounded update, but a renderer can always read the last
@@ -193,6 +194,7 @@ impl GpuFrameStream {
             clock: None,
             sampling: GpuFrameSampling::default(),
             timing: None,
+            live: None,
         }
     }
     fn with_recent_frame(
@@ -228,6 +230,15 @@ impl GpuFrameStream {
     /// Adapter required by every source image and renderer import.
     pub fn adapter(&self) -> AdapterId {
         self.adapter
+    }
+    /// Binds this consumer view to a nonblocking, permanently revocable lifetime.
+    /// Revocation withdraws the image even from a clone installed in a render plan.
+    pub fn guarded_by(mut self, is_live: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        let previous = self.live.take();
+        self.live = Some(Arc::new(move || {
+            is_live() && previous.as_ref().is_none_or(|guard| guard())
+        }));
+        self
     }
     /// Release obsolete committed slots before allocating an image for a new clock epoch.
     /// Existing renderers retain their copied pixels; this is not an explicit withdrawal.
@@ -323,6 +334,14 @@ impl GpuFrameStream {
         self.sample_after(instant, None)
     }
     pub(super) fn sample_after(&self, instant: Instant, last: Option<(u64, Instant)>) -> Option<Sample> {
+        if self.live.as_ref().is_some_and(|guard| !guard()) {
+            return Some(Sample {
+                sequence: u64::MAX,
+                image: None,
+                frame: None,
+                position: None,
+            });
+        }
         let state = self.publication.current.load();
         if state.withheld {
             return None;

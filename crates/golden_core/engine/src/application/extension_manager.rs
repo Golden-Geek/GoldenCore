@@ -33,6 +33,8 @@ mod development;
 use development::{DevelopmentEdit, DevelopmentRequest, DevelopmentRevisions, DevelopmentSessions, attachments};
 pub use development::{ExtensionDevelopmentCandidate, ExtensionDevelopmentSession};
 mod native;
+#[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+pub use native::NativeD3d11Subscription;
 pub use native::{NativeEventSubscription, NativeStreamSample, NativeStreamSubscription};
 use native::{NativeOwners, NativeRoutes};
 pub(crate) use native::{NativeWorker, PendingNativeCall, supports_native_helpers};
@@ -294,6 +296,17 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     fn state(&self) -> &Arc<ManagerState> {
         &self.runtime.inner.extension_manager
+    }
+
+    /// Attach the application's native renderer and its GPU storage allowance. Only a live
+    /// renderer can negotiate texture sharing when a helper starts. Replacing or removing
+    /// the binding withdraws existing texture streams and begins their retirement.
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    pub fn set_native_d3d11_backend(
+        &self,
+        backend: Option<(golden_video::native::D3d11Control, golden_video::native::GpuFrameBudget)>,
+    ) {
+        self.state().native_owners.set_d3d11_backend(backend);
     }
 
     /// Builds the offline SDK for this host's advertised contracts.

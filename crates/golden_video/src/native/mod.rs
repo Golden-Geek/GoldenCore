@@ -53,7 +53,8 @@ pub use memory::{
     AdapterMemorySnapshot, MemoryAdmissionError, MemoryQueryError, MemorySegmentSnapshot, query_adapter_memory,
 };
 pub use observation::{
-    D3d11Control, D3d11Snapshot, NativeFailure, OutputSnapshot, OutputState, SourceObservationSnapshot,
+    D3d11Control, D3d11Snapshot, NativeFailure, OutputSnapshot, OutputState, SharedTextureTarget,
+    SourceObservationSnapshot,
 };
 pub use outputs::topology::OutputAttachment;
 pub use pipeline::{MAX_PROCEDURE_PARAMETERS, PROCEDURE_PARAMETERS, Procedure, ProcedureLayout, ProcedureProgram};

@@ -18,6 +18,8 @@ use super::extension_error;
 mod stream;
 mod traffic;
 use stream::StreamTraffic;
+#[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+pub use stream::gpu::NativeD3d11Subscription;
 pub use stream::{NativeStreamSample, NativeStreamSubscription};
 pub use traffic::NativeEventSubscription;
 pub(super) use traffic::NativeRoutes;
@@ -43,6 +45,8 @@ pub(super) struct NativeOwners {
     slots: Mutex<Slots>,
     #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
     stream_budget: Arc<RequestQuota>,
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    d3d11: Arc<stream::gpu::Backends>,
 }
 
 impl Default for NativeOwners {
@@ -51,6 +55,8 @@ impl Default for NativeOwners {
             slots: Mutex::default(),
             #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
             stream_budget: Arc::new(RequestQuota::new(16, 128 * 1024 * 1024)),
+            #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+            d3d11: Arc::default(),
         }
     }
 }
@@ -117,6 +123,23 @@ impl NativeWorker {
         self.0.streams.subscribe(publisher, scope, layout)
     }
 
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    pub(crate) fn subscribe_d3d11(
+        &self,
+        publisher: &ExtensionLease,
+        scope: &LocalId,
+        extent: golden_video::Extent2D,
+        slots: u8,
+    ) -> ContractResult<NativeD3d11Subscription> {
+        if !publisher.same(&self.0.lease) {
+            return Err(extension_error(
+                DiagnosticCode::StaleGeneration,
+                "native D3D11 publisher generation changed",
+            ));
+        }
+        self.0.streams.subscribe_d3d11(publisher, scope, extent, slots)
+    }
+
     pub(crate) fn watch_availability(&self, registry: &Arc<ArcSwap<RegistrySnapshot>>) {
         *self.0.registry.lock().expect("native availability watch poisoned") = Some(Arc::downgrade(registry));
     }
@@ -164,6 +187,16 @@ impl NativeControl {
 }
 
 impl NativeOwners {
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    pub(super) fn set_d3d11_backend(
+        &self,
+        backend: Option<(golden_video::native::D3d11Control, golden_video::native::GpuFrameBudget)>,
+    ) {
+        let slots = self.slots.lock().expect("native owners poisoned");
+        if !slots.closed {
+            self.d3d11.set(backend);
+        }
+    }
     pub(super) fn start(
         &self,
         lease: ExtensionLease,
@@ -175,7 +208,14 @@ impl NativeOwners {
         #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
         {
             let (traffic, owner) = NativeTraffic::new(&routes, host_budget);
-            let (streams, mapping_owner) = StreamTraffic::new(routes.stream_scopes.clone(), self.stream_budget.clone());
+            #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+            let gpu = stream::gpu::GpuTraffic::new(routes.d3d11_scopes.clone(), self.d3d11.clone());
+            let (streams, mapping_owner) = StreamTraffic::new(
+                routes.stream_scopes.clone(),
+                self.stream_budget.clone(),
+                #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+                gpu,
+            );
             let control = self.reserve(lease, incumbent, traffic, streams)?;
             match worker::start(&control, launch, routes, owner, mapping_owner) {
                 Ok(()) => Ok(Arc::new(NativeWorker(control))),
@@ -239,6 +279,8 @@ impl NativeOwners {
     pub(super) fn close(&self) {
         let mut slots = self.slots.lock().expect("native owners poisoned");
         slots.closed = true;
+        #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+        self.d3d11.set(None);
         for owner in &slots.owners {
             owner.cancel();
         }

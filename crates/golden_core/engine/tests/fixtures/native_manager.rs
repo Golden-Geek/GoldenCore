@@ -25,6 +25,9 @@ use golden_core::{
 use golden_io::owned_process::{CONTROL_HANDLE_ARGUMENT, take_inherited_control};
 use serde_json::json;
 
+#[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+#[path = "native_d3d11.rs"]
+mod d3d11;
 #[path = "native_routes.rs"]
 mod routes;
 #[path = "native_streams.rs"]
@@ -65,6 +68,14 @@ impl ProjectLifecycle for TestNode {
 
 pub(super) fn run() {
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    if args
+        .get(1)
+        .is_some_and(|argument| argument == "--native-d3d11-hardware")
+    {
+        d3d11::verify();
+        return;
+    }
     if args.get(1).is_some_and(|argument| argument == "--native-descendant") {
         thread::sleep(Duration::from_secs(120));
     } else if args
@@ -88,6 +99,11 @@ fn helper(args: &[std::ffi::OsString]) {
     let mut pipe = unsafe { take_inherited_control(args.last().unwrap()) }.unwrap();
     let mode = fs::read_to_string("mode.txt").unwrap();
     assert!(!Path::new("../unlisted.dat").exists());
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    if mode == "d3d11" {
+        d3d11::helper(pipe);
+        return;
+    }
     if matches!(mode.as_str(), "tree" | "invalid") {
         let mut starts = fs::OpenOptions::new()
             .create(true)

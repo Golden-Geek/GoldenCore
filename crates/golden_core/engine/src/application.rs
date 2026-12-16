@@ -15,6 +15,8 @@ mod extension_catalog;
 mod extension_commands;
 mod extension_gestures;
 mod extension_manager;
+#[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+pub use extension_manager::NativeD3d11Subscription;
 pub use extension_manager::{NativeEventSubscription, NativeStreamSample, NativeStreamSubscription};
 pub(crate) use extension_manager::{NativeWorker, PendingNativeCall, supports_native_helpers};
 mod extension_observation;

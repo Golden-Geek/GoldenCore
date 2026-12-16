@@ -22,6 +22,8 @@ use crate::native::{
 use crate::runtime::{CompletionToken, DeviceGeneration};
 use crate::{PixelFormat, TextureDescriptor};
 
+pub(super) const PUBLICATION_SLOTS: usize = 3;
+
 /// Admission or copy failure for a shared D3D11 input.
 #[derive(Debug, thiserror::Error)]
 pub enum SharedTextureError {
@@ -92,7 +94,7 @@ impl SharedTexturePublisher {
         {
             return Err(SharedTextureError::Layout);
         }
-        let count = if recent.is_some() { 4 } else { 3 };
+        let count = PUBLICATION_SLOTS + usize::from(recent.is_some());
         let bytes = descriptor
             .byte_len()
             .ok()
@@ -145,7 +147,7 @@ impl SharedTexturePublisher {
     /// The caller must keep it valid, ready for reading and immutable until this call
     /// returns. For textures created with a keyed mutex, use [Self::copy_keyed].
     pub unsafe fn copy(&mut self, handle: BorrowedHandle<'_>, origin: [u32; 2]) -> Result<bool, SharedTextureError> {
-        self.copy_shared(handle, origin, None)
+        self.copy_shared(handle, origin, None, false)
     }
 
     /// Attempt a keyed handoff from a synchronized producer. The input must have
@@ -158,7 +160,16 @@ impl SharedTexturePublisher {
         read_key: u64,
         return_key: u64,
     ) -> Result<bool, SharedTextureError> {
-        self.copy_shared(handle, origin, Some((read_key, return_key)))
+        self.copy_shared(handle, origin, Some((read_key, return_key)), false)
+    }
+
+    pub(super) fn copy_stream_slot(
+        &mut self,
+        handle: BorrowedHandle<'_>,
+        read_key: u64,
+        return_key: u64,
+    ) -> Result<bool, SharedTextureError> {
+        self.copy_shared(handle, [0, 0], Some((read_key, return_key)), true)
     }
 
     fn copy_shared(
@@ -166,6 +177,7 @@ impl SharedTexturePublisher {
         handle: BorrowedHandle<'_>,
         origin: [u32; 2],
         keys: Option<(u64, u64)>,
+        retain_until_terminal: bool,
     ) -> Result<bool, SharedTextureError> {
         use std::sync::atomic::Ordering::Acquire;
         let fault = self.fault.code.load(Acquire);
@@ -224,9 +236,12 @@ impl SharedTexturePublisher {
             }
         }
         loop {
-            let completed = self.completion.completed(&self.device, self.generation)?;
-            if completed.serial >= serial {
-                break;
+            match self.completion.completed(&self.device, self.generation) {
+                Ok(completed) if completed.serial >= serial => break,
+                Err(error) if !retain_until_terminal || self.device.removed() => return Err(error.into()),
+                // The native helper's control owner has its own deadline and can terminate
+                // the process, but this worker retains the copy until completion or device loss.
+                Ok(_) | Err(_) => {}
             }
             std::thread::sleep(Duration::from_micros(100));
         }

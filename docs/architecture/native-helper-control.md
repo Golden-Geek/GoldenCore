@@ -126,11 +126,28 @@ into a separate budgeted render pool and observes GPU completion before it
 releases to key 0 and sends the wire release. A discarded image still returns
 the keyed mutex before wire release, including a frame crossing close. The
 owned-process fixture checks actual pixels, adapter mismatch, crossed close
-and outstanding-frame retirement on a hardware adapter. Production admission
-requires sharing grants and a live backend on the published generation.
+and outstanding-frame retirement on a hardware adapter.
 [D3D11 ingress](../../crates/golden_video/src/native/frames/shared_texture_slots.rs)
 · [Hardware fixture](../../crates/golden_video/tests/fixtures/native_d3d11_stream.rs)
 · [Keyed mutex](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgikeyedmutex-acquiresync)
+
+On Windows x64, an application registers an initialized Golden Video renderer
+and its storage budget with `ExtensionManager::set_native_d3d11_backend`.
+Native workers advertise D3D11 at launch only when this renderer is live and
+the package has GPU, shared-stream, and external-handle grants for a common
+scope. `ProductionRuntime::subscribe_native_d3d11` checks the exact published
+generation and scope again and captures the current renderer lifetime. This
+trusted app API exposes an accepted stream as a guarded render source.
+
+GPU allocation, copying, and completion run on a bounded ingress worker, so
+heartbeat, replies and close remain on the control owner. Wire release follows
+keyed handoff. Live frame overflow drops the newest frame. The owner charges
+input and render slots against its own budget and the host-wide budget. Golden
+Video also holds its storage charge through the last in-flight render use.
+Revocation, adapter loss, changing the renderer binding or dropping the
+subscription withdraw pixels from already installed plans. Shared input slots
+stay charged until detach or verified tree retirement and GPU completion.
+[Managed renderer fixture](../../crates/golden_core/engine/tests/fixtures/native_d3d11.rs)
 An expired acknowledgement or failed transfer closes the helper channel and retains
 the mapping through verified tree retirement. [Production fixture](../../crates/golden_core/engine/tests/fixtures/native_streams.rs)
 
