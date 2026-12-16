@@ -65,6 +65,10 @@ export async function buildProject({ root, host, dependencies = [], output, oper
 		for (const variant of manifest.variants ?? []) {
 			if (variant?.path !== undefined) assetNames.add(variant.path);
 		}
+		if (!Array.isArray(manifest.contributes ?? [])) fail('invalid_package', 'contributes must be an array.');
+		for (const contribution of manifest.contributes ?? []) {
+			if (contribution?.wasm !== undefined) assetNames.add(contribution.wasm);
+		}
 		for (const name of assetNames) {
 			claim(name);
 			add(name, inputs.asset(authoredPath(inputs.root, name, 'Asset'), remaining));

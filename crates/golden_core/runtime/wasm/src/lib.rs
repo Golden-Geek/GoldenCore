@@ -18,11 +18,11 @@ mod clock;
 use clock::EpochClock;
 
 /// Largest accepted portable core module.
-pub const MAX_MODULE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_MODULE_BYTES: usize = golden_extensions::MAX_WASM_MODULE_BYTES as usize;
 /// Maximum linear memory for an instance.
 pub const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum bytes in either direction of the binary ABI.
-pub const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
+pub const MAX_PAYLOAD_BYTES: usize = golden_extensions::MAX_PACKED_BYTES as usize;
 /// Maximum compiled images retained by one runtime.
 pub const MAX_COMPILED_ENTRIES: usize = 8;
 /// Maximum combined size of those compiled images.

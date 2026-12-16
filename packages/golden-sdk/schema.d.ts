@@ -1,4 +1,4 @@
-import type { Field, NamedSchema, Schema, SchemaDocument, TaggedVariant } from './generated/wire.js';
+import type { Field, NamedSchema, PackedScalar, Schema, SchemaDocument, TaggedVariant } from './generated/wire.js';
 
 type Data<T> = T extends object ? { readonly [K in keyof T]: Data<T[K]> } : T;
 type Shape<K extends Schema['kind']> = Data<Extract<Schema, { kind: K }>>;
@@ -17,6 +17,7 @@ export const schema: {
 	record(fields: readonly Data<Field>[]): Shape<'record'>;
 	taggedUnion(tag: string, variants: readonly Data<TaggedVariant>[]): Shape<'taggedUnion'>;
 	list(item: Node, maxItems: number, minItems?: number): Shape<'list'>;
+	packedArray(element: PackedScalar, maxItems: number, minItems?: number): Shape<'packedArray'>;
 	named(id: string): Shape<'named'>;
 	field(name: string, value: Node, required?: boolean): Data<Field>;
 	variant(id: string, fields: readonly Data<Field>[]): Data<TaggedVariant>;

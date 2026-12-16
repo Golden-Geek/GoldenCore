@@ -6,9 +6,10 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::{
-    ContractResult, LocalId, QualifiedId,
-    canonical::MAX_SAFE_INTEGER,
+    ContractResult, LocalId, MAX_PACKED_BYTES, PackedScalar, QualifiedId,
+    canonical_json::MAX_SAFE_INTEGER,
     diagnostic::{child_path, invalid_contract, invalid_payload},
+    packed::PackedLayout,
     payload,
 };
 
@@ -111,6 +112,13 @@ pub enum Schema {
         max_items: u32,
         item: Box<Schema>,
     },
+    /// Root-only Wasm array whose elements have a fixed little-endian representation.
+    PackedArray {
+        element: PackedScalar,
+        #[serde(default)]
+        min_items: u32,
+        max_items: u32,
+    },
     Named {
         id: LocalId,
     },
@@ -152,6 +160,9 @@ pub struct SchemaDocument {
 }
 
 impl SchemaDocument {
+    pub(crate) fn packed_layout(&self) -> Option<PackedLayout> {
+        packed_layout(&self.root)
+    }
     pub fn check(&self, limits: SchemaLimits) -> ContractResult<()> {
         self.checked_fields(limits).map(|_| ())
     }
@@ -173,6 +184,12 @@ impl SchemaDocument {
                     "duplicate named schema",
                 ));
             }
+        }
+        if self.packed_layout().is_some() && !self.definitions.is_empty() {
+            return Err(invalid_contract(
+                "/definitions",
+                "packed array roots have no definitions",
+            ));
         }
         checker.schema(&self.root, "/root", 1)?;
         for definition in &self.definitions {
@@ -280,6 +297,21 @@ impl<'a> SchemaCheck<'a> {
                 }
                 self.schema(item, &child_path(path, "item"), depth + 1)?;
             }
+            Schema::PackedArray {
+                element,
+                min_items,
+                max_items,
+            } => {
+                if path != "/root"
+                    || min_items > max_items
+                    || *max_items as usize > MAX_PACKED_BYTES as usize / element.width()
+                {
+                    return Err(invalid_contract(
+                        path,
+                        "packed arrays require a root layout within the binary byte limit",
+                    ));
+                }
+            }
             Schema::Named { id } => {
                 let definition = *self
                     .definitions
@@ -346,6 +378,32 @@ pub struct ReferenceUse<'a> {
 }
 
 impl CompiledSchema {
+    /// Whether this endpoint exchanges a packed numeric Wasm array.
+    pub fn is_packed(&self) -> bool {
+        packed_layout(&self.root).is_some()
+    }
+
+    /// Validates and encodes a native numeric array for the declared Wasm layout.
+    pub fn encode_packed(&self, value: &Value, byte_limit: u32) -> ContractResult<Vec<u8>> {
+        packed_layout(&self.root)
+            .ok_or_else(|| invalid_payload("", "expected a packed array contract"))?
+            .encode(value, byte_limit)
+    }
+
+    /// Checks the complete little-endian payload before returning its numeric values.
+    pub fn decode_packed(&self, bytes: &[u8], byte_limit: u32) -> ContractResult<Value> {
+        packed_layout(&self.root)
+            .ok_or_else(|| invalid_payload("", "expected a packed array contract"))?
+            .decode(bytes, byte_limit)
+    }
+
+    /// Validates a packed payload without retaining its decoded values.
+    pub fn check_packed_bytes(&self, bytes: &[u8], byte_limit: u32) -> ContractResult<()> {
+        packed_layout(&self.root)
+            .ok_or_else(|| invalid_payload("", "expected a packed array contract"))?
+            .check_bytes(bytes, byte_limit)
+    }
+
     /// Decode a bounded wire payload and validate its complete structural shape.
     pub fn decode(&self, bytes: &[u8]) -> ContractResult<Value> {
         self.decode_scoped(bytes, |_| Ok(()))
@@ -357,6 +415,12 @@ impl CompiledSchema {
         bytes: &[u8],
         mut admit: impl FnMut(ReferenceUse<'_>) -> Result<(), String>,
     ) -> ContractResult<Value> {
+        if self.is_packed() {
+            return Err(invalid_payload(
+                "",
+                "packed arrays require the declared binary wire format",
+            ));
+        }
         let value = payload::decode(bytes, self.limits)?;
         self.value(&self.root, &value, "", &mut admit)?;
         Ok(value)
@@ -373,6 +437,9 @@ impl CompiledSchema {
         value: &Value,
         mut admit: impl FnMut(ReferenceUse<'_>) -> Result<(), String>,
     ) -> ContractResult<()> {
+        if let Some(layout) = packed_layout(&self.root) {
+            return layout.encode(value, MAX_PACKED_BYTES).map(|_| ());
+        }
         payload::check_value(value, self.limits)?;
         self.value(&self.root, value, "", &mut admit)
     }
@@ -548,6 +615,10 @@ impl CompiledSchema {
                         .collect::<Option<_>>()?,
                 )
             }
+            Schema::PackedArray { min_items, .. } => {
+                *remaining = remaining.checked_sub(*min_items)?;
+                Value::Array(vec![Value::from(0); *min_items as usize])
+            }
             Schema::Named { id } => self.example(&self.definitions[id], remaining)?,
         })
     }
@@ -583,6 +654,7 @@ impl CompiledSchema {
                 .collect::<Vec<_>>()
                 .join(" | "),
             Schema::List { item, .. } => format!("Array<{}>", self.ts_type(item, definitions)),
+            Schema::PackedArray { .. } => "Array<number>".into(),
             Schema::Named { id } => match definitions {
                 Some(name) => format!("{name}[{}]", quoted(id.as_str())),
                 None => self.ts_type(&self.definitions[id], None),
@@ -613,6 +685,22 @@ fn canonical_uuid(value: &Value) -> Option<Uuid> {
 
 fn quoted(text: &str) -> String {
     serde_json::to_string(text).expect("string serializes to JSON")
+}
+
+fn packed_layout(root: &Schema) -> Option<PackedLayout> {
+    let Schema::PackedArray {
+        element,
+        min_items,
+        max_items,
+    } = root
+    else {
+        return None;
+    };
+    Some(PackedLayout {
+        element: *element,
+        min_items: *min_items,
+        max_items: *max_items,
+    })
 }
 
 fn ts_record(fields: Vec<String>) -> String {

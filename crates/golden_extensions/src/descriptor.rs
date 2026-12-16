@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ArchiveLimits, ContentDigest, ContractId, ContractKey, ContractResult, LocalId, Namespace, QualifiedId,
-    SchemaDocument, SchemaLimits, canonical::canonical_serialized, diagnostic::invalid_contract,
+    ArchiveLimits, ContentDigest, ContractId, ContractKey, ContractResult, LocalId, MAX_PACKED_BYTES, Namespace,
+    QualifiedId, SchemaDocument, SchemaLimits, canonical::canonical_serialized, diagnostic::invalid_contract,
 };
 
 pub const SDK_ABI: u32 = 1;
@@ -79,8 +79,12 @@ pub struct FeatureBudget {
 
 impl FeatureBudget {
     pub(crate) fn check(&self, limits: SchemaLimits) -> ContractResult<()> {
-        if !(1..=limits.max_payload_bytes).contains(&self.max_input_bytes)
-            || !(1..=limits.max_payload_bytes).contains(&self.max_output_bytes)
+        self.check_directions(limits.max_payload_bytes, limits.max_payload_bytes)
+    }
+
+    fn check_directions(&self, input_limit: u32, output_limit: u32) -> ContractResult<()> {
+        if !(1..=input_limit).contains(&self.max_input_bytes)
+            || !(1..=output_limit).contains(&self.max_output_bytes)
             || !(1..=MAX_INVOCATION_MS).contains(&self.timeout_ms)
         {
             return Err(invalid_contract(
@@ -214,7 +218,53 @@ impl ContractDescriptor {
                 "the default implementation must belong to the contract owner",
             ));
         }
-        self.budget.check(limits)?;
+        let packed_input = self.input.packed_layout();
+        let packed_output = self.output.packed_layout();
+        if packed_input.is_some() || packed_output.is_some() {
+            if !self.classes.contains(&ExecutionClass::Wasm)
+                || !self
+                    .classes
+                    .iter()
+                    .all(|class| matches!(class, ExecutionClass::Wasm | ExecutionClass::Rust))
+                || self.cardinality != Cardinality::Single
+                || !self
+                    .participation
+                    .iter()
+                    .all(|mode| matches!(mode, Participation::Provide | Participation::Replace))
+            {
+                return Err(invalid_contract(
+                    "/classes",
+                    "packed arrays require a single Wasm decision",
+                ));
+            }
+        }
+        if self
+            .contribution
+            .as_ref()
+            .is_some_and(|schema| schema.packed_layout().is_some())
+        {
+            return Err(invalid_contract(
+                "/contribution",
+                "packed arrays are supported only in decision payloads",
+            ));
+        }
+        self.budget.check_directions(
+            packed_input.map_or(limits.max_payload_bytes, |_| MAX_PACKED_BYTES),
+            packed_output.map_or(limits.max_payload_bytes, |_| MAX_PACKED_BYTES),
+        )?;
+        for (field, layout, budget) in [
+            ("input", packed_input, self.budget.max_input_bytes),
+            ("output", packed_output, self.budget.max_output_bytes),
+        ] {
+            if let Some(layout) = layout
+                && u64::from(layout.max_items) * layout.element.width() as u64 > u64::from(budget)
+            {
+                return Err(invalid_contract(
+                    &format!("/{field}"),
+                    "packed array bound exceeds the feature byte budget",
+                ));
+            }
+        }
         if self.permissions.len() > MAX_REGISTRATIONS {
             return Err(invalid_contract(
                 "/permissions",

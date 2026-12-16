@@ -11,10 +11,12 @@ use serde_json::{Map, Value};
 use ts_rs::TS;
 
 use crate::{
-    ContentDigest, ContractAvailability, ContractDescriptor, ContractResult, HostDescription, PackageArtifact,
-    PackageId, PackageVersion, SchemaDocument, SchemaLimits, ServiceDescriptor, canonical::canonical_serialized,
-    diagnostic::invalid_contract, payload::decode_bounded_json,
+    ContentDigest, ContractAvailability, ContractDescriptor, ContractResult, ExecutionClass, HostDescription,
+    PackageArtifact, PackageId, PackageVersion, SchemaDocument, SchemaLimits, ServiceDescriptor,
+    canonical::canonical_serialized, diagnostic::invalid_contract, payload::decode_bounded_json,
 };
+
+mod wasm;
 
 /// Portable definitions from an immutable publisher archive.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -146,8 +148,14 @@ impl SdkExport {
         let mut features: Vec<_> = features.into_iter().collect();
         features.sort_by(|(left, _), (right, _)| left.key.cmp(&right.key));
         let mut export = Reference::default();
+        let mut guest = wasm::GuestKit::default();
         for (index, (descriptor, availability)) in features.into_iter().enumerate() {
             export.feature(index, descriptor, availability, limits)?;
+            if descriptor.classes.contains(&ExecutionClass::Wasm)
+                && matches!(availability, ContractAvailability::Available)
+            {
+                guest.add(descriptor);
+            }
         }
         for (index, descriptor) in services.iter().enumerate() {
             export.service(index, descriptor, limits)?;
@@ -161,15 +169,19 @@ impl SdkExport {
             export.aliases, export.features, export.services,
         );
         let examples = serde_json::json!({"features": export.feature_examples, "services": export.service_examples});
-        Ok(Self {
-            files: [
-                metadata,
-                ("contracts.d.ts", declarations.into_bytes()),
-                ("examples.json", crate::canonical_bytes(&examples)?),
-                ("REFERENCE.md", reference.into_bytes()),
-            ]
-            .into(),
-        })
+        let mut files: BTreeMap<_, _> = [
+            metadata,
+            ("contracts.d.ts", declarations.into_bytes()),
+            ("examples.json", crate::canonical_bytes(&examples)?),
+        ]
+        .into();
+        if let Some((source, instructions)) = guest.render() {
+            files.insert("wasm_guest.rs", source.into_bytes());
+            files.insert("wasm_guest_Cargo.toml", wasm::CARGO_TEMPLATE.as_bytes().to_vec());
+            reference.push_str(&instructions);
+        }
+        files.insert("REFERENCE.md", reference.into_bytes());
+        Ok(Self { files })
     }
 }
 

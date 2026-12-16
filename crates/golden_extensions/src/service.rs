@@ -69,6 +69,9 @@ impl ServiceDescriptor {
             })?;
             for (field, schema) in [("input", &method.input), ("output", &method.output)] {
                 let path = format!("{path}/{field}");
+                if schema.packed_layout().is_some() {
+                    return Err(invalid_contract(&path, "service methods require structured payloads"));
+                }
                 let count = schema.checked_fields(limits).map_err(|mut error| {
                     error.details.path.insert_str(0, &path);
                     error

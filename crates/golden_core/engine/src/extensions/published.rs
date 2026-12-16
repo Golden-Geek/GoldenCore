@@ -106,6 +106,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     }
 
     /// Invokes a declared package decision off the control actor through its checked wire schemas.
+    /// Packed array inputs use the descriptor's binary layout. Structured inputs use UTF-8 JSON.
     /// The caller and selected route are rechecked before releasing a successful result.
     pub fn invoke_published_decision(
         &self,

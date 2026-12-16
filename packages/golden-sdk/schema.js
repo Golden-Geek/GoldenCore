@@ -11,6 +11,7 @@ export const schema = /* @__PURE__ */ Object.freeze({
 	record: (fields) => ({ kind: 'record', fields }),
 	taggedUnion: (tag, variants) => ({ kind: 'taggedUnion', tag, variants }),
 	list: (item, maxItems, minItems = 0) => ({ kind: 'list', item, maxItems, minItems }),
+	packedArray: (element, maxItems, minItems = 0) => ({ kind: 'packedArray', element, maxItems, minItems }),
 	named: (id) => ({ kind: 'named', id }),
 	field: (name, value, required = true) => ({ name, schema: value, required }),
 	variant: (id, fields) => ({ id, fields }),

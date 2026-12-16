@@ -25,6 +25,8 @@ use crate::{
 };
 
 const BEHAVIOR_PATH: &str = "behavior.js";
+/// Maximum size of a core Wasm module shipped in an extension package.
+pub const MAX_WASM_MODULE_BYTES: u32 = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub enum PackageFormat {
@@ -579,10 +581,15 @@ impl PackageManifest {
                 ));
             }
             let variant = entry.variant.as_ref().and_then(|id| variants.get(id).copied());
-            if let Some(module) = &entry.wasm
-                && (!module.as_str().ends_with(".wasm") || !file_table.contains_key(module))
+            if entry.execution_class() == Some(ExecutionClass::Wasm)
+                && let Some(module) = entry.wasm.as_ref().or_else(|| variant.map(|variant| &variant.path))
             {
-                return Err(invalid_package(&path, "Wasm binding requires a declared .wasm file"));
+                if !module.as_str().ends_with(".wasm") || !file_table.contains_key(module) {
+                    return Err(invalid_package(&path, "Wasm binding requires a declared .wasm file"));
+                }
+                if file_table[module].bytes > MAX_WASM_MODULE_BYTES {
+                    return Err(invalid_package(&path, "Wasm module exceeds the 2 MiB limit"));
+                }
             }
             check_contribution_binding(entry, variant, self.behavior.is_some(), &path)?;
         }

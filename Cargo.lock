@@ -2931,6 +2931,7 @@ dependencies = [
 name = "golden_wasm"
 version = "0.1.0"
 dependencies = [
+ "golden_extensions",
  "golden_io",
  "sha2 0.10.9",
  "thiserror 2.0.18",

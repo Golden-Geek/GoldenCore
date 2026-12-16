@@ -196,21 +196,28 @@ impl RegistrySnapshot {
             .0
             .validate(&input)
             .map_err(|error| annotate(error, descriptor, "input"))?;
-        let input = serde_json::to_vec(&input).map_err(|_| {
+        let wire = feature
+            .entry
+            .guest_wire
+            .as_ref()
+            .expect("prepared guest has wire schemas");
+        let encoding_error = |_| {
             diagnostic(
                 DiagnosticPhase::Invoke,
                 DiagnosticCode::InvalidPayload,
                 key,
                 "extension input could not be encoded",
             )
-        })?;
+        };
+        let input = if wire.0.is_packed() {
+            let value = serde_json::to_value(input).map_err(encoding_error)?;
+            wire.0.encode_packed(&value, descriptor.budget.max_input_bytes)?
+        } else {
+            serde_json::to_vec(&input).map_err(encoding_error)?
+        };
         let output = self.invoke_guest_wire(
             descriptor,
-            feature
-                .entry
-                .guest_wire
-                .as_ref()
-                .expect("prepared guest has wire schemas"),
+            wire,
             &implementation,
             Cow::Owned(input),
             CompiledSchema::decode,
@@ -293,10 +300,49 @@ impl RegistrySnapshot {
                 "extension input exceeds the feature budget",
             ));
         }
-        decode(input_schema, &input).map_err(annotate_binding)?;
-        let output = worker.invoke_before(&binding.declaration, input.into_owned(), budget, deadline);
+        let wasm = binding.declaration.execution_class() == Some(ExecutionClass::Wasm);
+        let payload = if input_schema.is_packed() {
+            input_schema
+                .check_packed_bytes(&input, budget.max_input_bytes)
+                .map_err(annotate_binding)?;
+            input.into_owned()
+        } else {
+            let value = decode(input_schema, &input).map_err(annotate_binding)?;
+            if wasm {
+                canonical_bytes(&value).map_err(annotate_binding)?
+            } else {
+                input.into_owned()
+            }
+        };
+        let output = worker.invoke_before(&binding.declaration, payload, budget, deadline);
         lease.check().map_err(annotate_binding)?;
-        decode(output_schema, &output.map_err(annotate_binding)?).map_err(annotate_binding)
+        let output = output.map_err(annotate_binding)?;
+        let value = if output_schema.is_packed() {
+            output_schema
+                .decode_packed(&output, budget.max_output_bytes)
+                .map_err(annotate_binding)?
+        } else {
+            let value = decode(output_schema, &output).map_err(annotate_binding)?;
+            if wasm && canonical_bytes(&value).map_err(annotate_binding)? != output {
+                return Err(annotate_binding(diagnostic(
+                    DiagnosticPhase::Invoke,
+                    DiagnosticCode::InvalidPayload,
+                    &binding.key.contract,
+                    "Wasm output is not canonical JSON",
+                )));
+            }
+            value
+        };
+        if wasm && std::time::Instant::now() >= deadline {
+            return Err(annotate_binding(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::Timeout,
+                &binding.key.contract,
+                "Wasm output did not finish validation before the deadline",
+            )));
+        }
+        lease.check().map_err(annotate_binding)?;
+        Ok(value)
     }
 
     pub(crate) fn with_publication(

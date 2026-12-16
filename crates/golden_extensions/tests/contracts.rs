@@ -6,6 +6,53 @@ fn host() -> HostDescription {
 }
 
 #[test]
+fn packed_schema_validates_exact_width_finite_values_and_endpoint_budget() {
+    let input: SchemaDocument = serde_json::from_value(json!({
+        "root":{"kind":"packedArray","element":"f64","minItems":1,"maxItems":131072}
+    }))
+    .unwrap();
+    let compiled = input.clone().compile().unwrap();
+    let value = json!([-0.5, 1.25]);
+    let little_endian = [-0.5_f64, 1.25_f64]
+        .into_iter()
+        .flat_map(f64::to_le_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(compiled.encode_packed(&value, MAX_PACKED_BYTES).unwrap(), little_endian);
+    assert_eq!(compiled.decode_packed(&little_endian, MAX_PACKED_BYTES).unwrap(), value);
+    assert!(
+        compiled
+            .decode_packed(&f64::INFINITY.to_le_bytes(), MAX_PACKED_BYTES)
+            .is_err()
+    );
+    assert!(compiled.decode_packed(&little_endian[1..], MAX_PACKED_BYTES).is_err());
+    assert!(compiled.decode_packed(&little_endian, 8).is_err());
+    assert!(compiled.decode_packed(&[], MAX_PACKED_BYTES).is_err());
+    assert!(compiled.decode(b"[0]").is_err());
+    assert!(
+        compiled
+            .decode_packed(&vec![0; MAX_PACKED_BYTES as usize], MAX_PACKED_BYTES)
+            .is_ok()
+    );
+    assert!(
+        compiled
+            .decode_packed(&vec![0; MAX_PACKED_BYTES as usize + 8], u32::MAX)
+            .is_err()
+    );
+
+    let mut contract = host().contracts.remove(0).descriptor;
+    contract.input = input;
+    contract.budget.max_input_bytes = MAX_PACKED_BYTES;
+    assert!(contract.check(SchemaLimits::default()).is_err());
+    contract.classes = [ExecutionClass::Wasm].into();
+    contract.check(SchemaLimits::default()).unwrap();
+    contract.budget.max_output_bytes = MAX_PACKED_BYTES;
+    assert!(contract.check(SchemaLimits::default()).is_err());
+    contract.budget.max_output_bytes = 1024;
+    contract.budget.max_input_bytes -= 8;
+    assert!(contract.check(SchemaLimits::default()).is_err());
+}
+
+#[test]
 fn identifiers_are_canonical_and_owned_explicitly() {
     let owner: Namespace = "studio.levels".parse().unwrap();
     let id: ContractId = "studio.levels.gain.transform".parse().unwrap();
