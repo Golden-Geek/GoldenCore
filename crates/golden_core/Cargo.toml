@@ -8,6 +8,8 @@ repository.workspace = true
 
 [features]
 wasm-extensions = ["golden_engine/wasm-extensions"]
+video-extensions-d3d11 = ["dep:golden_video", "golden_video/extensions", "golden_video/d3d11"]
+video-extensions-wgpu = ["dep:golden_video", "golden_video/extensions", "golden_video/wgpu-backend"]
 
 [dependencies]
 golden_application.workspace = true
@@ -16,6 +18,7 @@ golden_graph.workspace = true
 golden_model.workspace = true
 golden_parameters.workspace = true
 golden_values.workspace = true
+golden_video = { path = "../golden_video", optional = true }
 golden_engine = { path = "engine" }
 golden_core_macros = { path = "support/macros" }
 golden_host_desktop = { path = "hosts/desktop" }
@@ -25,6 +28,7 @@ golden_script = { path = "runtime/script" }
 golden_transport_server = { path = "hosts/transport" }
 
 [dev-dependencies]
+golden_time.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

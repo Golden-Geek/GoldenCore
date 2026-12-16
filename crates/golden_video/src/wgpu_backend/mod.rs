@@ -61,6 +61,7 @@ pub struct ReadbackOutput {
 }
 
 /// App-neutral configuration for the portable renderer.
+#[derive(Default)]
 pub struct WgpuConfig {
     /// Available bindings. Allocations are made only for outputs demanded by the active plan.
     pub outputs: Vec<ReadbackOutput>,

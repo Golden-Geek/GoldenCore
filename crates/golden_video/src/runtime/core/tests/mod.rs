@@ -1,6 +1,11 @@
 mod baseline;
 #[cfg(all(windows, feature = "qualification", feature = "d3d11"))]
 mod native_extension;
+#[cfg(all(
+    feature = "extensions",
+    any(all(windows, feature = "d3d11"), feature = "wgpu-backend")
+))]
+mod package_recovery;
 mod presentation;
 mod unwind;
 

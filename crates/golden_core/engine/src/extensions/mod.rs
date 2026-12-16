@@ -19,6 +19,7 @@ mod authored;
 mod commands;
 pub(crate) mod guest;
 mod modifiers;
+mod prepared;
 mod project_choices;
 mod published;
 mod service;
@@ -30,6 +31,8 @@ pub(crate) use authored::{
 pub(crate) use modifiers::{
     DecisionModifiers, modifier_selection_changed, modifier_selections, validate_modifier_candidate,
 };
+pub(crate) use prepared::prepare_module_contributions;
+pub use prepared::{ContributionInput, PreparedContribution};
 pub(crate) use published::prepare_published_decisions;
 pub use published::{PublishedDecision, PublishedDecisionDescription};
 pub(crate) use service::prepare_services;
@@ -46,6 +49,7 @@ pub(crate) struct PublishedRoutes {
     pub(crate) decisions: published::PublishedDecisions,
     pub(crate) services: service::PublishedServices,
     pub(crate) views: view::PublishedViews,
+    pub(crate) modules: prepared::PreparedModules,
 }
 
 struct ContractEntry {
@@ -53,6 +57,7 @@ struct ContractEntry {
     signature: Option<Opaque>,
     implementations: BTreeMap<QualifiedId, Opaque>,
     catalog: bool,
+    module_prepare: Option<prepared::Prepare>,
     guest_wire: Option<GuestWire>,
     modifier_adapter: Option<Opaque>,
     project_choice_path: Option<Vec<LocalId>>,
@@ -396,6 +401,13 @@ impl RegistrySnapshot {
                     .iter()
                     .filter(|(_, view)| kept(&view.package))
                     .map(|(id, view)| (id.clone(), view.clone()))
+                    .collect(),
+                modules: self
+                    .published
+                    .modules
+                    .iter()
+                    .filter(|(_, module)| kept(&module.selection.package))
+                    .map(|(key, module)| (key.clone(), module.clone()))
                     .collect(),
             },
             epoch,
@@ -754,6 +766,7 @@ impl ExtensionBuilder<'_> {
             signature,
             implementations: BTreeMap::new(),
             catalog: false,
+            module_prepare: None,
             guest_wire,
             modifier_adapter: None,
             project_choice_path: None,
@@ -770,6 +783,45 @@ pub struct ModuleExtensions<'a> {
 }
 
 impl ModuleExtensions<'_> {
+    /// Registers a module-owned prepared contribution and advertises its execution class.
+    /// Call only from the host configuration that provides the matching runtime backend.
+    pub fn prepared_contribution<T: Send + Sync + 'static>(
+        &mut self,
+        descriptor: ContractDescriptor,
+        prepare: impl Fn(ContributionInput<'_>) -> ContractResult<T> + Send + Sync + 'static,
+    ) -> ContractResult<()> {
+        let key = descriptor.key.clone();
+        let class = descriptor.classes.first().copied();
+        if descriptor.classes.len() != 1
+            || !matches!(class, Some(ExecutionClass::Video | ExecutionClass::Audio))
+            || descriptor.cardinality != Cardinality::Multiple
+            || descriptor.participation != [Participation::Contribute].into()
+            || descriptor.contribution.is_none()
+            || descriptor.default_implementation.is_some()
+            || descriptor.selection != SelectionScope::None
+            || descriptor.preparation != PreparationPolicy::Prepare
+        {
+            return Err(diagnostic(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::InvalidContract,
+                &key,
+                "module preparation requires one media execution class and a contribution schema",
+            ));
+        }
+        let owner = descriptor.owner.clone();
+        self.register(&owner, |builder| {
+            builder.insert(descriptor, ContractAvailability::Available, None)?;
+            builder.registry.classes.insert(class.expect("checked module class"));
+            builder
+                .registry
+                .contracts
+                .get_mut(&key)
+                .expect("registered module contract")
+                .module_prepare = Some(Box::new(move |input| prepare(input).map(|value| Arc::new(value) as _)));
+            Ok(())
+        })
+    }
+
     /// Adds the given module's contracts with an explicit namespace owner.
     pub fn register(
         &mut self,

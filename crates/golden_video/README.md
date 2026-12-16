@@ -40,6 +40,12 @@ The implemented foundations are:
   and step order, the published linear premultiplied RGBA texture, and an optional
   upstream color texture. Declare state read before its first step write in
   `previousTick`. The reset phase must produce that state.
+- A Golden host opts in with `golden_core/video-extensions-wgpu` or
+  `golden_core/video-extensions-d3d11` and registers
+  `register_video_extensions` during module startup. The registry prepares
+  approved contributions before it publishes them. Fetch a
+  `PreparedContribution<PreparedVideoProgram>` by its `ImplementationKey`
+  and bind the invocation with that contribution's lease identity and guard.
 - The video worker checks the package generation at preparation, installation and
   submission. One instance advances on primary ticks. Consumers sample the same
   GPU texture and can resample it to their own extents. Revocation clears the

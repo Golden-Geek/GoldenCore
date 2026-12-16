@@ -951,6 +951,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     decisions: prepare_published_decisions(&base, &plan)?,
                     services: prepare_services(&base, &plan)?,
                     views: prepare_views(&plan, &artifacts)?,
+                    modules: Default::default(),
                 };
                 let mut blueprints =
                     prepare_blueprints::<T>(&base, &plan, |key| published.decisions.contains_key(key))?;
@@ -979,7 +980,21 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     }
                 }
                 let guests = prepare_guests(&admission.manager.guest_host, &base, &plan, &artifacts, &mut prepare)?;
-                Ok((blueprints, authored, guests, prepare, published))
+                let modules = crate::extensions::prepare_module_contributions(
+                    &base,
+                    &plan,
+                    &artifacts,
+                    &grants,
+                    &development_attachments,
+                    &prepare,
+                )?;
+                Ok((
+                    blueprints,
+                    authored,
+                    guests,
+                    prepare,
+                    PublishedRoutes { modules, ..published },
+                ))
             })();
             match prepared {
                 Ok((blueprints, authored, guests, prepare, published)) => {
@@ -1359,6 +1374,9 @@ fn prepare_blueprints<T: ProjectLifecycle>(
     contributions
         .iter()
         .filter_map(|entry| {
+            if base.prepares_module(entry) {
+                return None;
+            }
             if entry
                 .declaration
                 .execution_class()
