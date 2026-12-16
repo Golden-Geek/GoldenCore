@@ -24,8 +24,14 @@ Choose the portable tool directory when prompted, then choose a parent
 folder for the project. The action exports the running host's SDK into the
 generated starter. A host can provide the bundle in its `golden-author-tool`
 resource directory or set `GOLDEN_EXTENSION_TOOL_ROOT` to an existing bundle.
-When using the shared Golden desktop host, allow `create_extension` in the
-main workbench window's Tauri permissions.
+When using the shared Golden desktop host, allow `create_extension` and
+`manage_extensions` in the main workbench window's Tauri permissions.
+
+Use **File → Manage Extensions…** to install an archive, review the exact
+revision's permissions, and apply it. **Registry** shows registered contracts
+and their available implementations. To capture the same registry from a
+local launch, pass `--export-extension-registry PATH`. The output is taken
+after restoring the profile and applying earlier extension launch operations.
 
 The assembler builds a fresh directory from the supplied binaries and the
 locked workspace dependencies. File times and permissions are normalized so

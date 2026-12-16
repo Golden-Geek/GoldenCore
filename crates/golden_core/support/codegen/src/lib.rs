@@ -239,9 +239,9 @@ pub fn generate_graph_ui_bindings(out_dir: &Path) {
 pub fn generate_extension_contract_bindings(out_dir: &Path) {
     use golden_extensions::{
         AuthoredType, AuthoredTypeIdentity, CompatibilityReport, ContractRequirement, DecisionChoice, Diagnostic,
-        ExtensionStatus, HostDescription, ImplementationKey, ModifierSelection, PackageInspection, PackageManifest,
-        PackageVersion, PublisherDescription, ResolutionImpact, ResolutionPlan, RevokedGrant, SDK_ABI,
-        ServiceAvailability, WireCounter,
+        ExtensionManagerReply, ExtensionManagerRequest, ExtensionStatus, HostDescription, ImplementationKey,
+        ModifierSelection, PackageInspection, PackageManifest, PackageVersion, PublisherDescription, ResolutionImpact,
+        ResolutionPlan, RevokedGrant, SDK_ABI, ServiceAvailability, WireCounter,
     };
 
     if out_dir.exists() {
@@ -265,6 +265,8 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<ResolutionImpact>(&config, "ResolutionImpact");
     export_binding::<ServiceAvailability>(&config, "ServiceAvailability");
     export_binding::<ExtensionStatus>(&config, "ExtensionStatus");
+    export_binding::<ExtensionManagerRequest>(&config, "ExtensionManagerRequest");
+    export_binding::<ExtensionManagerReply>(&config, "ExtensionManagerReply");
     export_binding::<RevokedGrant>(&config, "RevokedGrant");
     export_binding::<ModifierSelection>(&config, "ModifierSelection");
     export_binding::<DecisionChoice>(&config, "DecisionChoice");

@@ -16,10 +16,10 @@ use crate::{
     blueprints::BlueprintDecl,
     extensions::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
-        ExtensionLease, GrantSet, MAX_REGISTRATIONS, ModifierSelection, PackageArtifact, PackageId, PackageOrigin,
-        PackageProfile, PackageSelection, PackageStore, Participation, PermissionScope, PreparedAuthoredType,
-        PublishedRoutes, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, SdkExport, WireCounter,
-        extension_blueprint_id,
+        ExtensionActivationReview, ExtensionLease, ExtensionRegistryReport, GrantSet, MAX_REGISTRATIONS,
+        ModifierSelection, PackageArtifact, PackageId, PackageOrigin, PackageProfile, PackageSelection, PackageStore,
+        Participation, PermissionKind, PermissionScope, PreparedAuthoredType, PublishedRoutes, QualifiedId,
+        RegistrySnapshot, ResolutionInput, ResolutionPlan, SdkExport, WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestWorker, QuotaPermit, RequestQuota},
         modifier_selections, prepare_published_decisions, prepare_services, resolve_extensions, sort_diagnostics,
         validate_modifier_candidate,
@@ -279,6 +279,121 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
     pub fn publisher_sdk(&self, selection: &PackageSelection) -> ContractResult<SdkExport> {
         let artifact = self.state().store()?.staged(&selection.package, selection.digest)?;
         SdkExport::publisher(&artifact)
+    }
+
+    /// Reads the exact active resolution and registered contracts without a frontend.
+    pub fn registry_report(&self) -> ContractResult<ExtensionRegistryReport> {
+        let _publication = self.state().begin_publish()?;
+        let registry = self.runtime.extension_registry();
+        Ok(ExtensionRegistryReport {
+            status: self.status(),
+            contracts: registry.description().contracts.clone(),
+            builtins: registry.builtin_implementations().collect(),
+            plan: registry.plan().cloned(),
+        })
+    }
+
+    /// Compares the exact installed bytes with the current local selection without preparing guest code.
+    pub fn review_activation(&self, selection: &PackageSelection) -> ContractResult<ExtensionActivationReview> {
+        let state = self.state();
+        let _publication = state.begin_publish()?;
+        let registry = self.runtime.extension_registry();
+        let store = state.store()?;
+        let profile = store.profile()?;
+        let proposed = store.staged(&selection.package, selection.digest)?;
+        let current_digest = profile.enabled.get(&selection.package).copied();
+        let current = current_digest.and_then(|digest| {
+            store
+                .staged(&selection.package, digest)
+                .ok()
+                .map(|artifact| artifact.inspection())
+        });
+        let affected_dependents = registry.plan().map_or_else(Vec::new, |plan| {
+            plan.required_disable(&[selection.package.clone()].into())
+                .into_iter()
+                .filter(|id| id != &selection.package)
+                .collect()
+        });
+        let grants = state
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .effective_grants(profile.grants);
+        let approved = proposed
+            .manifest()
+            .permissions
+            .iter()
+            .map(PermissionScope::from)
+            .filter(|scope| grants.allows(&proposed, scope))
+            .collect();
+        Ok(ExtensionActivationReview {
+            epoch: registry.epoch(),
+            proposed: proposed.inspection(),
+            current_digest,
+            current,
+            approved,
+            affected_dependents,
+        })
+    }
+
+    /// Saves the explicitly approved scopes for a reviewed revision without activating it.
+    pub fn approve_activation(
+        &self,
+        selection: &PackageSelection,
+        epoch: WireCounter,
+        permissions: &BTreeSet<PermissionScope>,
+    ) -> ContractResult<()> {
+        let state = self.state();
+        let _publication = state.begin_publish()?;
+        self.check_review_epoch(epoch)?;
+        if permissions
+            .iter()
+            .any(|permission| permission.kind == PermissionKind::NativeHelper)
+        {
+            return Err(extension_error(
+                DiagnosticCode::Unsupported,
+                "native helper trust requires separate approval",
+            ));
+        }
+        if state
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .unsaved
+            .is_some()
+        {
+            return Err(extension_error(
+                DiagnosticCode::Deferred,
+                "confirm the current registry before approving a revision",
+            ));
+        }
+        state.store()?.approve_staged(selection, permissions)
+    }
+
+    /// Enables or updates an exact reviewed revision through the ordinary publication fence.
+    pub fn apply_reviewed(&self, selection: &PackageSelection, epoch: WireCounter) -> ContractResult<ExtensionStatus> {
+        self.check_review_epoch(epoch)?;
+        let change = if self.status().confirmed_enabled.contains_key(&selection.package) {
+            ExtensionChange::Update {
+                selection: selection.clone(),
+            }
+        } else {
+            ExtensionChange::Enable {
+                selection: selection.clone(),
+            }
+        };
+        let prepared = self.prepare_candidate(Some(change), None, Some(epoch))?;
+        self.commit(prepared)
+    }
+
+    fn check_review_epoch(&self, epoch: WireCounter) -> ContractResult<()> {
+        if self.runtime.extension_registry().epoch() != epoch {
+            return Err(extension_error(
+                DiagnosticCode::StaleGeneration,
+                "the registry changed. Review the revision again",
+            ));
+        }
+        Ok(())
     }
 
     /// Installs a checked artifact without enabling it.
@@ -558,13 +673,14 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
     }
 
     fn prepare_change(&self, change: Option<ExtensionChange>) -> ContractResult<PreparedExtensionChange<T>> {
-        self.prepare_candidate(change, None)
+        self.prepare_candidate(change, None, None)
     }
 
     fn prepare_candidate(
         &self,
         change: Option<ExtensionChange>,
         request: Option<DevelopmentRequest>,
+        reviewed_epoch: Option<WireCounter>,
     ) -> ContractResult<PreparedExtensionChange<T>> {
         let state = self.state();
         let store = state.store()?;
@@ -598,6 +714,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 change.as_ref(),
                 development_edit.as_ref(),
                 &development,
+                reviewed_epoch,
             )?;
             Ok::<_, Box<Diagnostic>>((parts, development, development_edit))
         })();
@@ -639,6 +756,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         change: Option<&ExtensionChange>,
         development_edit: Option<&DevelopmentEdit>,
         development: &DevelopmentRevisions,
+        reviewed_epoch: Option<WireCounter>,
     ) -> ContractResult<PreparedParts<T>> {
         let expected = store.profile()?;
         let grants = admission
@@ -714,6 +832,12 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             })
             .map_err(control_error)?
             .output?;
+        if reviewed_epoch.is_some_and(|epoch| base.epoch() != epoch) {
+            return Err(extension_error(
+                DiagnosticCode::StaleGeneration,
+                "the registry changed. Review the revision again",
+            ));
+        }
         let selection: Vec<_> = enabled
             .iter()
             .map(|(package, digest)| PackageSelection {

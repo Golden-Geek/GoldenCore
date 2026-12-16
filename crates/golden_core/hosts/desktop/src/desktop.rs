@@ -218,6 +218,20 @@ where
                     .extension_launch
                     .push(ExtensionLaunchOperation::Install(PathBuf::from(path.as_ref())));
             }
+            "--export-extension-registry" => {
+                let path = args
+                    .next()
+                    .filter(|value| !value.as_ref().is_empty() && !value.as_ref().starts_with("--"))
+                    .ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::InvalidInput,
+                            "--export-extension-registry requires an output path",
+                        )
+                    })?;
+                parsed
+                    .extension_launch
+                    .push(ExtensionLaunchOperation::ExportRegistry(PathBuf::from(path.as_ref())));
+            }
             flag @ ("--enable-extension" | "--update-extension") => {
                 let missing = || Error::new(ErrorKind::InvalidInput, format!("{flag} requires a package and digest"));
                 let package = args
@@ -660,6 +674,7 @@ where
         .recv_timeout(UI_STARTUP_TIMEOUT)
         .map_err(|error| Error::other(format!("authoritative runtime was not ready: {error}")))?;
     let extension_host = std::sync::Arc::new(runtime.extension_registry().description().clone());
+    let extension_manager = crate::extension_manager::LocalExtensionManager::new(runtime.clone());
     let development = development
         .map(|package| DevelopmentServer::start(runtime.clone(), package))
         .transpose()?;
@@ -691,6 +706,7 @@ where
         },
         WindowServices {
             extension_host,
+            extension_manager,
             native_presentation: presentation,
             plugins: desktop_plugins,
             updates: desktop_updates.filter(|_| !frontend_assets.is_empty() && configured_frontend_url.is_none()),
@@ -757,6 +773,7 @@ fn print_usage() {
     println!("  --automation-shutdown-file PATH  Stop the host when PATH appears.");
     println!("  --export-extension-host PATH  Write the supported extension contracts and exit.");
     println!("  --export-extension-sdk DIRECTORY  Write offline contracts, declarations and examples.");
+    println!("  --export-extension-registry PATH  Write the live local extension registry at startup.");
     println!("  --extension-dev PACKAGE  Authorize a local development session for one package.");
     println!("  --install-extension PATH  Stage a local extension archive.");
     println!("  --enable-extension PACKAGE DIGEST  Enable an exact installed extension revision.");

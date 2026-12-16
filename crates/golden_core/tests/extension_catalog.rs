@@ -22,6 +22,95 @@ use golden_core::{
 use fixture::{CATALOG_TYPE, CatalogNode};
 
 #[test]
+fn local_review_approves_exact_scopes_and_fences_activation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = || PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap();
+    let runtime = || {
+        ProductionRuntime::with_extension_store(
+            create_new_project_engine::<CatalogNode>().unwrap(),
+            UiProjectFileSpec::default(),
+            Some(store()),
+        )
+        .unwrap()
+    };
+    let host = runtime();
+    let manager = host.extensions();
+    let original = manager
+        .stage(fixture::artifact("1.0.0", "Original").archive_bytes().to_vec())
+        .unwrap();
+    manager
+        .apply(ExtensionChange::Enable {
+            selection: original.clone(),
+        })
+        .unwrap();
+    let mut manifest = fixture::artifact("2.0.0", "Updated").manifest().clone();
+    manifest.permissions = serde_json::from_value(serde_json::json!([
+        {"kind":"projectRead", "scope":"read-level", "required":true},
+        {"kind":"projectObserve", "scope":"observe-level", "required":false}
+    ]))
+    .unwrap();
+    let required = PermissionScope::from(&manifest.permissions[0]);
+    let optional = PermissionScope::from(&manifest.permissions[1]);
+    let artifact = PackageArtifact::pack(manifest, Default::default(), ArchiveLimits::default()).unwrap();
+    let update = manager.stage(artifact.archive_bytes().to_vec()).unwrap();
+    let review = manager.review_activation(&update).unwrap();
+    assert_eq!(review.current.as_ref().unwrap().digest, original.digest);
+    assert_eq!(review.proposed.digest, update.digest);
+    assert!(review.approved.is_empty());
+    assert_eq!(
+        manager.apply_reviewed(&update, review.epoch).unwrap_err().code,
+        DiagnosticCode::PermissionDenied
+    );
+    assert_eq!(manager.status().active[&original.package].selection, original);
+
+    let undeclared = PermissionScope {
+        scope: "undeclared".parse().unwrap(),
+        ..required.clone()
+    };
+    assert_eq!(
+        manager
+            .approve_activation(&update, review.epoch, &[required.clone(), undeclared].into())
+            .unwrap_err()
+            .code,
+        DiagnosticCode::PermissionDenied
+    );
+    assert!(!store().grants().unwrap().allows(&artifact, &required));
+    manager
+        .approve_activation(&update, review.epoch, &[required.clone()].into())
+        .unwrap();
+    assert!(store().grants().unwrap().allows(&artifact, &required));
+    assert!(!store().grants().unwrap().allows(&artifact, &optional));
+    assert_eq!(manager.status().active[&original.package].selection, original);
+
+    let independent = fixture::catalog_artifact("studio.independent", "1.0.0", "Independent", None);
+    let independent = manager.stage(independent.archive_bytes().to_vec()).unwrap();
+    manager
+        .apply(ExtensionChange::Enable { selection: independent })
+        .unwrap();
+    assert_eq!(
+        manager.apply_reviewed(&update, review.epoch).unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+    let refreshed = manager.review_activation(&update).unwrap();
+    assert_eq!(refreshed.approved, [required].into());
+    assert_eq!(
+        manager.apply_reviewed(&update, refreshed.epoch).unwrap().active[&update.package].selection,
+        update
+    );
+    assert!(
+        manager
+            .approve_activation(&update, manager.status().epoch, &[optional].into())
+            .is_err()
+    );
+    drop(manager);
+    drop(host);
+    assert_eq!(
+        runtime().extensions().status().active[&update.package].selection,
+        update
+    );
+}
+
+#[test]
 fn a_newer_candidate_finishes_while_older_preflight_is_suspended() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = ProductionRuntime::with_extension_store(

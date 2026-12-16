@@ -364,7 +364,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 "development candidate belongs to a different host",
             ));
         }
-        self.prepare_candidate(None, Some(DevelopmentRequest::Replace(candidate, bytes)))
+        self.prepare_candidate(None, Some(DevelopmentRequest::Replace(candidate, bytes)), None)
     }
 
     /// Publishes a replacement through the normal registry and catalog fence.
@@ -393,7 +393,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             entry.closing = true;
         }
         let stopped = self
-            .prepare_candidate(None, Some(DevelopmentRequest::Disconnect(session.key.clone())))
+            .prepare_candidate(None, Some(DevelopmentRequest::Disconnect(session.key.clone())), None)
             .and_then(|prepared| self.commit(prepared));
         if stopped.is_err() {
             self.fence_development(&session.key);

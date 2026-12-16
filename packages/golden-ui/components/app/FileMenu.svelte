@@ -2,6 +2,7 @@
 	import { executeCommand, getCommandLabel, type CommandId } from '../../store/commands.svelte';
 	import HeaderMenu from './HeaderMenu.svelte';
 	import CreateExtensionDialog from './CreateExtensionDialog.svelte';
+	import ExtensionManagerDialog from './ExtensionManagerDialog.svelte';
 	import type { ContextMenuItem } from '../common/context-menu';
 	import {
 		browserProjectDirectoryLabel,
@@ -23,6 +24,7 @@
 	}: { hasProjectSettings?: boolean; checkUpdates?: () => void } = $props();
 	let uploadInputElement: HTMLInputElement | null = $state(null);
 	let createExtensionOpen = $state(false);
+	let extensionManagerOpen = $state(false);
 
 	const hasDesktopDialogs = hasDesktopHost();
 
@@ -115,6 +117,12 @@
 						createExtensionOpen = true;
 					}
 				},
+				{
+					label: 'Manage Extensions…',
+					action: () => {
+						extensionManagerOpen = true;
+					}
+				},
 				{ separator: true },
 				...settings,
 				...(checkUpdates
@@ -164,6 +172,12 @@
 	<CreateExtensionDialog
 		close={() => {
 			createExtensionOpen = false;
+		}} />
+{/if}
+{#if extensionManagerOpen}
+	<ExtensionManagerDialog
+		close={() => {
+			extensionManagerOpen = false;
 		}} />
 {/if}
 <input

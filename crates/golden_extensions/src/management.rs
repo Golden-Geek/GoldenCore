@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ContentDigest, Diagnostic, PackageId, PackageOrigin, PackageSelection, WireCounter};
+use crate::{
+    ContentDigest, Diagnostic, HostContract, ImplementationKey, PackageId, PackageInspection, PackageOrigin,
+    PackageSelection, PermissionScope, ResolutionPlan, WireCounter,
+};
 
 /// Authoritative identity for an active package generation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -63,4 +66,82 @@ pub struct ExtensionStatus {
     pub retiring: Vec<ActiveExtension>,
     pub diagnostics: Vec<Diagnostic>,
     pub active_but_unsaved: bool,
+}
+
+/// Local review of an exact staged revision before approval or activation.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionActivationReview {
+    pub epoch: WireCounter,
+    pub proposed: PackageInspection,
+    pub current_digest: Option<ContentDigest>,
+    pub current: Option<PackageInspection>,
+    pub approved: BTreeSet<PermissionScope>,
+    pub affected_dependents: Vec<PackageId>,
+}
+
+/// Read-only registry report captured by the local desktop or launch adapter.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionRegistryReport {
+    pub status: ExtensionStatus,
+    pub contracts: Vec<HostContract>,
+    pub builtins: Vec<ImplementationKey>,
+    pub plan: Option<ResolutionPlan>,
+}
+
+/// Requests from the trusted local desktop manager. File choices belong to the desktop host.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ExtensionManagerRequest {
+    Status,
+    Registry,
+    Install,
+    Review {
+        selection: PackageSelection,
+    },
+    Approve {
+        selection: PackageSelection,
+        epoch: WireCounter,
+        permissions: BTreeSet<PermissionScope>,
+    },
+    Apply {
+        selection: PackageSelection,
+        epoch: WireCounter,
+    },
+    Revoke {
+        selection: PackageSelection,
+        permission: PermissionScope,
+    },
+    Disable {
+        package: PackageId,
+    },
+    Remove {
+        package: PackageId,
+    },
+    RetryConfirmation,
+    ExportHostSdk,
+}
+
+/// Reply from a local extension management operation.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ExtensionManagerReply {
+    Status {
+        status: Box<ExtensionStatus>,
+    },
+    Installed {
+        selection: PackageSelection,
+        status: Box<ExtensionStatus>,
+    },
+    Review {
+        review: Box<ExtensionActivationReview>,
+    },
+    Registry {
+        report: Box<ExtensionRegistryReport>,
+    },
+    Exported {
+        directory: String,
+    },
+    Cancelled,
 }

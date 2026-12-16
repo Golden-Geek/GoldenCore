@@ -9,6 +9,7 @@ mod desktop_window;
 mod displays;
 mod extension_authoring;
 mod extension_development;
+mod extension_manager;
 #[cfg(target_os = "windows")]
 mod file_drop;
 mod file_explorer;

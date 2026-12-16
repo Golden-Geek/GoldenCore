@@ -139,6 +139,8 @@ pub enum ExtensionLaunchOperation {
     Disable(PackageId),
     /// Remove installed revisions after disabling the package and retiring its workers.
     Remove(PackageId),
+    /// Write the live local extension registry to a new file.
+    ExportRegistry(PathBuf),
 }
 
 #[derive(Clone)]
@@ -619,6 +621,17 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
             }
             ExtensionLaunchOperation::Remove(package) => {
                 extensions.remove(&package).map_err(Error::other)?;
+            }
+            ExtensionLaunchOperation::ExportRegistry(path) => {
+                let report = extensions.registry_report().map_err(Error::other)?;
+                let parent = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                let mut file = tempfile::NamedTempFile::new_in(parent)?;
+                serde_json::to_writer(&mut file, &report)?;
+                file.as_file().sync_all()?;
+                file.persist_noclobber(path).map_err(|error| error.error)?;
             }
         }
     }

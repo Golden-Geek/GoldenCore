@@ -308,6 +308,28 @@ impl PackageStore {
         self.write_profile(&profile)
     }
 
+    /// Persists an explicit batch of approvals for a staged, inactive revision.
+    pub fn approve_staged(
+        &self,
+        selection: &PackageSelection,
+        permissions: &BTreeSet<PermissionScope>,
+    ) -> ContractResult<()> {
+        let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        if profile.confirmed.get(&selection.package) == Some(&selection.digest) {
+            return Err(store_error(
+                DiagnosticCode::Conflict,
+                "disable this revision before granting additional access",
+            ));
+        }
+        check_installed(&profile, &selection.package, selection.digest)?;
+        let artifact = self.open_content(&selection.package, selection.digest)?;
+        for permission in permissions {
+            profile.grants.set(&artifact, permission, true)?;
+        }
+        self.write_profile(&profile)
+    }
+
     /// Confirms a staged revision with compare-and-swap semantics. A host should
     /// call this only after live preparation and publication have succeeded.
     pub fn confirm(

@@ -5,6 +5,22 @@ use crate::parse_launch_args;
 use golden_transport_server::ExtensionLaunchOperation;
 
 #[test]
+fn registry_export_uses_an_explicit_startup_destination() {
+    let parsed = parse_launch_args(["--headless", "--export-extension-registry", "registry.json"]).unwrap();
+    assert!(matches!(
+        parsed.extension_launch.as_slice(),
+        [ExtensionLaunchOperation::ExportRegistry(path)] if path == &PathBuf::from("registry.json")
+    ));
+    for args in [
+        vec!["--export-extension-registry"],
+        vec!["--export-extension-registry", ""],
+        vec!["--export-extension-registry", "--headless"],
+    ] {
+        assert_eq!(parse_launch_args(args).unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
 fn endpoint_authorization_is_an_explicit_local_launch_flag() {
     let parsed = parse_launch_args(["--headless", "--extension-dev", "studio.levels"]).unwrap();
     assert_eq!(parsed.extension_development.unwrap().to_string(), "studio.levels");
