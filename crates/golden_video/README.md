@@ -32,6 +32,20 @@ The implemented foundations are:
   The Slime fixture exercises agent movement, deposition, diffusion, decay, and reset on both
   backends. Run it on Windows with `cargo test-fast --locked -p golden_video --features
   d3d11,wgpu-backend --test compute_chain -- --include-ignored --test-threads=1`.
+- With `extensions` and a render backend, `extension::PreparedVideoProgram` admits a
+  portable package's video contribution. The contribution points to a JSON program
+  description and declares a scoped GPU permission. Local approval applies to the
+  exact archive digest. Package the program JSON and UTF-8 WGSL as declared assets.
+  The generated `VideoProgram` type describes persistent buffers and textures, reset
+  and step order, the published linear premultiplied RGBA texture, and an optional
+  upstream color texture. Declare state read before its first step write in
+  `previousTick`. The reset phase must produce that state.
+- The video worker checks the package generation at preparation, installation and
+  submission. One instance advances on primary ticks. Consumers sample the same
+  GPU texture and can resample it to their own extents. Revocation clears the
+  published texture at the render boundary. The generation's GPU allocations
+  stay charged through recorded use. Shader admission bounds layout and dispatch
+  counts without assigning a wall-time deadline to shader execution.
 - `ProcedureProgram::compile_wgsl` prepares one source for instanced rendering on native
   D3D11 and portable wgpu. The compute stage updates a GPU instance pool that vertex and
   fragment stages can read. A `RenderOperation::ProcedureView` shares that pool and

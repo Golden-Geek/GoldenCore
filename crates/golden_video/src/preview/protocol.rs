@@ -183,6 +183,8 @@ pub fn export_typescript(directory: impl AsRef<std::path::Path>) -> Result<(), B
     PreviewRequest::export_all(&config)?;
     PreviewResponse::export_all(&config)?;
     crate::web::Input::export_all(&config)?;
+    #[cfg(feature = "extensions")]
+    crate::extension::export_typescript(&config)?;
     std::fs::write(
         directory.join("constants.ts"),
         format!(

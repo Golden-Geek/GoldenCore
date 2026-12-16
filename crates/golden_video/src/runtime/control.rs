@@ -348,7 +348,7 @@ impl VideoRuntime {
         {
             return Err(AdmissionError::InputTooLarge);
         }
-        plan.attach_image_guards(self.config.plan_limits.max_dependencies)
+        plan.attach_source_guards(self.config.plan_limits.max_dependencies)
             .ok_or(AdmissionError::InputTooLarge)?;
         let weight = plan
             .retained_bytes()

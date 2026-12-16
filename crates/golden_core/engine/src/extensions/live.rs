@@ -1,14 +1,14 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
+
+use golden_io::{RevisionGuard, RevisionSource};
 
 use super::guest::{QuotaPermit, RequestQuota};
 use super::{ActiveExtension, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase};
 
 struct LiveLease {
     identity: ActiveExtension,
-    live: AtomicBool,
+    lifetime: RevisionSource,
+    guard: RevisionGuard,
     requests: Arc<RequestQuota>,
 }
 
@@ -18,9 +18,12 @@ pub struct ExtensionLease(Arc<LiveLease>);
 
 impl ExtensionLease {
     pub(crate) fn new(identity: ActiveExtension, requests: Arc<RequestQuota>) -> Self {
+        let lifetime = RevisionSource::default();
+        let guard = lifetime.reader().guard_at(0);
         Self(Arc::new(LiveLease {
             identity,
-            live: AtomicBool::new(true),
+            lifetime,
+            guard,
             requests,
         }))
     }
@@ -32,6 +35,11 @@ impl ExtensionLease {
     /// Returns the identity of the generation that issued this lease.
     pub fn identity(&self) -> &ActiveExtension {
         &self.0.identity
+    }
+
+    /// Bounds work on another module's worker to this same package generation.
+    pub fn guard(&self) -> RevisionGuard {
+        self.0.guard.clone()
     }
 
     /// Checks liveness. An effect still needs admission on its authoritative owner.
@@ -49,7 +57,7 @@ impl ExtensionLease {
     }
 
     pub(crate) fn is_live(&self) -> bool {
-        self.0.live.load(Ordering::Acquire)
+        self.0.guard.is_current()
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {
@@ -57,6 +65,6 @@ impl ExtensionLease {
     }
 
     pub(crate) fn revoke(&self) {
-        self.0.live.store(false, Ordering::Release);
+        self.0.lifetime.advance();
     }
 }

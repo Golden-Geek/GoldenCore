@@ -475,8 +475,11 @@ fn confirmed_catalog_restores_and_shutdown_revokes_retained_leases() {
         })
         .unwrap();
     let previous = first.extension_registry().lease(&selection.package).unwrap();
+    let previous_guard = previous.guard();
+    assert!(previous_guard.is_current());
     drop(first);
     assert!(previous.check().is_err());
+    assert!(!previous_guard.is_current());
     let restored = start();
     assert_eq!(
         restored.extensions().status().active[&selection.package].selection,
@@ -488,6 +491,9 @@ fn confirmed_catalog_restores_and_shutdown_revokes_retained_leases() {
             .any(|item| item.node_type == CATALOG_TYPE)
     }));
     let current = restored.extension_registry().lease(&selection.package).unwrap();
+    let current_guard = current.guard();
+    assert!(current_guard.is_current());
     restored.extensions().shutdown();
     assert!(current.check().is_err());
+    assert!(!current_guard.is_current());
 }

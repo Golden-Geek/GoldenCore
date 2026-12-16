@@ -11,8 +11,13 @@ pub mod browser;
 mod color;
 #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
 pub mod compute;
+#[cfg(any(feature = "extensions", all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+#[path = "compute/declaration.rs"]
+mod compute_declaration;
 #[cfg(feature = "ffmpeg")]
 pub mod decode;
+#[cfg(feature = "extensions")]
+pub mod extension;
 mod identity;
 pub mod image;
 #[cfg(all(windows, target_arch = "x86_64", feature = "ndi"))]

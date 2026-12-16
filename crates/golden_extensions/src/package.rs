@@ -642,6 +642,11 @@ fn check_contribution_binding(
                 && matches!(entry.kind, Participation::Contribute | Participation::Publish)
                 && entry.data.is_some() => {}
         (Some(ExecutionClass::QuickJs), Some(_), None) if has_behavior && entry.variant.is_none() => {}
+        (Some(ExecutionClass::Video), None, None)
+            if entry.variant.is_none()
+                && entry.kind == Participation::Contribute
+                && entry.data.is_some()
+                && entry.permissions.iter().any(|right| right.kind == PermissionKind::Gpu) => {}
         (Some(class), Some(_), Some(variant)) if class == variant.execution => {
             if class == ExecutionClass::NativeHelper
                 && !entry
@@ -910,6 +915,17 @@ impl PackageArtifact {
 
     pub fn archive_bytes(&self) -> &[u8] {
         &self.0.bytes
+    }
+
+    /// Reads one bounded data file with the same duplicate-key rejection as the manifest.
+    pub fn json_file<T: serde::de::DeserializeOwned>(&self, path: &PackagePath, max_bytes: usize) -> ContractResult<T> {
+        let bytes = self
+            .file(path.as_str())
+            .filter(|bytes| bytes.len() <= max_bytes)
+            .ok_or_else(|| invalid_package(path.as_str(), "missing or oversized package data file"))?;
+        decode_bounded_json(bytes, 32, max_bytes.max(1))
+            .and_then(serde_json::from_value)
+            .map_err(|error| invalid_package(path.as_str(), format!("invalid package data file: {error}")))
     }
 
     pub fn file(&self, path: &str) -> Option<&[u8]> {

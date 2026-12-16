@@ -16,6 +16,8 @@ use crate::readback::{PlanReadback, ReadbackSink};
 use crate::runtime::backend::{Backend, BackendError};
 use crate::runtime::{CompletionToken, DeviceGeneration, GenerationInfo, PlanIdentity, RuntimeStartError};
 use crate::{AlphaMode, ColorEncoding, Extent2D, OutputId, PixelFormat, TextureDescriptor};
+#[cfg(feature = "extensions")]
+pub(crate) use pipeline::clear as clear_rgba;
 
 mod canvas;
 mod capture;

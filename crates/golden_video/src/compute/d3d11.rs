@@ -43,6 +43,8 @@ pub struct NativeCompute {
     uniforms: UniformState,
     force_step: bool,
     imported_slot: Option<usize>,
+    #[cfg(feature = "extensions")]
+    revoked: bool,
 }
 
 enum Resource {
@@ -91,6 +93,8 @@ impl NativeCompute {
             uniforms: UniformState::default(),
             force_step: false,
             imported_slot: None,
+            #[cfg(feature = "extensions")]
+            revoked: false,
         })
     }
 
@@ -111,6 +115,19 @@ impl NativeCompute {
         primary: bool,
         input: Option<&ID3D11Texture2D>,
     ) -> ComputeProgress {
+        #[cfg(feature = "extensions")]
+        if invocation.owner_guard().is_some_and(|guard| !guard.is_current()) {
+            if self.revoked {
+                return ComputeProgress::Held;
+            }
+            let Resource::Texture { views, .. } = &self.resources[invocation.output] else {
+                unreachable!("validated compute output");
+            };
+            // SAFETY: the calling render worker owns the context and this output UAV.
+            unsafe { context.ClearUnorderedAccessViewFloat(&views.write, &[0.0; 4]) };
+            self.revoked = true;
+            return ComputeProgress::Revoked;
+        }
         if invocation.uses_primary_ticks() && !primary && self.clock.ready() {
             return ComputeProgress::Held;
         }

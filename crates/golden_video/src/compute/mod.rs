@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use naga::{AddressSpace, ArraySize, ImageClass, ImageDimension, ScalarKind, ShaderStage, StorageAccess, TypeInner};
 use thiserror::Error;
 
+pub use crate::compute_declaration::{ComputeDefinition, ComputeFormat, ComputePass, ComputeResource};
 use crate::{PixelFormat, procedure::clock::Work};
 
 #[cfg(all(windows, feature = "d3d11"))]
@@ -22,17 +23,6 @@ const MAX_PASSES: usize = 16;
 const MAX_INVOCATIONS_PER_PHASE: u64 = 32 * 1024 * 1024;
 const MAX_BUFFER_BYTES: u32 = 64 * 1024 * 1024;
 const MAX_TEXTURE_DIMENSION: u32 = 8192;
-
-/// Persistent compute texture formats supported by both backends.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ComputeFormat {
-    /// One 32-bit floating-point component for simulation state.
-    R32Float,
-    /// Four 8-bit normalized linear components.
-    Rgba8Unorm,
-    /// Four half-precision floating-point components for linear HDR output.
-    Rgba16Float,
-}
 
 impl ComputeFormat {
     fn video(self) -> Option<PixelFormat> {
@@ -59,30 +49,6 @@ impl ComputeFormat {
     }
 }
 
-/// Allocation owned by one instance of a compute program.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ComputeResource {
-    /// A storage buffer, exposed as a WGSL runtime-sized array.
-    StorageBuffer {
-        /// Size in bytes, a multiple of the shader array's stride.
-        bytes: u32,
-    },
-    /// Host-updated uniform data with an exact 16-byte-aligned footprint.
-    UniformBuffer {
-        /// Size in bytes.
-        bytes: u32,
-    },
-    /// A single-level, single-sample 2D texture.
-    Texture {
-        /// Width in texels.
-        width: u32,
-        /// Height in texels.
-        height: u32,
-        /// Storage and sampling format.
-        format: ComputeFormat,
-    },
-}
-
 impl ComputeResource {
     fn bytes(self) -> Option<u64> {
         match self {
@@ -100,28 +66,6 @@ impl ComputeResource {
             _ => None,
         }
     }
-}
-
-/// One compute dispatch. Bindings may refer to different resources in different passes.
-#[derive(Clone, Debug)]
-pub struct ComputePass {
-    /// Name of the WGSL compute entry point.
-    pub entry: String,
-    /// Dispatch counts in workgroups.
-    pub workgroups: [u32; 3],
-    /// Map of group-zero binding numbers to indices in the resource list.
-    pub bindings: BTreeMap<u32, usize>,
-}
-
-/// Resource table and ordered dispatch lists for one simulation.
-#[derive(Clone, Debug)]
-pub struct ComputeDefinition {
-    /// Resources shared by the dispatches in this instance.
-    pub resources: Vec<ComputeResource>,
-    /// Dispatches that initialize or restore all authored simulation state.
-    pub reset: Vec<ComputePass>,
-    /// Dispatches that advance the simulation and produce the current output.
-    pub step: Vec<ComputePass>,
 }
 
 /// Admission or backend failure for a compute chain.
@@ -147,6 +91,9 @@ pub enum ComputeProgress {
     Advanced,
     /// No dispatches were recorded. Consumers can reuse the current output.
     Held,
+    /// The package authority retired and its retained output was cleared.
+    #[cfg(feature = "extensions")]
+    Revoked,
 }
 
 impl From<Work> for ComputeProgress {
@@ -196,6 +143,8 @@ struct Binding {
     number: u32,
     resource: usize,
     access: Access,
+    #[cfg(feature = "extensions")]
+    effect: naga::valid::GlobalUse,
     #[cfg(all(windows, feature = "d3d11"))]
     register: usize,
 }
@@ -282,6 +231,89 @@ impl ComputeProgram {
     /// Resource bytes charged when one instance is prepared.
     pub fn resource_bytes(&self) -> u64 {
         self.0.bytes
+    }
+
+    #[cfg(feature = "extensions")]
+    pub(crate) fn check_extension_flow(
+        &self,
+        output: usize,
+        input: Option<usize>,
+        feedback: &[usize],
+    ) -> Result<(), ComputeError> {
+        use naga::valid::GlobalUse;
+        use std::collections::BTreeSet;
+
+        let invalid = |message: String| ComputeError::Definition(message);
+        let resources = &self.0.resources;
+        let mut supplied: BTreeSet<_> = resources
+            .iter()
+            .enumerate()
+            .filter_map(|(index, resource)| matches!(resource, ComputeResource::UniformBuffer { .. }).then_some(index))
+            .collect();
+        if let Some(input) = input {
+            if input == output || !matches!(resources.get(input), Some(ComputeResource::Texture { .. })) {
+                return Err(invalid(
+                    "Compute texture input must name a separate declared texture".into(),
+                ));
+            }
+            supplied.insert(input);
+        }
+        let feedback_set: BTreeSet<_> = feedback.iter().copied().collect();
+        if feedback_set.len() != feedback.len()
+            || feedback_set
+                .iter()
+                .any(|index| *index >= resources.len() || supplied.contains(index))
+        {
+            return Err(invalid("Invalid or duplicate previous-tick feedback resource".into()));
+        }
+        let mut used_feedback = BTreeSet::new();
+        let mut reset_written = BTreeSet::new();
+        for (phase, passes) in [("reset", &self.0.reset), ("step", &self.0.step)] {
+            let mut written = BTreeSet::new();
+            for (index, pass) in passes.iter().enumerate() {
+                for binding in &pass.bindings {
+                    if binding.effect.intersects(GlobalUse::READ | GlobalUse::ATOMIC)
+                        && !supplied.contains(&binding.resource)
+                        && !written.contains(&binding.resource)
+                    {
+                        if phase == "step"
+                            && feedback_set.contains(&binding.resource)
+                            && reset_written.contains(&binding.resource)
+                        {
+                            used_feedback.insert(binding.resource);
+                        } else {
+                            return Err(invalid(format!(
+                                "{phase} dispatch {index} reads resource {} before its producer",
+                                binding.resource
+                            )));
+                        }
+                    }
+                    if supplied.contains(&binding.resource) && binding.access.writes() {
+                        return Err(invalid(format!(
+                            "{phase} dispatch {index} has writable access to host input {}",
+                            binding.resource
+                        )));
+                    }
+                }
+                written.extend(pass.bindings.iter().filter_map(|binding| {
+                    binding
+                        .effect
+                        .intersects(GlobalUse::WRITE | GlobalUse::ATOMIC)
+                        .then_some(binding.resource)
+                }));
+            }
+            if !written.contains(&output) {
+                return Err(invalid(format!("The {phase} phase must write the published texture")));
+            }
+            if phase == "reset" {
+                reset_written = written;
+            } else if used_feedback != feedback_set || !feedback_set.is_subset(&written) {
+                return Err(invalid(
+                    "Previous-tick feedback must be read before its first step write and updated by the step".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn validate_uniform(&self, index: usize, length: usize) -> Result<(), ComputeError> {
@@ -386,6 +418,8 @@ fn prepare_pass(
             Binding {
                 resource,
                 access,
+                #[cfg(feature = "extensions")]
+                effect: info.get_entry_point(index)[handle],
                 #[cfg(feature = "wgpu-backend")]
                 number: binding.binding,
                 #[cfg(all(windows, feature = "d3d11"))]

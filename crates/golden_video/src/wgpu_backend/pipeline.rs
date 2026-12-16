@@ -659,7 +659,7 @@ pub(super) fn sample(
     render.draw(0..3, 0..1);
 }
 
-pub(super) fn clear(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, color: wgpu::Color) {
+pub(crate) fn clear(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, color: wgpu::Color) {
     drop(pass(encoder, target, color));
 }
 

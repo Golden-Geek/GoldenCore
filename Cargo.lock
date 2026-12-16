@@ -2898,6 +2898,7 @@ dependencies = [
  "fontdue",
  "glow",
  "golden_assets",
+ "golden_extensions",
  "golden_io",
  "golden_time",
  "image",

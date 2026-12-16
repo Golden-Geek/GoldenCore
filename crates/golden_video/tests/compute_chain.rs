@@ -1,5 +1,9 @@
 #![cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
 
+#[cfg(feature = "extensions")]
+#[path = "fixtures/compute_extension.rs"]
+mod extension;
+
 use std::num::NonZeroUsize;
 use std::sync::mpsc::Receiver;
 use std::thread;

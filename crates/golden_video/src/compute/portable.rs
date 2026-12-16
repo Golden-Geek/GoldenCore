@@ -17,6 +17,8 @@ pub struct PortableCompute {
     clock: ProcedureClock,
     uniforms: UniformState,
     force_step: bool,
+    #[cfg(feature = "extensions")]
+    revoked: bool,
 }
 
 enum Resource {
@@ -36,13 +38,22 @@ struct Dispatch {
 impl PortableCompute {
     /// Allocate resources and prepare pipelines on the same device as the existing render worker.
     pub fn new(device: &wgpu::Device, program: ComputeProgram) -> Result<Self, ComputeError> {
+        Self::allocate(device, program, None)
+    }
+
+    fn allocate(
+        device: &wgpu::Device,
+        program: ComputeProgram,
+        clear_output: Option<usize>,
+    ) -> Result<Self, ComputeError> {
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let resources: Vec<_> = program
             .0
             .resources
             .iter()
-            .map(|spec| Resource::allocate(device, *spec))
+            .enumerate()
+            .map(|(index, spec)| Resource::allocate(device, *spec, clear_output == Some(index)))
             .collect();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Golden compute chain"),
@@ -69,10 +80,16 @@ impl PortableCompute {
             clock: ProcedureClock::default(),
             uniforms: UniformState::default(),
             force_step: false,
+            #[cfg(feature = "extensions")]
+            revoked: false,
         })
     }
 
     pub(crate) fn for_invocation(device: &wgpu::Device, invocation: &ComputeInvocation) -> Result<Self, ComputeError> {
+        #[cfg(feature = "extensions")]
+        if invocation.owner_guard().is_some() {
+            return Self::allocate(device, invocation.program.clone(), Some(invocation.output));
+        }
         Self::new(device, invocation.program.clone())
     }
 
@@ -108,6 +125,14 @@ impl PortableCompute {
         primary: bool,
         input: Option<&wgpu::Texture>,
     ) {
+        #[cfg(feature = "extensions")]
+        if invocation.owner_guard().is_some_and(|guard| !guard.is_current()) {
+            if !self.revoked {
+                crate::wgpu_backend::clear_rgba(encoder, &self.output(invocation), wgpu::Color::TRANSPARENT);
+                self.revoked = true;
+            }
+            return;
+        }
         if invocation.uses_primary_ticks() && !primary && self.clock.ready() {
             return;
         }
@@ -173,7 +198,7 @@ impl PortableCompute {
 }
 
 impl Resource {
-    fn allocate(device: &wgpu::Device, spec: ComputeResource) -> Self {
+    fn allocate(device: &wgpu::Device, spec: ComputeResource, renderable: bool) -> Self {
         let buffer = |bytes, usage| {
             Self::Buffer(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Golden compute resource"),
@@ -202,7 +227,12 @@ impl Resource {
                     usage: wgpu::TextureUsages::STORAGE_BINDING
                         | wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_SRC
-                        | wgpu::TextureUsages::COPY_DST,
+                        | wgpu::TextureUsages::COPY_DST
+                        | if renderable {
+                            wgpu::TextureUsages::RENDER_ATTACHMENT
+                        } else {
+                            wgpu::TextureUsages::empty()
+                        },
                     view_formats: &[],
                 });
                 let view = texture.create_view(&Default::default());

@@ -8,6 +8,9 @@ use crate::{AlphaMode, ColorEncoding, Extent2D, PassId, TextureDescriptor, Textu
 
 use super::{Access, Binding, ComputeError, ComputeProgram, ComputeResource, Prepared, PreparedPass};
 
+#[cfg(feature = "extensions")]
+use {golden_extensions::WireCounter, golden_io::RevisionGuard};
+
 /// One render-plan invocation with immutable authored uniform values.
 #[derive(Clone, Debug)]
 pub struct ComputeInvocation {
@@ -22,6 +25,8 @@ pub struct ComputeInvocation {
     pub reset_revision: u64,
     texture_input: Option<(usize, TextureId)>,
     live_uniform: Option<(usize, LiveUniform)>,
+    #[cfg(feature = "extensions")]
+    owner: Option<(WireCounter, RevisionGuard)>,
 }
 
 impl ComputeInvocation {
@@ -69,6 +74,8 @@ impl ComputeInvocation {
             reset_revision: 0,
             texture_input: None,
             live_uniform: None,
+            #[cfg(feature = "extensions")]
+            owner: None,
         })
     }
 
@@ -81,6 +88,16 @@ impl ComputeInvocation {
 
     pub(crate) fn uses_primary_ticks(&self) -> bool {
         self.primary_ticks
+    }
+
+    #[cfg(feature = "extensions")]
+    pub(crate) fn set_owner(&mut self, generation: WireCounter, guard: RevisionGuard) {
+        self.owner = Some((generation, guard));
+    }
+
+    #[cfg(feature = "extensions")]
+    pub(crate) fn owner_guard(&self) -> Option<&RevisionGuard> {
+        self.owner.as_ref().map(|(_, guard)| guard)
     }
 
     /// Edit a full uniform block in this invocation. Cloned invocations preserve their values.
@@ -296,6 +313,8 @@ struct InstanceKey {
     pass: PassId,
     program: usize,
     output: usize,
+    #[cfg(feature = "extensions")]
+    owner: Option<WireCounter>,
 }
 
 /// Weak per-device lookup. Only admitted render generations own a physical instance.
@@ -324,6 +343,8 @@ impl<T> InstanceCache<T> {
             pass,
             program: invocation.program_identity(),
             output: invocation.output,
+            #[cfg(feature = "extensions")]
+            owner: invocation.owner.as_ref().map(|(generation, _)| *generation),
         };
         if let Some(instance) = self.0.get(&key).and_then(Weak::upgrade) {
             return Ok(instance);
