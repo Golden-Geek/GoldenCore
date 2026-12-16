@@ -262,8 +262,8 @@ mod app_operations;
 mod behavior;
 mod bounded_json;
 pub use behavior::{
-    BehaviorError, BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService,
-    QuickJsBehavior,
+    BehaviorError, BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, DEVICE_PACKET_BYTES,
+    PendingBehaviorService, QuickJsBehavior,
 };
 mod core;
 mod host_api;

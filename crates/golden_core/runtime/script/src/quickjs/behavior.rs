@@ -10,7 +10,9 @@ use rquickjs::{Exception, Module, Persistent, promise::MaybePromise};
 use super::*;
 
 mod services;
-pub use services::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService};
+pub use services::{
+    BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, DEVICE_PACKET_BYTES, PendingBehaviorService,
+};
 
 const MAX_PROMISE_JOBS: usize = 64;
 const BEHAVIOR_MODULE: &str = "behavior.js";

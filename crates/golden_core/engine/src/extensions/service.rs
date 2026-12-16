@@ -9,6 +9,7 @@ use std::{
 use arc_swap::ArcSwap;
 use golden_script::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService};
 
+use super::device_broker::DeviceTurn;
 use super::file_broker::FileTurn;
 use super::network_broker::HttpTurn;
 use super::*;
@@ -300,7 +301,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         self.start_published_service_with_resources(handle, input, &scopes)
     }
 
-    /// Give one QuickJS service call the file and network scopes selected for a trusted
+    /// Give one QuickJS service call the file, network and device scopes selected for a trusted
     /// local action. The scope's binding, exact publisher and grant must still be live.
     pub fn start_published_service_with_resources(
         &self,
@@ -320,11 +321,13 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         }
         let publisher = registry.current_published_package(&handle.publisher, &handle.key)?;
         if scopes.iter().any(|scope| {
-            !matches!(scope.kind, PermissionKind::File | PermissionKind::Network)
-                || !publisher
-                    .grants
-                    .iter()
-                    .any(|grant| grant.kind == scope.kind && grant.scope == scope.scope)
+            !matches!(
+                scope.kind,
+                PermissionKind::File | PermissionKind::Network | PermissionKind::Device
+            ) || !publisher
+                .grants
+                .iter()
+                .any(|grant| grant.kind == scope.kind && grant.scope == scope.scope)
         }) {
             return Err(diagnostic(
                 DiagnosticPhase::Invoke,
@@ -344,6 +347,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         };
         let files = select(PermissionKind::File);
         let network = select(PermissionKind::Network);
+        let devices = select(PermissionKind::Device);
         let turns = ResourceTurns {
             files: (!files.is_empty())
                 .then(|| manager.file_broker().turn(handle.publisher.clone(), &files, writable))
@@ -353,6 +357,13 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     manager
                         .network_broker()
                         .turn(handle.publisher.clone(), &network, writable)
+                })
+                .transpose()?,
+            devices: (!devices.is_empty())
+                .then(|| {
+                    manager
+                        .device_broker()
+                        .turn(handle.publisher.clone(), &devices, writable)
                 })
                 .transpose()?,
         };
@@ -435,6 +446,7 @@ impl ServiceFrame {
 struct ResourceTurns {
     files: Option<Arc<FileTurn>>,
     network: Option<Arc<HttpTurn>>,
+    devices: Option<DeviceTurn>,
 }
 
 struct GuestServiceHost(Arc<ServiceFrame>, ResourceTurns);
@@ -446,6 +458,9 @@ impl Drop for GuestServiceHost {
         }
         if let Some(network) = &self.1.network {
             network.end();
+        }
+        if let Some(devices) = &self.1.devices {
+            devices.end();
         }
     }
 }
@@ -529,6 +544,22 @@ impl BehaviorServiceHost for GuestServiceHost {
         let frame = self.0.clone();
         let deadline = frame.deadline;
         network
+            .start(input, Arc::new(move || frame.check()), deadline)
+            .map_err(wire_error)
+    }
+
+    fn start_device(&self, input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        let devices = self.1.devices.as_ref().ok_or_else(|| {
+            wire_error(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::PermissionDenied,
+                &self.0.handle.key,
+                "this call has no local device authority",
+            ))
+        })?;
+        let frame = self.0.clone();
+        let deadline = frame.deadline;
+        devices
             .start(input, Arc::new(move || frame.check()), deadline)
             .map_err(wire_error)
     }

@@ -78,6 +78,31 @@ suppress late replies. A request already delivered to its peer can have an
 external effect. The broker never replays it.
 [Production fixture](../../crates/golden_core/engine/tests/extension_network_broker.rs)
 
+## Local device authority
+
+The trusted application selects a device and owns its live `DeviceConnection`.
+It binds that connection and an access mode to a declared device scope for the
+exact staged package using `ExtensionManager::bind_device`. The local action
+supplies approved scopes with `start_published_service_with_resources`.
+An unplugged or closed connection expires. Reopening hardware with the same
+identifier creates a new connection and requires a new binding.
+
+`ctx.resources.openDevice(scope)` opens a call-scoped handle. `receive()` waits
+for the next packet published after opening. `send()` requires write access and
+the `localResource` service effect. The guest supplies bytes and never chooses
+the physical destination. The host processes addressed commands on its device
+owner with `DeviceWrite::apply`, which checks authority at dispatch and before
+replying. A device adapter runs off the actor, checks the guard before deferred
+effects, and uses the remaining deadline to bound waits.
+
+Packets are capped at 4096 bytes. A connection retains at most 32 events for
+open readers and queues at most 16 commands with one active write. A lagging
+reader receives `revision_conflict` and resumes with newly published events.
+Close, cancellation, grant revocation and connection withdrawal invalidate
+pending operations. A command that already reached hardware can have an
+external effect. The broker never replays it.
+[Production fixture](../../crates/golden_core/engine/tests/extension_device_broker.rs)
+
 ## Control wire v1.3
 
 Each frame carries a 32-bit little-endian byte count followed by that many UTF-8 JSON bytes.

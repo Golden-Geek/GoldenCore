@@ -17,6 +17,8 @@ mod live;
 pub use live::ExtensionLease;
 mod authored;
 mod commands;
+pub(crate) mod device_broker;
+pub use device_broker::{DeviceAccess, DeviceConnection, DeviceEndpoint, DeviceWrite, DeviceWriteGuard};
 pub(crate) mod file_broker;
 pub use file_broker::FileRootAccess;
 pub(crate) mod network_broker;

@@ -43,6 +43,19 @@ const HTTP_API: &str = r#"
     }
 "#;
 
+/// Maximum bytes in an event or command on a brokered device connection.
+pub const DEVICE_PACKET_BYTES: usize = 4096;
+const DEVICE_API: &str = r#"
+    (request, encode, decode) => async (scope) => {
+        const id = await request({ op: 'open', scope });
+        return {
+            async receive() { return decode(await request({ op: 'receive', id })); },
+            async send(bytes) { await request({ op: 'send', id, bytes: encode(bytes) }); },
+            async close() { await request({ op: 'close', id }); }
+        };
+    }
+"#;
+
 /// A host token exposed to the guest as a callable proxy.
 pub type BehaviorServiceHandle = Box<dyn Any + Send + Sync>;
 /// A checked JSON reply or a host diagnostic encoded as JSON.
@@ -68,6 +81,13 @@ pub trait BehaviorServiceHost: Send + Sync {
     fn start_http(&self, _input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
         Err(
             br#"{"code":"permission_denied","phase":"invoke","message":"this call has no local network authority"}"#
+                .to_vec(),
+        )
+    }
+    /// Admits a device operation under authority supplied by the trusted local caller.
+    fn start_device(&self, _input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        Err(
+            br#"{"code":"permission_denied","phase":"invoke","message":"this call has no local device authority"}"#
                 .to_vec(),
         )
     }
@@ -221,13 +241,33 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
     let decode = QuickJsFunction::new(ctx.clone(), |ctx: QuickJsCtx<'js>, input: String| {
         let bytes = STANDARD
             .decode(input)
-            .map_err(|_| Exception::throw_type(&ctx, "invalid HTTP response body"))?;
+            .map_err(|_| Exception::throw_type(&ctx, "invalid resource bytes"))?;
         TypedArray::<u8>::new(ctx, bytes)
     })?;
     let open_http =
         ctx.eval::<QuickJsFunction, _>(HTTP_API)?
-            .call::<_, QuickJsFunction>((http_request, encode, decode))?;
+            .call::<_, QuickJsFunction>((http_request, encode, decode.clone()))?;
     resources.set("openHttp", open_http)?;
+    let device_slot = slot.clone();
+    let device_request = QuickJsFunction::new(ctx.clone(), move |input: QuickJsValue<'js>| {
+        start_call(input, &device_slot, |host, bytes| host.start_device(bytes))
+    })?;
+    let encode_device = QuickJsFunction::new(ctx.clone(), |ctx: QuickJsCtx<'js>, input: TypedArray<'js, u8>| {
+        input
+            .as_bytes()
+            .filter(|bytes| bytes.len() <= DEVICE_PACKET_BYTES)
+            .map(|bytes| STANDARD.encode(bytes))
+            .ok_or_else(|| {
+                Exception::throw_type(
+                    &ctx,
+                    "device packet must be an attached Uint8Array of at most 4096 bytes",
+                )
+            })
+    })?;
+    let open_device = ctx
+        .eval::<QuickJsFunction, _>(DEVICE_API)?
+        .call::<_, QuickJsFunction>((device_request, encode_device, decode))?;
+    resources.set("openDevice", open_device)?;
     api.set("resources", resources)?;
     let features = QuickJsObject::new(ctx.clone())?;
     features.set(

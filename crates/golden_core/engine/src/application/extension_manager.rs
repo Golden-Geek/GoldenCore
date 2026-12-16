@@ -76,6 +76,7 @@ pub(super) struct ManagerState {
     native_owners: NativeOwners,
     pub(crate) files: Arc<crate::extensions::file_broker::FileBroker>,
     network: Arc<crate::extensions::network_broker::NetworkBroker>,
+    devices: Arc<crate::extensions::device_broker::DeviceBroker>,
 }
 
 struct Progress {
@@ -145,6 +146,7 @@ impl ManagerState {
             native_owners: NativeOwners::default(),
             files: Arc::default(),
             network: Arc::default(),
+            devices: Arc::default(),
         })
     }
 
@@ -213,6 +215,7 @@ impl ManagerState {
         self.native_owners.close();
         self.files.shutdown();
         self.network.shutdown();
+        self.devices.shutdown();
         for lease in registry.leases.values() {
             lease.revoke();
         }
@@ -369,6 +372,41 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     pub(crate) fn network_broker(&self) -> &Arc<crate::extensions::network_broker::NetworkBroker> {
         &self.state().network
+    }
+
+    /// Bind one selected live device connection and access mode to a scope declared
+    /// by the exact staged package. The local grant is checked at service admission.
+    pub fn bind_device(
+        &self,
+        selection: &PackageSelection,
+        scope: &crate::extensions::LocalId,
+        endpoint: crate::extensions::DeviceEndpoint,
+        access: crate::extensions::DeviceAccess,
+    ) -> ContractResult<()> {
+        let artifact = self.state().store()?.staged(&selection.package, selection.digest)?;
+        if !artifact
+            .manifest()
+            .permissions
+            .iter()
+            .any(|need| need.kind == PermissionKind::Device && &need.scope == scope)
+        {
+            return Err(extension_error(
+                DiagnosticCode::PermissionDenied,
+                "the package does not declare this device scope",
+            ));
+        }
+        self.state()
+            .devices
+            .bind(selection.clone(), scope.clone(), endpoint, access)
+    }
+
+    /// Withdraw this local device binding, including from active calls.
+    pub fn unbind_device(&self, selection: &PackageSelection, scope: &crate::extensions::LocalId) {
+        self.state().devices.unbind(selection, scope);
+    }
+
+    pub(crate) fn device_broker(&self) -> &Arc<crate::extensions::device_broker::DeviceBroker> {
+        &self.state().devices
     }
 
     /// Attach the application's native renderer and its GPU storage allowance. Only a live
@@ -673,6 +711,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         }
         if permission.kind == PermissionKind::Network {
             state.network.unbind(selection, &permission.scope);
+        }
+        if permission.kind == PermissionKind::Device {
+            state.devices.unbind(selection, &permission.scope);
         }
         let revocation = (selection.clone(), permission.clone());
         let roots = {

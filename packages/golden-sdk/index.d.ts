@@ -128,6 +128,15 @@ export interface HttpResource {
 	close(): Promise<void>;
 }
 
+export interface DeviceResource {
+	/** Wait for the next event of up to 4096 bytes. Device history overrun fails this receive. */
+	receive(): Promise<Uint8Array>;
+	/** Send a command of up to 4096 bytes with approved write access and a localResource effect. */
+	send(bytes: Uint8Array): Promise<void>;
+	/** Close this handle and cancel its pending receives and sends. */
+	close(): Promise<void>;
+}
+
 type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
 	readonly features: {
 		candidates(contract: keyof FeatureContracts & string): readonly string[];
@@ -139,6 +148,8 @@ type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
 		openFile(scope: string, path: string, mode: 'read' | 'write'): Promise<ReadableFileResource | WritableFileResource>;
 		/** Open a locally approved HTTP(S) endpoint for this call. Requests and replies are bounded to 64 KiB. */
 		openHttp(scope: string): Promise<HttpResource>;
+		/** Open a locally approved device connection for this call. */
+		openDevice(scope: string): Promise<DeviceResource>;
 	};
 	readonly services: {
 		resolve<K extends U[number]['key'] & keyof ServiceContracts,
