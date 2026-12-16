@@ -2616,6 +2616,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tempfile",
+ "uuid",
  "wat",
 ]
 

@@ -21,6 +21,8 @@ pub mod model {
 
 /// Typed, app-agnostic authored graph contracts.
 pub mod graph {
+    #[cfg(feature = "graph-extensions")]
+    pub use crate::graph_extensions::{ScalarGraph, ScalarGraphDomain, ScalarNode};
     pub use golden_graph::*;
 }
 
@@ -136,12 +138,18 @@ pub mod extensions {
 
     #[cfg(feature = "audio-extensions")]
     pub use crate::audio_extensions::{SelectedMasterGainTrim, prepare_master_gain_trim, register_audio_extensions};
+    #[cfg(feature = "graph-extensions")]
+    pub use crate::graph_extensions::{
+        PreparedGraphEvaluator, graph_combine_contract, prepare_graph_evaluator, register_graph_extensions,
+    };
     #[cfg(any(all(windows, feature = "video-extensions-d3d11"), feature = "video-extensions-wgpu"))]
     pub use crate::video_extensions::register_video_extensions;
 }
 
 #[cfg(feature = "audio-extensions")]
 mod audio_extensions;
+#[cfg(feature = "graph-extensions")]
+mod graph_extensions;
 #[cfg(any(all(windows, feature = "video-extensions-d3d11"), feature = "video-extensions-wgpu"))]
 mod video_extensions;
 

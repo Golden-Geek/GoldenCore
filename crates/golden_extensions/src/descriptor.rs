@@ -60,6 +60,7 @@ pub enum ExecutionClass {
     Video,
     Audio,
     Timeline,
+    Graph,
     NativeHelper,
 }
 
@@ -71,7 +72,7 @@ impl ExecutionClass {
 
     /// Module decisions admitted from portable data and evaluated by native code.
     pub fn uses_prepared_decision(self) -> bool {
-        matches!(self, Self::Audio | Self::Timeline)
+        matches!(self, Self::Audio | Self::Timeline | Self::Graph)
     }
 }
 

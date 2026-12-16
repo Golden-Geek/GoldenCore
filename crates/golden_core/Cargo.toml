@@ -8,6 +8,7 @@ repository.workspace = true
 
 [features]
 audio-extensions = ["dep:golden_audio", "golden_audio/analysis", "golden_audio/playback", "dep:serde", "dep:serde_json"]
+graph-extensions = ["dep:serde", "dep:uuid"]
 wasm-extensions = ["golden_engine/wasm-extensions"]
 video-extensions-d3d11 = ["dep:golden_video", "golden_video/extensions", "golden_video/d3d11"]
 video-extensions-wgpu = ["dep:golden_video", "golden_video/extensions", "golden_video/wgpu-backend"]
@@ -30,6 +31,7 @@ golden_script = { path = "runtime/script" }
 golden_transport_server = { path = "hosts/transport" }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 golden_time.workspace = true

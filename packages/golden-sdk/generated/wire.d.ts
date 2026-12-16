@@ -33,7 +33,7 @@ export type DiagnosticDetails = {
  */
 path: string, dependencyChain: Array<PackageId>, expected: string | null, actual: string | null, source: SourceLocation | null, recovery: string | null, affectedChoices: Array<ImplementationKey>, };
 export type DiagnosticPhase = "inspect" | "resolve" | "prepare" | "publish" | "invoke" | "retire";
-export type ExecutionClass = "rust" | "quickJs" | "wasm" | "video" | "audio" | "timeline" | "nativeHelper";
+export type ExecutionClass = "rust" | "quickJs" | "wasm" | "video" | "audio" | "timeline" | "graph" | "nativeHelper";
 export type ExtensionViewDeclaration = { id: LocalId, label: string, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, edits?: Array<ExtensionViewportEdit>, };
 export type ExtensionViewSurface = "text" | "viewport";
 export type ExtensionViewportAxis = "x" | "y";
