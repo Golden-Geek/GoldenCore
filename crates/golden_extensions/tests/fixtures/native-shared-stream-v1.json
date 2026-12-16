@@ -29,5 +29,26 @@
         "frame": { "slot": 1, "sequence": "9007199254740995", "bytes": 4194304 }
       }
     }
+  },
+  "d3d11Open": {
+    "kind": "message",
+    "message": {
+      "kind": "sharedStream",
+      "signal": {
+        "kind": "open",
+        "streamId": "2",
+        "offer": {
+          "mappingKey": "9007199254740994",
+          "scope": "frames",
+          "layout": {
+            "format": "bgra8-srgb-straight",
+            "slots": 2,
+            "slotBytes": 8294400,
+            "overflow": "backpressure"
+          },
+          "d3d11": { "adapterLow": 7, "adapterHigh": -1, "width": 1920, "height": 1080 }
+        }
+      }
+    }
   }
 }

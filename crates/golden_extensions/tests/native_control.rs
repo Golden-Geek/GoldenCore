@@ -4,9 +4,9 @@ use std::{
 };
 
 use golden_extensions::native_helper::{
-    MAX_NATIVE_FRAME_BYTES, NATIVE_HANDSHAKE_TIMEOUT, NativeCredit, NativeFeature, NativeFrameError, NativeFraming,
-    NativeHandshakeError, NativeHello, NativeHelperFrame, NativeHostFrame, NativeHostHandshake, NativeHostPolicy,
-    NativeIdentity, NativeMessage, native_schema_digest,
+    MAX_NATIVE_FRAME_BYTES, NATIVE_HANDSHAKE_TIMEOUT, NATIVE_PROTOCOL, NativeCredit, NativeFeature, NativeFrameError,
+    NativeFraming, NativeHandshakeError, NativeHello, NativeHelperFrame, NativeHostFrame, NativeHostHandshake,
+    NativeHostPolicy, NativeIdentity, NativeMessage, native_schema_digest,
 };
 use serde_json::{Value, json};
 
@@ -138,8 +138,8 @@ fn handshake_rejects_wrong_role_deadline_version_schemas_and_capabilities() {
             .unwrap_err()
     };
     let mut offer = hello();
-    offer.protocol.min_minor = 3;
-    offer.protocol.max_minor = 3;
+    offer.protocol.min_minor = NATIVE_PROTOCOL.max_minor + 1;
+    offer.protocol.max_minor = offer.protocol.min_minor;
     assert_eq!(challenge(offer), NativeHandshakeError::Version);
 
     let mut offer = hello();

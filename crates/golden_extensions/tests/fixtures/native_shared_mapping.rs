@@ -137,6 +137,7 @@ fn host(mode: &str) {
             slot_bytes: SLOT_BYTES,
             overflow: NativeStreamOverflow::Backpressure,
         },
+        d3d11: None,
     };
     let mapping = SharedMappingReader::create(length(&offer)).unwrap();
     assert_eq!(
@@ -207,7 +208,12 @@ fn host(mode: &str) {
         }))
     );
     let read = |pipe: &mut ControlPipe, session: &mut NativeSession, byte: u8, slot: u8, sequence: u64| {
-        let Some(NativeDelivery::Stream(NativeStreamDelivery::Ready { stream_id, frame })) = next(pipe, session) else {
+        let Some(NativeDelivery::Stream(NativeStreamDelivery::Ready {
+            stream_id,
+            frame,
+            discard: false,
+        })) = next(pipe, session)
+        else {
             panic!("missing mapped frame");
         };
         assert_eq!(stream_id, stream);

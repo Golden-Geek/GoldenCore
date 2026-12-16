@@ -28,7 +28,7 @@ borrows the approved entry and its dependencies through the publication lock.
 Distribution review must cover the selected binary, private libraries and notices.
 Decline a variant when a deployment dependency or owner proof is unavailable.
 
-## Control wire v1.2
+## Control wire v1.3
 
 Each frame carries a 32-bit little-endian byte count followed by that many UTF-8 JSON bytes.
 Both peers reject duplicate keys, unknown envelope fields, truncated frames and trailing
@@ -103,6 +103,34 @@ and queued copies. Pending offers and streams awaiting detach keep their charge.
 The worker copies ready frames into a bounded FIFO away from the app actor.
 The consumer takes app-owned bytes and returns the slot. Dropping the consumer
 returns unread slots. Revocation fences old consumers and starts retirement.
+
+### D3D11 texture slots
+
+The optional `d3d11-shared-stream` feature starts at v1.3 and negotiates
+independently of `shared-stream`, with the same control and slot limits. A
+`d3d11` offer adds the exact Windows adapter LUID, width and height. The
+`bgra8-srgb-straight` format is single-sample BGRA8 UNORM storage with sRGB
+encoding and straight alpha. The full image size must match `slotBytes` and
+each ready signal carries that size. The host supplies one texture per slot.
+The platform record immediately following the offer contains the 64-bit key and
+one 64-bit handle word per slot, all little-endian. Only the paired owned root
+receives the non-inheritable NT duplicates. The helper opens them on the exact
+adapter and validates the texture description before accepting. A declined or
+crossing offer must dispose of all duplicates before its reply.
+[Wire fixture](../../crates/golden_extensions/tests/fixtures/native-shared-stream-v1.json)
+· [NT shared textures](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgiresource1-createsharedhandle)
+
+The producer copies into a wire-free slot under keyed mutex key 0 and releases
+to key 1 before sending ready. Golden's ingress worker acquires key 1, copies
+into a separate budgeted render pool and observes GPU completion before it
+releases to key 0 and sends the wire release. A discarded image still returns
+the keyed mutex before wire release, including a frame crossing close. The
+owned-process fixture checks actual pixels, adapter mismatch, crossed close
+and outstanding-frame retirement on a hardware adapter. Production admission
+requires sharing grants and a live backend on the published generation.
+[D3D11 ingress](../../crates/golden_video/src/native/frames/shared_texture_slots.rs)
+· [Hardware fixture](../../crates/golden_video/tests/fixtures/native_d3d11_stream.rs)
+· [Keyed mutex](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgikeyedmutex-acquiresync)
 An expired acknowledgement or failed transfer closes the helper channel and retains
 the mapping through verified tree retirement. [Production fixture](../../crates/golden_core/engine/tests/fixtures/native_streams.rs)
 

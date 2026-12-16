@@ -42,7 +42,8 @@ pub use discovery::{DiscoveryError, MAX_DISCOVERY_SENDERS, SpoutDiscovery, Spout
 pub(crate) use frames::budget::AllocationKind;
 pub use frames::{
     GpuFrameAllocation, GpuFrameBudget, GpuFrameBudgetSnapshot, GpuFrameClock, GpuFramePublication, GpuFrameSampling,
-    GpuFrameStream, GpuImage, SharedTextureError, SharedTexturePublisher, SourceUploadSnapshot, SourceUploadTotals,
+    GpuFrameStream, GpuImage, SharedTextureError, SharedTexturePublisher, SharedTextureReader, SharedTextureWriter,
+    SourceUploadSnapshot, SourceUploadTotals,
 };
 #[cfg(feature = "ffmpeg")]
 pub use frames::{GpuFrameError, GpuFrameInput, GpuFramePublisher};

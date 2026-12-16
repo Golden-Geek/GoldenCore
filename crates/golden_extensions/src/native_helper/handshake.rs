@@ -8,13 +8,16 @@ use crate::{ContentDigest, LocalId, MAX_REGISTRATIONS};
 use super::{
     MAX_NATIVE_FRAME_BYTES, NativeAccept, NativeCredit, NativeFeature, NativeHello, NativeHelperFrame, NativeHostFrame,
     NativeIdentity, NativeRoute, NativeRouteKey, NativeVersion, NativeVersionRange,
-    stream::{MIN_STREAM_CONTROL_BYTES, NATIVE_SHARED_STREAM_FEATURE, STREAM_MINOR},
+    stream::{
+        D3D11_STREAM_MINOR, MIN_STREAM_CONTROL_BYTES, NATIVE_D3D11_STREAM_FEATURE, NATIVE_SHARED_STREAM_FEATURE,
+        STREAM_MINOR,
+    },
 };
 
 pub const NATIVE_PROTOCOL: NativeVersionRange = NativeVersionRange {
     major: 1,
     min_minor: 0,
-    max_minor: STREAM_MINOR,
+    max_minor: D3D11_STREAM_MINOR,
 };
 pub const NATIVE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 // Both peers must be able to carry lifecycle frames with full-width decimal IDs.
@@ -163,8 +166,12 @@ impl NativeHello {
 }
 
 pub(super) fn feature_fits(id: &LocalId, protocol: NativeVersion, max_frame_bytes: u32) -> bool {
-    id.as_str() != NATIVE_SHARED_STREAM_FEATURE
-        || (protocol.minor >= STREAM_MINOR && max_frame_bytes >= MIN_STREAM_CONTROL_BYTES)
+    let minor = match id.as_str() {
+        NATIVE_SHARED_STREAM_FEATURE => STREAM_MINOR,
+        NATIVE_D3D11_STREAM_FEATURE => D3D11_STREAM_MINOR,
+        _ => return true,
+    };
+    protocol.minor >= minor && max_frame_bytes >= MIN_STREAM_CONTROL_BYTES
 }
 
 fn within_deadline(elapsed: Duration) -> Result<(), NativeHandshakeError> {

@@ -10,11 +10,13 @@ use std::time::{Duration, Instant};
 pub(super) mod budget;
 mod reader;
 mod shared_texture;
+mod shared_texture_slots;
 pub use budget::{
     GpuFrameAllocation, GpuFrameBudget, GpuFrameBudgetSnapshot, SourceUploadSnapshot, SourceUploadTotals,
 };
 pub(super) use reader::{Imports, ReadLease};
 pub use shared_texture::{SharedTextureError, SharedTexturePublisher};
+pub use shared_texture_slots::{SharedTextureReader, SharedTextureWriter};
 #[cfg(feature = "ffmpeg")]
 mod hap;
 #[cfg(feature = "ffmpeg")]

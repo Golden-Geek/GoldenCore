@@ -6,14 +6,11 @@ use std::{
     io,
     num::{NonZeroU32, NonZeroU64},
     ptr::NonNull,
-    sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering, fence},
-    },
+    sync::atomic::{AtomicU8, Ordering, fence},
     time::Instant,
 };
 
-use super::{ControlPipe, OwnedProcess};
+use super::{ControlPipe, OwnedProcess, owns_endpoint};
 
 #[cfg(unix)]
 #[path = "shared_mapping/unix.rs"]
@@ -47,12 +44,7 @@ impl SharedMappingReader {
         key: NonZeroU64,
         deadline: Instant,
     ) -> io::Result<()> {
-        if !process
-            .1
-            .as_ref()
-            .zip(pipe.owner.as_ref())
-            .is_some_and(|(process, endpoint)| Arc::ptr_eq(process, endpoint))
-        {
+        if !owns_endpoint(process, pipe) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "shared mapping requires the owned process's control endpoint",

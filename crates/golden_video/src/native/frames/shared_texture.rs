@@ -25,6 +25,9 @@ use crate::{PixelFormat, TextureDescriptor};
 /// Admission or copy failure for a shared D3D11 input.
 #[derive(Debug, thiserror::Error)]
 pub enum SharedTextureError {
+    /// The producer device does not use the exact admitted adapter.
+    #[error("shared texture device does not match the admitted adapter")]
+    Adapter,
     /// The source cannot be copied to the admitted output layout.
     #[error("shared texture format, sample count or visible rectangle is unsupported")]
     Layout,

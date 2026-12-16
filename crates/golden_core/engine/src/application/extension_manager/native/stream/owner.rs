@@ -105,6 +105,7 @@ impl OwnerStreams {
             mapping_key: WireCounter::new(key.get()),
             scope: request.scope.clone(),
             layout: request.layout.clone(),
+            d3d11: None,
         };
         match session.open_stream(offer) {
             Ok(id) => {
@@ -173,7 +174,7 @@ impl OwnerStreams {
                     "helper declined the native shared stream",
                 ));
             }
-            NativeStreamDelivery::Ready { stream_id, frame } => {
+            NativeStreamDelivery::Ready { stream_id, frame, .. } => {
                 let entry = self.entries.get(&stream_id).ok_or_else(unknown_stream)?;
                 if !entry.copy_frame(frame)? {
                     session.release_stream_frame(stream_id, frame).map_err(protocol)?;

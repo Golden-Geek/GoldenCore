@@ -25,8 +25,9 @@ pub use session::{
     NativeSession, NativeSessionError, NativeWrite,
 };
 pub use stream::{
-    NATIVE_SHARED_STREAM_FEATURE, NativeStreamDelivery, NativeStreamFrame, NativeStreamLayout, NativeStreamOffer,
-    NativeStreamOverflow, NativeStreamReservation, NativeStreamSignal,
+    NATIVE_D3D11_STREAM_FEATURE, NATIVE_D3D11_STREAM_FORMAT, NATIVE_SHARED_STREAM_FEATURE, NativeD3d11Stream,
+    NativeStreamDelivery, NativeStreamFrame, NativeStreamLayout, NativeStreamOffer, NativeStreamOverflow,
+    NativeStreamReservation, NativeStreamSignal,
 };
 pub use trust::{NativeHelperLaunch, NativeHelperTarget, NativeHelperTrust, NativeRunDirectory};
 

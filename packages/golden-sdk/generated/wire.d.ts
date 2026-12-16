@@ -77,6 +77,7 @@ export type NamedSchema = { id: LocalId, schema: Schema, };
 export type Namespace = string;
 export type NativeAccept = { protocol: NativeVersion, identity: NativeIdentity, features: Array<LocalId>, routes: Array<NativeRoute>, maxFrameBytes: number, toHostCredit: NativeCredit, toHelperCredit: NativeCredit, };
 export type NativeCredit = { frames: number, bytes: number, };
+export type NativeD3d11Stream = { adapterLow: number, adapterHigh: number, width: number, height: number, };
 export type NativeDirection = "hostToHelper" | "helperToHost";
 export type NativeFeature = { id: LocalId, required: boolean, };
 export type NativeHello = { protocol: NativeVersionRange, features: Array<NativeFeature>, routes: Array<NativeRoute>, maxFrameBytes: number, receiveCredit: NativeCredit, };
@@ -101,13 +102,17 @@ export type NativeStreamLayout = {
 format: LocalId, slots: number, slotBytes: number, overflow: NativeStreamOverflow, };
 export type NativeStreamOffer = {
 /**
- * Increasing session-local key for a shared mapping delivered by the platform broker.
+ * Increasing session-local key for the adjacent platform transfer record.
  */
 mappingKey: WireCounter,
 /**
  * Package permission scope and producer selector chosen by the trusted host.
  */
-scope: LocalId, layout: NativeStreamLayout, };
+scope: LocalId, layout: NativeStreamLayout,
+/**
+ * Omitted for byte mappings. Requires the independently negotiated D3D11 feature.
+ */
+d3d11?: NativeD3d11Stream, };
 export type NativeStreamOverflow = "backpressure" | "dropNewest";
 export type NativeStreamSignal = { "kind": "open", streamId: WireCounter, offer: NativeStreamOffer, } | { "kind": "opened", streamId: WireCounter, accepted: boolean, } | { "kind": "ready", streamId: WireCounter, frame: NativeStreamFrame, } | { "kind": "release", streamId: WireCounter, slot: number, sequence: WireCounter, } | { "kind": "close", streamId: WireCounter, } | { "kind": "closed", streamId: WireCounter, };
 export type NativeVersion = { major: number, minor: number, };

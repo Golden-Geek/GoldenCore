@@ -12,6 +12,8 @@ use std::{
 mod creation;
 pub use creation::CreateError;
 
+#[cfg(windows)]
+pub mod shared_handles;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod shared_mapping;
 
@@ -39,6 +41,15 @@ pub use unix_control::{CONTROL_HANDLE_ARGUMENT, ControlPipe, ControlPipeIo, take
 mod unsupported;
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use unsupported as platform;
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn owns_endpoint(process: &OwnedProcess, pipe: &ControlPipe) -> bool {
+    process
+        .1
+        .as_ref()
+        .zip(pipe.owner.as_ref())
+        .is_some_and(|(process, endpoint)| Arc::ptr_eq(process, endpoint))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProcessWindow {

@@ -11,7 +11,8 @@ use crate::native_helper::{
 };
 
 pub(super) struct Streams {
-    enabled: bool,
+    mappings: bool,
+    d3d11: bool,
     last_id: u64,
     last_mapping_key: WireCounter,
     entries: BTreeMap<WireCounter, Stream>,
@@ -54,9 +55,10 @@ pub(super) enum StreamWrite {
 }
 
 impl Streams {
-    pub(super) fn new(enabled: bool) -> Self {
+    pub(super) fn new(mappings: bool, d3d11: bool) -> Self {
         Self {
-            enabled,
+            mappings,
+            d3d11,
             last_id: 0,
             last_mapping_key: WireCounter::new(0),
             entries: BTreeMap::new(),
@@ -79,10 +81,18 @@ impl Streams {
     }
 
     fn prepare(&self, id: WireCounter, offer: NativeStreamOffer, phase: Phase) -> Result<Stream, NativeSessionError> {
+        let negotiated = if offer.d3d11.is_some() {
+            self.d3d11
+        } else {
+            self.mappings
+        };
+        if !negotiated {
+            return Err(NativeSessionError::StreamUnavailable);
+        }
         if id != next_id(self.last_id)? || offer.mapping_key <= self.last_mapping_key {
             return Err(NativeSessionError::Protocol);
         }
-        let capacity = offer.layout.capacity_bytes().ok_or(NativeSessionError::StreamBounds)?;
+        let capacity = offer.capacity_bytes().ok_or(NativeSessionError::StreamBounds)?;
         let charged = self.entries.values().map(|entry| entry.capacity).sum::<u32>();
         if self.entries.len() >= MAX_STREAMS || charged + capacity > MAX_STREAM_BYTES {
             return Err(NativeSessionError::Busy);
@@ -134,7 +144,12 @@ impl Streams {
 impl NativeSession {
     /// True when the host and helper negotiated bounded helper-to-host mapped streams.
     pub fn supports_shared_streams(&self) -> bool {
-        self.streams.enabled
+        self.streams.mappings
+    }
+
+    /// True when the host and helper negotiated D3D11 NT texture slots.
+    pub fn supports_d3d11_streams(&self) -> bool {
+        self.streams.d3d11
     }
 
     /// Mappings and bytes still charged to this session, including pending close.
@@ -190,7 +205,7 @@ impl NativeSession {
         if stream.phase != Phase::Active {
             return Err(NativeSessionError::StreamUnavailable);
         }
-        if bytes == 0 || bytes > stream.offer.layout.slot_bytes {
+        if !stream.offer.permits_frame_bytes(bytes) {
             return Err(NativeSessionError::StreamBounds);
         }
         let Some(slot) = stream.slots.iter().position(|&slot| slot == Slot::Free) else {
@@ -357,24 +372,26 @@ impl NativeSession {
         {
             return Err(NativeSessionError::Protocol);
         }
-        if frame.bytes == 0 || frame.bytes > stream.offer.layout.slot_bytes {
+        if !stream.offer.permits_frame_bytes(frame.bytes) {
             return Err(NativeSessionError::StreamBounds);
         }
         let stream = self.streams.entry(id);
         stream.sequence = frame.sequence.get();
         stream.slots[slot] = Slot::Held(frame.sequence);
-        if stream.close_requested {
+        let discard = stream.close_requested;
+        if discard && stream.offer.d3d11.is_none() {
             self.release_stream_frame(id, frame)?;
             return Ok(None);
         }
         Ok(Some(NativeDelivery::Stream(NativeStreamDelivery::Ready {
             stream_id: id,
             frame,
+            discard,
         })))
     }
 
     fn check_stream_peer(&self, expected: NativePeer) -> Result<(), NativeSessionError> {
-        if self.streams.enabled && self.peer == expected {
+        if (self.streams.mappings || self.streams.d3d11) && self.peer == expected {
             Ok(())
         } else {
             Err(NativeSessionError::StreamUnavailable)

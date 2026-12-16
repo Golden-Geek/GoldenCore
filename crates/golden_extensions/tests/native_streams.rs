@@ -3,11 +3,12 @@ use std::{io, time::Duration};
 use golden_extensions::{
     ContentDigest, WireCounter,
     native_helper::{
-        NATIVE_PROTOCOL, NATIVE_SHARED_STREAM_FEATURE, NativeAccept, NativeCredit, NativeDelivery, NativeFeature,
-        NativeFraming, NativeHandshakeError, NativeHello, NativeHelperFrame, NativeHostFrame, NativeHostHandshake,
-        NativeHostPolicy, NativeIdentity, NativeMessage, NativePeer, NativeRetirementReason, NativeSession,
-        NativeSessionError, NativeStreamDelivery, NativeStreamFrame, NativeStreamLayout, NativeStreamOffer,
-        NativeStreamOverflow, NativeStreamSignal, NativeWrite,
+        NATIVE_D3D11_STREAM_FEATURE, NATIVE_D3D11_STREAM_FORMAT, NATIVE_PROTOCOL, NATIVE_SHARED_STREAM_FEATURE,
+        NativeAccept, NativeCredit, NativeD3d11Stream, NativeDelivery, NativeFeature, NativeFraming,
+        NativeHandshakeError, NativeHello, NativeHelperFrame, NativeHostFrame, NativeHostHandshake, NativeHostPolicy,
+        NativeIdentity, NativeMessage, NativePeer, NativeRetirementReason, NativeSession, NativeSessionError,
+        NativeStreamDelivery, NativeStreamFrame, NativeStreamLayout, NativeStreamOffer, NativeStreamOverflow,
+        NativeStreamSignal, NativeWrite,
     },
 };
 use serde_json::Value;
@@ -33,6 +34,17 @@ fn hello() -> NativeHello {
 }
 
 fn admit(hello: &NativeHello, broker_available: bool) -> Result<NativeAccept, NativeHandshakeError> {
+    admit_features(
+        hello,
+        if broker_available {
+            self::hello().features
+        } else {
+            vec![]
+        },
+    )
+}
+
+fn admit_features(hello: &NativeHello, features: Vec<NativeFeature>) -> Result<NativeAccept, NativeHandshakeError> {
     let handshake = NativeHostHandshake::new(
         NativeIdentity {
             package: "studio.stream".parse().unwrap(),
@@ -41,11 +53,7 @@ fn admit(hello: &NativeHello, broker_available: bool) -> Result<NativeAccept, Na
             generation: id(1),
         },
         NativeHostPolicy {
-            features: if broker_available {
-                self::hello().features
-            } else {
-                vec![]
-            },
+            features,
             routes: vec![],
             max_frame_bytes: 4096,
             to_host_credit: NativeCredit { frames: 4, bytes: 4096 },
@@ -54,6 +62,84 @@ fn admit(hello: &NativeHello, broker_available: bool) -> Result<NativeAccept, Na
     )
     .unwrap();
     handshake.admit(NativeHelperFrame::Hello { offer: hello.clone() }, NOW)
+}
+
+#[test]
+fn d3d11_negotiates_independently_and_releases_crossing_frames_after_adapter_handoff() {
+    let feature = NativeFeature {
+        id: NATIVE_D3D11_STREAM_FEATURE.parse().unwrap(),
+        required: false,
+    };
+    let mut hello = hello();
+    hello.features.push(feature.clone());
+    hello.protocol.max_minor = 2;
+    let old = admit_features(&hello, vec![feature.clone()]).unwrap();
+    assert!(old.features.is_empty());
+    hello.protocol = NATIVE_PROTOCOL;
+    assert!(admit_features(&hello, vec![]).unwrap().features.is_empty());
+    let accepted = admit_features(&hello, vec![feature]).unwrap();
+    let helper_accept = hello
+        .verify_accept(
+            NativeHostFrame::Accept {
+                session: accepted.clone(),
+            },
+            NOW,
+        )
+        .unwrap();
+    let mut host = NativeSession::new(NativePeer::Host, accepted, vec![]).unwrap();
+    let mut helper = NativeSession::new(NativePeer::Helper, helper_accept, vec![]).unwrap();
+    assert!(host.supports_d3d11_streams() && helper.supports_d3d11_streams());
+    assert!(!host.supports_shared_streams());
+    let mut texture = offer(1, 1, 4 * 3 * 4, NativeStreamOverflow::Backpressure);
+    assert!(matches!(
+        host.open_stream(texture.clone()),
+        Err(NativeSessionError::StreamUnavailable)
+    ));
+    texture.layout.format = NATIVE_D3D11_STREAM_FORMAT.parse().unwrap();
+    texture.d3d11 = Some(NativeD3d11Stream {
+        adapter_low: 7,
+        adapter_high: -1,
+        width: 4,
+        height: 3,
+    });
+    let mut inconsistent = texture.clone();
+    inconsistent.layout.slot_bytes -= 1;
+    assert!(matches!(
+        host.open_stream(inconsistent),
+        Err(NativeSessionError::StreamBounds)
+    ));
+    let bytes = texture.layout.slot_bytes;
+    let stream_id = open(&mut host, &mut helper, texture);
+    assert!(matches!(
+        helper.publish_stream_frame(stream_id, bytes - 1, |_| panic!("partial GPU image")),
+        Err(NativeSessionError::StreamBounds)
+    ));
+    let frame = helper
+        .publish_stream_frame(stream_id, bytes, |_| Ok(()))
+        .unwrap()
+        .unwrap();
+    host.close_stream(stream_id).unwrap();
+    assert_eq!(
+        exchange(&mut host, &mut helper),
+        Some(NativeDelivery::Stream(NativeStreamDelivery::Close { stream_id }))
+    );
+    assert_eq!(
+        exchange(&mut helper, &mut host),
+        Some(NativeDelivery::Stream(NativeStreamDelivery::Ready {
+            stream_id,
+            frame,
+            discard: true
+        }))
+    );
+    assert!(!helper.stream_can_detach(stream_id));
+    host.release_stream_frame(stream_id, frame).unwrap();
+    assert_eq!(exchange(&mut host, &mut helper), None);
+    assert!(helper.stream_can_detach(stream_id));
+    helper.acknowledge_stream_close(stream_id).unwrap();
+    assert_eq!(
+        exchange(&mut helper, &mut host),
+        Some(NativeDelivery::Stream(NativeStreamDelivery::Closed { stream_id }))
+    );
 }
 
 fn peers() -> (NativeSession, NativeSession) {
@@ -83,6 +169,7 @@ fn offer(key: u64, slots: u8, slot_bytes: u32, overflow: NativeStreamOverflow) -
             slot_bytes,
             overflow,
         },
+        d3d11: None,
     }
 }
 
@@ -186,12 +273,17 @@ fn json_fixture_uses_typed_control_and_decimal_sequences_without_bulk_bytes() {
     let ready: NativeHelperFrame = serde_json::from_value(fixture["ready"].clone()).unwrap();
     assert_eq!(serde_json::to_value(&open).unwrap(), fixture["open"]);
     assert_eq!(serde_json::to_value(&ready).unwrap(), fixture["ready"]);
+    let d3d11: NativeHostFrame = serde_json::from_value(fixture["d3d11Open"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(&d3d11).unwrap(), fixture["d3d11Open"]);
     let mut wire = Vec::new();
     codec.write_host(&mut wire, &open).unwrap();
     assert_eq!(codec.read_host(&mut wire.as_slice()).unwrap(), Some(open));
     wire.clear();
     codec.write_helper(&mut wire, &ready).unwrap();
     assert_eq!(codec.read_helper(&mut wire.as_slice()).unwrap(), Some(ready));
+    wire.clear();
+    codec.write_host(&mut wire, &d3d11).unwrap();
+    assert_eq!(codec.read_host(&mut wire.as_slice()).unwrap(), Some(d3d11));
     let mut injected = fixture["ready"].clone();
     injected["message"]["signal"]["frame"]["payload"] = Value::String("bulk data".into());
     assert!(serde_json::from_value::<NativeHelperFrame>(injected).is_err());
@@ -221,7 +313,11 @@ fn slot_is_owned_until_release_crosses_the_wire_and_overflow_never_overwrites() 
     for frame in [first, second] {
         assert_eq!(
             exchange(&mut helper, &mut host),
-            Some(NativeDelivery::Stream(NativeStreamDelivery::Ready { stream_id, frame }))
+            Some(NativeDelivery::Stream(NativeStreamDelivery::Ready {
+                stream_id,
+                frame,
+                discard: false
+            }))
         );
     }
     host.release_stream_frame(stream_id, first).unwrap();
@@ -240,7 +336,8 @@ fn slot_is_owned_until_release_crosses_the_wire_and_overflow_never_overwrites() 
         exchange(&mut helper, &mut host),
         Some(NativeDelivery::Stream(NativeStreamDelivery::Ready {
             stream_id,
-            frame: third
+            frame: third,
+            discard: false,
         }))
     );
     assert!(host.release_stream_frame(stream_id, first).is_err());

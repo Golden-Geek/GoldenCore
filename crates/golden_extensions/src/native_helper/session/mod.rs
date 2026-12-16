@@ -15,7 +15,7 @@ use super::{
     NativeStreamDelivery, NativeStreamReservation,
     handshake::{feature_fits, validate_limits},
     native_schema_digest,
-    stream::NATIVE_SHARED_STREAM_FEATURE,
+    stream::{NATIVE_D3D11_STREAM_FEATURE, NATIVE_SHARED_STREAM_FEATURE},
 };
 
 mod credit;
@@ -288,7 +288,10 @@ impl NativeSession {
             received_events: ReceivedEvents::default(),
             work: VecDeque::new(),
             control: VecDeque::new(),
-            streams: Streams::new(features.iter().any(|id| id.as_str() == NATIVE_SHARED_STREAM_FEATURE)),
+            streams: Streams::new(
+                features.iter().any(|id| id.as_str() == NATIVE_SHARED_STREAM_FEATURE),
+                features.iter().any(|id| id.as_str() == NATIVE_D3D11_STREAM_FEATURE),
+            ),
             lifecycle: Lifecycle::active(now),
             retirement: None,
         })

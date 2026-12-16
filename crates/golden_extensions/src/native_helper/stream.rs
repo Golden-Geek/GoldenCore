@@ -4,7 +4,10 @@ use ts_rs::TS;
 use crate::{LocalId, WireCounter};
 
 pub const NATIVE_SHARED_STREAM_FEATURE: &str = "shared-stream";
+pub const NATIVE_D3D11_STREAM_FEATURE: &str = "d3d11-shared-stream";
+pub const NATIVE_D3D11_STREAM_FORMAT: &str = "bgra8-srgb-straight";
 pub(super) const STREAM_MINOR: u16 = 2;
+pub(super) const D3D11_STREAM_MINOR: u16 = 3;
 pub(super) const MIN_STREAM_CONTROL_BYTES: u32 = 512;
 pub(super) const MAX_STREAMS: usize = 4;
 pub(super) const MAX_STREAM_BYTES: u32 = 64 * 1024 * 1024;
@@ -51,11 +54,42 @@ impl NativeStreamLayout {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeStreamOffer {
-    /// Increasing session-local key for a shared mapping delivered by the platform broker.
+    /// Increasing session-local key for the adjacent platform transfer record.
     pub mapping_key: WireCounter,
     /// Package permission scope and producer selector chosen by the trusted host.
     pub scope: LocalId,
     pub layout: NativeStreamLayout,
+    /// Omitted for byte mappings. Requires the independently negotiated D3D11 feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub d3d11: Option<NativeD3d11Stream>,
+}
+
+/// A fixed-size single-sample BGRA8 sRGB image with straight alpha, backed by an
+/// NT texture handle per slot. The adapter LUID is local to this Windows session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeD3d11Stream {
+    pub adapter_low: u32,
+    pub adapter_high: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl NativeStreamOffer {
+    pub fn capacity_bytes(&self) -> Option<u32> {
+        if let Some(texture) = self.d3d11 {
+            let slot_bytes = texture.width.checked_mul(texture.height)?.checked_mul(4)?;
+            if self.layout.format.as_str() != NATIVE_D3D11_STREAM_FORMAT || slot_bytes != self.layout.slot_bytes {
+                return None;
+            }
+        }
+        self.layout.capacity_bytes()
+    }
+
+    pub(super) fn permits_frame_bytes(&self, bytes: u32) -> bool {
+        bytes != 0 && bytes <= self.layout.slot_bytes && (self.d3d11.is_none() || bytes == self.layout.slot_bytes)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -66,7 +100,7 @@ pub struct NativeStreamFrame {
     pub bytes: u32,
 }
 
-/// A v1.2 control signal. All payload bytes travel in the negotiated mapping.
+/// A bulk stream control signal. Images and bytes travel in the negotiated backing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -122,6 +156,8 @@ pub enum NativeStreamDelivery {
     Ready {
         stream_id: WireCounter,
         frame: NativeStreamFrame,
+        /// A GPU frame crossing close still needs its keyed handoff before wire release.
+        discard: bool,
     },
     Close {
         stream_id: WireCounter,
