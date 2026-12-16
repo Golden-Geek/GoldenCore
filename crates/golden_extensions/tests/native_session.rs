@@ -239,11 +239,11 @@ fn deadline_drops_unsent_work_and_a_delayed_reply_never_publishes_success() {
         command,
         ..
     } = endpoints(1, 1500);
-    let request = call(&mut host, &command, NOW);
+    let request = host.send_request(&command, json!({}), 500, REPLY, NOW).unwrap();
     let stalled = Duration::from_secs(1);
     let mut wire = Vec::new();
     assert_eq!(
-        host.write_next(&mut wire, stalled).unwrap(),
+        host.write_next(&mut wire, Duration::from_millis(500)).unwrap(),
         NativeWrite::Expired(request)
     );
     assert!(wire.is_empty());
@@ -275,9 +275,9 @@ fn timeout_cancels_inflight_work_even_when_all_credit_is_in_use() {
         command,
         ..
     } = endpoints(1, 1500);
-    let request = call(&mut host, &command, NOW);
+    let request = host.send_request(&command, json!({}), 500, REPLY, NOW).unwrap();
     deliver(&mut host, &mut helper, NOW).unwrap();
-    let deadline = Duration::from_secs(1);
+    let deadline = Duration::from_millis(500);
     let held = host.outstanding().0;
     assert_eq!(host.next_deadline(), Some(deadline));
     assert_eq!(
@@ -285,7 +285,7 @@ fn timeout_cancels_inflight_work_even_when_all_credit_is_in_use() {
         vec![completion(request, NativeCompletion::Deadline).unwrap()]
     );
     assert!(host.expire(deadline).unwrap().is_empty());
-    assert_eq!(host.next_deadline(), None);
+    assert_eq!(host.next_deadline(), Some(Duration::from_secs(1)));
     assert_eq!(host.outstanding().0, held);
     assert_eq!(
         deliver(&mut host, &mut helper, deadline).unwrap(),
@@ -510,4 +510,347 @@ fn truncated_wire_and_failed_writes_report_only_unsettled_outcomes() {
     let broken = helper.take_retirement().unwrap();
     assert_eq!(broken.reason, NativeRetirementReason::Transport);
     assert_eq!(broken.unavailable, vec![inbound, unsent]);
+}
+
+#[test]
+fn heartbeat_round_trip_uses_reserved_progress_with_both_work_windows_full() {
+    let Endpoints {
+        mut host,
+        mut helper,
+        command,
+        reverse,
+        ..
+    } = endpoints(1, 1500);
+    let waiting = call(&mut host, &command, NOW);
+    call(&mut helper, &reverse, NOW);
+    deliver(&mut host, &mut helper, NOW).unwrap();
+    deliver(&mut helper, &mut host, NOW).unwrap();
+    helper
+        .complete_request(waiting, answer("queued response"), NOW)
+        .unwrap();
+
+    let at = Duration::from_secs(1);
+    let held = host.outstanding();
+    assert_eq!((held.0.frames, held.1.frames), (1, 1));
+    let mut probe = Vec::new();
+    assert_eq!(host.write_next(&mut probe, at).unwrap(), NativeWrite::Sent);
+    assert_eq!(
+        NativeFraming::default().read_host(&mut probe.as_slice()).unwrap(),
+        Some(NativeHostFrame::Message {
+            message: NativeMessage::Heartbeat {
+                sequence: WireCounter::new(1),
+                reply: false
+            }
+        })
+    );
+    assert_eq!(helper.read_next(&mut probe.as_slice(), || at).unwrap(), None);
+    let mut pong = Vec::new();
+    assert_eq!(helper.write_next(&mut pong, at).unwrap(), NativeWrite::Sent);
+    assert_eq!(
+        NativeFraming::default().read_helper(&mut pong.as_slice()).unwrap(),
+        Some(NativeHelperFrame::Message {
+            message: NativeMessage::Heartbeat {
+                sequence: WireCounter::new(1),
+                reply: true
+            }
+        })
+    );
+    assert_eq!(host.read_next(&mut pong.as_slice(), || at).unwrap(), None);
+    assert_eq!(host.outstanding(), held);
+    assert!(host.take_retirement().is_none());
+}
+
+fn helper_control(message: NativeMessage) -> Vec<u8> {
+    let mut packet = Vec::new();
+    NativeFraming::default()
+        .write_helper(&mut packet, &NativeHelperFrame::Message { message })
+        .unwrap();
+    packet
+}
+
+#[test]
+fn heartbeat_replies_coalesce_and_cannot_fill_the_control_lane() {
+    let Endpoints { mut host, .. } = endpoints(1, 1500);
+    for sequence in 1..=3 {
+        let packet = helper_control(NativeMessage::Heartbeat {
+            sequence: WireCounter::new(sequence),
+            reply: false,
+        });
+        host.read_next(&mut packet.as_slice(), || NOW).unwrap();
+    }
+    let mut reply = Vec::new();
+    assert_eq!(host.write_next(&mut reply, NOW).unwrap(), NativeWrite::Sent);
+    assert_eq!(
+        NativeFraming::default().read_host(&mut reply.as_slice()).unwrap(),
+        Some(NativeHostFrame::Message {
+            message: NativeMessage::Heartbeat {
+                sequence: WireCounter::new(3),
+                reply: true
+            }
+        })
+    );
+    let early = Duration::from_millis(100);
+    let repeated = helper_control(NativeMessage::Heartbeat {
+        sequence: WireCounter::new(4),
+        reply: false,
+    });
+    host.read_next(&mut repeated.as_slice(), || early).unwrap();
+    assert_eq!(host.write_next(&mut Vec::new(), early).unwrap(), NativeWrite::Idle);
+    reply.clear();
+    assert_eq!(
+        host.write_next(&mut reply, Duration::from_secs(1)).unwrap(),
+        NativeWrite::Sent
+    );
+    assert_eq!(
+        NativeFraming::default().read_host(&mut reply.as_slice()).unwrap(),
+        Some(NativeHostFrame::Message {
+            message: NativeMessage::Heartbeat {
+                sequence: WireCounter::new(4),
+                reply: true
+            }
+        })
+    );
+}
+
+#[test]
+fn three_missed_heartbeats_retire_once_and_an_old_reply_does_not_extend_health() {
+    let Endpoints { mut host, .. } = endpoints(1, 1500);
+    let mut packet = Vec::new();
+    assert_eq!(host.next_deadline(), Some(Duration::from_secs(1)));
+    assert_eq!(host.write_next(&mut packet, NOW).unwrap(), NativeWrite::Idle);
+    for sequence in 1..=3 {
+        packet.clear();
+        let at = Duration::from_secs(sequence);
+        assert_eq!(host.write_next(&mut packet, at).unwrap(), NativeWrite::Sent);
+        assert_eq!(host.write_next(&mut Vec::new(), at).unwrap(), NativeWrite::Idle);
+        assert_eq!(
+            NativeFraming::default().read_host(&mut packet.as_slice()).unwrap(),
+            Some(NativeHostFrame::Message {
+                message: NativeMessage::Heartbeat {
+                    sequence: WireCounter::new(sequence),
+                    reply: false
+                }
+            })
+        );
+    }
+
+    let older = helper_control(NativeMessage::Heartbeat {
+        sequence: WireCounter::new(1),
+        reply: true,
+    });
+    let before_cutoff = Duration::from_millis(3999);
+    assert_eq!(host.read_next(&mut older.as_slice(), || before_cutoff).unwrap(), None);
+    assert!(host.expire(before_cutoff).unwrap().is_empty());
+    assert!(host.take_retirement().is_none());
+    assert_eq!(host.next_deadline(), Some(Duration::from_secs(4)));
+    assert!(host.expire(Duration::from_secs(4)).unwrap().is_empty());
+    assert_eq!(
+        host.take_retirement().unwrap().reason,
+        NativeRetirementReason::HeartbeatTimeout
+    );
+    assert_eq!(host.next_deadline(), None);
+    let current = helper_control(NativeMessage::Heartbeat {
+        sequence: WireCounter::new(3),
+        reply: true,
+    });
+    assert!(matches!(
+        host.read_next(&mut current.as_slice(), || Duration::from_secs(4)),
+        Err(NativeSessionError::Closed)
+    ));
+    host.disconnect();
+    assert!(host.take_retirement().is_none());
+}
+
+#[test]
+fn current_reply_extends_health_and_future_reply_is_a_protocol_fault() {
+    let Endpoints { mut host, .. } = endpoints(1, 1500);
+    host.write_next(&mut Vec::new(), Duration::from_secs(1)).unwrap();
+    let reply = helper_control(NativeMessage::Heartbeat {
+        sequence: WireCounter::new(1),
+        reply: true,
+    });
+    host.read_next(&mut reply.as_slice(), || Duration::from_secs(1))
+        .unwrap();
+    assert!(host.expire(Duration::from_secs(4)).unwrap().is_empty());
+    assert!(host.take_retirement().is_none());
+    assert!(host.expire(Duration::from_secs(5)).unwrap().is_empty());
+    assert_eq!(
+        host.take_retirement().unwrap().reason,
+        NativeRetirementReason::HeartbeatTimeout
+    );
+
+    let Endpoints { mut host, .. } = endpoints(1, 1500);
+    let ahead = helper_control(NativeMessage::Heartbeat {
+        sequence: WireCounter::new(2),
+        reply: true,
+    });
+    assert!(matches!(
+        host.read_next(&mut ahead.as_slice(), || NOW),
+        Err(NativeSessionError::Protocol)
+    ));
+    assert_eq!(host.take_retirement().unwrap().reason, NativeRetirementReason::Protocol);
+}
+
+#[test]
+fn shutdown_ack_waits_for_terminal_replies_and_event_credit() {
+    let Endpoints {
+        mut host,
+        mut helper,
+        command,
+        reverse,
+        event,
+    } = endpoints(2, 3000);
+    let running = call(&mut host, &command, NOW);
+    deliver(&mut host, &mut helper, NOW).unwrap();
+    let queued_host = call(&mut host, &command, NOW);
+    helper.send_event(&event, json!({"value":"in flight"})).unwrap();
+    let Some(NativeDelivery::Event { receipt, .. }) = deliver(&mut helper, &mut host, NOW).unwrap() else {
+        panic!("expected event before shutdown");
+    };
+    let queued_helper = call(&mut helper, &reverse, NOW);
+
+    assert_eq!(
+        host.begin_shutdown(NOW).unwrap(),
+        vec![completion(queued_host, NativeCompletion::Cancelled).unwrap()]
+    );
+    assert!(matches!(
+        host.send_request(&command, json!({}), 1000, REPLY, NOW),
+        Err(NativeSessionError::Closing)
+    ));
+    assert_eq!(
+        deliver(&mut host, &mut helper, NOW).unwrap(),
+        Some(NativeDelivery::PeerShutdown {
+            cancelled_outbound: vec![queued_helper]
+        })
+    );
+    assert_eq!(helper.write_next(&mut Vec::new(), NOW).unwrap(), NativeWrite::Idle);
+    helper.complete_request(running, answer("finished"), NOW).unwrap();
+    assert_eq!(
+        deliver(&mut helper, &mut host, NOW).unwrap(),
+        completion(running, NativeCompletion::Response(answer("finished")))
+    );
+    assert_eq!(helper.write_next(&mut Vec::new(), NOW).unwrap(), NativeWrite::Idle);
+    host.complete_event(receipt).unwrap();
+    assert_eq!(deliver(&mut host, &mut helper, NOW).unwrap(), None);
+    assert!(helper.take_retirement().is_none());
+    assert_eq!(deliver(&mut helper, &mut host, NOW).unwrap(), None);
+    for session in [&mut host, &mut helper] {
+        let retired = session.take_retirement().unwrap();
+        assert_eq!(retired.reason, NativeRetirementReason::GracefulShutdown);
+        assert!(retired.unavailable.is_empty());
+        assert!(retired.cancel_inbound.is_empty());
+        assert_eq!(session.outstanding().0.frames, 0);
+        assert_eq!(session.outstanding().1.frames, 0);
+    }
+}
+
+#[test]
+fn crossed_shutdowns_settle_work_already_on_the_wire_before_both_acknowledge() {
+    let Endpoints {
+        mut host,
+        mut helper,
+        reverse,
+        ..
+    } = endpoints(1, 1500);
+    let crossing = call(&mut helper, &reverse, NOW);
+    let mut crossing_packet = Vec::new();
+    assert_eq!(helper.write_next(&mut crossing_packet, NOW).unwrap(), NativeWrite::Sent);
+    host.begin_shutdown(NOW).unwrap();
+    assert_eq!(host.read_next(&mut crossing_packet.as_slice(), || NOW).unwrap(), None);
+    helper.begin_shutdown(NOW).unwrap();
+
+    assert_eq!(
+        deliver(&mut host, &mut helper, NOW).unwrap(),
+        Some(NativeDelivery::PeerShutdown {
+            cancelled_outbound: vec![]
+        })
+    );
+    assert_eq!(
+        deliver(&mut helper, &mut host, NOW).unwrap(),
+        Some(NativeDelivery::PeerShutdown {
+            cancelled_outbound: vec![]
+        })
+    );
+    assert_eq!(
+        deliver(&mut host, &mut helper, NOW).unwrap(),
+        completion(crossing, NativeCompletion::Response(NativeOutcome::Cancelled {}))
+    );
+    assert_eq!(deliver(&mut host, &mut helper, NOW).unwrap(), None);
+    assert!(host.take_retirement().is_none());
+    assert!(helper.take_retirement().is_none());
+    assert_eq!(deliver(&mut helper, &mut host, NOW).unwrap(), None);
+    assert_eq!(
+        helper.take_retirement().unwrap().reason,
+        NativeRetirementReason::GracefulShutdown
+    );
+    assert_eq!(
+        host.take_retirement().unwrap().reason,
+        NativeRetirementReason::GracefulShutdown
+    );
+}
+
+#[test]
+fn grace_deadline_preserves_unretired_charges_and_acknowledgement_cannot_reopen() {
+    let Endpoints {
+        mut host,
+        mut helper,
+        command,
+        reverse,
+        ..
+    } = endpoints(1, 1500);
+    let outbound = host.send_request(&command, json!({}), 2000, REPLY, NOW).unwrap();
+    let inbound = helper.send_request(&reverse, json!({}), 2000, REPLY, NOW).unwrap();
+    deliver(&mut host, &mut helper, NOW).unwrap();
+    deliver(&mut helper, &mut host, NOW).unwrap();
+    let held = host.outstanding();
+    host.begin_shutdown(NOW).unwrap();
+    deliver(&mut host, &mut helper, NOW).unwrap();
+    assert_eq!(
+        host.write_next(&mut Vec::new(), Duration::from_millis(1999)).unwrap(),
+        NativeWrite::Idle
+    );
+    assert!(host.take_retirement().is_none());
+    let deadline = Duration::from_secs(2);
+    assert!(host.expire(deadline).unwrap().is_empty());
+    let report = host.take_retirement().unwrap();
+    assert_eq!(report.reason, NativeRetirementReason::ShutdownTimeout);
+    assert_eq!(report.unavailable, vec![outbound]);
+    assert_eq!(report.cancel_inbound, vec![inbound]);
+    assert_eq!(host.outstanding(), held);
+
+    let ack = helper_control(NativeMessage::ShutdownAck {});
+    assert!(matches!(
+        host.read_next(&mut ack.as_slice(), || deadline),
+        Err(NativeSessionError::Closed)
+    ));
+    assert!(host.take_retirement().is_none());
+}
+
+#[test]
+fn unsolicited_or_premature_shutdown_ack_is_a_protocol_fault() {
+    let ack = helper_control(NativeMessage::ShutdownAck {});
+    let Endpoints { mut host, .. } = endpoints(1, 1500);
+    assert!(matches!(
+        host.read_next(&mut ack.as_slice(), || NOW),
+        Err(NativeSessionError::Protocol)
+    ));
+    assert_eq!(host.take_retirement().unwrap().reason, NativeRetirementReason::Protocol);
+
+    let Endpoints {
+        mut host,
+        mut helper,
+        command,
+        ..
+    } = endpoints(1, 1500);
+    let waiting = call(&mut host, &command, NOW);
+    deliver(&mut host, &mut helper, NOW).unwrap();
+    host.begin_shutdown(NOW).unwrap();
+    deliver(&mut host, &mut helper, NOW).unwrap();
+    assert!(matches!(
+        host.read_next(&mut ack.as_slice(), || NOW),
+        Err(NativeSessionError::Protocol)
+    ));
+    let report = host.take_retirement().unwrap();
+    assert_eq!(report.reason, NativeRetirementReason::Protocol);
+    assert_eq!(report.unavailable, vec![waiting]);
 }

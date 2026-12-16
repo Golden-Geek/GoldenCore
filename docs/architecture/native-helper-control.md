@@ -64,12 +64,26 @@ returns and partial transport failure. Post-acceptance schema validation binds
 each route to its negotiated fingerprint. References and resources require broker
 admission before a future adapter can expose them.
 
-The platform owner will consume the session's terminal report, close routes and
-revoke the generation. The owner must enforce the host-wide budget, run heartbeats
-each second, mark the peer unhealthy after three misses and allow two seconds for
-graceful shutdown before owned termination. Retry is an explicit action after
-cleanup. Bulk data and native handles use separately negotiated streams with
-release and retirement evidence.
+## Heartbeat and shutdown
+
+The transport owner schedules the session's next deadline on its monotonic clock.
+Each side sends a numbered heartbeat every second and echoes the latest received
+probe on the control lane. Replies coalesce to at most one per second. Three
+missed response windows retire the session with a heartbeat timeout. Old replies
+cannot revive the generation.
+
+Either peer can start a two-second graceful shutdown. Admission closes immediately
+and queued calls complete as cancelled. Requests and events already crossing the
+wire are accounted for without starting new handlers. A peer sends its acknowledgment
+after outstanding replies and event credit drain. Crossing shutdowns require both
+acknowledgments. A timeout produces a terminal report while preserving unresolved
+ownership for the platform owner to clean up.
+
+The platform owner will consume the terminal report, close routes, revoke the
+generation and verify process and resource retirement before reuse. It must also
+enforce the host-wide budget. Retry is an explicit action after cleanup. Bulk data
+and native handles use separately negotiated streams with release and retirement
+evidence.
 
 ## Platform support
 

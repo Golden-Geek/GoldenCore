@@ -16,9 +16,11 @@ use super::{
 };
 
 mod credit;
+mod lifecycle;
 mod requests;
 
 use credit::{CreditWindow, ReceivedEvents, SentEvents};
+use lifecycle::{Lifecycle, LifecycleWrite};
 use requests::{InboundRequest, OutboundRequest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,8 @@ struct CompiledRoute {
 pub enum NativeSessionError {
     #[error("the native helper session has retired")]
     Closed,
+    #[error("the native helper session is shutting down")]
+    Closing,
     #[error("native helper credit is exhausted")]
     Busy,
     #[error("native helper route is unavailable in this direction")]
@@ -95,6 +99,9 @@ pub enum NativeDelivery {
     CancelRequest {
         id: WireCounter,
     },
+    PeerShutdown {
+        cancelled_outbound: Vec<WireCounter>,
+    },
     Completion {
         id: WireCounter,
         outcome: NativeCompletion,
@@ -113,6 +120,10 @@ pub enum NativeRetirementReason {
     Disconnected,
     Transport,
     Protocol,
+    PeerError,
+    HeartbeatTimeout,
+    GracefulShutdown,
+    ShutdownTimeout,
 }
 
 /// One terminal report. The transport owner still holds generation resources until its
@@ -143,7 +154,7 @@ pub struct NativeSession {
     received_events: ReceivedEvents,
     work: VecDeque<QueuedFrame>,
     control: VecDeque<QueuedFrame>,
-    closed: bool,
+    lifecycle: Lifecycle,
     retirement: Option<NativeRetirement>,
 }
 
@@ -163,14 +174,25 @@ enum Sent {
     Cancel(WireCounter),
     Event(u32),
     Credit(NativeCredit),
+    Lifecycle(LifecycleWrite),
 }
 
 impl NativeSession {
-    /// Starts a session from the verified acceptance and checks the local schema fingerprints.
+    /// Starts a session using an elapsed clock whose origin is session acceptance.
     pub fn new(
         peer: NativePeer,
         accepted: NativeAccept,
         schemas: Vec<NativeRouteSchemas>,
+    ) -> Result<Self, NativeSessionError> {
+        Self::new_at(peer, accepted, schemas, Duration::ZERO)
+    }
+
+    /// Starts a session at the current elapsed time on the owner's clock.
+    pub fn new_at(
+        peer: NativePeer,
+        accepted: NativeAccept,
+        schemas: Vec<NativeRouteSchemas>,
+        now: Duration,
     ) -> Result<Self, NativeSessionError> {
         let NativeAccept {
             protocol,
@@ -242,7 +264,7 @@ impl NativeSession {
             received_events: ReceivedEvents::default(),
             work: VecDeque::new(),
             control: VecDeque::new(),
-            closed: false,
+            lifecycle: Lifecycle::active(now),
             retirement: None,
         })
     }
@@ -257,7 +279,7 @@ impl NativeSession {
     }
 
     pub fn send_event(&mut self, route: &NativeRouteKey, payload: Value) -> Result<(), NativeSessionError> {
-        self.require_open()?;
+        self.require_active()?;
         self.validate_event(route, &payload, true)?;
         let bytes = self.encode(&NativeMessage::Event {
             route: route.clone(),
@@ -279,10 +301,15 @@ impl NativeSession {
         self.received_events.complete(receipt)
     }
 
-    /// Writes at most one frame. Responses, cancellation and credit precede queued work.
+    /// Writes at most one frame. Lifecycle, responses, cancellation and credit have
+    /// reserved progress independent of queued work.
     pub fn write_next(&mut self, output: &mut impl Write, now: Duration) -> Result<NativeWrite, NativeSessionError> {
-        self.require_open()?;
-        let frame = if let Some(frame) = self.control.pop_front() {
+        self.check_lifecycle_deadline(now)?;
+        let frame = if let Some((message, sent)) = self.shutdown_frame() {
+            self.lifecycle_frame(message, sent)?
+        } else if let Some((message, sent)) = self.heartbeat_frame(now)? {
+            self.lifecycle_frame(message, sent)?
+        } else if let Some(frame) = self.control.pop_front() {
             frame
         } else if let Some(returned) = self.received_events.completed_prefix() {
             let bytes = self.encode(&NativeMessage::Credit { returned })?;
@@ -327,6 +354,7 @@ impl NativeSession {
                 self.received_events.flushed(returned.frames);
                 self.rx.release(returned);
             }
+            Sent::Lifecycle(sent) => self.lifecycle_frame_sent(sent, now),
         }
         Ok(NativeWrite::Sent)
     }
@@ -359,7 +387,9 @@ impl NativeSession {
                 return Err(error);
             }
         };
-        let result = self.receive(message, bytes, now());
+        let now = now();
+        self.check_lifecycle_deadline(now)?;
+        let result = self.receive(message, bytes, now);
         if result.is_err() {
             self.retire(NativeRetirementReason::Protocol);
         }
@@ -376,10 +406,10 @@ impl NativeSession {
     }
 
     fn retire(&mut self, reason: NativeRetirementReason) {
-        if self.closed {
+        if matches!(self.lifecycle, Lifecycle::Retired) {
             return;
         }
-        self.closed = true;
+        self.lifecycle = Lifecycle::Retired;
         self.work.clear();
         self.control.clear();
         self.retirement = Some(NativeRetirement {
@@ -410,16 +440,23 @@ impl NativeSession {
                 remaining_ms,
                 reply_bytes,
                 input,
-            } => self
-                .receive_request(request_id, route, remaining_ms, reply_bytes, input, bytes, now)
-                .map(Some),
+            } => {
+                let discard = self.discard_crossing_work()?;
+                let delivery = self.receive_request(request_id, route, remaining_ms, reply_bytes, input, bytes, now)?;
+                self.receive_crossing_request(delivery, discard, now)
+            }
             NativeMessage::Response { request_id, outcome } => self.receive_response(request_id, outcome, bytes, now),
             NativeMessage::Event { route, payload } => {
+                let discard = self.discard_crossing_work()?;
                 self.validate_event(&route, &payload, false)?;
                 let receipt = next_id(self.last_receipt)?;
                 self.rx.reserve(bytes)?;
                 self.last_receipt = receipt.get();
                 self.received_events.push(receipt, bytes);
+                if discard {
+                    self.received_events.complete(receipt)?;
+                    return Ok(None);
+                }
                 Ok(Some(NativeDelivery::Event {
                     receipt,
                     route,
@@ -430,6 +467,19 @@ impl NativeSession {
             NativeMessage::Credit { returned } => {
                 self.sent_events.returned(returned)?;
                 self.tx.release(returned);
+                Ok(None)
+            }
+            NativeMessage::Heartbeat { sequence, reply } => {
+                self.receive_heartbeat(sequence, reply, now)?;
+                Ok(None)
+            }
+            NativeMessage::Shutdown {} => self.receive_shutdown(now).map(Some),
+            NativeMessage::ShutdownAck {} => {
+                self.receive_shutdown_ack()?;
+                Ok(None)
+            }
+            NativeMessage::Error { .. } => {
+                self.retire(NativeRetirementReason::PeerError);
                 Ok(None)
             }
             _ => Err(NativeSessionError::Protocol),
@@ -453,11 +503,26 @@ impl NativeSession {
     }
 
     fn require_open(&self) -> Result<(), NativeSessionError> {
-        if self.closed {
+        if matches!(self.lifecycle, Lifecycle::Retired) {
             Err(NativeSessionError::Closed)
         } else {
             Ok(())
         }
+    }
+
+    fn require_active(&self) -> Result<(), NativeSessionError> {
+        match self.lifecycle {
+            Lifecycle::Active(_) => Ok(()),
+            Lifecycle::Closing(_) => Err(NativeSessionError::Closing),
+            Lifecycle::Retired => Err(NativeSessionError::Closed),
+        }
+    }
+
+    fn lifecycle_frame(&self, message: NativeMessage, sent: LifecycleWrite) -> Result<QueuedFrame, NativeFrameError> {
+        Ok(QueuedFrame {
+            body: QueuedBody::Encoded(self.encode(&message)?),
+            sent: Sent::Lifecycle(sent),
+        })
     }
 
     fn encode(&self, message: &NativeMessage) -> Result<Vec<u8>, NativeFrameError> {

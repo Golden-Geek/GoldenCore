@@ -27,11 +27,9 @@ pub(super) struct InboundRequest {
 }
 
 impl NativeSession {
-    /// Next active call deadline for scheduling a transport wake on the owner's clock.
+    /// Next request or lifecycle deadline for scheduling a transport wake.
     pub fn next_deadline(&self) -> Option<Duration> {
-        if self.closed {
-            return None;
-        }
+        let lifecycle = self.lifecycle.next_deadline()?;
         let outbound = self
             .outbound
             .values()
@@ -42,7 +40,7 @@ impl NativeSession {
             .values()
             .filter(|call| !call.cancelled && !call.response_queued)
             .map(|call| call.terms.deadline);
-        outbound.chain(inbound).min()
+        Some(outbound.chain(inbound).fold(lifecycle, Duration::min))
     }
 
     /// Validates and queues one call. Credit reserves the request body and the
@@ -55,7 +53,8 @@ impl NativeSession {
         reply_bytes: u32,
         now: Duration,
     ) -> Result<WireCounter, NativeSessionError> {
-        self.require_open()?;
+        self.check_lifecycle_deadline(now)?;
+        self.require_active()?;
         let output = self.request_route(route, &input, true)?;
         let deadline = self.deadline(remaining_ms, reply_bytes, now)?;
         let id = next_id(self.last_sent_id)?;
@@ -104,7 +103,7 @@ impl NativeSession {
         outcome: NativeOutcome,
         now: Duration,
     ) -> Result<(), NativeSessionError> {
-        self.require_open()?;
+        self.check_lifecycle_deadline(now)?;
         let request = self
             .inbound
             .get(&id)
@@ -131,10 +130,13 @@ impl NativeSession {
         Ok(())
     }
 
-    /// Expires calls on the owner's monotonic clock. Cancelling an inbound call
-    /// asks the worker to stop; it still owes the terminal response.
+    /// Advances lifecycle and call timers on the owner's monotonic clock.
+    /// The owner can take the retirement report when the lifecycle deadline elapses.
     pub fn expire(&mut self, now: Duration) -> Result<Vec<NativeDelivery>, NativeSessionError> {
         self.require_open()?;
+        if self.check_lifecycle_deadline(now).is_err() {
+            return Ok(Vec::new());
+        }
         let expired: Vec<_> = self
             .outbound
             .iter()
