@@ -65,8 +65,9 @@ and registration receive no endpoint authority.
 guest can submit bytes and read the status and response bytes. Destination,
 method, and headers come from the binding. The worker dials the pinned peer,
 verifies HTTPS for the bound hostname, disables ambient proxy settings,
-redirects, and retries, and closes each connection. A host-selected private
-CA can extend trust for one endpoint while keeping hostname verification.
+redirects, and retries, and closes each connection. HTTPS uses system trust
+by default. A host-selected private CA becomes the sole trust root for its
+endpoint and keeps hostname verification.
 [HTTP client configuration](https://docs.rs/reqwest/0.13.4/reqwest/struct.ClientBuilder.html)
 
 Each body is bounded to 64 KiB, with up to four open handles per call and one

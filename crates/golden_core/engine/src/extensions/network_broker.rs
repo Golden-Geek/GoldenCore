@@ -64,8 +64,8 @@ impl HttpEndpoint {
         Self::prepare(url, peer, method, None)
     }
 
-    /// Trust a local service's additional DER-encoded CA for this endpoint only.
-    /// Normal HTTPS hostname verification still applies.
+    /// Use the supplied DER-encoded CA as the sole trust root for this endpoint.
+    /// HTTPS hostname verification still applies.
     pub fn with_local_ca(
         url: &str,
         peer: SocketAddr,
@@ -129,7 +129,7 @@ impl HttpEndpoint {
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT);
         if let Some(ca) = ca {
-            builder = builder.tls_certs_merge([ca]);
+            builder = builder.tls_certs_only([ca]);
         }
         let client = builder.build().map_err(|_| {
             fault(
