@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::{LocalId, PackagePath, QualifiedId, WireCounter};
 
 /// A browser entry bound to a package-owned authored type.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExtensionViewDeclaration {
     pub id: LocalId,
@@ -19,6 +19,9 @@ pub struct ExtensionViewDeclaration {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<LocalId>>", optional)]
     pub fields: Vec<LocalId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ExtensionViewportEdit>>", optional)]
+    pub edits: Vec<ExtensionViewportEdit>,
 }
 
 /// Selects the host-owned surface for a renderer.
@@ -66,6 +69,43 @@ pub struct ExtensionViewportOverlay {
 pub enum ExtensionViewportDelivery {
     Latest,
     Stroke,
+}
+
+/// Maps one captured tool to a direct numeric parameter on the declared item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionViewportEdit {
+    pub tool: LocalId,
+    pub field: LocalId,
+    pub axis: ExtensionViewportAxis,
+    pub min: f64,
+    pub max: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionViewportAxis {
+    X,
+    Y,
+}
+
+/// The workbench submits these on its ordinary, connection-owned edit path.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "phase", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ExtensionViewportGestureRequest {
+    Begin {
+        gesture: uuid::Uuid,
+        view: ExtensionViewRequest,
+        tool: LocalId,
+    },
+    Update {
+        gesture: uuid::Uuid,
+        x: f64,
+        y: f64,
+    },
+    End {
+        gesture: uuid::Uuid,
+    },
 }
 
 /// A finite capture rule evaluated by the workbench on the displayed canvas.
@@ -119,6 +159,9 @@ pub struct ExtensionViewDescriptor {
     pub generation: WireCounter,
     pub fields: Vec<LocalId>,
     pub surface: ExtensionViewSurface,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<LocalId>>", optional)]
+    pub editable_tools: Vec<LocalId>,
 }
 
 /// The isolated renderer receives only the explicitly projected typed values.
@@ -133,7 +176,7 @@ pub struct ExtensionViewContent {
     pub source: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExtensionViewRequest {
     pub id: QualifiedId,

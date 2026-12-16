@@ -7,8 +7,12 @@ use std::collections::BTreeMap;
 use fixture::CatalogNode;
 use golden_core::{
     app::{create_new_project_engine, load_sparse_project_file},
-    application::{ProductionRuntime, ProjectReplacement, ProjectSaveRequest},
-    extensions::{ArchiveLimits, AuthoredDefinition, DiagnosticCode, ExtensionChange, PackageArtifact, PackageStore},
+    application::{ProductionRuntime, ProjectReplacement, ProjectSaveRequest, UiClientLease},
+    extensions::{
+        ArchiveLimits, AuthoredDefinition, DiagnosticCode, ExtensionChange, ExtensionViewRequest,
+        ExtensionViewportGestureRequest, PackageArtifact, PackageManifest, PackageStore, PermissionKind,
+        PermissionScope, WireCounter,
+    },
     node::{DeclId, Node, NodeId, NodeReference, NodeUuid, UserNodeRole},
     parameter::{ParamValue, ParameterConstraints, ParameterEventBehaviour, RangeConstraint},
     ui_sync::{
@@ -112,6 +116,180 @@ fn value(node: UiNodeDto) -> ParamValue {
         UiNodeDataDto::Parameter { param } => param.value.clone(),
         _ => panic!("{} is not a parameter", node.meta.label),
     }
+}
+
+#[test]
+fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
+    use ExtensionViewportGestureRequest::{Begin, End, Update};
+    use PermissionKind::{Command, ProjectRead, ProjectWrite};
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let mut definition = serde_json::to_value(artifact("1.0.0", 1).manifest()).unwrap();
+    definition["permissions"] = json!([
+        {"kind": "projectRead", "scope": "meter", "required": true},
+        {"kind": "command", "scope": "meter", "required": false},
+        {"kind": "projectWrite", "scope": "meter", "required": false}
+    ]);
+    definition["views"] = json!([{
+        "id": "meter", "label": "Meter", "target": "fixture.authored:level", "module": "ui/meter.js",
+        "surface": "viewport", "fields": ["value"],
+        "edits": [{"tool": "scale", "field": "value", "axis": "y", "min": 0, "max": 10}]
+    }]);
+    let package = PackageArtifact::pack(
+        serde_json::from_value::<PackageManifest>(definition).unwrap(),
+        BTreeMap::from([("ui/meter.js".parse().unwrap(), b"export default () => null;".to_vec())]),
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let selection = manager.stage(package.archive_bytes().to_vec()).unwrap();
+    let scope = |kind| PermissionScope {
+        kind,
+        scope: "meter".parse().unwrap(),
+    };
+    manager
+        .approve_activation(
+            &selection,
+            manager.status().epoch,
+            &[scope(ProjectRead), scope(Command), scope(ProjectWrite)].into(),
+        )
+        .unwrap();
+    manager
+        .apply(ExtensionChange::Enable {
+            selection: selection.clone(),
+        })
+        .unwrap();
+    let root = runtime.capture_app(|engine| engine.root).unwrap();
+    edit(&runtime, create(root, TYPE, "Fixture Level"));
+    let item = named(&runtime, "Fixture Level");
+    let project_generation = runtime.current_project_generation().get();
+    let registry = runtime.extension_registry();
+    let descriptor = registry.extension_views().next().unwrap();
+    let mut view = ExtensionViewRequest {
+        id: descriptor.id,
+        target: item.uuid.0,
+        target_node: WireCounter::new(item.node_id.0),
+        attachment: None,
+        generation: descriptor.generation,
+        project_generation: WireCounter::new(project_generation),
+        include_source: true,
+    };
+    view.attachment = Some(runtime.read_extension_view(view.clone()).unwrap().attachment);
+    view.include_source = false;
+    let first = UiClientLease::new(Some("workbench"));
+    let replacement = UiClientLease::new(Some("workbench"));
+    let send = |client, request: ExtensionViewportGestureRequest| {
+        let intent = UiEditIntent::InvokeAppOperation {
+            namespace: "golden.extension-viewport".into(),
+            operation: "gesture".into(),
+            payload: serde_json::to_value(request).unwrap(),
+        };
+        runtime
+            .submit_ui_client_transaction_batch(vec![intent], client, Some(project_generation), true)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .transactions
+            .pop()
+            .unwrap()
+            .acknowledgement
+    };
+    let begin = |gesture| Begin {
+        gesture,
+        view: view.clone(),
+        tool: "scale".parse().unwrap(),
+    };
+    let authored_value = || value(child(&runtime, item.node_id, "value"));
+    let original_undo = runtime.read_model().current_snapshot().history.undo_len;
+    let gesture = "0c218c03-c8b4-4d95-9199-b5e807d0aa9c".parse().unwrap();
+    assert!(send(&first, begin(gesture)).success);
+    assert_eq!(
+        send(
+            &replacement,
+            Update {
+                gesture,
+                x: 0.1,
+                y: 0.9
+            }
+        )
+        .error_code
+        .as_deref(),
+        Some("stale_target")
+    );
+    assert_eq!(
+        send(&replacement, End { gesture }).error_code.as_deref(),
+        Some("stale_target")
+    );
+    assert!(
+        send(
+            &first,
+            Update {
+                gesture,
+                x: 0.2,
+                y: 0.76
+            }
+        )
+        .success
+    );
+    assert_eq!(authored_value(), ParamValue::Int(8));
+
+    first.close();
+    let next = "ebc3a721-313e-472e-a08c-578d061ee6b2".parse().unwrap();
+    let takeover = send(&replacement, begin(next));
+    assert!(takeover.success, "{takeover:?}");
+    assert_eq!(takeover.history.undo_len, original_undo + 1);
+    assert_eq!(
+        send(&replacement, End { gesture }).error_code.as_deref(),
+        Some("stale_target")
+    );
+    assert!(
+        send(
+            &replacement,
+            Update {
+                gesture: next,
+                x: 0.9,
+                y: 0.2
+            }
+        )
+        .success
+    );
+    manager.revoke_grant(&selection, &scope(ProjectWrite)).unwrap();
+    assert_eq!(
+        send(
+            &replacement,
+            Update {
+                gesture: next,
+                x: 0.1,
+                y: 0.9
+            }
+        )
+        .error_code
+        .as_deref(),
+        Some("stale_target")
+    );
+    let snapshot = runtime.read_model().current_snapshot();
+    assert!(!snapshot.history.active_edit_session);
+    assert_eq!(snapshot.history.undo_len, original_undo + 2);
+    assert_eq!(authored_value(), ParamValue::Int(2));
+    assert!(
+        runtime
+            .extension_registry()
+            .extension_views()
+            .next()
+            .unwrap()
+            .editable_tools
+            .is_empty()
+    );
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(authored_value(), ParamValue::Int(8));
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(authored_value(), ParamValue::Int(3));
 }
 
 #[test]

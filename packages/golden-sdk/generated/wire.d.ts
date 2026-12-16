@@ -30,10 +30,12 @@ export type DiagnosticDetails = {
 path: string, dependencyChain: Array<PackageId>, expected: string | null, actual: string | null, source: SourceLocation | null, recovery: string | null, affectedChoices: Array<ImplementationKey>, };
 export type DiagnosticPhase = "inspect" | "resolve" | "prepare" | "publish" | "invoke" | "retire";
 export type ExecutionClass = "rust" | "quickJs" | "wasm" | "video" | "audio" | "nativeHelper";
-export type ExtensionViewDeclaration = { id: LocalId, label: string, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, };
+export type ExtensionViewDeclaration = { id: LocalId, label: string, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, edits?: Array<ExtensionViewportEdit>, };
 export type ExtensionViewSurface = "text" | "viewport";
+export type ExtensionViewportAxis = "x" | "y";
 export type ExtensionViewportBounds = { x: number, y: number, width: number, height: number, };
 export type ExtensionViewportDelivery = "latest" | "stroke";
+export type ExtensionViewportEdit = { tool: LocalId, field: LocalId, axis: ExtensionViewportAxis, min: number, max: number, };
 export type ExtensionViewportFrame = { text: string, aspect: number, overlays: Array<ExtensionViewportOverlay>, tools: Array<ExtensionViewportTool>, defaultTool: LocalId | null, };
 export type ExtensionViewportInput = { gesture: number, tool: LocalId, phase: ExtensionViewportPhase, x: number, y: number, };
 export type ExtensionViewportOverlay = { bounds: ExtensionViewportBounds, tone: ExtensionViewportTone, };

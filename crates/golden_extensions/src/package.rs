@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use golden_parameters::ParamValue;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -503,6 +504,45 @@ impl PackageManifest {
                     &path,
                     "view field projection requires projectRead scoped to the view ID",
                 ));
+            }
+            if !view.edits.is_empty() {
+                index_unique(&path, &view.edits, |edit| &edit.tool)?;
+                if view.surface != crate::ExtensionViewSurface::Viewport
+                    || view.edits.len() > MAX_VIEW_FIELDS
+                    || ![PermissionKind::Command, PermissionKind::ProjectWrite]
+                        .into_iter()
+                        .all(|kind| {
+                            self.permissions
+                                .iter()
+                                .any(|need| need.kind == kind && need.scope == view.id)
+                        })
+                {
+                    return Err(invalid_package(
+                        &path,
+                        "viewport edits require command and projectWrite scoped to the view ID",
+                    ));
+                }
+                if view.edits.iter().any(|edit| {
+                    !edit.min.is_finite()
+                        || !(edit.max - edit.min).is_finite()
+                        || edit.max <= edit.min
+                        || !view.fields.contains(&edit.field)
+                        || !target.fields.iter().any(|field| {
+                            field.id == edit.field
+                                && matches!(
+                                    field.definition,
+                                    AuthoredDefinition::Parameter {
+                                        default: ParamValue::Float(_) | ParamValue::Int(_),
+                                        ..
+                                    }
+                                )
+                        })
+                }) {
+                    return Err(invalid_package(
+                        &path,
+                        "viewport edits require a projected numeric field and a finite increasing range",
+                    ));
+                }
             }
         }
 

@@ -188,7 +188,8 @@ pub(super) fn find_extension_app_operation<T: ProjectLifecycle>(
             _ => Err("Unknown extension command operation.".into()),
         });
     }
-    if !app_operations::valid_names(namespace, operation)
+    if namespace == super::extension_viewport_gesture::NAMESPACE
+        || !app_operations::valid_names(namespace, operation)
         || (T::presets_enabled() && namespace == golden_protocol::PRESET_OPERATION_NAMESPACE)
     {
         return None;

@@ -3,6 +3,7 @@
 	import type { PanelProps, PanelState } from '../../../dockview/panel-types';
 	import type { ExtensionViewContent } from '../../../generated/extension_contracts/ExtensionViewContent';
 	import type { ExtensionViewRequest } from '../../../generated/extension_contracts/ExtensionViewRequest';
+	import type { ExtensionViewportGestureRequest } from '../../../generated/extension_contracts/ExtensionViewportGestureRequest';
 	import { extensionViews } from '../../../store/extension-views.svelte';
 	import { appState } from '../../../store/workbench.svelte';
 	import ExtensionViewFrame from './ExtensionViewFrame.svelte';
@@ -54,7 +55,7 @@
 	let pending: Read | null = null;
 	let running = false;
 	let closed = false;
-	let entry = $state<{ key: string; content: ExtensionViewContent }>();
+	let entry = $state<{ key: string; request: Read['request']; content: ExtensionViewContent }>();
 	let failure = $state<{ key: string; message: string }>();
 	const shellUrl = $derived(session?.client.extensionViewShellUrl?.());
 
@@ -75,6 +76,7 @@
 					if (closed || key !== next.key) continue;
 					entry = {
 						key: next.key,
+						request: next.request,
 						content: { ...content, source: content.source ?? previous?.source }
 					};
 					failure = undefined;
@@ -90,6 +92,16 @@
 		} finally {
 			running = false;
 		}
+	}
+
+	async function sendGesture(payload: ExtensionViewportGestureRequest) {
+		if (!session) throw new Error('The workbench connection is unavailable.');
+		await session.sendIntent({
+			kind: 'invokeAppOperation',
+			namespace: 'golden.extension-viewport',
+			operation: 'gesture',
+			payload
+		});
 	}
 
 	$effect(() => {
@@ -125,7 +137,14 @@
 	{#if key && entry?.key === key && shellUrl && view}
 		{#key key}
 			{#if view.surface === 'viewport'}
-				<ExtensionViewportView identity={key} {shellUrl} label={view.label} content={entry.content} />
+				<ExtensionViewportView
+					identity={key}
+					{shellUrl}
+					label={view.label}
+					content={entry.content}
+					view={{ ...entry.request, attachment: entry.content.attachment, includeSource: false }}
+					editableTools={view.editableTools}
+					{sendGesture} />
 			{:else}
 				<ExtensionViewFrame {shellUrl} label={view.label} content={entry.content} />
 			{/if}

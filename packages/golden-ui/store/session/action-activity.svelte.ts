@@ -77,7 +77,7 @@ export const userActionLabelForIntent = (intent: UiEditIntent): string | null =>
 		case 'setExtensionProjectChoice':
 			return 'Updating project provider';
 		case 'invokeAppOperation':
-			return 'Applying changes';
+			return intent.namespace === 'golden.extension-viewport' ? null : 'Applying changes';
 		case 'setParamControlState':
 			return 'Changing control mode';
 		case 'setParamConstraints':

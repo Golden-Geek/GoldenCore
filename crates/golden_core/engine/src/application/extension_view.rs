@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
-use super::{ApplicationError, ProductionRuntime, ProjectLifecycle};
+use super::{ApplicationError, ProductionRuntime, ProductionState, ProjectLifecycle};
 use crate::{
+    engine::NodeAttachment,
     extensions::{
-        Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionViewContent, ExtensionViewRequest, WireCounter,
+        Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease, ExtensionViewContent, ExtensionViewRequest,
+        PreparedView, WireCounter,
     },
     node::NodeUuid,
 };
@@ -14,63 +16,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     /// Resolves one view entry and projects only its granted fields from the actual live item.
     pub fn read_extension_view(&self, request: ExtensionViewRequest) -> Result<ExtensionViewContent, ApplicationError> {
         self.call_state(move |state| {
-            if state.project_generation().get() != request.project_generation.get()
-                || state.project_pause_error().is_some()
-            {
-                return Err(reject(
-                    DiagnosticCode::StaleTarget,
-                    "the workbench project has changed or is unavailable",
-                ));
-            }
+            let (view, _, attachment) = authorize_view(state, &request)?;
             let engine = &state.engine;
-            let (view, lease) = engine
-                .extension_registry()
-                .and_then(|registry| registry.extension_view(&request.id))
-                .ok_or_else(|| {
-                    reject(
-                        DiagnosticCode::Unavailable,
-                        "the editor or its read grant is unavailable",
-                    )
-                })?;
-            if lease.identity().generation != request.generation {
-                return Err(reject(
-                    DiagnosticCode::StaleGeneration,
-                    "the editor package has changed",
-                ));
-            }
-            let attachment = engine
-                .node_attachment(NodeUuid(request.target))
-                .filter(|owner| {
-                    engine.is_descendant_of(owner.node, engine.root) && engine.is_effectively_enabled(owner.node)
-                })
-                .ok_or_else(|| reject(DiagnosticCode::StaleTarget, "the editor target is absent or inactive"))?;
             let target = attachment.node;
-            let attachment = WireCounter::new(attachment.serial());
-            if target.0 != request.target_node.get()
-                || request
-                    .attachment
-                    .map_or(!request.include_source, |previous| previous != attachment)
-            {
-                return Err(reject(DiagnosticCode::StaleTarget, "the editor target was reattached"));
-            }
-            if !engine
-                .authored_extension_type(target)
-                .is_some_and(|identity| identity.id == view.declaration.target)
-            {
-                return Err(reject(
-                    DiagnosticCode::PermissionDenied,
-                    "the editor does not support this item type",
-                ));
-            }
-            let owner = engine
-                .authored_extension_lease(target)
-                .map_err(ApplicationError::Extension)?;
-            if !owner.same(lease) {
-                return Err(reject(
-                    DiagnosticCode::StaleGeneration,
-                    "the item and editor have different owners",
-                ));
-            }
             let node = engine.nodes.get(target).expect("resolved editor target");
             let mut fields = BTreeMap::new();
             let mut remaining = MAX_PROJECTED_BYTES;
@@ -104,11 +52,70 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             Ok(ExtensionViewContent {
                 title: node.node_data().meta.label.clone(),
                 fields,
-                attachment,
+                attachment: WireCounter::new(attachment.serial()),
                 source: request.include_source.then(|| view.source.to_string()),
             })
         })?
     }
+}
+
+pub(super) fn authorize_view<'a, T: ProjectLifecycle>(
+    state: &'a ProductionState<T>,
+    request: &ExtensionViewRequest,
+) -> Result<(&'a PreparedView, &'a ExtensionLease, NodeAttachment), ApplicationError> {
+    if state.project_generation().get() != request.project_generation.get() || state.project_pause_error().is_some() {
+        return Err(reject(
+            DiagnosticCode::StaleTarget,
+            "the workbench project has changed or is unavailable",
+        ));
+    }
+    let engine = &state.engine;
+    let (view, lease) = engine
+        .extension_registry()
+        .and_then(|registry| registry.extension_view(&request.id))
+        .ok_or_else(|| {
+            reject(
+                DiagnosticCode::Unavailable,
+                "the editor or its read grant is unavailable",
+            )
+        })?;
+    if lease.identity().generation != request.generation {
+        return Err(reject(
+            DiagnosticCode::StaleGeneration,
+            "the editor package has changed",
+        ));
+    }
+    let attachment = engine
+        .node_attachment(NodeUuid(request.target))
+        .filter(|owner| engine.is_descendant_of(owner.node, engine.root) && engine.is_effectively_enabled(owner.node))
+        .ok_or_else(|| reject(DiagnosticCode::StaleTarget, "the editor target is absent or inactive"))?;
+    let target = attachment.node;
+    if target.0 != request.target_node.get()
+        || request.attachment.map_or(!request.include_source, |previous| {
+            previous.get() != attachment.serial()
+        })
+    {
+        return Err(reject(DiagnosticCode::StaleTarget, "the editor target was reattached"));
+    }
+    if !engine
+        .authored_extension_type(target)
+        .is_some_and(|identity| identity.id == view.declaration.target)
+    {
+        return Err(reject(
+            DiagnosticCode::PermissionDenied,
+            "the editor does not support this item type",
+        ));
+    }
+    let owner = engine
+        .authored_extension_lease(target)
+        .map_err(ApplicationError::Extension)?;
+    if !owner.same(lease) {
+        return Err(reject(
+            DiagnosticCode::StaleGeneration,
+            "the item and editor have different owners",
+        ));
+    }
+    Ok((view, lease, attachment))
 }
 
 fn reject(code: DiagnosticCode, message: &str) -> ApplicationError {

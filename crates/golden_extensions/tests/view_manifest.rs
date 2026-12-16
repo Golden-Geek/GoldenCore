@@ -53,3 +53,40 @@ fn only_declared_local_types_and_granted_direct_fields_bind_an_editor() {
         DiagnosticCode::InvalidPackage
     );
 }
+
+#[test]
+fn viewport_edit_bindings_require_a_projected_numeric_field_and_both_scoped_permissions() {
+    let mut valid = manifest();
+    valid["permissions"] = json!([
+        {"kind": "projectRead", "scope": "meter", "required": true},
+        {"kind": "command", "scope": "meter", "required": false},
+        {"kind": "projectWrite", "scope": "meter", "required": false}
+    ]);
+    valid["views"][0]["surface"] = json!("viewport");
+    valid["views"][0]["edits"] = json!([
+        {"tool": "position", "field": "gain", "axis": "x", "min": 0, "max": 10}
+    ]);
+    let source = b"export default () => 'Meter';".to_vec();
+    assert!(pack(valid.clone(), source.clone()).is_ok());
+
+    for (path, value) in [
+        ("/permissions/1/scope", json!("another-view")),
+        ("/permissions/2/scope", json!("another-view")),
+        ("/views/0/surface", json!("text")),
+        ("/views/0/edits/0/field", json!("private")),
+        ("/views/0/edits/0/max", json!(0)),
+        ("/authoredTypes/0/fields/0/definition/default", json!({"Bool": false})),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert_eq!(
+            pack(invalid, source.clone()).err().unwrap().code,
+            DiagnosticCode::InvalidPackage,
+            "{path}"
+        );
+    }
+
+    let edits = valid["views"][0]["edits"].as_array_mut().unwrap();
+    edits.push(edits[0].clone());
+    assert!(pack(valid, source).is_err());
+}

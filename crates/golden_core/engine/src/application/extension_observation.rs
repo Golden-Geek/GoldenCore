@@ -10,7 +10,7 @@ use crate::extensions::{
     ContractKey, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease, LocalId, PermissionKind, QualifiedId,
     ResolvedPackage, WireCounter,
 };
-use crate::node::{DeclId, Node, NodeUuid};
+use crate::node::{DeclId, Node, NodeId, NodeUuid};
 use crate::parameter::ParamValue;
 
 const MAX_FIELDS: usize = 32;
@@ -219,6 +219,13 @@ impl ProjectScopeBinding {
         self.fields.iter().any(|field| field.uuid == uuid)
     }
 
+    pub(super) fn field(&self, name: &DeclId) -> Option<(NodeId, NodeUuid)> {
+        self.fields
+            .iter()
+            .find(|field| &field.name == name)
+            .map(|field| (field.attachment.node, field.uuid))
+    }
+
     pub(super) fn is_live<T: Node>(&self, engine: &Engine<T>, generation: ProjectGeneration) -> bool {
         if self.project_generation != generation || self.owner.check().is_err() || !self.is_attached(engine) {
             return false;
@@ -345,10 +352,20 @@ pub(super) fn bind_scope<T: ProjectLifecycle>(
             "scope does not grant these fields",
         ));
     }
+    bind_authorized_scope(state, owner, scope, target_uuid, fields)
+}
+
+pub(super) fn bind_authorized_scope<T: ProjectLifecycle>(
+    state: &ProductionState<T>,
+    owner: ExtensionLease,
+    scope: LocalId,
+    target_uuid: NodeUuid,
+    fields: HashSet<DeclId>,
+) -> Result<ProjectScopeBinding, ApplicationError> {
     let target = state
         .engine
         .node_attachment(target_uuid)
-        .expect("authorized target exists");
+        .ok_or_else(|| reject(DiagnosticCode::StaleTarget, "scoped target is absent"))?;
     let fields = bind_fields(&state.engine, target, &fields)?;
     Ok(ProjectScopeBinding {
         owner,

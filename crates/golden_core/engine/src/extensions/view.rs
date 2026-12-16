@@ -61,6 +61,11 @@ impl RegistrySnapshot {
                 generation: lease.identity().generation,
                 fields: view.declaration.fields.clone(),
                 surface: view.declaration.surface,
+                editable_tools: if self.viewport_write_granted(view) {
+                    view.declaration.edits.iter().map(|edit| edit.tool.clone()).collect()
+                } else {
+                    Vec::new()
+                },
             })
         })
     }
@@ -75,5 +80,28 @@ impl RegistrySnapshot {
                 .iter()
                 .any(|grant| grant.kind == PermissionKind::ProjectRead && grant.scope == view.declaration.id))
         .then_some((view, lease))
+    }
+
+    pub(crate) fn viewport_edit(&self, id: &QualifiedId, tool: &LocalId) -> Option<&ExtensionViewportEdit> {
+        let (view, _) = self.extension_view(id)?;
+        if !self.viewport_write_granted(view) {
+            return None;
+        }
+        view.declaration.edits.iter().find(|edit| &edit.tool == tool)
+    }
+
+    fn viewport_write_granted(&self, view: &PreparedView) -> bool {
+        self.plan()
+            .and_then(|plan| plan.active.get(&view.package))
+            .is_some_and(|active| {
+                [PermissionKind::Command, PermissionKind::ProjectWrite]
+                    .into_iter()
+                    .all(|kind| {
+                        active
+                            .grants
+                            .iter()
+                            .any(|grant| grant.kind == kind && grant.scope == view.declaration.id)
+                    })
+            })
     }
 }

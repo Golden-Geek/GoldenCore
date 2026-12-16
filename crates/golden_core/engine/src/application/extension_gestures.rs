@@ -9,6 +9,7 @@ use super::{
     applied_ack_since, apply_ui_intent_to_engine,
     extension_commands::write_extension_parameters,
     extension_observation::{ProjectScopeBinding, ScopeUse, bind_scope, check_binding, scope_fields},
+    extension_viewport_gesture::ViewportGestureBinding,
     publish_event_capture,
 };
 use crate::engine::EngineEditError;
@@ -42,13 +43,16 @@ pub struct ExtensionGestureReceipt {
 }
 
 pub(crate) struct ExtensionGestureOwner {
-    scope: ProjectScopeBinding,
+    pub(super) scope: ProjectScopeBinding,
     cancel: ExtensionCommandCancellation,
+    pub(crate) viewport: Option<ViewportGestureBinding>,
 }
 
 impl ExtensionGestureOwner {
     pub(crate) fn is_live<T: Node>(&self, engine: &Engine<T>, generation: ProjectGeneration) -> bool {
-        !self.cancel.is_cancelled() && self.scope.is_live(engine, generation)
+        !self.cancel.is_cancelled()
+            && self.scope.is_live(engine, generation)
+            && self.viewport.as_ref().is_none_or(|binding| binding.is_live(engine))
     }
 }
 
@@ -72,34 +76,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         let panel = panel.clone();
         let id = self.inner.next_extension_command.fetch_add(1, Ordering::Relaxed);
         self.gesture_turn(move |state| {
-            if panel.is_closed() {
-                return Err(reject(DiagnosticCode::Cancelled, "gesture panel is closed"));
-            }
-            if state.engine.has_active_edit_session() {
-                return Err(reject(DiagnosticCode::Busy, "an edit session is already active"));
-            }
             let binding = bind_scope(state, owner, scope, target, fields, ScopeUse::Gesture)?;
-            let gesture_owner = Arc::new(ExtensionGestureOwner {
-                scope: binding,
-                cancel: ExtensionCommandCancellation::default(),
-            });
-            let acknowledgement = apply_ui_intent_to_engine(
-                &mut state.engine,
-                UiEditIntent::BeginEdit {
-                    client_edit_id: format!("__extension-gesture-{id}"),
-                    label: Some(label),
-                },
-                panel.client_instance_id(),
-            );
-            if !acknowledgement.success {
-                return Err(reject(
-                    DiagnosticCode::Rejected,
-                    acknowledgement
-                        .error_message
-                        .unwrap_or_else(|| "gesture begin was rejected".into()),
-                ));
-            }
-            state.track_extension_ui_session(&panel, gesture_owner.clone());
+            let gesture_owner =
+                begin_bound_gesture(state, &panel, binding, format!("__extension-gesture-{id}"), label, None)?;
             Ok(ExtensionGesture {
                 owner: gesture_owner,
                 panel,
@@ -143,27 +122,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             let _permits = (host_permit, package_permit);
             require_owned_session(state, &panel, &owner)?;
             check_binding(state, &owner.scope, ScopeUse::Gesture)?;
-            if writes.iter().any(|write| !owner.scope.permits_field(write.target)) {
-                return Err(reject(
-                    DiagnosticCode::PermissionDenied,
-                    "gesture write exceeds its field grant",
-                ));
-            }
-            let target = owner.scope.target.node;
-            state
-                .engine
-                .with_atomic_ui_operation(|engine| {
-                    if !owner.scope.is_attached(engine) {
-                        return Err(detached(target));
-                    }
-                    write_extension_parameters(engine, target, writes)?;
-                    engine.settle_edit_notifications(16)?;
-                    if !owner.scope.is_attached(engine) {
-                        return Err(detached(target));
-                    }
-                    Ok(())
-                })
-                .map_err(|error| reject(DiagnosticCode::Rejected, error.to_string()))?;
+            apply_bound_gesture_writes(state, &owner, writes)?;
             state.request_schedule_compilation("ui.schedule");
             Ok(())
         })?;
@@ -211,6 +170,73 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             })
         })?
     }
+}
+
+pub(super) fn begin_bound_gesture<T: ProjectLifecycle>(
+    state: &mut ProductionState<T>,
+    panel: &UiClientLease,
+    scope: ProjectScopeBinding,
+    client_edit_id: String,
+    label: String,
+    viewport: Option<ViewportGestureBinding>,
+) -> Result<Arc<ExtensionGestureOwner>, ApplicationError> {
+    if panel.is_closed() {
+        return Err(reject(DiagnosticCode::Cancelled, "gesture panel is closed"));
+    }
+    if state.engine.has_active_edit_session() {
+        return Err(reject(DiagnosticCode::Busy, "an edit session is already active"));
+    }
+    let acknowledgement = apply_ui_intent_to_engine(
+        &mut state.engine,
+        UiEditIntent::BeginEdit {
+            client_edit_id,
+            label: Some(label),
+        },
+        panel.client_instance_id(),
+    );
+    if !acknowledgement.success {
+        return Err(reject(
+            DiagnosticCode::Rejected,
+            acknowledgement
+                .error_message
+                .unwrap_or_else(|| "gesture begin was rejected".into()),
+        ));
+    }
+    let owner = Arc::new(ExtensionGestureOwner {
+        scope,
+        cancel: ExtensionCommandCancellation::default(),
+        viewport,
+    });
+    state.track_extension_ui_session(panel, owner.clone());
+    Ok(owner)
+}
+
+pub(super) fn apply_bound_gesture_writes<T: ProjectLifecycle>(
+    state: &mut ProductionState<T>,
+    owner: &ExtensionGestureOwner,
+    writes: Vec<ExtensionParameterWrite>,
+) -> Result<(), ApplicationError> {
+    if writes.iter().any(|write| !owner.scope.permits_field(write.target)) {
+        return Err(reject(
+            DiagnosticCode::PermissionDenied,
+            "gesture write exceeds its field grant",
+        ));
+    }
+    let target = owner.scope.target.node;
+    state
+        .engine
+        .with_atomic_ui_operation(|engine| {
+            if !owner.scope.is_attached(engine) {
+                return Err(detached(target));
+            }
+            write_extension_parameters(engine, target, writes)?;
+            engine.settle_edit_notifications(16)?;
+            if !owner.scope.is_attached(engine) {
+                return Err(detached(target));
+            }
+            Ok(())
+        })
+        .map_err(|error| reject(DiagnosticCode::Rejected, error.to_string()))
 }
 
 fn require_owned_session<T: Node>(

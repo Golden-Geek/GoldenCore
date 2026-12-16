@@ -2,25 +2,34 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { usePanelVisibility } from '../../../dockview/panel-visibility.svelte';
 	import type { ExtensionViewContent } from '../../../generated/extension_contracts/ExtensionViewContent';
+	import type { ExtensionViewRequest } from '../../../generated/extension_contracts/ExtensionViewRequest';
 	import type { ExtensionViewportFrame } from '../../../generated/extension_contracts/ExtensionViewportFrame';
+	import type { ExtensionViewportGestureRequest } from '../../../generated/extension_contracts/ExtensionViewportGestureRequest';
 	import type { ExtensionViewportPhase } from '../../../generated/extension_contracts/ExtensionViewportPhase';
 	import type { ExtensionViewportTool } from '../../../generated/extension_contracts/ExtensionViewportTool';
 	import Viewport2D from '../../viewport/Viewport2D.svelte';
 	import type { ViewPoint } from '../../viewport/geometry';
 	import { createViewportPointer } from '../../viewport/pointer';
 	import ExtensionViewFrame from './ExtensionViewFrame.svelte';
+	import { startViewportEdit } from './viewport-edit';
 	import { hitViewportTool } from './viewport-presentation';
 
 	const {
 		identity,
 		shellUrl,
 		label,
-		content
+		content,
+		view,
+		editableTools,
+		sendGesture
 	}: {
 		identity: string;
 		shellUrl: string;
 		label: string;
 		content: ExtensionViewContent;
+		view: ExtensionViewRequest;
+		editableTools?: string[];
+		sendGesture: (request: ExtensionViewportGestureRequest) => Promise<void>;
 	} = $props();
 	const visibility = usePanelVisibility();
 	let bridge: ReturnType<typeof ExtensionViewFrame> | undefined;
@@ -35,6 +44,8 @@
 	}>();
 	let nextGesture = 0;
 	let failure = $state(false);
+	let editFailure = $state<string>();
+	let edit: ReturnType<typeof startViewportEdit> | undefined;
 
 	function send(phase: ExtensionViewportPhase, point: ViewPoint): boolean {
 		if (!capture || !bridge) return false;
@@ -49,6 +60,7 @@
 	function finish(phase: 'end' | 'cancel') {
 		if (!capture) return;
 		send(phase, capture.last);
+		edit?.finish(phase === 'cancel');
 		capture = undefined;
 	}
 	const pointer = createViewportPointer({
@@ -57,6 +69,7 @@
 		ghost: () => {},
 		move: (point) => {
 			if (!send('move', point)) pointer.cancel();
+			else if (capture) edit?.update(capture.last);
 		},
 		finish: () => finish('end'),
 		stop: () => finish('cancel')
@@ -65,8 +78,10 @@
 		const prepared = frame;
 		if (
 			pointer.active ||
+			edit ||
 			!prepared ||
 			!visibility.visible ||
+			!event.isTrusted ||
 			event.button !== 0 ||
 			event.defaultPrevented
 		)
@@ -74,15 +89,31 @@
 		const at = pointer.point(event);
 		const tool = at ? hitViewportTool(prepared, selected, at) : undefined;
 		if (!tool) return;
+		const editable = editableTools?.includes(tool.id) ?? false;
 		pointer.start(event, {
 			selectable: true,
 			editable: true,
 			select: () => {},
 			begin(point) {
+				editFailure = undefined;
 				capture = { tool, aspect: prepared.aspect, gesture: ++nextGesture, last: point };
-				if (send('begin', point)) return true;
-				capture = undefined;
-				return false;
+				if (!send('begin', point)) {
+					capture = undefined;
+					return false;
+				}
+				if (editable) {
+					edit = startViewportEdit(
+						sendGesture,
+						view,
+						tool.id,
+						(error) => {
+							editFailure = error instanceof Error ? error.message : String(error);
+							pointer.cancel();
+						},
+						() => { edit = undefined; }
+					);
+				}
+				return true;
 			}
 		});
 	}
@@ -96,7 +127,10 @@
 		failure = true;
 	}
 	$effect(() => {
-		if (!visibility.visible) untrack(pointer.cancel);
+		const tool = capture?.tool.id;
+		if (!visibility.visible || (tool && edit && !editableTools?.includes(tool))) {
+			untrack(pointer.cancel);
+		}
 	});
 	onDestroy(pointer.cancel);
 </script>
@@ -159,7 +193,7 @@
 		{/snippet}
 	</Viewport2D>
 	<p role="status" aria-label="Extension viewport status">
-		{failure ? 'The isolated viewport stopped responding.' : (frame?.text ?? 'Preparing viewport…')}
+		{failure ? 'The isolated viewport stopped responding.' : (editFailure ?? frame?.text ?? 'Preparing viewport…')}
 	</p>
 </div>
 

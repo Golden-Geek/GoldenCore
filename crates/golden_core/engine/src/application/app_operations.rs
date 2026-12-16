@@ -62,6 +62,12 @@ pub(super) fn execute<T: ProjectLifecycle, R>(
         node_type: "application".into(),
         message,
     };
+    if namespace == super::extension_viewport_gesture::NAMESPACE {
+        return Err(reject(
+            engine,
+            "viewport edits require a live workbench connection".into(),
+        ));
+    }
     let presets = T::presets_enabled() && namespace == golden_protocol::PRESET_OPERATION_NAMESPACE;
     let query = if presets {
         (operation == "inspect").then(|| crate::presets::authoring::query(engine, &payload))

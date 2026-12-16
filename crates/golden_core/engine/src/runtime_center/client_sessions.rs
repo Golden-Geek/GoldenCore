@@ -104,6 +104,29 @@ impl<T: Node> ProductionState<T> {
             .is_some_and(|session| session.extension.is_some() && session.matches(&self.engine))
     }
 
+    pub(crate) fn has_viewport_ui_session(&self) -> bool {
+        self.ui_session_lease.as_ref().is_some_and(|session| {
+            session.extension.as_ref().is_some_and(|owner| owner.viewport.is_some()) && session.matches(&self.engine)
+        })
+    }
+
+    pub(crate) fn viewport_gesture(
+        &self,
+        client: &UiClientLease,
+        gesture: uuid::Uuid,
+    ) -> Option<Arc<ExtensionGestureOwner>> {
+        let session = self.ui_session_lease.as_ref()?;
+        if !Arc::ptr_eq(&session.lease.closed, &client.closed)
+            || session.lease.client_instance_id() != client.client_instance_id()
+            || !session.matches(&self.engine)
+        {
+            return None;
+        }
+        let owner = session.extension.as_ref()?;
+        owner.viewport.as_ref().filter(|binding| binding.gesture == gesture)?;
+        Some(owner.clone())
+    }
+
     pub(crate) fn owns_extension_ui_session(&self, owner: &Arc<ExtensionGestureOwner>) -> bool {
         self.ui_session_lease.as_ref().is_some_and(|session| {
             session

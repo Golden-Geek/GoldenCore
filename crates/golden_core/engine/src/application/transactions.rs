@@ -2,6 +2,7 @@ use super::extension_app_operations::{
     ExtensionOperationGuard, ExtensionOperationOwner, ExtensionOperationWorkers, extension_app_operation,
     finish_ui_operation,
 };
+use super::extension_viewport_gesture::{self, is_viewport_gesture};
 use super::*;
 use golden_protocol::UiNodeMetaDto;
 use golden_runtime::PendingControl;
@@ -191,6 +192,12 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         expected_project: Option<ProjectIntentTarget>,
         stop_after_failure: bool,
     ) -> Result<PendingUiTransactionBatch, ApplicationError> {
+        let viewport_lane = intents.iter().any(is_viewport_gesture);
+        if viewport_lane && intents.len() != 1 {
+            return Err(ApplicationError::Operation(
+                "submit a viewport gesture as a single intent".into(),
+            ));
+        }
         let registry = self.extension_registry();
         if let Some(operation) = intents
             .iter()
@@ -244,15 +251,15 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         }
                     }
                 }
+                let before = state.engine.ui_event_log().last().map(|event| event.time);
                 if state.release_closed_ui_session() || state.release_rebound_ui_session(client.as_ref()) {
-                    let before = state.engine.ui_event_log().last().map(|event| event.time);
                     let capture = read_model.collect_event_batch(&mut state.engine, before);
                     publish_event_capture(&project_document, &read_model, &publication_hook, &mut state.engine, capture);
                 }
                 if client.as_ref().is_some_and(UiClientLease::is_closed) {
                     return Err(ApplicationError::Control(ControlError::cancelled()));
                 }
-                let blocked = if state.has_extension_ui_session() {
+                let blocked = if !viewport_lane && state.has_extension_ui_session() && !state.has_viewport_ui_session() {
                     Some(("extension_gesture_active", "an extension gesture owns the active edit session".into()))
                 } else {
                     state.project_pause_error().map(|error| {
@@ -332,11 +339,18 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     };
 
                     let before_event_time = state.engine.ui_event_log().last().map(|event| event.time);
+                    if !viewport_lane && state.has_viewport_ui_session() {
+                        state.finish_extension_ui_session();
+                    }
                     let is_app_operation = matches!(&intent, UiEditIntent::InvokeAppOperation { .. });
                     let apply_started = Instant::now();
-                    let mut acknowledgement = match project_choice_intent(&state.engine, project_generation, intent) {
-                        Ok(intent) => apply_ui_intent_to_engine(&mut state.engine, intent, ui_client_instance_id.as_deref()),
-                        Err(error) => rejected_ack(&state.engine, "extension_project_choice_rejected", error),
+                    let mut acknowledgement = if viewport_lane {
+                        extension_viewport_gesture::apply(state, client.as_ref(), intent)
+                    } else {
+                        match project_choice_intent(&state.engine, project_generation, intent) {
+                            Ok(intent) => apply_ui_intent_to_engine(&mut state.engine, intent, ui_client_instance_id.as_deref()),
+                            Err(error) => rejected_ack(&state.engine, "extension_project_choice_rejected", error),
+                        }
                     };
                     let began_edit_session = acknowledgement.success && begin_edit_id.is_some();
                     if acknowledgement.success && !is_app_operation

@@ -34,7 +34,7 @@ pub(crate) use published::prepare_published_decisions;
 pub use published::{PublishedDecision, PublishedDecisionDescription};
 pub(crate) use service::prepare_services;
 pub use service::{PublishedServiceCall, PublishedServiceMethod};
-pub(crate) use view::prepare_views;
+pub(crate) use view::{PreparedView, prepare_views};
 
 type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);

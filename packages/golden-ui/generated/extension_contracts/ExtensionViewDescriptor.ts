@@ -7,4 +7,4 @@ import type { WireCounter } from "./WireCounter";
 /**
  * A published editor and the exact package generation that provides it.
  */
-export type ExtensionViewDescriptor = { id: QualifiedId, label: string, target: QualifiedId, generation: WireCounter, fields: Array<LocalId>, surface: ExtensionViewSurface, };
+export type ExtensionViewDescriptor = { id: QualifiedId, label: string, target: QualifiedId, generation: WireCounter, fields: Array<LocalId>, surface: ExtensionViewSurface, editableTools?: Array<LocalId>, };
