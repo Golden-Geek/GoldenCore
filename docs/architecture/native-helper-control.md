@@ -195,7 +195,7 @@ crossing offer must dispose of all duplicates before its reply.
 [Wire fixture](../../crates/golden_extensions/tests/fixtures/native-shared-stream-v1.json)
 · [NT shared textures](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgiresource1-createsharedhandle)
 
-The producer copies into a wire-free slot under keyed mutex key 0 and releases
+The producer writes the frame into a wire-free slot under keyed mutex key 0 and releases
 to key 1 before sending ready. Golden's ingress worker acquires key 1, copies
 into a separate budgeted render pool and observes GPU completion before it
 releases to key 0 and sends the wire release. A discarded image still returns
@@ -287,7 +287,7 @@ file needs a new review. Ordinary extension grants use the existing manager.
 
 | Platform | Ownership design and current availability |
 | --- | --- |
-| Windows | Golden IO creates children suspended in an owned Job Object. The control launch inherits just the child endpoint of a local duplex pipe. Windows x64 supports approved native service publishers and their events over the control channel. Bulk resources and external package qualification remain pending. [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Process handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance) |
+| Windows | Golden IO creates children suspended in an owned Job Object. The control launch inherits just the child endpoint of a local duplex pipe. Windows x64 exposes approved native service publishers, events and mapped byte streams. D3D11 texture sharing requires a live renderer on the negotiated hardware adapter. [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Process handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance) |
 | Linux | Linux x86_64 exposes native service publishers and events when the host runs in a writable delegated cgroup v2 scope. Golden IO verifies attachment before execution and checks subtree occupancy and root exit before releasing ownership. The private control channel uses a Unix socket pair. [Linux socketpair](https://man7.org/linux/man-pages/man2/socketpair.2.html) · [Linux cgroup v2](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#core-interface-files) |
 | macOS | Golden IO supervises one process per approved helper under ordinary user credentials. A hard zero process limit closes the unprivileged fork and spawn paths before execution. The independent supervisor owns a private socket lifeline and verifies child exit by reaping it. [Apple resource limits](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setrlimit.2.html) · [XNU process creation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_fork.c) |
 
@@ -340,7 +340,7 @@ child. It terminates the child when the host requests retirement or its lifeline
 closes. The host requires both the child's terminal status and supervisor exit
 before it releases the slot. The [macOS ownership fixture](../../crates/golden_core/runtime/io/tests/macos_owned_process.rs)
 checks the process limit, launch gating, descriptor isolation, socket deadlines
-and abrupt host death. Independent external package qualification remains pending.
+and abrupt host death.
 
 The [manager fixture](../../crates/golden_core/engine/tests/extension_native_manager.rs)
 uses a verified executable archive through ordinary preparation, publication
@@ -365,7 +365,11 @@ This service path handles host-to-helper calls and helper-to-host events.
 Helper-initiated service calls, application contribution adapters and native
 stream resources require their own admission paths.
 
-Acceptance requires independent packages for a service or device integration and a GPU
-producer with a native editor. Exercise changed-binary trust, disconnect under load,
-grant revocation, outstanding resources and descendant retirement before claiming
-external package qualification.
+The standalone Windows package proofs exercise both native integration paths.
+Payload Audit sends checksum events and verifies fresh trust for a changed
+binary and retirement after a forced exit under load. Color Surface edits a
+GPU-produced image through Win32 controls and verifies texture retirement on
+revocation, forced exit, and host shutdown. The platform ownership fixtures
+separately exercise descendant retirement and host death.
+[Payload Audit](../../crates/golden_core/engine/tests/external/payload-audit/README.md)
+· [Color Surface](../../crates/golden_core/engine/tests/external/color-surface/README.md)

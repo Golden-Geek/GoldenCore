@@ -42,6 +42,9 @@ use windows::Win32::{
 
 use super::{VARIANT, WAIT, approve, run_directories, runtime, wait_for};
 
+#[path = "native_d3d11_external.rs"]
+pub(super) mod external;
+
 const SCOPE: &str = "video-frames";
 const COLOR: [u8; 3] = [32, 96, 192];
 

@@ -1,0 +1,19 @@
+[package]
+name = "color-surface"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+golden_extensions = { git = "https://github.com/Golden-Geek/GoldenCore.git", rev = "0cb68307f4394462368c7d88a3591961197e2975" }
+golden_io = { git = "https://github.com/Golden-Geek/GoldenCore.git", rev = "0cb68307f4394462368c7d88a3591961197e2975" }
+windows = { version = "=0.61.3", features = [
+    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Pipes",
+    "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.dev]
+strip = "debuginfo"

@@ -76,6 +76,15 @@ pub(super) fn run() {
         d3d11::verify();
         return;
     }
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
+    if args
+        .get(1)
+        .is_some_and(|argument| argument == "--native-d3d11-external")
+    {
+        assert_eq!(args.len(), 3, "pass the standalone Color Surface archive");
+        d3d11::external::verify(Path::new(&args[2]));
+        return;
+    }
     if args.get(1).is_some_and(|argument| argument == "--native-descendant") {
         thread::sleep(Duration::from_secs(120));
     } else if args
