@@ -12,10 +12,15 @@ use crate::{
 
 mod framing;
 mod handshake;
+mod session;
 
 pub use framing::{MAX_NATIVE_FRAME_BYTES, NativeFrameError, NativeFraming};
 pub use handshake::{
     NATIVE_HANDSHAKE_TIMEOUT, NATIVE_PROTOCOL, NativeHandshakeError, NativeHostHandshake, NativeHostPolicy,
+};
+pub use session::{
+    NativeCompletion, NativeDelivery, NativePeer, NativeRetirement, NativeRetirementReason, NativeRouteSchemas,
+    NativeSession, NativeSessionError, NativeWrite,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -144,6 +149,7 @@ pub enum NativeMessage {
         request_id: WireCounter,
         route: NativeRouteKey,
         remaining_ms: u32,
+        reply_bytes: u32,
         input: Value,
     },
     Response {

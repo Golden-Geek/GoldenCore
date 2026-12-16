@@ -174,6 +174,13 @@ fn handshake_rejects_wrong_role_deadline_version_schemas_and_capabilities() {
     offer.receive_credit.frames = 65;
     assert_eq!(challenge(offer), NativeHandshakeError::Limits);
 
+    let mut overcommitted = policy();
+    overcommitted.to_host_credit.frames = 64;
+    assert!(matches!(
+        NativeHostHandshake::new(identity(), overcommitted),
+        Err(NativeHandshakeError::Limits)
+    ));
+
     let mut offer = hello();
     offer.max_frame_bytes = 16;
     assert_eq!(challenge(offer), NativeHandshakeError::Limits);

@@ -1,0 +1,500 @@
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io::{self, Read, Write},
+    sync::Arc,
+    time::Duration,
+};
+
+use serde_json::Value;
+
+use crate::{CompiledSchema, Diagnostic, MAX_REGISTRATIONS, SchemaDocument, WireCounter};
+
+use super::{
+    NATIVE_PROTOCOL, NativeAccept, NativeCredit, NativeDirection, NativeFrameError, NativeFraming, NativeHelperFrame,
+    NativeHostFrame, NativeIdentity, NativeMessage, NativeOutcome, NativeRouteKey, NativeRouteKind,
+    handshake::validate_limits, native_schema_digest,
+};
+
+mod credit;
+mod requests;
+
+use credit::{CreditWindow, ReceivedEvents, SentEvents};
+use requests::{InboundRequest, OutboundRequest};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativePeer {
+    Host,
+    Helper,
+}
+
+impl NativePeer {
+    fn outbound(self) -> NativeDirection {
+        match self {
+            Self::Host => NativeDirection::HostToHelper,
+            Self::Helper => NativeDirection::HelperToHost,
+        }
+    }
+}
+
+/// Local schema definitions for the approved routes of an accepted session.
+pub struct NativeRouteSchemas {
+    pub key: NativeRouteKey,
+    pub input: SchemaDocument,
+    pub output: Option<SchemaDocument>,
+}
+
+struct CompiledRoute {
+    input: CompiledSchema,
+    output: Option<Arc<CompiledSchema>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum NativeSessionError {
+    #[error("the native helper session has retired")]
+    Closed,
+    #[error("native helper credit is exhausted")]
+    Busy,
+    #[error("native helper route is unavailable in this direction")]
+    Route,
+    #[error("native helper route schema is invalid or differs from the accepted fingerprint")]
+    Schema,
+    #[error("native helper payload failed route validation")]
+    Payload(Box<Diagnostic>),
+    #[error("native helper request deadline or reply reservation is invalid")]
+    Budget,
+    #[error("native helper control frame failed")]
+    Frame(#[from] NativeFrameError),
+    #[error("native helper request or event is unknown or already complete")]
+    UnknownWork,
+    #[error("native helper returned credit for work it did not receive")]
+    InvalidCredit,
+    #[error("native helper sent an unexpected message or request identifier")]
+    Protocol,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum NativeCompletion {
+    Response(NativeOutcome),
+    Cancelled,
+    Deadline,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum NativeDelivery {
+    Request {
+        id: WireCounter,
+        route: NativeRouteKey,
+        input: Value,
+        deadline: Duration,
+    },
+    Event {
+        receipt: WireCounter,
+        route: NativeRouteKey,
+        payload: Value,
+    },
+    CancelRequest {
+        id: WireCounter,
+    },
+    Completion {
+        id: WireCounter,
+        outcome: NativeCompletion,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeWrite {
+    Idle,
+    Sent,
+    Expired(WireCounter),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeRetirementReason {
+    Disconnected,
+    Transport,
+    Protocol,
+}
+
+/// One terminal report. The transport owner still holds generation resources until its
+/// retirement proof. Requests cancelled earlier are absent from `unavailable`.
+#[derive(Debug)]
+pub struct NativeRetirement {
+    pub reason: NativeRetirementReason,
+    pub unavailable: Vec<WireCounter>,
+    pub cancel_inbound: Vec<WireCounter>,
+}
+
+/// Session core for one private control stream. Drive parsing and writes on the
+/// transport owner and supply monotonic elapsed times from its own clock.
+pub struct NativeSession {
+    peer: NativePeer,
+    identity: NativeIdentity,
+    codec: NativeFraming,
+    max_frame_bytes: u32,
+    routes: BTreeMap<NativeRouteKey, CompiledRoute>,
+    tx: CreditWindow,
+    rx: CreditWindow,
+    outbound: BTreeMap<WireCounter, OutboundRequest>,
+    inbound: BTreeMap<WireCounter, InboundRequest>,
+    last_sent_id: u64,
+    last_received_id: WireCounter,
+    last_receipt: u64,
+    sent_events: SentEvents,
+    received_events: ReceivedEvents,
+    work: VecDeque<QueuedFrame>,
+    control: VecDeque<QueuedFrame>,
+    closed: bool,
+    retirement: Option<NativeRetirement>,
+}
+
+struct QueuedFrame {
+    body: QueuedBody,
+    sent: Sent,
+}
+
+enum QueuedBody {
+    Encoded(Vec<u8>),
+    Request(NativeMessage),
+}
+
+enum Sent {
+    Request(WireCounter),
+    Response(WireCounter),
+    Cancel(WireCounter),
+    Event(u32),
+    Credit(NativeCredit),
+}
+
+impl NativeSession {
+    /// Starts a session from the verified acceptance and checks the local schema fingerprints.
+    pub fn new(
+        peer: NativePeer,
+        accepted: NativeAccept,
+        schemas: Vec<NativeRouteSchemas>,
+    ) -> Result<Self, NativeSessionError> {
+        let NativeAccept {
+            protocol,
+            identity,
+            routes: accepted_routes,
+            max_frame_bytes,
+            to_host_credit,
+            to_helper_credit,
+            ..
+        } = accepted;
+        if protocol.major != NATIVE_PROTOCOL.major
+            || !(NATIVE_PROTOCOL.min_minor..=NATIVE_PROTOCOL.max_minor).contains(&protocol.minor)
+            || validate_limits(max_frame_bytes, &[to_host_credit, to_helper_credit]).is_err()
+            || accepted_routes.len() > MAX_REGISTRATIONS
+            || schemas.len() > MAX_REGISTRATIONS
+        {
+            return Err(NativeSessionError::Protocol);
+        }
+        let mut local = BTreeMap::new();
+        for definition in schemas {
+            if local.insert(definition.key.clone(), definition).is_some() {
+                return Err(NativeSessionError::Schema);
+            }
+        }
+        let mut routes = BTreeMap::new();
+        for accepted in accepted_routes {
+            let Some(definition) = local.remove(&accepted.key) else {
+                return Err(NativeSessionError::Schema);
+            };
+            if native_schema_digest(&definition.input, definition.output.as_ref())
+                .map_err(NativeSessionError::Payload)?
+                != accepted.schema_digest
+                || definition.input.packed_layout().is_some()
+                || definition
+                    .output
+                    .as_ref()
+                    .is_some_and(|schema| schema.packed_layout().is_some())
+                || (accepted.key.kind == NativeRouteKind::Service) != definition.output.is_some()
+            {
+                return Err(NativeSessionError::Schema);
+            }
+            let input = definition.input.compile().map_err(NativeSessionError::Payload)?;
+            let output = definition
+                .output
+                .map(SchemaDocument::compile)
+                .transpose()
+                .map_err(NativeSessionError::Payload)?
+                .map(Arc::new);
+            routes.insert(accepted.key, CompiledRoute { input, output });
+        }
+        let (tx, rx) = match peer {
+            NativePeer::Host => (to_helper_credit, to_host_credit),
+            NativePeer::Helper => (to_host_credit, to_helper_credit),
+        };
+        Ok(Self {
+            peer,
+            identity,
+            codec: NativeFraming::new(max_frame_bytes)?,
+            max_frame_bytes,
+            routes,
+            tx: CreditWindow::new(tx),
+            rx: CreditWindow::new(rx),
+            outbound: BTreeMap::new(),
+            inbound: BTreeMap::new(),
+            last_sent_id: 0,
+            last_received_id: WireCounter::new(0),
+            last_receipt: 0,
+            sent_events: SentEvents::default(),
+            received_events: ReceivedEvents::default(),
+            work: VecDeque::new(),
+            control: VecDeque::new(),
+            closed: false,
+            retirement: None,
+        })
+    }
+
+    pub fn identity(&self) -> &NativeIdentity {
+        &self.identity
+    }
+
+    /// Returns charged send and receive windows, including queued work and reserved replies.
+    pub fn outstanding(&self) -> (NativeCredit, NativeCredit) {
+        (self.tx.outstanding(), self.rx.outstanding())
+    }
+
+    pub fn send_event(&mut self, route: &NativeRouteKey, payload: Value) -> Result<(), NativeSessionError> {
+        self.require_open()?;
+        self.validate_event(route, &payload, true)?;
+        let bytes = self.encode(&NativeMessage::Event {
+            route: route.clone(),
+            payload,
+        })?;
+        let charge = body_bytes(&bytes);
+        self.tx.reserve(charge)?;
+        self.work.push_back(QueuedFrame {
+            body: QueuedBody::Encoded(bytes),
+            sent: Sent::Event(charge),
+        });
+        Ok(())
+    }
+
+    /// Releases an event after the local consumer completes. The peer receives the
+    /// credit for the completed prefix on the next successful write.
+    pub fn complete_event(&mut self, receipt: WireCounter) -> Result<(), NativeSessionError> {
+        self.require_open()?;
+        self.received_events.complete(receipt)
+    }
+
+    /// Writes at most one frame. Responses, cancellation and credit precede queued work.
+    pub fn write_next(&mut self, output: &mut impl Write, now: Duration) -> Result<NativeWrite, NativeSessionError> {
+        self.require_open()?;
+        let frame = if let Some(frame) = self.control.pop_front() {
+            frame
+        } else if let Some(returned) = self.received_events.completed_prefix() {
+            let bytes = self.encode(&NativeMessage::Credit { returned })?;
+            QueuedFrame {
+                body: QueuedBody::Encoded(bytes),
+                sent: Sent::Credit(returned),
+            }
+        } else if let Some(frame) = self.work.pop_front() {
+            frame
+        } else {
+            return Ok(NativeWrite::Idle);
+        };
+        let bytes = match frame.body {
+            QueuedBody::Encoded(bytes) => bytes,
+            QueuedBody::Request(mut message) => {
+                if let Some(id) = self.request_for_write(&mut message, now) {
+                    return Ok(NativeWrite::Expired(id));
+                }
+                self.encode(&message)
+                    .expect("reducing the request deadline fits its reserved frame")
+            }
+        };
+        if let Err(error) = output.write_all(&bytes) {
+            self.retire(NativeRetirementReason::Transport);
+            return Err(NativeFrameError::Io(error).into());
+        }
+        match frame.sent {
+            Sent::Request(id) => {
+                let request = self.outbound.get_mut(&id).expect("queued request");
+                let charge = body_bytes(&bytes) + request.terms.reply_bytes;
+                self.tx.release_bytes(request.terms.charge - charge);
+                request.terms.charge = charge;
+                request.sent = true;
+            }
+            Sent::Response(id) => {
+                let request = self.inbound.remove(&id).expect("queued response");
+                self.rx.release_one(request.terms.charge);
+            }
+            Sent::Cancel(_) => {}
+            Sent::Event(bytes) => self.sent_events.sent(bytes),
+            Sent::Credit(returned) => {
+                self.received_events.flushed(returned.frames);
+                self.rx.release(returned);
+            }
+        }
+        Ok(NativeWrite::Sent)
+    }
+
+    /// Processes one frame. EOF, I/O failure and protocol violations retire this
+    /// session. The owner takes the terminal report once to complete affected callers.
+    pub fn read_next(
+        &mut self,
+        input: &mut impl Read,
+        now: impl FnOnce() -> Duration,
+    ) -> Result<Option<NativeDelivery>, NativeSessionError> {
+        self.require_open()?;
+        let read = self.read_frame(input);
+        let (message, bytes) = match read {
+            Ok(Some((message, bytes))) => (message, bytes),
+            Ok(None) => {
+                self.retire(NativeRetirementReason::Disconnected);
+                return Ok(None);
+            }
+            Err(error) => {
+                let reason = match &error {
+                    NativeSessionError::Frame(NativeFrameError::Io(error))
+                        if error.kind() != io::ErrorKind::UnexpectedEof =>
+                    {
+                        NativeRetirementReason::Transport
+                    }
+                    _ => NativeRetirementReason::Protocol,
+                };
+                self.retire(reason);
+                return Err(error);
+            }
+        };
+        let result = self.receive(message, bytes, now());
+        if result.is_err() {
+            self.retire(NativeRetirementReason::Protocol);
+        }
+        result
+    }
+
+    /// Fences the generation's control state when the owner observes a disconnect.
+    pub fn disconnect(&mut self) {
+        self.retire(NativeRetirementReason::Disconnected);
+    }
+
+    pub fn take_retirement(&mut self) -> Option<NativeRetirement> {
+        self.retirement.take()
+    }
+
+    fn retire(&mut self, reason: NativeRetirementReason) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.work.clear();
+        self.control.clear();
+        self.retirement = Some(NativeRetirement {
+            reason,
+            unavailable: self
+                .outbound
+                .iter()
+                .filter_map(|(&id, call)| (!call.settled).then_some(id))
+                .collect(),
+            cancel_inbound: self
+                .inbound
+                .iter()
+                .filter_map(|(&id, call)| (!call.cancelled && !call.response_queued).then_some(id))
+                .collect(),
+        });
+    }
+
+    fn receive(
+        &mut self,
+        message: NativeMessage,
+        bytes: u32,
+        now: Duration,
+    ) -> Result<Option<NativeDelivery>, NativeSessionError> {
+        match message {
+            NativeMessage::Request {
+                request_id,
+                route,
+                remaining_ms,
+                reply_bytes,
+                input,
+            } => self
+                .receive_request(request_id, route, remaining_ms, reply_bytes, input, bytes, now)
+                .map(Some),
+            NativeMessage::Response { request_id, outcome } => self.receive_response(request_id, outcome, bytes, now),
+            NativeMessage::Event { route, payload } => {
+                self.validate_event(&route, &payload, false)?;
+                let receipt = next_id(self.last_receipt)?;
+                self.rx.reserve(bytes)?;
+                self.last_receipt = receipt.get();
+                self.received_events.push(receipt, bytes);
+                Ok(Some(NativeDelivery::Event {
+                    receipt,
+                    route,
+                    payload,
+                }))
+            }
+            NativeMessage::Cancel { request_id } => self.receive_cancel(request_id),
+            NativeMessage::Credit { returned } => {
+                self.sent_events.returned(returned)?;
+                self.tx.release(returned);
+                Ok(None)
+            }
+            _ => Err(NativeSessionError::Protocol),
+        }
+    }
+
+    fn route(
+        &self,
+        key: &NativeRouteKey,
+        kind: NativeRouteKind,
+        sending: bool,
+    ) -> Result<&CompiledRoute, NativeSessionError> {
+        if key.kind != kind || (key.direction == self.peer.outbound()) != sending {
+            return Err(NativeSessionError::Route);
+        }
+        self.routes.get(key).ok_or(NativeSessionError::Route)
+    }
+
+    fn validate_event(&self, key: &NativeRouteKey, payload: &Value, sending: bool) -> Result<(), NativeSessionError> {
+        validate(&self.route(key, NativeRouteKind::Event, sending)?.input, payload)
+    }
+
+    fn require_open(&self) -> Result<(), NativeSessionError> {
+        if self.closed {
+            Err(NativeSessionError::Closed)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn encode(&self, message: &NativeMessage) -> Result<Vec<u8>, NativeFrameError> {
+        self.codec.encode_message(message)
+    }
+
+    fn read_frame(&self, input: &mut impl Read) -> Result<Option<(NativeMessage, u32)>, NativeSessionError> {
+        match self.peer {
+            NativePeer::Host => match self.codec.read(input)? {
+                Some((NativeHelperFrame::Message { message }, bytes)) => Ok(Some((message, bytes))),
+                None => Ok(None),
+                _ => Err(NativeSessionError::Protocol),
+            },
+            NativePeer::Helper => match self.codec.read(input)? {
+                Some((NativeHostFrame::Message { message }, bytes)) => Ok(Some((message, bytes))),
+                None => Ok(None),
+                _ => Err(NativeSessionError::Protocol),
+            },
+        }
+    }
+}
+
+fn validate(schema: &CompiledSchema, value: &Value) -> Result<(), NativeSessionError> {
+    schema
+        .validate_scoped(value, |_| {
+            Err("native control values require broker admission for references and resources".into())
+        })
+        .map_err(NativeSessionError::Payload)
+}
+
+fn next_id(previous: u64) -> Result<WireCounter, NativeSessionError> {
+    previous
+        .checked_add(1)
+        .map(WireCounter::new)
+        .ok_or(NativeSessionError::Protocol)
+}
+
+fn body_bytes(frame: &[u8]) -> u32 {
+    (frame.len() - 4) as u32
+}

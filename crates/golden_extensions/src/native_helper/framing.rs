@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{Diagnostic, SchemaLimits, payload};
 
-use super::{NativeHelperFrame, NativeHostFrame};
+use super::{NativeHelperFrame, NativeHostFrame, NativeMessage};
 
 pub const MAX_NATIVE_FRAME_BYTES: u32 = SchemaLimits::MAXIMUM.max_payload_bytes;
 
@@ -43,11 +43,11 @@ impl NativeFraming {
     }
 
     pub fn read_helper(&self, input: &mut impl Read) -> Result<Option<NativeHelperFrame>, NativeFrameError> {
-        self.read(input)
+        Ok(self.read(input)?.map(|(frame, _)| frame))
     }
 
     pub fn read_host(&self, input: &mut impl Read) -> Result<Option<NativeHostFrame>, NativeFrameError> {
-        self.read(input)
+        Ok(self.read(input)?.map(|(frame, _)| frame))
     }
 
     pub fn write_helper(&self, output: &mut impl Write, frame: &NativeHelperFrame) -> Result<(), NativeFrameError> {
@@ -66,6 +66,24 @@ impl NativeFraming {
         self.write(output, frame, payload)
     }
 
+    pub(super) fn encode_message(&self, message: &NativeMessage) -> Result<Vec<u8>, NativeFrameError> {
+        #[derive(Serialize)]
+        struct MessageFrame<'a> {
+            kind: &'static str,
+            message: &'a NativeMessage,
+        }
+        let mut encoded = Vec::new();
+        self.write(
+            &mut encoded,
+            &MessageFrame {
+                kind: "message",
+                message,
+            },
+            message.payload(),
+        )?;
+        Ok(encoded)
+    }
+
     fn limits(&self) -> SchemaLimits {
         SchemaLimits {
             max_payload_bytes: self.limit.unwrap_or(MAX_NATIVE_FRAME_BYTES),
@@ -73,7 +91,10 @@ impl NativeFraming {
         }
     }
 
-    fn read<T: DeserializeOwned>(&self, input: &mut impl Read) -> Result<Option<T>, NativeFrameError> {
+    pub(super) fn read<T: DeserializeOwned>(
+        &self,
+        input: &mut impl Read,
+    ) -> Result<Option<(T, u32)>, NativeFrameError> {
         let mut length = [0; 4];
         loop {
             match input.read(&mut length[..1]) {
@@ -91,7 +112,7 @@ impl NativeFraming {
         }
         let mut bytes = vec![0; length as usize];
         input.read_exact(&mut bytes)?;
-        Ok(Some(serde_json::from_value(self.decode(&bytes)?)?))
+        Ok(Some((serde_json::from_value(self.decode(&bytes)?)?, length)))
     }
 
     fn write(

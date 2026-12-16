@@ -17,7 +17,7 @@ pub const NATIVE_PROTOCOL: NativeVersionRange = NativeVersionRange {
 };
 pub const NATIVE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 // Both peers must be able to carry lifecycle frames with full-width decimal IDs.
-const MIN_SESSION_FRAME_BYTES: u32 = 128;
+pub(super) const MIN_SESSION_FRAME_BYTES: u32 = 128;
 const MAX_CREDIT: NativeCredit = NativeCredit {
     frames: 64,
     bytes: 2 * 1024 * 1024,
@@ -174,11 +174,13 @@ fn negotiate(other: NativeVersionRange) -> Result<NativeVersion, NativeHandshake
     })
 }
 
-fn validate_limits(frame_bytes: u32, credits: &[NativeCredit]) -> Result<(), NativeHandshakeError> {
+pub(super) fn validate_limits(frame_bytes: u32, credits: &[NativeCredit]) -> Result<(), NativeHandshakeError> {
     if !(MIN_SESSION_FRAME_BYTES..=MAX_NATIVE_FRAME_BYTES).contains(&frame_bytes)
         || credits.iter().any(|window| {
             !(1..=MAX_CREDIT.frames).contains(&window.frames) || !(1..=MAX_CREDIT.bytes).contains(&window.bytes)
         })
+        || credits.iter().map(|window| u32::from(window.frames)).sum::<u32>() > u32::from(MAX_CREDIT.frames)
+        || credits.iter().map(|window| u64::from(window.bytes)).sum::<u64>() > u64::from(MAX_CREDIT.bytes)
     {
         return Err(NativeHandshakeError::Limits);
     }

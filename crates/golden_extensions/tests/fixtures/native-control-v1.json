@@ -70,6 +70,7 @@
         "direction": "hostToHelper"
       },
       "remainingMs": 500,
+      "replyBytes": 512,
       "input": {}
     }
   },

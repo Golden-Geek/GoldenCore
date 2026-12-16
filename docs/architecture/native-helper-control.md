@@ -4,7 +4,8 @@ The [system integration brief](https://github.com/Golden-Geek/MapGyver2/blob/f06
 and [redesign plan](https://github.com/Golden-Geek/MapGyver2/blob/98e1d3cd7852858f0611f8b96b07531477cb73c1/Extension%20Redesign%20PLAN.md)
 assign package admission, protocol, platform ownership and retirement to Golden.
 Applications supply their own routes and product behavior. This checkpoint
-verifies control framing and negotiation through an in-memory stream.
+verifies control framing, negotiation and bidirectional request accounting through
+in-memory streams.
 
 ## Authority at launch and dispatch
 
@@ -42,16 +43,33 @@ and generated SDK declarations share the same message definitions. See the
 [protocol source](../../crates/golden_extensions/src/native_helper/mod.rs) and
 [language-neutral fixture](../../crates/golden_extensions/tests/fixtures/native-control-v1.json).
 
-Before any process launch, the session owner needs to keep a bounded request ledger and
-reserve reply capacity. Requests use direction-scoped IDs and a remaining monotonic
-timeout. Queue and in-flight work consume frame and byte credit. Reserve capacity for
-cancellation and shutdown independently of work credit. Cancellation completes the
-caller's wait once and retains the resources until a matching completion or retirement
-proof. A disconnected or malformed peer closes routes, fails pending calls once and
-revokes its generation. Heartbeats run each second with an unhealthy threshold of three
-misses. Allow two seconds for graceful shutdown before owned termination. Retry is an
-explicit action after cleanup. Bulk data and native handles use separately negotiated
-streams with release and retirement evidence.
+## Request accounting
+
+The [session core](../../crates/golden_extensions/src/native_helper/session/mod.rs)
+uses increasing request IDs per direction and computes the remaining monotonic timeout
+when the request is written. Each call consumes a frame and reserves both its encoded
+body bytes and `replyBytes` from the receiver's byte window. The minimum reply
+reservation is 128 bytes and the maximum is the negotiated frame limit. Replies
+use that reservation. Both directions share a per-session ceiling of 64 work
+frames and 2 MiB. The receiver releases its charge after writing the terminal
+reply, and the sender releases its charge after reading it. Event credit returns
+after the local consumer completes an ordered prefix of received events. Credits
+count UTF-8 body bytes, excluding the fixed-length prefix.
+
+Cancellation completes the caller once. A queued call can be removed immediately.
+A sent call retains its charge until the terminal response reaches the caller's
+session. The [in-memory lifecycle tests](../../crates/golden_extensions/tests/native_session.rs)
+cover responses that race cancellation, expired work, credit exhaustion, forged
+returns and partial transport failure. Post-acceptance schema validation binds
+each route to its negotiated fingerprint. References and resources require broker
+admission before a future adapter can expose them.
+
+The platform owner will consume the session's terminal report, close routes and
+revoke the generation. The owner must enforce the host-wide budget, run heartbeats
+each second, mark the peer unhealthy after three misses and allow two seconds for
+graceful shutdown before owned termination. Retry is an explicit action after
+cleanup. Bulk data and native handles use separately negotiated streams with
+release and retirement evidence.
 
 ## Platform support
 
