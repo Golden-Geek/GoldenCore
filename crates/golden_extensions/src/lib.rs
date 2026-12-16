@@ -9,6 +9,7 @@ mod descriptor;
 mod diagnostic;
 mod identity;
 mod management;
+pub mod native_helper;
 mod package;
 mod packed;
 mod payload;

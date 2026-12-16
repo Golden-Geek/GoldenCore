@@ -297,6 +297,7 @@ fn generate_extension_author_types(out_file: &Path) -> Result<(), String> {
     use golden_extensions::{
         Diagnostic, ExtensionViewportFrame, ExtensionViewportInput, HostDescription, PackageManifest,
         PublisherDescription, SDK_ABI, ServiceAvailability,
+        native_helper::{NativeHelperFrame, NativeHostFrame},
     };
     use std::{collections::BTreeMap, fmt::Write};
     use ts_rs::{Dependency, TypeVisitor};
@@ -329,6 +330,8 @@ fn generate_extension_author_types(out_file: &Path) -> Result<(), String> {
     declarations.visit::<ServiceAvailability>();
     declarations.visit::<ExtensionViewportFrame>();
     declarations.visit::<ExtensionViewportInput>();
+    declarations.visit::<NativeHelperFrame>();
+    declarations.visit::<NativeHostFrame>();
     let mut output = String::from("// Generated from Golden Extensions wire types. Do not edit manually.\n");
     let _ = writeln!(output, "export declare const SDK_ABI: {SDK_ABI};");
     for declaration in declarations.types.values() {

@@ -1,0 +1,88 @@
+{
+  "hello": {
+    "kind": "hello",
+    "offer": {
+      "protocol": { "major": 1, "minMinor": 0, "maxMinor": 1 },
+      "features": [
+        { "id": "device-events", "required": true },
+        { "id": "shared-stream", "required": false }
+      ],
+      "routes": [
+        {
+          "key": {
+            "contract": "studio.devices.status@1",
+            "member": "read",
+            "kind": "service",
+            "direction": "hostToHelper"
+          },
+          "schemaDigest": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
+        {
+          "key": {
+            "contract": "studio.devices.status@1",
+            "member": "changed",
+            "kind": "event",
+            "direction": "helperToHost"
+          },
+          "schemaDigest": "4444444444444444444444444444444444444444444444444444444444444444"
+        }
+      ],
+      "maxFrameBytes": 16384,
+      "receiveCredit": { "frames": 2, "bytes": 4096 }
+    }
+  },
+  "accept": {
+    "kind": "accept",
+    "session": {
+      "protocol": { "major": 1, "minor": 0 },
+      "identity": {
+        "package": "studio.devices",
+        "archiveDigest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "variant": "windows-x64",
+        "generation": "9007199254740993"
+      },
+      "features": ["device-events"],
+      "routes": [
+        {
+          "key": {
+            "contract": "studio.devices.status@1",
+            "member": "read",
+            "kind": "service",
+            "direction": "hostToHelper"
+          },
+          "schemaDigest": "3333333333333333333333333333333333333333333333333333333333333333"
+        }
+      ],
+      "maxFrameBytes": 8192,
+      "toHostCredit": { "frames": 3, "bytes": 2048 },
+      "toHelperCredit": { "frames": 2, "bytes": 4096 }
+    }
+  },
+  "request": {
+    "kind": "message",
+    "message": {
+      "kind": "request",
+      "requestId": "18446744073709551615",
+      "route": {
+        "contract": "studio.devices.status@1",
+        "member": "read",
+        "kind": "service",
+        "direction": "hostToHelper"
+      },
+      "remainingMs": 500,
+      "input": {}
+    }
+  },
+  "response": {
+    "kind": "message",
+    "message": {
+      "kind": "response",
+      "requestId": "18446744073709551615",
+      "outcome": { "kind": "ok", "output": { "connected": true } }
+    }
+  },
+  "shutdownFrame": {
+    "prefixHex": "30000000",
+    "body": "{\"kind\":\"message\",\"message\":{\"kind\":\"shutdown\"}}"
+  }
+}
