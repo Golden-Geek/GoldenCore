@@ -16,9 +16,15 @@ mod windows;
 use windows as platform;
 #[cfg(windows)]
 pub use windows::control::{CONTROL_HANDLE_ARGUMENT, ControlPipe, ControlPipeIo, take_inherited_control};
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(target_os = "linux")]
+pub use linux::control::{CONTROL_HANDLE_ARGUMENT, ControlPipe, ControlPipeIo, take_inherited_control};
+#[cfg(not(any(windows, target_os = "linux")))]
 mod unsupported;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use unsupported as platform;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,7 +36,7 @@ pub enum ProcessWindow {
     Minimized,
 }
 
-/// Explicit executable launch; arguments follow the Windows CRT/Rust argv convention.
+/// Explicit executable launch. Windows arguments follow the CRT/Rust argv convention.
 #[derive(Clone, Debug)]
 pub struct ProcessSpec {
     pub executable: PathBuf,
@@ -66,6 +72,7 @@ pub enum RootProcessState {
 pub struct ProcessSnapshot {
     pub root_id: u32,
     pub root: RootProcessState,
+    /// Windows job count or Linux cgroup occupancy (zero or one).
     pub active_processes: u32,
     /// Job accounting entries not matched to captured process lifetimes. This is conservative:
     /// Windows can count failed associations, so a nonzero value does not identify another PID.
@@ -85,8 +92,8 @@ impl ProcessSnapshot {
     }
 }
 
-/// A suspended primary thread whose entire descendant tree is already in a private kill-on-close job.
-/// Dropping this value cancels execution; resume consumes it, preserving the same ownership.
+/// A process held before executing the target, with ownership of its descendant tree.
+/// Dropping this value cancels execution; resume consumes it and preserves ownership.
 pub struct SuspendedProcess(OwnedProcess);
 
 /// A failed resume retains suspended ownership so the caller can prove bounded cleanup.
@@ -121,13 +128,26 @@ impl SuspendedProcess {
             .map_err(|error| error.map_owner(OwnedProcess))
     }
 
-    /// Creates a suspended job-owned process with exactly one inherited control endpoint.
+    /// Creates an owned process held before execution with one inherited control endpoint.
     /// The helper receives its endpoint as the last argument.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn create_with_control(spec: &ProcessSpec) -> Result<(Self, ControlPipe), CreateError> {
         let (control, child) = platform::control::pair()?;
         let process =
             platform::Process::create_with_control(spec, child).map_err(|error| error.map_owner(OwnedProcess))?;
+        Ok((Self(OwnedProcess(process)), control))
+    }
+
+    /// Holds a native executable before execution, resolving its image from
+    /// the verified file handle. The pathname in the spec is used for argv.
+    #[cfg(target_os = "linux")]
+    pub fn create_with_control_image(
+        spec: &ProcessSpec,
+        image: &std::fs::File,
+    ) -> Result<(Self, ControlPipe), CreateError> {
+        let (control, child) = platform::control::pair()?;
+        let process =
+            platform::Process::create_with_image(spec, child, image).map_err(|error| error.map_owner(OwnedProcess))?;
         Ok((Self(OwnedProcess(process)), control))
     }
     pub fn id(&self) -> u32 {
@@ -152,6 +172,13 @@ impl SuspendedProcess {
     pub fn wait_tree(&self, timeout: Duration) -> io::Result<bool> {
         self.0.wait_tree(timeout)
     }
+}
+
+/// Checks whether this Linux process runs in a writable cgroup v2 scope.
+/// Creation still verifies each helper's actual attachment.
+#[cfg(target_os = "linux")]
+pub fn has_delegated_native_scope() -> bool {
+    platform::has_delegated_scope()
 }
 
 /// Sole ownership of a launched process tree, not proof that an app/sender is ready.

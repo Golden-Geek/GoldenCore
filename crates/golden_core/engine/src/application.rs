@@ -16,7 +16,7 @@ mod extension_commands;
 mod extension_gestures;
 mod extension_manager;
 pub use extension_manager::NativeEventSubscription;
-pub(crate) use extension_manager::{NativeWorker, PendingNativeCall};
+pub(crate) use extension_manager::{NativeWorker, PendingNativeCall, supports_native_helpers};
 mod extension_observation;
 mod extension_view;
 mod extension_viewport_gesture;

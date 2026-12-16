@@ -10,7 +10,7 @@ use golden_core::extensions::{
 };
 use serde_json::json;
 
-use super::{TestNode, approve, run_directories, runtime, wait_for};
+use super::{TestNode, VARIANT, approve, run_directories, runtime, wait_for};
 use golden_core::application::ExtensionManager;
 
 fn route(member: &str, kind: NativeRouteKind, direction: NativeDirection) -> NativeRouteKey {
@@ -135,10 +135,10 @@ pub(super) fn verify() {
         json!({
             "format":"golden.package/1", "sdkAbi":1, "id":"test.native-routes", "name":"Measurement Helper", "version":"1.0.0",
             "permissions":[
-                {"kind":"nativeHelper", "scope":"windows-x64", "required":true},
+                {"kind":"nativeHelper", "scope":VARIANT, "required":true},
                 {"kind":"event", "scope":"emit-reading", "required":false}
             ],
-            "variants":[{"id":"windows-x64","os":"windows","arch":"x86_64","execution":"nativeHelper",
+            "variants":[{"id":VARIANT,"os":std::env::consts::OS,"arch":"x86_64","execution":"nativeHelper",
                 "path":"payload/helper.exe","dependencies":["payload/mode.txt"]}],
             "publishesServices":[descriptor()]
         }),

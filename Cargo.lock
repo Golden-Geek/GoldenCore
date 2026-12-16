@@ -2750,6 +2750,7 @@ dependencies = [
 name = "golden_io"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "tempfile",
  "windows 0.61.3",
 ]

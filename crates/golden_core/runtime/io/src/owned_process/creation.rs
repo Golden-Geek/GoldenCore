@@ -14,7 +14,7 @@ impl<P> CreateError<P> {
     pub fn into_parts(self) -> (io::Error, Option<P>) {
         (self.error, self.owner.map(|owner| *owner))
     }
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "linux", test))]
     pub(super) fn with_owner(error: io::Error, owner: P) -> Self {
         Self {
             error,

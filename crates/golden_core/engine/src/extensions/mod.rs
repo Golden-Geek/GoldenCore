@@ -931,8 +931,9 @@ pub(crate) fn compose<T: ProjectLifecycle>() -> ContractResult<RegistrySnapshot>
     };
     #[cfg(feature = "wasm-extensions")]
     registry.classes.insert(ExecutionClass::Wasm);
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    registry.classes.insert(ExecutionClass::NativeHelper);
+    if crate::application::supports_native_helpers() {
+        registry.classes.insert(ExecutionClass::NativeHelper);
+    }
     T::register_extension_modules(&mut ModuleExtensions {
         app: &id,
         registry: &mut registry,

@@ -1,8 +1,10 @@
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(windows)]
+use std::{ffi::OsString, os::windows::fs::OpenOptionsExt};
 use std::{
-    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::Ordering, mpsc},
     thread,
@@ -29,6 +31,7 @@ const POLL: Duration = Duration::from_millis(25);
 const DISPATCH_POLL: Duration = Duration::from_millis(10);
 const FRAME_IO: Duration = Duration::from_millis(250);
 const SHUTDOWN: Duration = Duration::from_secs(2);
+#[cfg(windows)]
 const FILE_SHARE_READ: u32 = 1;
 const CONTROL_BUDGET: NativeCredit = NativeCredit {
     frames: NATIVE_CONTROL_FRAMES,
@@ -47,18 +50,19 @@ impl Bundle {
         let directory = launch.create_run_directory()?;
         let root = directory.path();
         let entry = &launch.target().executable;
-        let mut files = vec![write_payload(root, entry, launch.executable())?];
+        let mut files = vec![write_payload(root, entry, launch.executable(), true)?];
         for (file, bytes) in launch.dependencies() {
-            files.push(write_payload(root, file, bytes)?);
+            files.push(write_payload(root, file, bytes, false)?);
         }
         let executable = root.join(entry.path.as_str());
         let mut spec = ProcessSpec::new(&executable);
         spec.directory = executable.parent().map(Path::to_path_buf);
-        spec.environment = Some(
+        spec.environment = Some(Vec::new());
+        #[cfg(windows)]
+        spec.environment.as_mut().expect("explicit environment").extend(
             ["SystemRoot", "WINDIR"]
                 .into_iter()
-                .filter_map(|name| std::env::var_os(name).map(|value| (OsString::from(name), value)))
-                .collect(),
+                .filter_map(|name| std::env::var_os(name).map(|value| (OsString::from(name), value))),
         );
         spec.validate()?;
         Ok(Self {
@@ -67,16 +71,34 @@ impl Bundle {
             spec,
         })
     }
+
+    fn create(&self) -> Result<(SuspendedProcess, ControlPipe), golden_io::owned_process::CreateError> {
+        #[cfg(windows)]
+        return SuspendedProcess::create_with_control(&self.spec);
+        #[cfg(target_os = "linux")]
+        return SuspendedProcess::create_with_control_image(&self.spec, &self._files[0]);
+    }
 }
 
-fn write_payload(root: &Path, file: &PackageFile, bytes: &[u8]) -> io::Result<File> {
+fn write_payload(root: &Path, file: &PackageFile, bytes: &[u8], executable: bool) -> io::Result<File> {
     let path: PathBuf = root.join(file.path.as_str());
     fs::create_dir_all(path.parent().expect("package path has a staging parent"))?;
-    let mut output = OpenOptions::new().write(true).create_new(true).open(&path)?;
+    let mut create = OpenOptions::new();
+    create.write(true).create_new(true);
+    #[cfg(target_os = "linux")]
+    create.mode(0o600);
+    let mut output = create.open(&path)?;
     output.write_all(bytes)?;
+    #[cfg(target_os = "linux")]
+    output.set_permissions(fs::Permissions::from_mode(if executable { 0o500 } else { 0o400 }))?;
+    #[cfg(windows)]
+    let _ = executable;
     drop(output);
-    // Deny replacement, rename, and writes while the verified payload is staged.
-    let mut pinned = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path)?;
+    let mut read = OpenOptions::new();
+    read.read(true);
+    #[cfg(windows)]
+    read.share_mode(FILE_SHARE_READ);
+    let mut pinned = read.open(&path)?;
     let mut reopened = Vec::with_capacity(file.bytes as usize);
     (&mut pinned)
         .take(u64::from(file.bytes) + 1)
@@ -117,7 +139,7 @@ pub(super) fn start(
     thread::Builder::new()
         .name("golden-native-owner".into())
         .spawn(move || {
-            run(&owner, &worker_gate, &bundle.spec, handshake, ready, routes, traffic);
+            run(&owner, &worker_gate, &bundle, handshake, ready, routes, traffic);
             drop(bundle);
             owner.retired.store(true, Ordering::Release);
         })
@@ -147,7 +169,7 @@ pub(super) fn start(
 fn run(
     control: &NativeControl,
     resume_gate: &Mutex<()>,
-    spec: &ProcessSpec,
+    bundle: &Bundle,
     identity: NativeIdentity,
     ready: mpsc::Sender<ContractResult<()>>,
     routes: NativeRoutes,
@@ -158,7 +180,7 @@ fn run(
         let _ = ready.send(Err(issue));
     };
     let clock = Instant::now();
-    let (suspended, mut pipe) = match SuspendedProcess::create_with_control(spec) {
+    let (suspended, mut pipe) = match bundle.create() {
         Ok(process) => process,
         Err(error) => {
             let (error, owner) = error.into_parts();

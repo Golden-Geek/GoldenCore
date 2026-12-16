@@ -35,7 +35,7 @@ pub use development::{ExtensionDevelopmentCandidate, ExtensionDevelopmentSession
 mod native;
 pub use native::NativeEventSubscription;
 use native::{NativeOwners, NativeRoutes};
-pub(crate) use native::{NativeWorker, PendingNativeCall};
+pub(crate) use native::{NativeWorker, PendingNativeCall, supports_native_helpers};
 
 use super::{
     ProductionRuntime,
@@ -50,7 +50,11 @@ const NATIVE_LAUNCH_PATH: &str = "/variants/nativeLaunch";
 
 fn native_review_platform(platform: Option<&HostPlatform>) -> ContractResult<&HostPlatform> {
     platform
-        .filter(|platform| cfg!(windows) && platform.os.as_str() == "windows" && platform.arch.as_str() == "x86_64")
+        .filter(|platform| {
+            supports_native_helpers()
+                && platform.os.as_str() == std::env::consts::OS
+                && platform.arch.as_str() == std::env::consts::ARCH
+        })
         .ok_or_else(|| {
             extension_error(
                 DiagnosticCode::Unsupported,

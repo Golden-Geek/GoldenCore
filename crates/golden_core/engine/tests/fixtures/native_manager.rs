@@ -1,7 +1,8 @@
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     fs,
     io::Write,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -28,7 +29,7 @@ use serde_json::json;
 mod routes;
 
 const WAIT: Duration = Duration::from_secs(8);
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const VARIANT: &str = if cfg!(windows) { "windows-x64" } else { "linux-x64" };
 
 #[golden_core::node("native_manager_test_root")]
 struct Root {}
@@ -86,11 +87,11 @@ fn helper(args: &[std::ffi::OsString]) {
     }
     fs::write("root.pid", std::process::id().to_string()).unwrap();
     if mode == "tree" {
-        let descendant = Command::new(std::env::current_exe().unwrap())
-            .arg("--native-descendant")
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg("--native-descendant");
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let descendant = command.spawn().unwrap();
         fs::write("descendant.pid", descendant.id().to_string()).unwrap();
     }
     let schemas = if mode == "service" { routes::schemas() } else { vec![] };
@@ -170,8 +171,8 @@ fn artifact(binary: &[u8], id: &str, version: &str, mode: &str) -> PackageArtifa
         serde_json::from_value(json!({
             "format": "golden.package/1", "sdkAbi": 1, "id": id, "name": "Native Fixture",
             "version": version,
-            "permissions":[{"kind":"nativeHelper","scope":"windows-x64","required":true}],
-            "variants":[{"id":"windows-x64","os":"windows","arch":"x86_64","execution":"nativeHelper",
+            "permissions":[{"kind":"nativeHelper","scope":VARIANT,"required":true}],
+            "variants":[{"id":VARIANT,"os":std::env::consts::OS,"arch":"x86_64","execution":"nativeHelper",
                 "path":"payload/helper.exe","dependencies":["payload/mode.txt"]}]
         }))
         .unwrap(),
@@ -273,8 +274,9 @@ fn manager_lifecycle() {
     let first = run_directories(profile).pop().unwrap();
     let receipt = accepted(&first);
     assert_eq!(receipt.archive_digest, initial.digest);
-    assert_eq!(receipt.variant.as_str(), "windows-x64");
+    assert_eq!(receipt.variant.as_str(), VARIANT);
     assert!(first.join("payload/descendant.pid").is_file());
+    #[cfg(windows)]
     assert!(
         fs::OpenOptions::new()
             .write(true)

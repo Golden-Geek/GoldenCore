@@ -7,7 +7,7 @@ pub(super) fn validate(_: &ProcessSpec) -> io::Result<()> {
 fn unsupported<T>() -> io::Result<T> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "owned process trees require Windows 10 or newer",
+        "owned process trees are unavailable on this platform",
     ))
 }
 impl Process {
