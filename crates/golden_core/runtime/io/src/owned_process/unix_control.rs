@@ -11,9 +11,9 @@ pub const CONTROL_HANDLE_ARGUMENT: &str = "--golden-control-handle=";
 pub(super) const CONTROL_FD: RawFd = 3;
 pub(super) const CONTROL_ARGUMENT: &str = "--golden-control-handle=3";
 
-pub(in super::super) fn pair() -> io::Result<(ControlPipe, OwnedFd)> {
+pub(super) fn pair() -> io::Result<(ControlPipe, OwnedFd)> {
     let (host, child) = UnixStream::pair()?;
-    Ok((ControlPipe(host), child.into()))
+    Ok((ControlPipe::nonblocking(host)?, child.into()))
 }
 
 /// Takes the inherited child socket and clears inheritance before spawning children.
@@ -24,7 +24,7 @@ pub(in super::super) fn pair() -> io::Result<(ControlPipe, OwnedFd)> {
 /// caller must own the inherited descriptor.
 pub unsafe fn take_inherited_control(argument: &OsStr) -> io::Result<File> {
     if argument != CONTROL_ARGUMENT
-        || socket_property(CONTROL_FD, libc::SO_DOMAIN)? != libc::AF_UNIX
+        || !connected_unix_socket(CONTROL_FD)?
         || socket_property(CONTROL_FD, libc::SO_TYPE)? != libc::SOCK_STREAM
     {
         return Err(io::Error::new(
@@ -39,6 +39,17 @@ pub unsafe fn take_inherited_control(argument: &OsStr) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     Ok(socket.into())
+}
+
+fn connected_unix_socket(fd: RawFd) -> io::Result<bool> {
+    let mut address = std::mem::MaybeUninit::<libc::sockaddr_storage>::zeroed();
+    let mut size = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    // SAFETY: address and length receive the peer's socket address.
+    if unsafe { libc::getpeername(fd, address.as_mut_ptr().cast(), &mut size) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: getpeername succeeded and the rest of the buffer was zero-initialized.
+    Ok(unsafe { address.assume_init() }.ss_family as libc::c_int == libc::AF_UNIX)
 }
 
 fn socket_property(fd: RawFd, option: libc::c_int) -> io::Result<libc::c_int> {
@@ -64,6 +75,12 @@ fn socket_property(fd: RawFd, option: libc::c_int) -> io::Result<libc::c_int> {
 pub struct ControlPipe(pub(super) UnixStream);
 
 impl ControlPipe {
+    pub(super) fn nonblocking(socket: UnixStream) -> io::Result<Self> {
+        // Darwin can block on a full Unix socket despite MSG_DONTWAIT on send.
+        socket.set_nonblocking(true)?;
+        Ok(Self(socket))
+    }
+
     /// Returns true for input or EOF without consuming a byte.
     pub fn wait_readable(&mut self, deadline: Instant) -> io::Result<bool> {
         poll(self.0.as_raw_fd(), libc::POLLIN, deadline)

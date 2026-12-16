@@ -138,7 +138,7 @@ pub(super) fn verify() {
                 {"kind":"nativeHelper", "scope":VARIANT, "required":true},
                 {"kind":"event", "scope":"emit-reading", "required":false}
             ],
-            "variants":[{"id":VARIANT,"os":std::env::consts::OS,"arch":"x86_64","execution":"nativeHelper",
+            "variants":[{"id":VARIANT,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"execution":"nativeHelper",
                 "path":"payload/helper.exe","dependencies":["payload/mode.txt"]}],
             "publishesServices":[descriptor()]
         }),

@@ -10,12 +10,13 @@ use std::{
 use super::{CreateError, ProcessSnapshot, ProcessSpec, RootProcessState};
 
 mod cgroup;
-pub(super) mod control;
 mod launch;
+use super::unix_control as control;
 
+use super::unix_launch::{Gate, Launch};
 use cgroup::Cgroup;
 use control::ControlPipe;
-use launch::{Gate, Launch, fork_watchdog};
+use launch::fork_watchdog;
 
 const RETIRE_POLL: Duration = Duration::from_millis(20);
 const WATCHDOG_STARTUP: Duration = Duration::from_secs(5);

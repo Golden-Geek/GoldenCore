@@ -97,7 +97,7 @@ evidence.
 | --- | --- |
 | Windows | Golden IO creates children suspended in an owned Job Object. The control launch inherits just the child endpoint of a local duplex pipe. Windows x64 supports approved native service publishers and their events over the control channel. Bulk resources and external package qualification remain pending. [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Process handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance) |
 | Linux | Linux x86_64 exposes native service publishers and events when the host runs in a writable delegated cgroup v2 scope. Golden IO verifies attachment before execution and checks subtree occupancy and root exit before releasing ownership. The private control channel uses a Unix socket pair. [Linux socketpair](https://man7.org/linux/man-pages/man2/socketpair.2.html) · [Linux cgroup v2](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#core-interface-files) |
-| macOS | An unnamed socket pair can carry IPC. A process group alone leaves descendant retirement unproven. A separate owner and a termination test are required before launch support. Native extensions remain unadvertised. [Apple socketpair](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/socketpair.2.html) · [Apple process groups](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setpgid.2.html) |
+| macOS | Golden IO supervises one process per approved helper under ordinary user credentials. A hard zero process limit closes the unprivileged fork and spawn paths before execution. The independent supervisor owns a private socket lifeline and verifies child exit by reaping it. [Apple resource limits](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setrlimit.2.html) · [XNU process creation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_fork.c) |
 
 Golden IO creates and connects both Windows endpoints in the owner before launch.
 The host verifies both process IDs, keeps its endpoint out of the inheritance
@@ -134,6 +134,22 @@ again, and executes the opened image through its file descriptor. The
 exercises a replaced image path, selective descriptor inheritance, socket
 deadlines, a detached descendant, and abrupt owner death. [Linux execveat](https://man7.org/linux/man-pages/man2/execveat.2.html)
 
+macOS helpers must run in a single process. They can use threads. Package review
+must reject variants that need subprocesses, privilege changes or services that
+launch work outside the owner's lifetime. Native approval still trusts helpers
+with the user's OS privileges. The process limit applies under ordinary user
+credentials. Golden IO refuses elevated hosts and set-ID entries. Before opening
+the execution gate, it verifies the hard and soft limits and installs just the
+private control endpoint and standard streams. The launch uses a private staged
+path and checks the entry's file identity before execution.
+
+The macOS supervisor keeps the original child identity until it reaps that
+child. It terminates the child when the host requests retirement or its lifeline
+closes. The host requires both the child's terminal status and supervisor exit
+before it releases the slot. The [macOS ownership fixture](../../crates/golden_core/runtime/io/tests/macos_owned_process.rs)
+checks the process limit, launch gating, descriptor isolation, socket deadlines
+and abrupt host death. Independent external package qualification remains pending.
+
 The [manager fixture](../../crates/golden_core/engine/tests/extension_native_manager.rs)
 uses a verified executable archive through ordinary preparation, publication
 and restore. An unpublished candidate's owner starts retirement when the
@@ -159,5 +175,5 @@ stream resources require their own admission paths.
 
 Acceptance requires independent packages for a service or device integration and a GPU
 producer with a native editor. Exercise changed-binary trust, disconnect under load,
-grant revocation, outstanding resources and descendant retirement before advertising
-any platform.
+grant revocation, outstanding resources and descendant retirement before claiming
+external package qualification.

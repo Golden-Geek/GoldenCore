@@ -1,87 +1,21 @@
 use std::{
-    ffi::{CString, OsStr, c_char},
+    ffi::c_char,
     fs::File,
-    io::{self, Read, Write},
-    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
-    os::unix::{ffi::OsStrExt, net::UnixStream},
-    time::{Duration, Instant},
+    io,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd},
+    os::unix::net::UnixStream,
 };
 
-use super::{
-    ProcessSpec,
-    control::{CONTROL_ARGUMENT, CONTROL_FD, ControlPipe},
-};
+use super::super::unix_launch::{Gate, Launch, duplicate_fd, pointers};
+use super::control::{CONTROL_FD, ControlPipe};
 
 const GATE_FD: RawFd = 4;
 const STATUS_FD: RawFd = 5;
 const ATTACH_FD: RawFd = 6;
 const IMAGE_FD: RawFd = 7;
 const FIRST_PRIVATE_FD: RawFd = 8;
-const EXEC_TIMEOUT: Duration = Duration::from_secs(5);
-
-pub(super) struct Launch {
-    executable: CString,
-    directory: Option<CString>,
-    arguments: Vec<CString>,
-    environment: Vec<CString>,
-}
 
 impl Launch {
-    pub(super) fn new(spec: &ProcessSpec, control: bool) -> io::Result<Self> {
-        if !spec.executable.is_absolute() || spec.directory.as_ref().is_some_and(|path| !path.is_absolute()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "owned processes require absolute executable and directory paths",
-            ));
-        }
-        let executable = c_string(spec.executable.as_os_str())?;
-        let directory = spec
-            .directory
-            .as_ref()
-            .map(|directory| c_string(directory.as_os_str()))
-            .transpose()?;
-        let mut arguments = vec![executable.clone()];
-        arguments.extend(
-            spec.arguments
-                .iter()
-                .map(|argument| c_string(argument))
-                .collect::<io::Result<Vec<_>>>()?,
-        );
-        if control {
-            arguments.push(CString::new(CONTROL_ARGUMENT).expect("fixed control argument"));
-        }
-        let inherited;
-        let entries = match &spec.environment {
-            Some(entries) => entries,
-            None => {
-                inherited = std::env::vars_os().collect();
-                &inherited
-            }
-        };
-        let environment = entries
-            .iter()
-            .map(|(name, value)| {
-                let name = name.as_bytes();
-                if name.is_empty() || name.contains(&b'=') {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "invalid process environment name",
-                    ));
-                }
-                let mut entry = name.to_vec();
-                entry.push(b'=');
-                entry.extend_from_slice(value.as_bytes());
-                CString::new(entry).map_err(invalid_string)
-            })
-            .collect::<io::Result<_>>()?;
-        Ok(Self {
-            executable,
-            directory,
-            arguments,
-            environment,
-        })
-    }
-
     pub(super) fn fork(
         &self,
         control: Option<&OwnedFd>,
@@ -139,43 +73,6 @@ impl Launch {
                 status: ControlPipe(status),
             },
         ))
-    }
-}
-
-pub(super) struct Gate {
-    start: ControlPipe,
-    status: ControlPipe,
-}
-
-impl Gate {
-    pub(super) fn verify_ready(&mut self) -> io::Result<()> {
-        let deadline = Instant::now() + EXEC_TIMEOUT;
-        let mut ready = [0];
-        if self.start.until(deadline).read(&mut ready)? == 0 {
-            self.exec_status(deadline)?;
-            return Err(io::Error::other("native child exited before cgroup attachment"));
-        }
-        if ready != [1] {
-            return Err(io::Error::other("invalid native cgroup attachment acknowledgment"));
-        }
-        Ok(())
-    }
-
-    pub(super) fn resume(&mut self) -> io::Result<()> {
-        let deadline = Instant::now() + EXEC_TIMEOUT;
-        self.start.until(deadline).write_all(&[1])?;
-        self.exec_status(deadline)
-    }
-
-    fn exec_status(&mut self, deadline: Instant) -> io::Result<()> {
-        let mut status = self.status.until(deadline);
-        let mut errno = [0; size_of::<libc::c_int>()];
-        let read = status.read(&mut errno)?;
-        if read == 0 {
-            return Ok(());
-        }
-        status.read_exact(&mut errno[read..])?;
-        Err(io::Error::from_raw_os_error(libc::c_int::from_ne_bytes(errno)))
     }
 }
 
@@ -343,26 +240,5 @@ unsafe fn send_byte(fd: RawFd, bytes: &[u8]) {
 }
 
 fn private_fd(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    // SAFETY: the source is borrowed and fcntl returns an independent owned duplicate.
-    let raw = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, FIRST_PRIVATE_FD) };
-    if raw == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
-}
-
-fn pointers(strings: &[CString]) -> Vec<*const c_char> {
-    strings
-        .iter()
-        .map(|entry| entry.as_ptr())
-        .chain(std::iter::once(std::ptr::null()))
-        .collect()
-}
-
-fn c_string(value: &OsStr) -> io::Result<CString> {
-    CString::new(value.as_bytes()).map_err(invalid_string)
-}
-
-fn invalid_string(_: std::ffi::NulError) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, "process strings must be NUL-free")
+    duplicate_fd(fd, FIRST_PRIVATE_FD)
 }

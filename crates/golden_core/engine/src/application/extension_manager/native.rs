@@ -21,16 +21,18 @@ pub(super) use traffic::NativeRoutes;
 use traffic::NativeTraffic;
 pub(crate) use traffic::PendingNativeCall;
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
 mod worker;
 
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
 const MAX_OWNERS: usize = 8;
 
 pub(crate) fn supports_native_helpers() -> bool {
     #[cfg(target_os = "linux")]
     return cfg!(target_arch = "x86_64") && golden_io::owned_process::has_delegated_native_scope();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return golden_io::owned_process::has_macos_native_owner();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     return cfg!(all(windows, target_arch = "x86_64"));
 }
 
@@ -111,7 +113,7 @@ impl NativeControl {
         self.retired.load(Ordering::Acquire)
     }
 
-    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
     fn fail(&self, issue: Diagnostic) {
         *self.fault.lock().expect("native fault poisoned") = Some(issue);
         self.cancel();
@@ -140,7 +142,7 @@ impl NativeOwners {
         routes: NativeRoutes,
         host_budget: Arc<RequestQuota>,
     ) -> ContractResult<Arc<NativeWorker>> {
-        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+        #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
         {
             let (traffic, owner) = NativeTraffic::new(&routes, host_budget);
             let control = self.reserve(lease, incumbent, traffic)?;
@@ -152,7 +154,7 @@ impl NativeOwners {
                 }
             }
         }
-        #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+        #[cfg(not(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64"))))]
         {
             let _ = (lease, launch, incumbent, routes, host_budget);
             Err(extension_error(
@@ -162,7 +164,7 @@ impl NativeOwners {
         }
     }
 
-    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    #[cfg(any(target_os = "macos", all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
     fn reserve(
         &self,
         lease: ExtensionLease,

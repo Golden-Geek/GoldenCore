@@ -20,11 +20,19 @@ pub use windows::control::{CONTROL_HANDLE_ARGUMENT, ControlPipe, ControlPipeIo, 
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
-#[cfg(target_os = "linux")]
-pub use linux::control::{CONTROL_HANDLE_ARGUMENT, ControlPipe, ControlPipeIo, take_inherited_control};
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_control;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_launch;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use unix_control::{CONTROL_HANDLE_ARGUMENT, ControlPipe, ControlPipeIo, take_inherited_control};
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod unsupported;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use unsupported as platform;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,9 +138,12 @@ impl SuspendedProcess {
 
     /// Creates an owned process held before execution with one inherited control endpoint.
     /// The helper receives its endpoint as the last argument.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub fn create_with_control(spec: &ProcessSpec) -> Result<(Self, ControlPipe), CreateError> {
-        let (control, child) = platform::control::pair()?;
+        #[cfg(windows)]
+        let (control, child) = windows::control::pair()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let (control, child) = unix_control::pair()?;
         let process =
             platform::Process::create_with_control(spec, child).map_err(|error| error.map_owner(OwnedProcess))?;
         Ok((Self(OwnedProcess(process)), control))
@@ -145,7 +156,7 @@ impl SuspendedProcess {
         spec: &ProcessSpec,
         image: &std::fs::File,
     ) -> Result<(Self, ControlPipe), CreateError> {
-        let (control, child) = platform::control::pair()?;
+        let (control, child) = unix_control::pair()?;
         let process =
             platform::Process::create_with_image(spec, child, image).map_err(|error| error.map_owner(OwnedProcess))?;
         Ok((Self(OwnedProcess(process)), control))
@@ -179,6 +190,12 @@ impl SuspendedProcess {
 #[cfg(target_os = "linux")]
 pub fn has_delegated_native_scope() -> bool {
     platform::has_delegated_scope()
+}
+
+/// Checks whether the process has ordinary credentials for macOS native ownership.
+#[cfg(target_os = "macos")]
+pub fn has_macos_native_owner() -> bool {
+    platform::available()
 }
 
 /// Sole ownership of a launched process tree, not proof that an app/sender is ready.

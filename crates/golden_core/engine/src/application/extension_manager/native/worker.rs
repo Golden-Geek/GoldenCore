@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 #[cfg(windows)]
 use std::{ffi::OsString, os::windows::fs::OpenOptionsExt};
@@ -73,7 +73,7 @@ impl Bundle {
     }
 
     fn create(&self) -> Result<(SuspendedProcess, ControlPipe), golden_io::owned_process::CreateError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         return SuspendedProcess::create_with_control(&self.spec);
         #[cfg(target_os = "linux")]
         return SuspendedProcess::create_with_control_image(&self.spec, &self._files[0]);
@@ -85,11 +85,11 @@ fn write_payload(root: &Path, file: &PackageFile, bytes: &[u8], executable: bool
     fs::create_dir_all(path.parent().expect("package path has a staging parent"))?;
     let mut create = OpenOptions::new();
     create.write(true).create_new(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     create.mode(0o600);
     let mut output = create.open(&path)?;
     output.write_all(bytes)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     output.set_permissions(fs::Permissions::from_mode(if executable { 0o500 } else { 0o400 }))?;
     #[cfg(windows)]
     let _ = executable;

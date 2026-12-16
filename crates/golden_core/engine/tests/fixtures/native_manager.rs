@@ -29,7 +29,15 @@ use serde_json::json;
 mod routes;
 
 const WAIT: Duration = Duration::from_secs(8);
-const VARIANT: &str = if cfg!(windows) { "windows-x64" } else { "linux-x64" };
+const VARIANT: &str = if cfg!(windows) {
+    "windows-x64"
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    "macos-arm64"
+} else if cfg!(target_os = "macos") {
+    "macos-x64"
+} else {
+    "linux-x64"
+};
 
 #[golden_core::node("native_manager_test_root")]
 struct Root {}
@@ -91,8 +99,14 @@ fn helper(args: &[std::ffi::OsString]) {
         command.arg("--native-descendant");
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        let descendant = command.spawn().unwrap();
-        fs::write("descendant.pid", descendant.id().to_string()).unwrap();
+        let spawn = command.spawn();
+        if cfg!(target_os = "macos") {
+            assert_eq!(spawn.err().unwrap().kind(), std::io::ErrorKind::WouldBlock);
+            fs::write("descendant-refused", []).unwrap();
+        } else {
+            let descendant = spawn.unwrap();
+            fs::write("descendant.pid", descendant.id().to_string()).unwrap();
+        }
     }
     let schemas = if mode == "service" { routes::schemas() } else { vec![] };
     let offer = NativeHello {
@@ -172,7 +186,7 @@ fn artifact(binary: &[u8], id: &str, version: &str, mode: &str) -> PackageArtifa
             "format": "golden.package/1", "sdkAbi": 1, "id": id, "name": "Native Fixture",
             "version": version,
             "permissions":[{"kind":"nativeHelper","scope":VARIANT,"required":true}],
-            "variants":[{"id":VARIANT,"os":std::env::consts::OS,"arch":"x86_64","execution":"nativeHelper",
+            "variants":[{"id":VARIANT,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"execution":"nativeHelper",
                 "path":"payload/helper.exe","dependencies":["payload/mode.txt"]}]
         }))
         .unwrap(),
@@ -275,7 +289,11 @@ fn manager_lifecycle() {
     let receipt = accepted(&first);
     assert_eq!(receipt.archive_digest, initial.digest);
     assert_eq!(receipt.variant.as_str(), VARIANT);
-    assert!(first.join("payload/descendant.pid").is_file());
+    if cfg!(target_os = "macos") {
+        assert!(first.join("payload/descendant-refused").is_file());
+    } else {
+        assert!(first.join("payload/descendant.pid").is_file());
+    }
     #[cfg(windows)]
     assert!(
         fs::OpenOptions::new()
