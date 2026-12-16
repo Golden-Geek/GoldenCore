@@ -24,6 +24,9 @@ use golden_core::{
 use golden_io::owned_process::{CONTROL_HANDLE_ARGUMENT, take_inherited_control};
 use serde_json::json;
 
+#[path = "native_routes.rs"]
+mod routes;
+
 const WAIT: Duration = Duration::from_secs(8);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -63,6 +66,7 @@ pub(super) fn run() {
         println!(
             "Native manager verified staged launch, publication, update rollback, restart, revocation and retirement"
         );
+        routes::verify();
     }
 }
 
@@ -89,6 +93,7 @@ fn helper(args: &[std::ffi::OsString]) {
             .unwrap();
         fs::write("descendant.pid", descendant.id().to_string()).unwrap();
     }
+    let schemas = if mode == "service" { routes::schemas() } else { vec![] };
     let offer = NativeHello {
         protocol: if mode == "invalid" {
             NativeVersionRange {
@@ -100,7 +105,7 @@ fn helper(args: &[std::ffi::OsString]) {
             NATIVE_PROTOCOL
         },
         features: vec![],
-        routes: vec![],
+        routes: routes::fingerprints(&schemas),
         max_frame_bytes: 4096,
         receive_credit: NativeCredit { frames: 4, bytes: 4096 },
     };
@@ -114,6 +119,10 @@ fn helper(args: &[std::ffi::OsString]) {
     };
     let receipt = offer.verify_accept(frame, Duration::ZERO).unwrap();
     fs::write("accepted.json", serde_json::to_vec(&receipt.identity).unwrap()).unwrap();
+    let can_emit = receipt
+        .routes
+        .iter()
+        .any(|route| route.key.kind == golden_core::extensions::native_helper::NativeRouteKind::Event);
     if mode == "crash" {
         thread::spawn(|| {
             loop {
@@ -125,13 +134,15 @@ fn helper(args: &[std::ffi::OsString]) {
         });
     }
     let clock = Instant::now();
-    let mut session = NativeSession::new(NativePeer::Helper, receipt, vec![]).unwrap();
+    let mut session = NativeSession::new(NativePeer::Helper, receipt, schemas).unwrap();
     loop {
         let read = session.read_next(&mut pipe, || clock.elapsed());
         if session.take_retirement().is_some() {
             return;
         }
-        read.unwrap();
+        if let Some(delivery) = read.unwrap() {
+            routes::handle(&mut session, delivery, clock.elapsed(), can_emit);
+        }
         loop {
             let write = session.write_next(&mut pipe, clock.elapsed());
             if let Some(report) = session.take_retirement() {

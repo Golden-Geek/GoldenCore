@@ -16,11 +16,11 @@ await mkdir(output);
 const preferences = path.join(output, 'preferences');
 await mkdir(preferences);
 
-function run(bin, args, { input, status = 0 } = {}) {
+function run(bin, args, { input, status = 0, environment = {} } = {}) {
 	const command = spawnSync(bin, args, {
 		cwd: output,
 		encoding: 'utf8',
-		env: { ...process.env, APPDATA: preferences, LOCALAPPDATA: preferences, XDG_CONFIG_HOME: preferences },
+		env: { ...process.env, ...environment, APPDATA: preferences, LOCALAPPDATA: preferences, XDG_CONFIG_HOME: preferences },
 		input,
 		windowsHide: true
 	});
@@ -184,6 +184,36 @@ for (const [file, invalidSource, diagnostic] of [
 	assert.ok(result.stdout.includes(file + '(16,'), result.stdout);
 	assert.match(result.stdout, diagnostic);
 	await writeFile(path.join(output, file + '.log'), result.stdout);
+}
+
+if (JSON.parse(host).classes.includes('nativeHelper')) {
+	const root = path.join(output, 'native-source');
+	await mkdir(path.join(root, 'payload'), { recursive: true });
+	await writeFile(path.join(root, 'payload/helper.exe'), 'opaque executable fixture');
+	await writeFile(path.join(root, 'payload/private.dll'), 'opaque dependency fixture');
+	await writeFile(path.join(root, 'extension.ts'), `
+import { defineExtension } from "@golden/sdk";
+export default defineExtension({
+	id: "studio.native-fixture", name: "Native Author Fixture", version: "1.0.0",
+	permissions: [{ kind: "nativeHelper", scope: "windows-x64", required: true }],
+	variants: [{ id: "windows-x64", os: "windows", arch: "x86_64", execution: "nativeHelper",
+		path: "payload/helper.exe", dependencies: ["payload/private.dll"] }],
+	publishesServices: [{
+		owner: "studio.native-fixture", key: "studio.native-fixture.read@1", minor: 0,
+		execution: "nativeHelper", effect: "readOnly", cancellation: "cancel",
+		methods: [{ id: "sample", scope: "sample", input: { root: { kind: "boolean" }, definitions: [] },
+			output: { root: { kind: "boolean" }, definitions: [] },
+			budget: { maxInputBytes: 64, maxOutputBytes: 64, timeoutMs: 1000 } }]
+	}]
+});
+`);
+	const cli = path.join(golden, 'packages/golden-extension-tool/cli.mjs');
+	run(process.execPath, [cli, 'pack', root, '--host', 'host.json', '--out', 'native.golden-extension', '--json'], {
+		environment: { GOLDEN_EXTENSION_ARCHIVE: archiveBin }
+	});
+	const packed = archive(['inspect', 'native.golden-extension', '--host', 'host.json']);
+	assert.equal(packed.compatibility.compatible, true);
+	assert.deepEqual(packed.inspection.manifest.files.map(({ path }) => path), ['payload/helper.exe', 'payload/private.dll']);
 }
 
 await writeFile(path.join(output, 'verification.json'), JSON.stringify({

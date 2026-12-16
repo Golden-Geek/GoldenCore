@@ -401,16 +401,18 @@ impl PackageArtifact {
             .missing_optional_features
             .extend(missing_optional.iter().cloned());
 
-        if !manifest.publishes_services.is_empty() && !host.classes.contains(&ExecutionClass::QuickJs) {
-            report.add(
-                issue(
-                    manifest,
-                    DiagnosticCode::Unsupported,
-                    "/publishesServices",
-                    "read-only services require QuickJS on this host",
-                ),
-                true,
+        for service in &manifest.publishes_services {
+            if host.classes.contains(&service.execution.class()) {
+                continue;
+            }
+            let mut diagnostic = issue(
+                manifest,
+                DiagnosticCode::Unsupported,
+                "/publishesServices",
+                "service execution class is unavailable on this host",
             );
+            diagnostic.declaration = Some(service.key.to_string());
+            report.add(diagnostic, true);
         }
         for requirement in &manifest.uses_services {
             let publisher = if requirement.owner == manifest.id {
@@ -621,7 +623,9 @@ fn check_binding(
         ));
     }
     if let Some(class) = entry.execution_class()
-        && (!descriptor.classes.contains(&class) || !host.classes.contains(&class))
+        && (class == ExecutionClass::NativeHelper
+            || !descriptor.classes.contains(&class)
+            || !host.classes.contains(&class))
     {
         return Err(reject(
             DiagnosticCode::Unsupported,

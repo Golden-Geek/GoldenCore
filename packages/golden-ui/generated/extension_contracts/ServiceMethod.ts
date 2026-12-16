@@ -4,6 +4,6 @@ import type { LocalId } from "./LocalId";
 import type { SchemaDocument } from "./SchemaDocument";
 
 /**
- * A checked QuickJS service method. `scope` names the caller's Service permission.
+ * A checked service method. `scope` names the caller's Service permission.
  */
-export type ServiceMethod = { id: LocalId, handler: LocalId, input: SchemaDocument, output: SchemaDocument, budget: FeatureBudget, scope: LocalId, };
+export type ServiceMethod = { id: LocalId, handler?: LocalId, input: SchemaDocument, output: SchemaDocument, budget: FeatureBudget, scope: LocalId, };

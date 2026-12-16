@@ -57,6 +57,10 @@ impl Default for GuestHost {
 }
 
 impl GuestHost {
+    pub(crate) fn host_request_budget(&self) -> Arc<RequestQuota> {
+        self.requests.clone()
+    }
+
     pub(crate) fn reserve_request(&self, bytes: usize) -> ContractResult<QuotaPermit> {
         self.requests.reserve(bytes)
     }
@@ -451,7 +455,7 @@ impl GuestWorker {
         self.refresh_service_availability();
     }
 
-    pub(super) fn refresh_service_availability(&self) {
+    pub(crate) fn refresh_service_availability(&self) {
         self.availability.refresh.store(true, Ordering::Release);
         self.worker.wake_notifier().notify();
     }

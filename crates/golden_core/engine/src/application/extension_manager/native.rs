@@ -1,17 +1,25 @@
+use arc_swap::ArcSwap;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use crate::extensions::{
-    ActiveExtension, ContractResult, Diagnostic, DiagnosticCode, ExtensionLease, PackageId,
-    native_helper::NativeHelperLaunch,
+    ActiveExtension, ContractResult, Diagnostic, DiagnosticCode, ExtensionLease, FeatureBudget, PackageId,
+    RegistrySnapshot,
+    guest::RequestQuota,
+    native_helper::{NativeHelperLaunch, NativeRouteKey},
 };
 
 use super::extension_error;
+mod traffic;
+pub use traffic::NativeEventSubscription;
+pub(super) use traffic::NativeRoutes;
+use traffic::NativeTraffic;
+pub(crate) use traffic::PendingNativeCall;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
@@ -35,6 +43,8 @@ struct NativeControl {
     stop: AtomicBool,
     retired: AtomicBool,
     fault: Mutex<Option<Diagnostic>>,
+    traffic: NativeTraffic,
+    registry: Mutex<Option<Weak<ArcSwap<RegistrySnapshot>>>>,
 }
 
 /// The registry's claim on a helper. The platform worker owns the tree and
@@ -48,6 +58,28 @@ impl NativeWorker {
 
     pub(super) fn fault(&self) -> Option<Diagnostic> {
         self.0.fault.lock().expect("native fault poisoned").clone()
+    }
+
+    pub(crate) fn start_service(
+        &self,
+        caller: ExtensionLease,
+        route: NativeRouteKey,
+        input: serde_json::Value,
+        bytes: usize,
+        budget: FeatureBudget,
+        deadline: Instant,
+    ) -> ContractResult<PendingNativeCall> {
+        self.0
+            .traffic
+            .start_call(&self.0.lease, caller, route, input, bytes, budget, deadline)
+    }
+
+    pub(crate) fn subscribe(&self, route: NativeRouteKey) -> ContractResult<NativeEventSubscription> {
+        self.0.traffic.subscribe(&self.0.lease, route)
+    }
+
+    pub(crate) fn watch_availability(&self, registry: &Arc<ArcSwap<RegistrySnapshot>>) {
+        *self.0.registry.lock().expect("native availability watch poisoned") = Some(Arc::downgrade(registry));
     }
 }
 
@@ -65,6 +97,7 @@ impl NativeControl {
     fn cancel(&self) {
         self.lease.revoke();
         self.stop.store(true, Ordering::Release);
+        self.traffic.discard_events();
     }
 
     fn is_retired(&self) -> bool {
@@ -75,6 +108,19 @@ impl NativeControl {
     fn fail(&self, issue: Diagnostic) {
         *self.fault.lock().expect("native fault poisoned") = Some(issue);
         self.cancel();
+        let registry = self
+            .registry
+            .lock()
+            .expect("native availability watch poisoned")
+            .as_ref()
+            .and_then(Weak::upgrade);
+        if let Some(registry) = registry {
+            registry
+                .load()
+                .guests
+                .values()
+                .for_each(|worker| worker.refresh_service_availability());
+        }
     }
 }
 
@@ -84,11 +130,14 @@ impl NativeOwners {
         lease: ExtensionLease,
         launch: &NativeHelperLaunch<'_>,
         incumbent: Option<&NativeWorker>,
+        routes: NativeRoutes,
+        host_budget: Arc<RequestQuota>,
     ) -> ContractResult<Arc<NativeWorker>> {
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
-            let control = self.reserve(lease, incumbent)?;
-            match windows::start(&control, launch) {
+            let (traffic, owner) = NativeTraffic::new(&routes, host_budget);
+            let control = self.reserve(lease, incumbent, traffic)?;
+            match windows::start(&control, launch, routes, owner) {
                 Ok(()) => Ok(Arc::new(NativeWorker(control))),
                 Err(error) => {
                     control.cancel();
@@ -98,7 +147,7 @@ impl NativeOwners {
         }
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         {
-            let _ = (lease, launch, incumbent);
+            let _ = (lease, launch, incumbent, routes, host_budget);
             Err(extension_error(
                 DiagnosticCode::Unsupported,
                 "native helper ownership is unavailable on this host",
@@ -107,7 +156,12 @@ impl NativeOwners {
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
-    fn reserve(&self, lease: ExtensionLease, incumbent: Option<&NativeWorker>) -> ContractResult<Arc<NativeControl>> {
+    fn reserve(
+        &self,
+        lease: ExtensionLease,
+        incumbent: Option<&NativeWorker>,
+        traffic: NativeTraffic,
+    ) -> ContractResult<Arc<NativeControl>> {
         let package = &lease.identity().selection.package;
         let mut slots = self.slots.lock().expect("native owners poisoned");
         slots.owners.retain(|owner| !owner.is_retired());
@@ -133,6 +187,8 @@ impl NativeOwners {
             stop: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             fault: Mutex::new(None),
+            traffic,
+            registry: Mutex::new(None),
         });
         slots.owners.push(control.clone());
         Ok(control)

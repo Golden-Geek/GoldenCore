@@ -18,7 +18,7 @@ use crate::{
     ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass, ExtensionViewDeclaration,
     HostPlatform, InvalidIdentity, LocalId, MAX_REGISTRATIONS, MAX_VIEW_FIELDS, MAX_VIEW_SOURCE_BYTES, Namespace,
     PackageId, PackagePath, PackageVersion, Participation, PermissionKind, PermissionNeed, SchemaLimits,
-    ServiceDescriptor, ServiceRequirement,
+    ServiceDescriptor, ServiceExecution, ServiceRequirement,
     archive::{self, MANIFEST_PATH},
     canonical::canonical_serialized,
     payload::decode_bounded_json,
@@ -278,7 +278,7 @@ impl PackageManifest {
             .publishes_services
             .iter()
             .flat_map(|service| &service.methods)
-            .map(|method| method.handler.to_string())
+            .filter_map(|method| method.handler.as_ref().map(ToString::to_string))
             .collect();
         (features, services)
     }
@@ -314,7 +314,7 @@ impl PackageManifest {
             self.publishes_services.len(),
             self.publishes_services
                 .iter()
-                .map(|service| service.methods.len())
+                .map(|service| service.methods.len() + service.events.len())
                 .sum(),
             self.uses_services.len(),
             self.uses_services.iter().map(|service| service.methods.len()).sum(),
@@ -466,13 +466,40 @@ impl PackageManifest {
         let contributions = index_unique("/contributes", &self.contributes, |entry| &entry.id)?;
         let mut available_fields = limits.max_schema_fields;
         index_unique("/publishesServices", &self.publishes_services, |service| &service.key)?;
+        let native_services = self
+            .publishes_services
+            .iter()
+            .any(|service| service.execution == ServiceExecution::NativeHelper);
+        if native_services
+            && (!self
+                .variants
+                .iter()
+                .any(|variant| variant.execution == ExecutionClass::NativeHelper)
+                || self
+                    .permissions
+                    .iter()
+                    .any(|need| need.kind == PermissionKind::NativeHelper && !need.required))
+        {
+            return Err(invalid_package(
+                "/publishesServices",
+                "native services require a native variant and required native trust",
+            ));
+        }
         for service in &self.publishes_services {
             let path = format!("/publishesServices/{}", service.key);
-            if service.owner != self.id || self.behavior.is_none() {
+            if service.owner != self.id || (service.execution == ServiceExecution::QuickJs && self.behavior.is_none()) {
                 return Err(invalid_package(
                     &path,
-                    "service publisher must own the service and declare a behavior module",
+                    "service publisher must own the service and supply its QuickJS behavior when selected",
                 ));
+            }
+            if service.events.iter().any(|event| {
+                !self
+                    .permissions
+                    .iter()
+                    .any(|need| need.kind == PermissionKind::Event && need.scope == event.scope)
+            }) {
+                return Err(invalid_package(&path, "native events require declared Event scopes"));
             }
             let used = service.checked_fields(limits).map_err(|mut error| {
                 error.declaration = Some(service.key.to_string());

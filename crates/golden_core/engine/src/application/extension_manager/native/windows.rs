@@ -14,19 +14,26 @@ use golden_io::owned_process::{ControlPipe, ProcessSpec, SuspendedProcess};
 use crate::extensions::{
     ContentDigest, ContractResult, Diagnostic, DiagnosticCode, PackageFile,
     native_helper::{
-        NATIVE_HANDSHAKE_TIMEOUT, NativeCredit, NativeFraming, NativeHelperLaunch, NativeHostFrame,
-        NativeHostHandshake, NativeHostPolicy, NativeIdentity, NativePeer, NativeRetirementReason, NativeRunDirectory,
-        NativeSession, NativeWrite,
+        MAX_NATIVE_FRAME_BYTES, NATIVE_HANDSHAKE_TIMEOUT, NativeCompletion, NativeCredit, NativeDelivery,
+        NativeFraming, NativeHelperLaunch, NativeHostFrame, NativeHostHandshake, NativeHostPolicy, NativeIdentity,
+        NativePeer, NativeRetirementReason, NativeRunDirectory, NativeSession, NativeWrite,
     },
 };
 
-use super::{NativeControl, extension_error};
+use super::{
+    NativeControl, NativeRoutes, extension_error,
+    traffic::{NATIVE_CONTROL_FRAMES, OwnerTraffic},
+};
 
 const POLL: Duration = Duration::from_millis(25);
+const DISPATCH_POLL: Duration = Duration::from_millis(10);
 const FRAME_IO: Duration = Duration::from_millis(250);
 const SHUTDOWN: Duration = Duration::from_secs(2);
 const FILE_SHARE_READ: u32 = 1;
-const CONTROL_BUDGET: NativeCredit = NativeCredit { frames: 4, bytes: 4096 };
+const CONTROL_BUDGET: NativeCredit = NativeCredit {
+    frames: NATIVE_CONTROL_FRAMES,
+    bytes: 4 * MAX_NATIVE_FRAME_BYTES,
+};
 
 struct Bundle {
     // Close the read pins before the staging directory attempts deletion.
@@ -83,7 +90,12 @@ fn write_payload(root: &Path, file: &PackageFile, bytes: &[u8]) -> io::Result<Fi
     Ok(pinned)
 }
 
-pub(super) fn start(control: &Arc<NativeControl>, launch: &NativeHelperLaunch<'_>) -> ContractResult<()> {
+pub(super) fn start(
+    control: &Arc<NativeControl>,
+    launch: &NativeHelperLaunch<'_>,
+    routes: NativeRoutes,
+    traffic: OwnerTraffic,
+) -> ContractResult<()> {
     let bundle = Bundle::stage(launch).map_err(|error| {
         control.retired.store(true, Ordering::Release);
         extension_error(
@@ -105,7 +117,7 @@ pub(super) fn start(control: &Arc<NativeControl>, launch: &NativeHelperLaunch<'_
     thread::Builder::new()
         .name("golden-native-owner".into())
         .spawn(move || {
-            run(&owner, &worker_gate, &bundle.spec, handshake, ready);
+            run(&owner, &worker_gate, &bundle.spec, handshake, ready, routes, traffic);
             drop(bundle);
             owner.retired.store(true, Ordering::Release);
         })
@@ -138,6 +150,8 @@ fn run(
     spec: &ProcessSpec,
     identity: NativeIdentity,
     ready: mpsc::Sender<ContractResult<()>>,
+    routes: NativeRoutes,
+    mut traffic: OwnerTraffic,
 ) {
     let fail = |issue: Box<Diagnostic>| {
         control.fail((*issue).clone());
@@ -182,12 +196,12 @@ fn run(
             return;
         }
     };
-    let grace = match negotiate(control, &mut pipe, identity, clock) {
+    let grace = match negotiate(control, &mut pipe, identity, clock, routes) {
         Ok(mut session) => {
             if ready.send(Ok(())).is_err() {
                 control.cancel();
             }
-            match drive(control, &mut pipe, &mut session, clock) {
+            match drive(control, &mut pipe, &mut session, clock, &mut traffic) {
                 Ok(grace) => grace,
                 Err(issue) => {
                     control.fail(*issue);
@@ -209,12 +223,13 @@ fn negotiate(
     pipe: &mut ControlPipe,
     identity: NativeIdentity,
     clock: Instant,
+    routes: NativeRoutes,
 ) -> ContractResult<NativeSession> {
     let expires = clock + NATIVE_HANDSHAKE_TIMEOUT;
     let policy = NativeHostPolicy {
         features: vec![],
-        routes: vec![],
-        max_frame_bytes: CONTROL_BUDGET.bytes,
+        routes: routes.fingerprints()?,
+        max_frame_bytes: MAX_NATIVE_FRAME_BYTES,
         to_host_credit: CONTROL_BUDGET,
         to_helper_credit: CONTROL_BUDGET,
     };
@@ -246,8 +261,16 @@ fn negotiate(
         )
     })?;
     let accepted = handshake.admit(offer, clock.elapsed()).map_err(protocol)?;
+    if accepted.max_frame_bytes < routes.required_frame_bytes
+        || accepted.to_helper_credit.bytes < routes.required_request_bytes
+    {
+        return Err(extension_error(
+            DiagnosticCode::Rejected,
+            "native helper frame or credit limits cannot carry its declared routes",
+        ));
+    }
     let session =
-        NativeSession::new_at(NativePeer::Host, accepted.clone(), vec![], clock.elapsed()).map_err(protocol)?;
+        NativeSession::new_at(NativePeer::Host, accepted.clone(), routes.schemas, clock.elapsed()).map_err(protocol)?;
     codec
         .write_host(&mut io, &NativeHostFrame::Accept { session: accepted })
         .map_err(transport)?;
@@ -259,27 +282,51 @@ fn drive(
     pipe: &mut ControlPipe,
     session: &mut NativeSession,
     clock: Instant,
+    traffic: &mut OwnerTraffic,
 ) -> ContractResult<Option<Instant>> {
     let mut closing = None;
     loop {
         let now = Instant::now();
         if closing.is_none() && control.stop.load(Ordering::Acquire) {
-            session.begin_shutdown(clock.elapsed()).map_err(protocol)?;
+            traffic.cancelled(session.begin_shutdown(clock.elapsed()).map_err(protocol)?);
             closing = Some(now + SHUTDOWN);
+        }
+        if closing.is_some() {
+            control.traffic.discard_events();
+        }
+        traffic.advance(&control.traffic, session, clock, &control.lease)?;
+        if let Some(report) = session.take_retirement() {
+            return terminal(report.reason, closing);
         }
         let write = session.write_next(&mut pipe.until(now + FRAME_IO), clock.elapsed());
         if let Some(report) = session.take_retirement() {
             return terminal(report.reason, closing);
         }
-        if write.map_err(protocol)? == NativeWrite::Sent {
-            continue;
+        match write.map_err(protocol)? {
+            NativeWrite::Sent => continue,
+            NativeWrite::Expired(id) => {
+                traffic.deliver(
+                    &control.traffic,
+                    session,
+                    NativeDelivery::Completion {
+                        id,
+                        outcome: NativeCompletion::Deadline,
+                    },
+                )?;
+                traffic.collect_completed(session);
+                continue;
+            }
+            NativeWrite::Idle => {}
         }
-        if pipe.wait_readable(now + POLL).map_err(transport)? {
+        if pipe.wait_readable(now + DISPATCH_POLL).map_err(transport)? {
             let received = session.read_next(&mut pipe.until(Instant::now() + FRAME_IO), || clock.elapsed());
             if let Some(report) = session.take_retirement() {
                 return terminal(report.reason, closing);
             }
-            received.map_err(protocol)?;
+            if let Some(delivery) = received.map_err(protocol)? {
+                traffic.deliver(&control.traffic, session, delivery)?;
+            }
+            traffic.collect_completed(session);
         }
     }
 }

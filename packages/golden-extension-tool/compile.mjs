@@ -64,6 +64,8 @@ export async function buildProject({ root, host, dependencies = [], output, oper
 		if (assetNames.size !== assets.length) fail('conflict', 'An asset is declared more than once.');
 		for (const variant of manifest.variants ?? []) {
 			if (variant?.path !== undefined) assetNames.add(variant.path);
+			if (!Array.isArray(variant?.dependencies ?? [])) fail('invalid_package', 'Variant dependencies must be an array.');
+			for (const dependency of variant?.dependencies ?? []) assetNames.add(dependency);
 		}
 		if (!Array.isArray(manifest.contributes ?? [])) fail('invalid_package', 'contributes must be an array.');
 		for (const contribution of manifest.contributes ?? []) {

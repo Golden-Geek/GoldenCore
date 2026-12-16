@@ -95,7 +95,7 @@ evidence.
 
 | Platform | Ownership design and current availability |
 | --- | --- |
-| Windows | Golden IO creates children suspended in an owned Job Object. The control launch inherits just the child endpoint of a local duplex pipe. The Windows x64 manager prepares approved helpers and supervises their control lifecycle. Typed routes, bulk resources and external package qualification remain before capability advertisement. [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Process handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance) |
+| Windows | Golden IO creates children suspended in an owned Job Object. The control launch inherits just the child endpoint of a local duplex pipe. Windows x64 supports approved native service publishers and their events over the control channel. Bulk resources and external package qualification remain pending. [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Process handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance) |
 | Linux | An unnamed socket pair with close-on-exec defaults can carry IPC. A dedicated cgroup v2 is a candidate for an owned process tree where deployment permits its use. Verify attachment before any helper work and verify the group is empty before reuse. Native extensions remain unadvertised. [Linux socketpair](https://man7.org/linux/man-pages/man2/socketpair.2.html) · [Linux cgroup v2](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#core-interface-files) |
 | macOS | An unnamed socket pair can carry IPC. A process group alone leaves descendant retirement unproven. A separate owner and a termination test are required before launch support. Native extensions remain unadvertised. [Apple socketpair](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/socketpair.2.html) · [Apple process groups](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setpgid.2.html) |
 
@@ -121,11 +121,26 @@ responsible for their own library loading policy. [Windows file sharing](https:/
 
 The [manager fixture](../../crates/golden_core/engine/tests/extension_native_manager.rs)
 uses a verified executable archive through ordinary preparation, publication
-and restore. The control channel admits an empty route set until typed dispatch
-is integrated. An unpublished candidate's owner starts retirement when the
+and restore. An unpublished candidate's owner starts retirement when the
 candidate is abandoned. A crash revokes the generation lease and requires
 explicit retry. The process owner retains the staged payloads and its slot
 until the entire job retires.
+
+A service declaration selects `nativeHelper` execution and supplies schemas
+for its methods and events. The Windows manager negotiates the route schema
+digests and budgets before publishing that generation. Existing published
+service calls check the caller's declared and granted method scope. The native
+owner keeps request credit and host quota through terminal wire proof and
+retains unsettled quota through owned retirement on disconnect.
+
+The trusted application can subscribe to an event when the publisher has the
+declared Event scope. Each event has one local subscriber per publisher
+generation. The event stays charged against the host's receive window until
+the app takes it or closes the subscription. Revoking the generation closes
+its subscriptions and prevents old handles from returning queued events.
+This service path handles host-to-helper calls and helper-to-host events.
+Helper-initiated service calls, application contribution adapters and native
+stream resources require their own admission paths.
 
 Acceptance requires independent packages for a service or device integration and a GPU
 producer with a native editor. Exercise changed-binary trust, disconnect under load,

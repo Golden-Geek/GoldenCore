@@ -33,8 +33,9 @@ mod development;
 use development::{DevelopmentEdit, DevelopmentRequest, DevelopmentRevisions, DevelopmentSessions, attachments};
 pub use development::{ExtensionDevelopmentCandidate, ExtensionDevelopmentSession};
 mod native;
-use native::NativeOwners;
-pub(crate) use native::NativeWorker;
+pub use native::NativeEventSubscription;
+use native::{NativeOwners, NativeRoutes};
+pub(crate) use native::{NativeWorker, PendingNativeCall};
 
 use super::{
     ProductionRuntime,
@@ -1618,9 +1619,13 @@ fn prepare_native_owners(
             }
             let publication = store.publication(expected)?;
             let launch = publication.admit_native_helper(&package.selection, platform)?;
-            manager
-                .native_owners
-                .start(lease.clone(), &launch, incumbent.map(Arc::as_ref))
+            manager.native_owners.start(
+                lease.clone(),
+                &launch,
+                incumbent.map(Arc::as_ref),
+                NativeRoutes::prepare(plan, package),
+                manager.guest_host.host_request_budget(),
+            )
         };
         let worker = start().map_err(|mut issue| {
             issue.package = Some(id.clone());
@@ -1656,7 +1661,12 @@ fn prepare_guests(
     artifacts: &[PackageArtifact],
     prepare: &mut BTreeSet<PackageId>,
 ) -> ContractResult<BTreeMap<PackageId, Arc<GuestWorker>>> {
-    let service_owners: BTreeSet<_> = plan.services.iter().map(|service| &service.publisher.package).collect();
+    let service_owners: BTreeSet<_> = plan
+        .services
+        .iter()
+        .filter(|service| service.descriptor.execution == crate::extensions::ServiceExecution::QuickJs)
+        .map(|service| &service.publisher.package)
+        .collect();
     let mut active: BTreeMap<_, Vec<_>> = service_owners.iter().map(|id| (*id, Vec::new())).collect();
     for entry in &plan.contributions {
         if entry

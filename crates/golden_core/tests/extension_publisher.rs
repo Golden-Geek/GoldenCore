@@ -195,7 +195,7 @@ fn quickjs_service_calls_await_checked_replies_and_reject_cycles_before_dispatch
         let mut service = publisher.publishes_services[0].clone();
         service.owner = manifest.id.clone();
         service.key = format!("{}.relay@1", manifest.id).parse().unwrap();
-        service.methods[0].handler = "relay-color".parse().unwrap();
+        service.methods[0].handler = Some("relay-color".parse().unwrap());
         manifest.publishes_services = vec![service];
         manifest.permissions = publisher.permissions.clone();
         manifest.uses_services = vec![

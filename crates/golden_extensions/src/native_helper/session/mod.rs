@@ -178,6 +178,11 @@ enum Sent {
 }
 
 impl NativeSession {
+    /// True once the session has fenced all its routes.
+    pub fn is_retired(&self) -> bool {
+        matches!(self.lifecycle, Lifecycle::Retired)
+    }
+
     /// Starts a session using an elapsed clock whose origin is session acceptance.
     pub fn new(
         peer: NativePeer,

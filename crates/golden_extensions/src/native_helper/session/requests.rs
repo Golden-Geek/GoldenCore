@@ -27,6 +27,11 @@ pub(super) struct InboundRequest {
 }
 
 impl NativeSession {
+    /// True while the transport still reserves this outbound request's credit.
+    pub fn request_pending(&self, id: WireCounter) -> bool {
+        self.outbound.contains_key(&id)
+    }
+
     /// Next request or lifecycle deadline for scheduling a transport wake.
     pub fn next_deadline(&self) -> Option<Duration> {
         let lifecycle = self.lifecycle.next_deadline()?;

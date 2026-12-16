@@ -10,7 +10,8 @@ use arc_swap::ArcSwap;
 use golden_script::{BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService};
 
 use super::*;
-use crate::application::ProductionRuntime;
+use crate::application::{NativeEventSubscription, NativeWorker, PendingNativeCall, ProductionRuntime};
+use crate::extensions::native_helper::{NativeDirection, NativeRouteKey, NativeRouteKind};
 
 const MAX_NESTED_CALLS: usize = 8;
 const SERVICE_REPLY_POLL: Duration = Duration::from_millis(2);
@@ -113,7 +114,7 @@ pub(crate) fn prepare_services(base: &RegistrySnapshot, plan: &ResolutionPlan) -
     for service in &plan.services {
         let descriptor = &service.descriptor;
         let key = &descriptor.key;
-        registrations += 1 + descriptor.methods.len();
+        registrations += 1 + descriptor.methods.len() + descriptor.events.len();
         if registrations > MAX_REGISTRATIONS {
             return Err(service_error(
                 service,
@@ -159,6 +160,45 @@ pub(crate) fn prepare_services(base: &RegistrySnapshot, plan: &ResolutionPlan) -
 }
 
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Subscribes one trusted app consumer to an approved native service event.
+    pub fn subscribe_native_service_event(
+        &self,
+        publisher: &ExtensionLease,
+        key: &ContractKey,
+        event: &LocalId,
+    ) -> ContractResult<NativeEventSubscription> {
+        let registry = self.extension_registry();
+        let authorized = registry.current_published_package(publisher, key)?;
+        let declaration = registry
+            .plan()
+            .and_then(|plan| plan.service(key))
+            .filter(|service| service.publisher == authorized.selection)
+            .and_then(|service| service.descriptor.events.iter().find(|entry| &entry.id == event))
+            .ok_or_else(|| unavailable(key))?;
+        if !authorized
+            .grants
+            .iter()
+            .any(|grant| grant.kind == PermissionKind::Event && grant.scope == declaration.scope)
+        {
+            return Err(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::PermissionDenied,
+                key,
+                "native event scope is not approved",
+            ));
+        }
+        registry
+            .native
+            .get(&authorized.selection.package)
+            .ok_or_else(|| unavailable(key))?
+            .subscribe(NativeRouteKey {
+                contract: key.clone(),
+                member: event.clone(),
+                kind: NativeRouteKind::Event,
+                direction: NativeDirection::HelperToHost,
+            })
+    }
+
     /// Resolves an explicitly declared and granted method. A missing optional publisher returns `None`.
     pub fn resolve_published_service_method(
         &self,
@@ -362,13 +402,34 @@ fn start_service(
         )
     };
     frame.check()?;
-    let pending = worker.start_service(
-        method.handler.as_str(),
-        input.into_owned(),
-        method.budget,
-        deadline,
-        Arc::new(GuestServiceHost(frame.clone())),
-    )?;
+    let pending = match worker {
+        ServiceWorker::Guest(worker) => ServicePending::Guest(
+            worker.start_service(
+                method
+                    .handler
+                    .as_ref()
+                    .expect("checked QuickJS service handler")
+                    .as_str(),
+                input.into_owned(),
+                method.budget,
+                deadline,
+                Arc::new(GuestServiceHost(frame.clone())),
+            )?,
+        ),
+        ServiceWorker::Native(worker) => ServicePending::Native(worker.start_service(
+            handle.consumer.clone(),
+            NativeRouteKey {
+                contract: handle.key.clone(),
+                member: handle.method.clone(),
+                kind: NativeRouteKind::Service,
+                direction: NativeDirection::HostToHelper,
+            },
+            serde_json::from_slice(&input).expect("validated service request"),
+            input.len(),
+            method.budget,
+            deadline,
+        )?),
+    };
     Ok(PendingServiceCall {
         pending,
         frame,
@@ -377,9 +438,19 @@ fn start_service(
 }
 
 struct PendingServiceCall {
-    pending: guest::PendingGuestCall,
+    pending: ServicePending,
     frame: Arc<ServiceFrame>,
     _caller: Option<guest::QuotaPermit>,
+}
+
+enum ServicePending {
+    Guest(guest::PendingGuestCall),
+    Native(PendingNativeCall),
+}
+
+enum ServiceWorker<'a> {
+    Guest(&'a guest::GuestWorker),
+    Native(&'a NativeWorker),
 }
 
 impl PendingBehaviorService for PendingServiceCall {
@@ -397,7 +468,11 @@ impl PendingServiceCall {
         if let Err(error) = self.frame.check() {
             return Some(Err(error));
         }
-        self.pending.receive(timeout).map(|result| self.finish(result))
+        let result = match &self.pending {
+            ServicePending::Guest(pending) => pending.receive(timeout),
+            ServicePending::Native(pending) => pending.receive(timeout),
+        };
+        result.map(|result| self.finish(result))
     }
 
     fn finish(&self, result: ContractResult<Vec<u8>>) -> ContractResult<Vec<u8>> {
@@ -410,6 +485,14 @@ impl PendingServiceCall {
         })?;
         let live = live_registry(&self.frame.registry, &handle.key)?;
         let (service, method, wire, _) = live.service_method(handle)?;
+        if bytes.len() > method.budget.max_output_bytes as usize {
+            return Err(service_error(
+                service,
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::InvalidPayload,
+                "service output exceeds the method budget",
+            ));
+        }
         wire.1
             .decode(&bytes)
             .map_err(|error| annotate_method(error, service, method, "output"))?;
@@ -445,6 +528,9 @@ fn wire_error(error: Box<Diagnostic>) -> Vec<u8> {
 
 impl RegistrySnapshot {
     pub(crate) fn announce_service_availability(&self, registry: &Arc<ArcSwap<Self>>) {
+        for worker in self.native.values() {
+            worker.watch_availability(registry);
+        }
         for (id, worker) in &self.guests {
             worker.watch_services(ServiceWatch {
                 registry: Arc::downgrade(registry),
@@ -483,7 +569,7 @@ impl RegistrySnapshot {
     fn service_method(
         &self,
         handle: &PublishedServiceMethod,
-    ) -> ContractResult<(&ResolvedService, &ServiceMethod, &GuestWire, &guest::GuestWorker)> {
+    ) -> ContractResult<(&ResolvedService, &ServiceMethod, &GuestWire, ServiceWorker<'_>)> {
         let key = &handle.key;
         let consumer = self.current_published_package(&handle.consumer, key)?;
         let publisher = self.current_published_package(&handle.publisher, key)?;
@@ -519,11 +605,18 @@ impl RegistrySnapshot {
             .get(key)
             .and_then(|service| service.methods.get(&handle.method))
             .ok_or_else(|| unavailable(key))?;
-        let worker = self
-            .guests
-            .get(&publisher.selection.package)
-            .filter(|worker| worker.is_live())
-            .ok_or_else(|| unavailable(key))?;
+        let worker = match service.descriptor.execution {
+            ServiceExecution::QuickJs => self
+                .guests
+                .get(&publisher.selection.package)
+                .filter(|worker| worker.is_live())
+                .map(|worker| ServiceWorker::Guest(worker)),
+            ServiceExecution::NativeHelper => self
+                .native
+                .get(&publisher.selection.package)
+                .map(|worker| ServiceWorker::Native(worker)),
+        }
+        .ok_or_else(|| unavailable(key))?;
         if self
             .guests
             .get(&consumer.selection.package)
