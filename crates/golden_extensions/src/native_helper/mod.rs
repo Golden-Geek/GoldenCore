@@ -13,6 +13,7 @@ use crate::{
 mod framing;
 mod handshake;
 mod session;
+mod stream;
 mod trust;
 
 pub use framing::{MAX_NATIVE_FRAME_BYTES, NativeFrameError, NativeFraming};
@@ -22,6 +23,10 @@ pub use handshake::{
 pub use session::{
     NativeCompletion, NativeDelivery, NativePeer, NativeRetirement, NativeRetirementReason, NativeRouteSchemas,
     NativeSession, NativeSessionError, NativeWrite,
+};
+pub use stream::{
+    NATIVE_SHARED_STREAM_FEATURE, NativeStreamDelivery, NativeStreamFrame, NativeStreamLayout, NativeStreamOffer,
+    NativeStreamOverflow, NativeStreamReservation, NativeStreamSignal,
 };
 pub use trust::{NativeHelperLaunch, NativeHelperTarget, NativeHelperTrust, NativeRunDirectory};
 
@@ -179,6 +184,9 @@ pub enum NativeMessage {
     },
     StreamClose {
         stream_id: WireCounter,
+    },
+    SharedStream {
+        signal: NativeStreamSignal,
     },
     Error {
         code: DiagnosticCode,

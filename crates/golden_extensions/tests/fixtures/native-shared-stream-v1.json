@@ -1,0 +1,32 @@
+{
+  "open": {
+    "kind": "message",
+    "message": {
+      "kind": "sharedStream",
+      "signal": {
+        "kind": "open",
+        "streamId": "1",
+        "offer": {
+          "mappingKey": "9007199254740993",
+          "layout": {
+            "format": "opaque-bytes",
+            "slots": 2,
+            "slotBytes": 4194304,
+            "overflow": "dropNewest"
+          }
+        }
+      }
+    }
+  },
+  "ready": {
+    "kind": "message",
+    "message": {
+      "kind": "sharedStream",
+      "signal": {
+        "kind": "ready",
+        "streamId": "1",
+        "frame": { "slot": 1, "sequence": "9007199254740995", "bytes": 4194304 }
+      }
+    }
+  }
+}

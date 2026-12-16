@@ -404,6 +404,12 @@ impl OwnerTraffic {
                     "unexpected helper-initiated service request",
                 ));
             }
+            NativeDelivery::Stream(_) => {
+                return Err(issue(
+                    DiagnosticCode::Rejected,
+                    "native shared stream broker is unavailable",
+                ));
+            }
         }
         Ok(())
     }

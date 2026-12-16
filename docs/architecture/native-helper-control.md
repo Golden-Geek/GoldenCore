@@ -28,7 +28,7 @@ borrows the approved entry and its dependencies through the publication lock.
 Distribution review must cover the selected binary, private libraries and notices.
 Decline a variant when a deployment dependency or owner proof is unavailable.
 
-## Control wire v1.0
+## Control wire v1.1
 
 Each frame carries a 32-bit little-endian byte count followed by that many UTF-8 JSON bytes.
 Both peers reject duplicate keys, unknown envelope fields, truncated frames and trailing
@@ -48,6 +48,30 @@ Both endpoints enforce a five-second handshake deadline. The typed Rust control 
 and generated SDK declarations share the same message definitions. See the
 [protocol source](../../crates/golden_extensions/src/native_helper/mod.rs) and
 [language-neutral fixture](../../crates/golden_extensions/tests/fixtures/native-control-v1.json).
+
+## Shared streams
+
+The optional `shared-stream` feature requires v1.1 and a control frame limit of
+at least 512 bytes. A v1.0 session can still operate its negotiated service and
+event routes. The host offers a broker-owned mapping with an increasing key,
+format, slot layout and overflow policy. The helper confirms the format and
+mapping before producing frames. Each session admits up to four streams and
+64 MiB total, with at most eight fixed slots per stream. Pending offers and
+streams awaiting close retain their reservations.
+
+Only slot indices, used lengths and sequences cross the control channel. The
+helper writes to a free slot, announces readiness and waits for release of that
+exact sequence before reusing the slot. A full stream applies backpressure or
+drops the new frame. The host stops delivering frames when it requests close
+and returns any slots that cross that request. The helper acknowledges close
+after it recovers every slot and detaches the mapping. Unconfirmed reservations
+are included in the terminal report for the platform owner to retire.
+
+The [software fixture](../../crates/golden_extensions/tests/native_streams.rs)
+uses both control sessions and a fake mapping. Production capability depends on
+a platform broker, a live generation lease, a separate shared-stream grant and
+a host-wide budget. The [wire fixture](../../crates/golden_extensions/tests/fixtures/native-shared-stream-v1.json)
+shows the control messages independent of the mapping implementation.
 
 ## Request accounting
 
@@ -81,7 +105,7 @@ cannot revive the generation.
 Either peer can start a two-second graceful shutdown. Admission closes immediately
 and queued calls complete as cancelled. Requests and events already crossing the
 wire are accounted for without starting new handlers. A peer sends its acknowledgment
-after outstanding replies and event credit drain. Crossing shutdowns require both
+after outstanding replies, event credit and shared streams drain. Crossing shutdowns require both
 acknowledgments. A timeout produces a terminal report while preserving unresolved
 ownership for the platform owner to clean up.
 

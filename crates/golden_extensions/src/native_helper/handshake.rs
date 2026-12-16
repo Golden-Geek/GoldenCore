@@ -8,12 +8,13 @@ use crate::{ContentDigest, LocalId, MAX_REGISTRATIONS};
 use super::{
     MAX_NATIVE_FRAME_BYTES, NativeAccept, NativeCredit, NativeFeature, NativeHello, NativeHelperFrame, NativeHostFrame,
     NativeIdentity, NativeRoute, NativeRouteKey, NativeVersion, NativeVersionRange,
+    stream::{MIN_STREAM_CONTROL_BYTES, NATIVE_SHARED_STREAM_FEATURE, STREAM_MINOR},
 };
 
 pub const NATIVE_PROTOCOL: NativeVersionRange = NativeVersionRange {
     major: 1,
     min_minor: 0,
-    max_minor: 0,
+    max_minor: STREAM_MINOR,
 };
 pub const NATIVE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 // Both peers must be able to carry lifecycle frames with full-width decimal IDs.
@@ -80,14 +81,15 @@ impl NativeHostHandshake {
         validate_limits(offer.max_frame_bytes, &[offer.receive_credit])?;
         let offered_features = features(&offer.features)?;
         let host_features = features(&self.policy.features)?;
+        let max_frame_bytes = self.policy.max_frame_bytes.min(offer.max_frame_bytes);
         for (&id, &required) in &host_features {
-            if required && !offered_features.contains_key(id) {
+            if required && (!offered_features.contains_key(id) || !feature_fits(id, protocol, max_frame_bytes)) {
                 return Err(NativeHandshakeError::Feature(id.clone()));
             }
         }
         let mut accepted_features = Vec::new();
         for (id, required) in offered_features {
-            if host_features.contains_key(id) {
+            if host_features.contains_key(id) && feature_fits(id, protocol, max_frame_bytes) {
                 accepted_features.push(id.clone());
             } else if required {
                 return Err(NativeHandshakeError::Feature(id.clone()));
@@ -104,7 +106,7 @@ impl NativeHostHandshake {
             identity: self.identity,
             features: accepted_features,
             routes: self.policy.routes,
-            max_frame_bytes: self.policy.max_frame_bytes.min(offer.max_frame_bytes),
+            max_frame_bytes,
             to_host_credit: self.policy.to_host_credit,
             to_helper_credit,
         })
@@ -142,7 +144,11 @@ impl NativeHello {
         validate_count(session.features.len())?;
         let offered_features = features(&self.features)?;
         let accepted: BTreeSet<_> = session.features.iter().collect();
-        if accepted.len() != session.features.len() || accepted.iter().any(|id| !offered_features.contains_key(*id)) {
+        if accepted.len() != session.features.len()
+            || accepted.iter().any(|id| {
+                !offered_features.contains_key(*id) || !feature_fits(id, session.protocol, session.max_frame_bytes)
+            })
+        {
             return Err(NativeHandshakeError::Declaration);
         }
         for (id, required) in offered_features {
@@ -154,6 +160,11 @@ impl NativeHello {
         check_routes(&session.routes, &routes(&self.routes)?)?;
         Ok(session)
     }
+}
+
+pub(super) fn feature_fits(id: &LocalId, protocol: NativeVersion, max_frame_bytes: u32) -> bool {
+    id.as_str() != NATIVE_SHARED_STREAM_FEATURE
+        || (protocol.minor >= STREAM_MINOR && max_frame_bytes >= MIN_STREAM_CONTROL_BYTES)
 }
 
 fn within_deadline(elapsed: Duration) -> Result<(), NativeHandshakeError> {

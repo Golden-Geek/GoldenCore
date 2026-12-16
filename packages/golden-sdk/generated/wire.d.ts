@@ -83,7 +83,7 @@ export type NativeHello = { protocol: NativeVersionRange, features: Array<Native
 export type NativeHelperFrame = { "kind": "hello", offer: NativeHello, } | { "kind": "message", message: NativeMessage, };
 export type NativeHostFrame = { "kind": "accept", session: NativeAccept, } | { "kind": "message", message: NativeMessage, };
 export type NativeIdentity = { package: PackageId, archiveDigest: ContentDigest, variant: LocalId, generation: WireCounter, };
-export type NativeMessage = { "kind": "request", requestId: WireCounter, route: NativeRouteKey, remainingMs: number, replyBytes: number, input: JsonValue, } | { "kind": "response", requestId: WireCounter, outcome: NativeOutcome, } | { "kind": "event", route: NativeRouteKey, payload: JsonValue, } | { "kind": "cancel", requestId: WireCounter, } | { "kind": "credit", returned: NativeCredit, } | { "kind": "heartbeat", sequence: WireCounter, reply: boolean, } | { "kind": "streamOpen", requestId: WireCounter, transport: LocalId, descriptor: JsonValue, } | { "kind": "streamClose", streamId: WireCounter, } | { "kind": "error", code: DiagnosticCode, message: string, } | { "kind": "shutdown", } | { "kind": "shutdownAck", };
+export type NativeMessage = { "kind": "request", requestId: WireCounter, route: NativeRouteKey, remainingMs: number, replyBytes: number, input: JsonValue, } | { "kind": "response", requestId: WireCounter, outcome: NativeOutcome, } | { "kind": "event", route: NativeRouteKey, payload: JsonValue, } | { "kind": "cancel", requestId: WireCounter, } | { "kind": "credit", returned: NativeCredit, } | { "kind": "heartbeat", sequence: WireCounter, reply: boolean, } | { "kind": "streamOpen", requestId: WireCounter, transport: LocalId, descriptor: JsonValue, } | { "kind": "streamClose", streamId: WireCounter, } | { "kind": "sharedStream", signal: NativeStreamSignal, } | { "kind": "error", code: DiagnosticCode, message: string, } | { "kind": "shutdown", } | { "kind": "shutdownAck", };
 export type NativeOutcome = { "kind": "ok", output: JsonValue, } | { "kind": "failed", code: DiagnosticCode, message: string, } | { "kind": "cancelled", };
 export type NativeRoute = { key: NativeRouteKey,
 /**
@@ -93,6 +93,19 @@ schemaDigest: ContentDigest, };
 export type NativeRouteKey = { contract: ContractKey, member: LocalId, kind: NativeRouteKind, direction: NativeDirection, };
 export type NativeRouteKind = "service" | "event";
 export type NativeServiceEvent = { id: LocalId, scope: LocalId, payload: SchemaDocument, maxBytes: number, };
+export type NativeStreamFrame = { slot: number, sequence: WireCounter, bytes: number, };
+export type NativeStreamLayout = {
+/**
+ * Application format agreed by the host and helper when opening the stream.
+ */
+format: LocalId, slots: number, slotBytes: number, overflow: NativeStreamOverflow, };
+export type NativeStreamOffer = {
+/**
+ * Increasing session-local key for a shared mapping delivered by the platform broker.
+ */
+mappingKey: WireCounter, layout: NativeStreamLayout, };
+export type NativeStreamOverflow = "backpressure" | "dropNewest";
+export type NativeStreamSignal = { "kind": "open", streamId: WireCounter, offer: NativeStreamOffer, } | { "kind": "opened", streamId: WireCounter, accepted: boolean, } | { "kind": "ready", streamId: WireCounter, frame: NativeStreamFrame, } | { "kind": "release", streamId: WireCounter, slot: number, sequence: WireCounter, } | { "kind": "close", streamId: WireCounter, } | { "kind": "closed", streamId: WireCounter, };
 export type NativeVersion = { major: number, minor: number, };
 export type NativeVersionRange = { major: number, minMinor: number, maxMinor: number, };
 export type NodeReference = {

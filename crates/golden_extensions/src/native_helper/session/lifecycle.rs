@@ -1,6 +1,6 @@
 use super::{
-    Duration, NativeDelivery, NativeMessage, NativeOutcome, NativeRetirementReason, NativeSession, NativeSessionError,
-    Sent, WireCounter, next_id,
+    Duration, NativeDelivery, NativeMessage, NativeOutcome, NativePeer, NativeRetirementReason, NativeSession,
+    NativeSessionError, Sent, WireCounter, next_id,
 };
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -94,6 +94,9 @@ impl NativeSession {
             local: LocalShutdown::Queued,
             remote: RemoteShutdown::None,
         });
+        if self.peer == NativePeer::Host {
+            self.streams.request_close_all();
+        }
         Ok(self
             .cancel_queued_work()
             .into_iter()
@@ -122,7 +125,7 @@ impl NativeSession {
         let Lifecycle::Closing(shutdown) = &self.lifecycle else {
             return None;
         };
-        if shutdown.local == LocalShutdown::Queued {
+        if shutdown.local == LocalShutdown::Queued && (self.peer == NativePeer::Helper || self.streams.is_empty()) {
             return Some((NativeMessage::Shutdown {}, LifecycleWrite::Shutdown));
         }
         if shutdown.remote == RemoteShutdown::Draining && self.is_drained() {
@@ -222,6 +225,9 @@ impl NativeSession {
             }
             _ => return Err(NativeSessionError::Protocol),
         };
+        if self.peer == NativePeer::Host {
+            self.streams.request_close_all();
+        }
         Ok(NativeDelivery::PeerShutdown { cancelled_outbound })
     }
 
@@ -271,7 +277,7 @@ impl NativeSession {
     }
 
     fn is_drained(&self) -> bool {
-        self.tx.outstanding().frames == 0 && self.rx.outstanding().frames == 0
+        self.tx.outstanding().frames == 0 && self.rx.outstanding().frames == 0 && self.streams.is_empty()
     }
 
     fn finish_shutdown_if_acknowledged(&mut self) {

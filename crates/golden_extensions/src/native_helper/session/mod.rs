@@ -12,16 +12,21 @@ use crate::{CompiledSchema, Diagnostic, MAX_REGISTRATIONS, SchemaDocument, WireC
 use super::{
     NATIVE_PROTOCOL, NativeAccept, NativeCredit, NativeDirection, NativeFrameError, NativeFraming, NativeHelperFrame,
     NativeHostFrame, NativeIdentity, NativeMessage, NativeOutcome, NativeRouteKey, NativeRouteKind,
-    handshake::validate_limits, native_schema_digest,
+    NativeStreamDelivery, NativeStreamReservation,
+    handshake::{feature_fits, validate_limits},
+    native_schema_digest,
+    stream::NATIVE_SHARED_STREAM_FEATURE,
 };
 
 mod credit;
 mod lifecycle;
 mod requests;
+mod streams;
 
 use credit::{CreditWindow, ReceivedEvents, SentEvents};
 use lifecycle::{Lifecycle, LifecycleWrite};
 use requests::{InboundRequest, OutboundRequest};
+use streams::{StreamWrite, Streams};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativePeer {
@@ -74,6 +79,12 @@ pub enum NativeSessionError {
     InvalidCredit,
     #[error("native helper sent an unexpected message or request identifier")]
     Protocol,
+    #[error("native shared streams are unavailable for this peer or state")]
+    StreamUnavailable,
+    #[error("native shared stream layout or frame bounds are invalid")]
+    StreamBounds,
+    #[error("native shared stream mapping write failed")]
+    StreamWrite(#[source] io::Error),
 }
 
 #[derive(Debug, PartialEq)]
@@ -106,6 +117,7 @@ pub enum NativeDelivery {
         id: WireCounter,
         outcome: NativeCompletion,
     },
+    Stream(NativeStreamDelivery),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +145,7 @@ pub struct NativeRetirement {
     pub reason: NativeRetirementReason,
     pub unavailable: Vec<WireCounter>,
     pub cancel_inbound: Vec<WireCounter>,
+    pub unresolved_streams: Vec<NativeStreamReservation>,
 }
 
 /// Session core for one private control stream. Drive parsing and writes on the
@@ -154,6 +167,7 @@ pub struct NativeSession {
     received_events: ReceivedEvents,
     work: VecDeque<QueuedFrame>,
     control: VecDeque<QueuedFrame>,
+    streams: Streams,
     lifecycle: Lifecycle,
     retirement: Option<NativeRetirement>,
 }
@@ -175,6 +189,7 @@ enum Sent {
     Event(u32),
     Credit(NativeCredit),
     Lifecycle(LifecycleWrite),
+    Stream(StreamWrite),
 }
 
 impl NativeSession {
@@ -202,6 +217,7 @@ impl NativeSession {
         let NativeAccept {
             protocol,
             identity,
+            features,
             routes: accepted_routes,
             max_frame_bytes,
             to_host_credit,
@@ -213,6 +229,7 @@ impl NativeSession {
             || validate_limits(max_frame_bytes, &[to_host_credit, to_helper_credit]).is_err()
             || accepted_routes.len() > MAX_REGISTRATIONS
             || schemas.len() > MAX_REGISTRATIONS
+            || features.iter().any(|id| !feature_fits(id, protocol, max_frame_bytes))
         {
             return Err(NativeSessionError::Protocol);
         }
@@ -269,6 +286,7 @@ impl NativeSession {
             received_events: ReceivedEvents::default(),
             work: VecDeque::new(),
             control: VecDeque::new(),
+            streams: Streams::new(features.iter().any(|id| id.as_str() == NATIVE_SHARED_STREAM_FEATURE)),
             lifecycle: Lifecycle::active(now),
             retirement: None,
         })
@@ -314,6 +332,8 @@ impl NativeSession {
             self.lifecycle_frame(message, sent)?
         } else if let Some((message, sent)) = self.heartbeat_frame(now)? {
             self.lifecycle_frame(message, sent)?
+        } else if let Some(frame) = self.next_stream_close()? {
+            frame
         } else if let Some(frame) = self.control.pop_front() {
             frame
         } else if let Some(returned) = self.received_events.completed_prefix() {
@@ -360,6 +380,7 @@ impl NativeSession {
                 self.rx.release(returned);
             }
             Sent::Lifecycle(sent) => self.lifecycle_frame_sent(sent, now),
+            Sent::Stream(sent) => self.streams.written(sent),
         }
         Ok(NativeWrite::Sent)
     }
@@ -429,6 +450,7 @@ impl NativeSession {
                 .iter()
                 .filter_map(|(&id, call)| (!call.cancelled && !call.response_queued).then_some(id))
                 .collect(),
+            unresolved_streams: self.streams.reservations(),
         });
     }
 
@@ -478,6 +500,7 @@ impl NativeSession {
                 self.receive_heartbeat(sequence, reply, now)?;
                 Ok(None)
             }
+            NativeMessage::SharedStream { signal } => self.receive_stream(signal),
             NativeMessage::Shutdown {} => self.receive_shutdown(now).map(Some),
             NativeMessage::ShutdownAck {} => {
                 self.receive_shutdown_ack()?;
