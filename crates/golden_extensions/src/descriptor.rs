@@ -59,6 +59,7 @@ pub enum ExecutionClass {
     Wasm,
     Video,
     Audio,
+    Timeline,
     NativeHelper,
 }
 
@@ -66,6 +67,11 @@ impl ExecutionClass {
     /// Guest execution classes with structured schema payloads.
     pub fn uses_guest_wire(self) -> bool {
         matches!(self, Self::QuickJs | Self::Wasm)
+    }
+
+    /// Module decisions admitted from portable data and evaluated by native code.
+    pub fn uses_prepared_decision(self) -> bool {
+        matches!(self, Self::Audio | Self::Timeline)
     }
 }
 

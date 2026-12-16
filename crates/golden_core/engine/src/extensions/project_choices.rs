@@ -15,7 +15,17 @@ impl ExtensionBuilder<'_> {
         decision: &DecisionKey<I, O>,
         path: &[&str],
     ) -> ContractResult<()> {
-        let key = &decision.key;
+        self.bind_project_choice_path(&decision.key, path, |entry| {
+            signature::<I, O>(entry, DiagnosticPhase::Prepare).map(|_| ())
+        })
+    }
+
+    fn bind_project_choice_path(
+        &mut self,
+        key: &ContractKey,
+        path: &[&str],
+        validate: impl FnOnce(&ContractEntry) -> ContractResult<()>,
+    ) -> ContractResult<()> {
         if path.is_empty() || path.len() > 32 {
             return Err(project_error(
                 key,
@@ -61,9 +71,35 @@ impl ExtensionBuilder<'_> {
                 "the owner must bind one parameter to a project-scoped decision",
             ));
         }
-        signature::<I, O>(entry, DiagnosticPhase::Prepare)?;
+        validate(entry)?;
         entry.project_choice_path = Some(path);
         Ok(())
+    }
+}
+
+impl ModuleExtensions<'_> {
+    /// Binds a prepared module decision to an open enum below the host's Project Settings.
+    pub fn bind_prepared_project_choice(&mut self, key: &ContractKey, path: &[&str]) -> ContractResult<()> {
+        let invalid = || {
+            project_error(
+                key,
+                DiagnosticCode::InvalidContract,
+                "the prepared decision is not registered",
+            )
+        };
+        let owner = self
+            .registry
+            .contracts
+            .get(key)
+            .filter(|entry| entry.is_prepared_decision())
+            .ok_or_else(invalid)?
+            .advertised
+            .descriptor
+            .owner
+            .clone();
+        self.register(&owner, |builder| {
+            builder.bind_project_choice_path(key, path, |_| Ok(()))
+        })
     }
 }
 
@@ -101,8 +137,12 @@ impl<T: Node> Engine<T> {
                 if let Some(plan) = registry.plan() {
                     candidates.extend(plan.contributions.iter().filter_map(|contribution| {
                         let implementation = &contribution.key.implementation;
-                        (&contribution.key.contract == key && registry.guest_binding(key, implementation).is_some())
-                            .then(|| implementation.clone())
+                        (&contribution.key.contract == key
+                            && registry
+                                .choose(entry, ChoiceRequest::Keyed(implementation))
+                                .effective
+                                .is_some())
+                        .then(|| implementation.clone())
                     }));
                 }
                 Some(ExtensionProjectChoice {

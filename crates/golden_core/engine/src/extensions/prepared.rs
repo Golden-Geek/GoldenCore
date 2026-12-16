@@ -1,9 +1,9 @@
 use std::{any::Any, collections::BTreeMap, sync::Arc};
 
 use super::{
-    ChoiceRequest, ContractKey, ContractResult, DecisionChoice, DevelopmentAttachment, DiagnosticCode, DiagnosticPhase,
-    ExtensionLease, GrantSet, ImplementationKey, PackageArtifact, PackageOrigin, PackageSelection, RegistrySnapshot,
-    ResolutionPlan, ResolvedContribution, diagnostic, resolve_implementation,
+    ChoiceRequest, ContractEntry, ContractKey, ContractResult, DecisionChoice, DevelopmentAttachment, DiagnosticCode,
+    DiagnosticPhase, ExtensionLease, GrantSet, ImplementationKey, PackageArtifact, PackageOrigin, PackageSelection,
+    QualifiedId, RegistrySnapshot, ResolutionPlan, ResolvedContribution, diagnostic,
 };
 
 pub(super) type Value = dyn Any + Send + Sync;
@@ -54,6 +54,14 @@ impl<T> PreparedDecision<T> {
         }
         Ok(&self.value)
     }
+
+    /// Checks the generation and borrows the value without allocating a diagnostic.
+    pub fn live_value(&self) -> Option<&T> {
+        self.lease
+            .as_ref()
+            .is_none_or(ExtensionLease::is_live)
+            .then_some(&self.value)
+    }
 }
 
 impl<T> PreparedContribution<T> {
@@ -69,7 +77,24 @@ impl<T> PreparedContribution<T> {
     }
 }
 
+impl ContractEntry {
+    pub(super) fn is_prepared_decision(&self) -> bool {
+        self.module_prepare.is_some() && !self.implementations.is_empty()
+    }
+}
+
 impl RegistrySnapshot {
+    pub(super) fn live_prepared_binding(&self, contract: &ContractKey, implementation: &QualifiedId) -> bool {
+        self.published
+            .modules
+            .get(&ImplementationKey {
+                contract: contract.clone(),
+                implementation: implementation.clone(),
+            })
+            .and_then(|prepared| self.leases.get(&prepared.selection.package))
+            .is_some_and(ExtensionLease::is_live)
+    }
+
     /// Resolves one module's ready decision with the ordinary built-in fallback policy.
     /// This lookup belongs on the control path before publishing work to the module.
     pub fn select_prepared_decision<T: Send + Sync + 'static>(
@@ -88,19 +113,9 @@ impl RegistrySnapshot {
         let entry = self
             .contracts
             .get(key)
-            .filter(|entry| entry.module_prepare.is_some() && !entry.implementations.is_empty())
+            .filter(|entry| entry.is_prepared_decision())
             .ok_or_else(missing)?;
-        let implementation_key = |id: &super::QualifiedId| ImplementationKey {
-            contract: key.clone(),
-            implementation: id.clone(),
-        };
-        let choice = resolve_implementation(&entry.advertised.descriptor, request, |id| {
-            if entry.implementations.contains_key(id) {
-                return Some(true);
-            }
-            let prepared = self.published.modules.get(&implementation_key(id))?;
-            self.lease(&prepared.selection.package)?.is_live().then_some(false)
-        });
+        let choice = self.choose(entry, request);
         let effective = choice.effective.as_ref().ok_or_else(missing)?;
         let (value, lease) = if let Some(builtin) = entry.implementations.get(effective) {
             let value = builtin
@@ -116,7 +131,10 @@ impl RegistrySnapshot {
                 })?;
             (value, None)
         } else {
-            let prepared = self.prepared_contribution(&implementation_key(effective))?;
+            let prepared = self.prepared_contribution(&ImplementationKey {
+                contract: key.clone(),
+                implementation: effective.clone(),
+            })?;
             (prepared.value, Some(prepared.lease))
         };
         Ok(PreparedDecision { choice, value, lease })

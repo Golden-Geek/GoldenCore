@@ -1,5 +1,7 @@
 use uuid::Uuid;
 
+use crate::extensions::{FadeCurve, PreparedBlockFade};
+
 /// A block's typed timing parameters projected into nanoseconds. The source
 /// offset belongs to this instance even when several blocks share an asset.
 #[derive(Clone, Copy, Debug)]
@@ -97,6 +99,16 @@ impl BlockLayer {
     }
 
     pub fn sample(&self, position: u64, output: &mut Vec<BlockSample>) {
+        self.sample_with_curve(position, output, FadeCurve::Linear);
+    }
+
+    /// Samples a block layer with the project's prepared fade choice.
+    /// A retired fade uses the native linear curve at the next sample.
+    pub fn sample_with_fade(&self, position: u64, output: &mut Vec<BlockSample>, fade: &PreparedBlockFade) {
+        self.sample_with_curve(position, output, fade.curve());
+    }
+
+    fn sample_with_curve(&self, position: u64, output: &mut Vec<BlockSample>, curve: FadeCurve) {
         output.clear();
         let start = self.entries.partition_point(|entry| entry.latest_end <= position);
         for entry in self.entries[start..]
@@ -107,7 +119,8 @@ impl BlockLayer {
                 continue;
             }
             let elapsed = position - entry.block.start;
-            let opacity = ramp(elapsed, entry.attack).min(ramp(entry.end - position, entry.release));
+            let progress = ramp(elapsed, entry.attack).min(ramp(entry.end - position, entry.release));
+            let opacity = curve.sample(progress);
             output.push(BlockSample {
                 id: entry.block.id,
                 source_time: entry.block.source_offset + elapsed,

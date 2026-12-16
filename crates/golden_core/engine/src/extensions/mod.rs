@@ -135,6 +135,11 @@ impl RegistrySnapshot {
             if entry.implementations.contains_key(implementation) {
                 return Some(true);
             }
+            if entry.is_prepared_decision() {
+                return self
+                    .live_prepared_binding(&descriptor.key, implementation)
+                    .then_some(false);
+            }
             self.guest_binding(&descriptor.key, implementation).map(|_| false)
         })
     }
@@ -811,15 +816,19 @@ impl ModuleExtensions<'_> {
         self.register_preparation(descriptor, None, prepare)
     }
 
-    /// Registers an Audio decision whose selected value is prepared before it reaches
-    /// the realtime module. The registered default is a native fallback value.
+    /// Registers a module decision whose selected value is prepared before sampling.
+    /// The registered default is a native fallback value.
     pub fn prepared_decision<T: Send + Sync + 'static>(
         &mut self,
         descriptor: ContractDescriptor,
         builtin: T,
         prepare: impl Fn(ContributionInput<'_>) -> ContractResult<T> + Send + Sync + 'static,
     ) -> ContractResult<()> {
-        if descriptor.classes != [ExecutionClass::Audio].into()
+        if descriptor.classes.len() != 1
+            || !descriptor
+                .classes
+                .first()
+                .is_some_and(|class| class.uses_prepared_decision())
             || descriptor.cardinality != Cardinality::Single
             || descriptor.participation.is_empty()
             || !descriptor
@@ -835,7 +844,7 @@ impl ModuleExtensions<'_> {
                 DiagnosticPhase::Prepare,
                 DiagnosticCode::InvalidContract,
                 &descriptor.key,
-                "prepared audio decisions require a default, a selection scope and a contribution schema",
+                "prepared module decisions require a compatible class, a default, a selection scope and a contribution schema",
             ));
         }
         self.register_preparation(descriptor, Some(builtin), prepare)
