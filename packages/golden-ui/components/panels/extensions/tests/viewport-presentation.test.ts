@@ -4,7 +4,8 @@ import type { ExtensionViewportInput } from '../../../../generated/extension_con
 import {
 	createViewportInputQueue,
 	hitViewportTool,
-	readViewportFrame
+	readViewportFrame,
+	viewportPressure
 } from '../viewport-presentation';
 
 const hit = { x: 0.1, y: 0.1, width: 0.2, height: 0.2 };
@@ -63,7 +64,10 @@ describe('viewport input waiting for its worker', () => {
 	it('preserves ordered samples and reserves cancellation when a stroke fills the queue', () => {
 		const queue = createViewportInputQueue();
 		const first = sample('begin');
-		const ordered = Array.from({ length: 62 }, (_, index) => sample('move', index / 100));
+		const ordered = Array.from({ length: 62 }, (_, index) => ({
+			...sample('move', index / 100),
+			pressure: viewportPressure({ pointerType: 'pen', pressure: index / 62 })
+		}));
 		expect(queue.push(first, 'stroke')).toBe(true);
 		for (const point of ordered) expect(queue.push(point, 'stroke')).toBe(true);
 		expect(queue.push(sample('move', 0.9), 'stroke')).toBe(false);
@@ -73,5 +77,13 @@ describe('viewport input waiting for its worker', () => {
 		expect(batch).toHaveLength(32);
 		expect([...batch, ...queue.take()]).toEqual([first, ...ordered, cancelled]);
 		expect(queue.take()).toEqual([]);
+	});
+
+	it('preserves pen force, bounds malformed samples and keeps mouse marks at full strength', () => {
+		expect(viewportPressure({ pointerType: 'pen', pressure: 0.25 })).toBe(0.25);
+		expect(viewportPressure({ pointerType: 'pen', pressure: 1.2 })).toBe(1);
+		expect(viewportPressure({ pointerType: 'touch', pressure: -0.1 })).toBe(0);
+		expect(viewportPressure({ pointerType: 'pen', pressure: NaN })).toBe(0);
+		expect(viewportPressure({ pointerType: 'mouse', pressure: 0.5 })).toBe(1);
 	});
 });

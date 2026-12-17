@@ -14,6 +14,9 @@ use crate::{
     parameter::{ParamValue, Parameter, ParameterChangeCheck},
 };
 
+mod rows;
+pub use rows::{AuthoredFieldValue, AuthoredRowValues};
+
 /// Item kind accepted by application containers that host generic authored extension objects.
 pub const AUTHORED_ITEM_KIND: &str = "golden.extension.authored";
 pub(crate) const AUTHORED_ROW_KIND: &str = "golden.extension.row";
@@ -421,21 +424,7 @@ impl<T: Node> Engine<T> {
         parent: NodeId,
         operation: &'static str,
     ) -> Result<NodeTree, EngineEditError> {
-        let unavailable = |reason| collection_error(0, operation, parent, reason);
-        let collection = self
-            .extension_registry()
-            .and_then(|registry| self.live_collection(parent, registry))
-            .ok_or_else(|| unavailable("the collection's extension definition is unavailable"))?;
-        if !collection.definition.matches(self, collection.root) {
-            return Err(unavailable("the current fields differ from the authored schema"));
-        }
-        if children(self, parent).take(collection.max as usize).count() >= collection.max as usize {
-            return Err(unavailable("the authored collection has reached its row limit"));
-        }
-        let mut path = collection.scope.path.clone();
-        Ok(collection
-            .definition
-            .row_tree("Row", &collection.scope, collection.fields, &mut path))
+        self.prepare_authored_row(parent, "Row", AuthoredRowValues::new(), operation)
     }
 
     fn authored_collection_policy(&self, parent: NodeId) -> Option<(CollectionScope, u32, u32)> {

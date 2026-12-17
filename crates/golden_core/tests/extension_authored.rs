@@ -119,6 +119,142 @@ fn value(node: UiNodeDto) -> ParamValue {
 }
 
 #[test]
+fn nested_initializers_and_clear_commit_as_single_ordered_edits() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let mut definition = serde_json::to_value(artifact("1.0.0", 1).manifest()).unwrap();
+    let taps = &mut definition["authoredTypes"][0]["fields"][3]["definition"];
+    taps["minRows"] = json!(0);
+    taps["maxRows"] = json!(2);
+    taps["fields"][1]["definition"]["minRows"] = json!(1);
+    taps["fields"][1]["definition"]["fields"][0]["definition"] = json!({
+        "kind": "parameter", "default": {"Float": 0.5},
+        "constraints": {"range": {"kind": "uniform", "min": 0, "max": 1}, "policy": "Reject"}
+    });
+    let package = PackageArtifact::pack(
+        serde_json::from_value::<PackageManifest>(definition).unwrap(),
+        BTreeMap::new(),
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let selection = manager.stage(package.archive_bytes().to_vec()).unwrap();
+    manager
+        .apply(ExtensionChange::Enable {
+            selection: selection.clone(),
+        })
+        .unwrap();
+    let root = runtime.capture_app(|engine| engine.root).unwrap();
+    edit(&runtime, create(root, TYPE, "Drawing"));
+    let drawing = || named(&runtime, "Drawing");
+    let collection = || child(&runtime, drawing().node_id, "taps");
+    let lookup = |id| {
+        runtime
+            .read_model()
+            .current_snapshot()
+            .nodes
+            .iter()
+            .find(|node| node.node_id == id)
+            .unwrap()
+            .clone()
+    };
+    let inspect = || {
+        collection()
+            .children
+            .into_iter()
+            .map(|id| {
+                let row = lookup(id);
+                let points = child(&runtime, id, "points")
+                    .children
+                    .into_iter()
+                    .map(|point| value(child(&runtime, point, "active")))
+                    .collect::<Vec<_>>();
+                assert_eq!(row.user_role, UserNodeRole::ItemRoot);
+                assert_eq!(value(child(&runtime, id, "amount")), ParamValue::Float(0.75));
+                (row.uuid, points)
+            })
+            .collect::<Vec<_>>()
+    };
+    let send = |operation: &str, samples: Vec<ParamValue>| {
+        runtime
+            .apply_ui_transaction(
+                UiEditIntent::InvokeAppOperation {
+                    namespace: "catalog.authored-rows".into(),
+                    operation: operation.into(),
+                    payload: json!({"parent": collection().node_id, "samples": samples}),
+                },
+                None,
+            )
+            .unwrap()
+            .acknowledgement
+    };
+    let history = || runtime.read_model().current_snapshot().history.undo_len;
+    let before = history();
+    for rejected in [
+        vec![],
+        vec![ParamValue::Float(0.5); 3],
+        vec![ParamValue::Float(0.25), ParamValue::Float(2.0)],
+        vec![ParamValue::Float(0.25), ParamValue::Int(1)],
+    ] {
+        assert!(!send("append", rejected).success);
+        assert!(inspect().is_empty());
+        assert_eq!(history(), before);
+    }
+
+    let first = vec![ParamValue::Float(0.25), ParamValue::Float(0.9)];
+    let second = vec![ParamValue::Float(0.6)];
+    assert!(send("append", first.clone()).success);
+    assert!(send("append", second.clone()).success);
+    assert_eq!(history(), before + 2);
+    let drawn = inspect();
+    assert_eq!(drawn[0].1, first);
+    assert_eq!(drawn[1].1, second);
+    assert!(!send("append", vec![ParamValue::Float(0.1)]).success);
+    assert_eq!(inspect(), drawn);
+    assert_eq!(history(), before + 2);
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(inspect(), drawn[..1]);
+    edit(&runtime, UiEditIntent::Redo);
+    assert_eq!(inspect(), drawn);
+    assert!(send("clear", vec![]).success);
+    assert!(inspect().is_empty());
+    assert_eq!(history(), before + 3);
+    assert!(send("clear", vec![]).success);
+    assert_eq!(history(), before + 3);
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(inspect(), drawn);
+
+    let path = directory.path().join("drawing.json");
+    runtime
+        .save_project(ProjectSaveRequest {
+            path: path.to_string_lossy().into(),
+            ui_state: None,
+        })
+        .unwrap();
+    manager
+        .apply(ExtensionChange::Disable {
+            package: selection.package,
+        })
+        .unwrap();
+    runtime
+        .replace_project(ProjectReplacement {
+            engine: load_sparse_project_file::<CatalogNode, _>(&path).unwrap(),
+            project_file: UiProjectFileSpec::default(),
+            reason: "reopen drawing without its package".into(),
+            recover: false,
+        })
+        .unwrap();
+    assert_eq!(inspect(), drawn);
+    assert!(!send("clear", vec![]).success);
+    assert_eq!(inspect(), drawn);
+}
+
+#[test]
 fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
     use ExtensionViewportGestureRequest::{Begin, End, Update};
     use PermissionKind::{Command, ProjectRead, ProjectWrite};

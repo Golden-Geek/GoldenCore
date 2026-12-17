@@ -41,7 +41,11 @@ export type ExtensionViewportBounds = { x: number, y: number, width: number, hei
 export type ExtensionViewportDelivery = "latest" | "stroke";
 export type ExtensionViewportEdit = { tool: LocalId, field: LocalId, axis: ExtensionViewportAxis, min: number, max: number, };
 export type ExtensionViewportFrame = { text: string, aspect: number, overlays: Array<ExtensionViewportOverlay>, tools: Array<ExtensionViewportTool>, defaultTool: LocalId | null, };
-export type ExtensionViewportInput = { gesture: number, tool: LocalId, phase: ExtensionViewportPhase, x: number, y: number, };
+export type ExtensionViewportInput = { gesture: number, tool: LocalId, phase: ExtensionViewportPhase, x: number, y: number,
+/**
+ * Normalized pointer force from the workbench, when supplied by the host.
+ */
+pressure?: number, };
 export type ExtensionViewportOverlay = { bounds: ExtensionViewportBounds, tone: ExtensionViewportTone, };
 export type ExtensionViewportPhase = "begin" | "move" | "end" | "cancel";
 export type ExtensionViewportTone = "accent" | "muted" | "warning";

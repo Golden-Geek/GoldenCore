@@ -162,6 +162,62 @@ impl ProjectLifecycle for CatalogNode {
             .with_icon("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3Crect%20width='12'%20height='12'/%3E%3C/svg%3E")
             .with_catalog_tree(move || NodeTree::new(Folder::new(&label)).with_child(settings.instantiate())))
     }
+
+    fn apply_app_operation(
+        engine: &mut golden_core::engine::Engine<Self>,
+        namespace: &str,
+        operation: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use golden_core::extensions::{AuthoredFieldValue, AuthoredRowValues};
+        use golden_core::node::NodeId;
+        use golden_core::parameter::ParamValue;
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        struct Request {
+            parent: NodeId,
+            #[serde(default)]
+            samples: Vec<ParamValue>,
+        }
+        if namespace != "catalog.authored-rows" {
+            return Err("unknown fixture namespace".into());
+        }
+        let request: Request = serde_json::from_value(payload).map_err(|error| error.to_string())?;
+        match operation {
+            "append" => {
+                let samples = request
+                    .samples
+                    .into_iter()
+                    .map(|value| {
+                        AuthoredRowValues::from([("active".parse().unwrap(), AuthoredFieldValue::Parameter(value))])
+                    })
+                    .collect();
+                let fields = AuthoredRowValues::from([
+                    (
+                        "amount".parse().unwrap(),
+                        AuthoredFieldValue::Parameter(ParamValue::Float(0.75)),
+                    ),
+                    ("points".parse().unwrap(), AuthoredFieldValue::Collection(samples)),
+                ]);
+                let (uuid, edit) = engine
+                    .prepare_authored_collection_append(request.parent, "Stroke", fields)
+                    .map_err(|error| error.to_string())?;
+                engine.edits.push(edit);
+                Ok(json!(uuid))
+            }
+            "clear" => {
+                for edit in engine
+                    .prepare_authored_collection_clear(request.parent)
+                    .map_err(|error| error.to_string())?
+                {
+                    engine.edits.push(edit);
+                }
+                Ok(json!(null))
+            }
+            _ => Err("unknown fixture authored row operation".into()),
+        }
+    }
 }
 
 pub fn artifact(version: &str, label: &str) -> PackageArtifact {

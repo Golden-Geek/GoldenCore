@@ -147,6 +147,10 @@ pub struct ExtensionViewportInput {
     pub phase: ExtensionViewportPhase,
     pub x: f64,
     pub y: f64,
+    /// Normalized pointer force from the workbench, when supplied by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pressure: Option<f64>,
 }
 
 /// A published editor and the exact package generation that provides it.

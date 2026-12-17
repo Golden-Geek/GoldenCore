@@ -5,4 +5,8 @@ import type { LocalId } from "./LocalId";
 /**
  * A workbench-owned pointer sample delivered only to the captured tool.
  */
-export type ExtensionViewportInput = { gesture: number, tool: LocalId, phase: ExtensionViewportPhase, x: number, y: number, };
+export type ExtensionViewportInput = { gesture: number, tool: LocalId, phase: ExtensionViewportPhase, x: number, y: number,
+/**
+ * Normalized pointer force from the workbench, when supplied by the host.
+ */
+pressure?: number, };

@@ -12,6 +12,7 @@ function interaction(
 function fixture() {
 	const captures = new Set<number>(),
 		moves: { x: number; y: number }[] = [],
+		pressures: number[] = [],
 		ghosts: unknown[] = [];
 	let finished = 0,
 		stopped = 0;
@@ -26,16 +27,20 @@ function fixture() {
 		canvas: () => canvas as unknown as SVGSVGElement,
 		extent: () => ({ width: 400, height: 200 }),
 		ghost: (point) => ghosts.push(point),
-		move: (point) => moves.push(point),
+		move: (point, event) => {
+			moves.push(point);
+			pressures.push(event.pressure);
+		},
 		finish: () => finished++,
 		stop: () => stopped++
 	});
-	const event = (x: number, y: number, id = 1, button = 0) =>
+	const event = (x: number, y: number, id = 1, button = 0, pressure = 0.5) =>
 		({
 			clientX: x,
 			clientY: y,
 			pointerId: id,
 			button,
+			pressure,
 			preventDefault() {},
 			stopPropagation() {}
 		}) as PointerEvent;
@@ -45,6 +50,7 @@ function fixture() {
 		rect,
 		captures,
 		moves,
+		pressures,
 		ghosts,
 		get finished() {
 			return finished;
@@ -73,10 +79,11 @@ test('shared Composition/Matrix pointer captures one identity, maps current canv
 	assert(!f.pointer.start(f.event(40, 40, 2), interaction()));
 	f.pointer.move(f.event(40, 50, 2));
 	assert.equal(f.moves.length, 0);
-	f.pointer.move(f.event(50, 60));
+	f.pointer.move(f.event(50, 60, 1, 0, 0.75));
 	assert.deepEqual(f.moves, [{ x: 80, y: 80 }]);
-	f.pointer.release(f.event(60, 70));
+	f.pointer.release(f.event(60, 70, 1, 0, 0.2));
 	assert.deepEqual(f.moves.at(-1), { x: 100, y: 100 });
+	assert.deepEqual(f.pressures, [0.75, 0.2]);
 	assert.equal(f.finished, 1);
 	assert.equal(f.pointer.active, false);
 	assert.equal(f.captures.size, 0);

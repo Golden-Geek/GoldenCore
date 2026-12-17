@@ -4,7 +4,7 @@ interface Client {
 	canvas(): Element | undefined;
 	extent(): { width: number; height: number };
 	ghost(point: ViewPoint | null): void;
-	move(point: ViewPoint): void;
+	move(point: ViewPoint, event: PointerEvent): void;
 	finish(): void;
 	stop(): void;
 }
@@ -70,7 +70,7 @@ export function createViewportPointer(client: Client) {
 			if (event.pointerId !== pointer) return;
 			const at = point(event);
 			client.ghost(at);
-			if (at) client.move(at);
+			if (at) client.move(at, event);
 			else cancel();
 		},
 		release(event: PointerEvent, cancelled = false) {
@@ -80,7 +80,7 @@ export function createViewportPointer(client: Client) {
 				return;
 			}
 			const at = point(event);
-			if (at) client.move(at);
+			if (at) client.move(at, event);
 			client.finish();
 			const previous = pointer;
 			pointer = null;

@@ -13,7 +13,9 @@
 	import { createViewportPointer } from '../../viewport/pointer';
 	import ExtensionViewFrame from './ExtensionViewFrame.svelte';
 	import { startViewportEdit } from './viewport-edit';
-	import { hitViewportTool } from './viewport-presentation';
+	import { hitViewportTool, viewportPressure } from './viewport-presentation';
+
+	type PointerSample = ViewPoint & { pressure: number };
 
 	const {
 		identity,
@@ -46,16 +48,20 @@
 		tool: ExtensionViewportTool;
 		aspect: number;
 		gesture: number;
-		last: ViewPoint;
+		last: PointerSample;
 	}>();
 	let nextGesture = 0;
 	let failure = $state(false);
 	let editFailure = $state<string>();
 	let edit: ReturnType<typeof startViewportEdit> | undefined;
 
-	function send(phase: ExtensionViewportPhase, point: ViewPoint): boolean {
+	function send(phase: ExtensionViewportPhase, point: PointerSample): boolean {
 		if (!capture || !bridge) return false;
-		const bounded = { x: Math.max(0, Math.min(1, point.x)), y: Math.max(0, Math.min(1, point.y)) };
+		const bounded = {
+			x: Math.max(0, Math.min(1, point.x)),
+			y: Math.max(0, Math.min(1, point.y)),
+			pressure: point.pressure
+		};
 		const sent = bridge.sendInput(
 			{ ...bounded, gesture: capture.gesture, tool: capture.tool.id, phase },
 			capture.tool.delivery
@@ -73,8 +79,8 @@
 		canvas: () => canvas,
 		extent: () => ({ width: 1, height: 1 }),
 		ghost: () => {},
-		move: (point) => {
-			if (!send('move', point)) pointer.cancel();
+		move: (point, event) => {
+			if (!send('move', { ...point, pressure: viewportPressure(event) })) pointer.cancel();
 			else if (capture) edit?.update(capture.last);
 		},
 		finish: () => finish('end'),
@@ -103,8 +109,9 @@
 			select: () => {},
 			begin(point) {
 				editFailure = undefined;
-				capture = { tool, aspect: prepared.aspect, gesture: ++nextGesture, last: point };
-				if (!send('begin', point)) {
+				const sample = { ...point, pressure: viewportPressure(event) };
+				capture = { tool, aspect: prepared.aspect, gesture: ++nextGesture, last: sample };
+				if (!send('begin', sample)) {
 					capture = undefined;
 					return false;
 				}

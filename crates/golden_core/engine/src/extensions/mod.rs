@@ -30,7 +30,7 @@ mod project_choices;
 mod published;
 mod service;
 mod view;
-pub use authored::{AUTHORED_ITEM_KIND, PreparedAuthoredType};
+pub use authored::{AUTHORED_ITEM_KIND, AuthoredFieldValue, AuthoredRowValues, PreparedAuthoredType};
 pub(crate) use authored::{AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, collection_row_item};
 pub(crate) use modifiers::{
     DecisionModifiers, modifier_selection_changed, modifier_selections, validate_modifier_candidate,

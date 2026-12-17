@@ -103,6 +103,12 @@ export function hitViewportTool(
 	);
 }
 
+/** Normalize hardware force without changing full-strength mouse marks. */
+export function viewportPressure(event: Pick<PointerEvent, 'pointerType' | 'pressure'>): number {
+	if (event.pointerType === 'mouse') return 1;
+	return Number.isFinite(event.pressure) ? Math.max(0, Math.min(1, event.pressure)) : 0;
+}
+
 /** Bound work waiting behind the single Worker call. Reserve room for a captured gesture to end. */
 export function createViewportInputQueue() {
 	const waiting: ExtensionViewportInput[] = [];
