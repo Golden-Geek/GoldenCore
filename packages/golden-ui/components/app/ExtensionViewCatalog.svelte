@@ -3,10 +3,9 @@
 	import type { WorkbenchSession } from '../../store/workbench.svelte';
 	import {
 		extensionViews,
-		EXTENSION_VIEW_PANEL,
+		openExtensionView,
 		updateExtensionViews
 	} from '../../store/extension-views.svelte';
-	import { getPanelByType, showPanel } from '../../store/ui-panels';
 	import {
 		registerNodeContextMenuContributor,
 		unregisterNodeContextMenuContributor
@@ -48,21 +47,7 @@
 						id: `extension-view:${view.id}`,
 						label: `Open ${view.label}`,
 						disabled: !session.isNodeEnabledInHierarchy(node.node_id),
-						action: () => {
-							const anchor = getPanelByType(EXTENSION_VIEW_PANEL) ?? getPanelByType('outliner');
-							showPanel({
-								panelType: EXTENSION_VIEW_PANEL,
-								panelId: `${EXTENSION_VIEW_PANEL}:${view.id}:${node.uuid}`,
-								title: `${view.label} · ${node.meta.label}`,
-								position: anchor
-									? {
-											referencePanelId: anchor.panelId,
-											direction: anchor.panelType === EXTENSION_VIEW_PANEL ? 'within' : 'right'
-										}
-									: undefined,
-								params: { editor: view.id, targetUuid: node.uuid }
-							});
-						}
+						action: () => openExtensionView(session, view, node)
 					}));
 			}
 		});

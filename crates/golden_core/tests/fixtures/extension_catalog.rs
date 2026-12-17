@@ -163,6 +163,39 @@ impl ProjectLifecycle for CatalogNode {
             .with_catalog_tree(move || NodeTree::new(Folder::new(&label)).with_child(settings.instantiate())))
     }
 
+    fn apply_extension_viewport_action(
+        engine: &mut golden_core::engine::Engine<Self>,
+        view: &golden_core::extensions::QualifiedId,
+        target: golden_core::node::NodeId,
+        action: &golden_core::extensions::ExtensionViewportAction,
+        input: golden_core::extensions::ExtensionViewportActionInput,
+    ) -> Result<(), String> {
+        use golden_core::extensions::ExtensionViewportActionInput;
+        if view.to_string() != "fixture.authored:meter" {
+            return Err("unknown fixture viewport".into());
+        }
+        let value = match (action.id().as_str(), input) {
+            ("brush", ExtensionViewportActionInput::Stroke { samples }) => {
+                (samples.last().ok_or("missing fixture sample")?.pressure * 10.0).round() as i32
+            }
+            ("clear", ExtensionViewportActionInput::Command) => 0,
+            _ => return Err("unknown fixture viewport action".into()),
+        };
+        let mut current = engine.nodes.get(target).and_then(|node| node.node_data().first_child);
+        while let Some(node) = current.and_then(|id| engine.nodes.get(id)) {
+            if node.node_data().meta.decl_id.0 == "value" {
+                engine.edits.push(golden_core::edit::Edit::SetParam {
+                    node: node.id(),
+                    value: golden_core::parameter::ParamValue::Int(value),
+                    behaviour: golden_core::parameter::ParameterEventBehaviour::Append,
+                });
+                return Ok(());
+            }
+            current = node.node_data().next_sibling;
+        }
+        Err("missing fixture value".into())
+    }
+
     fn apply_app_operation(
         engine: &mut golden_core::engine::Engine<Self>,
         namespace: &str,

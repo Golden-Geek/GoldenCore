@@ -73,6 +73,11 @@ impl RegistrySnapshot {
                 } else {
                     Vec::new()
                 },
+                actions: if self.viewport_write_granted(view) {
+                    view.declaration.actions.clone()
+                } else {
+                    Vec::new()
+                },
             })
         })
     }
@@ -97,7 +102,7 @@ impl RegistrySnapshot {
         view.declaration.edits.iter().find(|edit| &edit.tool == tool)
     }
 
-    fn viewport_write_granted(&self, view: &PreparedView) -> bool {
+    pub(crate) fn viewport_write_granted(&self, view: &PreparedView) -> bool {
         self.plan()
             .and_then(|plan| plan.active.get(&view.package))
             .is_some_and(|active| {

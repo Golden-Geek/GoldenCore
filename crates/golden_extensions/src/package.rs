@@ -590,10 +590,11 @@ impl PackageManifest {
                     "view field projection requires projectRead scoped to the view ID",
                 ));
             }
-            if !view.edits.is_empty() {
+            if !view.edits.is_empty() || !view.actions.is_empty() {
                 index_unique(&path, &view.edits, |edit| &edit.tool)?;
+                index_unique(&path, &view.actions, crate::ExtensionViewportAction::id)?;
                 if view.surface != crate::ExtensionViewSurface::Viewport
-                    || view.edits.len() > MAX_VIEW_FIELDS
+                    || view.edits.len() + view.actions.len() > MAX_VIEW_FIELDS
                     || ![PermissionKind::Command, PermissionKind::ProjectWrite]
                         .into_iter()
                         .all(|kind| {
@@ -605,6 +606,23 @@ impl PackageManifest {
                     return Err(invalid_package(
                         &path,
                         "viewport edits require command and projectWrite scoped to the view ID",
+                    ));
+                }
+                if view.actions.iter().any(|action| {
+                    use crate::ExtensionViewportAction::{Command, Stroke};
+                    view.edits.iter().any(|edit| &edit.tool == action.id())
+                        || match action {
+                            Stroke { max_samples, .. } => {
+                                !(1..=crate::MAX_VIEWPORT_STROKE_SAMPLES).contains(max_samples)
+                            }
+                            Command { label, .. } => {
+                                label.trim().is_empty() || label.len() > 128 || label.chars().any(char::is_control)
+                            }
+                        }
+                }) {
+                    return Err(invalid_package(
+                        &path,
+                        "invalid viewport action label, ID or sample limit",
                     ));
                 }
                 if view.edits.iter().any(|edit| {

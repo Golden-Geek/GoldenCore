@@ -10,6 +10,7 @@
 	import { appState } from '../../../store/workbench.svelte';
 	import ExtensionViewFrame from './ExtensionViewFrame.svelte';
 	import ExtensionViewportView from './ExtensionViewportView.svelte';
+	import { useExtensionViewportBackground } from './viewport-background';
 
 	let { params }: PanelProps = $props();
 	let panel = $state(untrack(() => params));
@@ -33,6 +34,10 @@
 			!session.loading.visible &&
 			session.isNodeEnabledInHierarchy(target.node_id)
 		)
+	);
+	const resolveBackground = useExtensionViewportBackground();
+	const Background = $derived(
+		view && target && session ? resolveBackground?.(view, target, session) : undefined
 	);
 	const parent = $derived(target ? session?.graph.state.parentById.get(target.node_id) : undefined);
 	const identity = $derived(
@@ -163,6 +168,8 @@
 			content={current?.content}
 			view={attachedView}
 			editableTools={view.editableTools}
+			viewportActions={view.actions}
+			background={Background && current ? background : undefined}
 			{sendGesture}
 			onFailure={reportRendererFailure} />
 	{:else if rendererKey && current && shellUrl && view}
@@ -192,6 +199,12 @@
 		</details>
 	{/if}
 </section>
+
+{#snippet background(onaspect: (aspect: number) => void)}
+	{#if Background && target && session}
+		<Background {target} {session} {onaspect} />
+	{/if}
+{/snippet}
 
 <style>
 	.extension-editor {

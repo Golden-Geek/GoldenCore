@@ -126,6 +126,32 @@ fn browser_fetch_metadata_cannot_bypass_origin_admission() {
     }
 }
 
+#[test]
+fn same_origin_browser_get_reuses_the_post_session() {
+    let policy = RequestAccessPolicy::new(&[], &[]).unwrap();
+    let host = "127.0.0.1:7010";
+    let local = host.parse().unwrap();
+    let mut bootstrap = request(host, Some("http://127.0.0.1:7010"));
+    bootstrap.path = "/api/ui/session".into();
+    let admission = policy.admit(&bootstrap, local).unwrap();
+    let sessions = SessionRegistry::new(golden_protocol::UiSessionCapabilities::ALL);
+    let session = sessions.bootstrap(&admission, Default::default(), None).unwrap();
+
+    let mut read = request(host, None);
+    read.path = "/api/ui/extension-views".into();
+    read.method = "GET".into();
+    read.headers
+        .insert("authorization".into(), format!("Bearer {}", session.token));
+    let native = policy.admit(&read, local).unwrap();
+    assert!(sessions.authenticate(&native, &read).is_err());
+    read.headers.insert("sec-fetch-site".into(), "same-origin".into());
+    let browser = policy.admit(&read, local).unwrap();
+    assert_eq!(browser, admission);
+    assert!(sessions.authenticate(&browser, &read).is_ok());
+    read.headers.insert("origin".into(), "http://127.0.0.1:9090".into());
+    assert!(policy.admit(&read, local).is_err());
+}
+
 fn exchange(build: impl FnOnce(std::net::SocketAddr) -> String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();

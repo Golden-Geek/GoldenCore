@@ -135,6 +135,23 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         None
     }
 
+    /// Applies an application edit declared by an authorized extension viewport.
+    /// The actor has checked the grants, target attachment and input bounds. The
+    /// application validates that the view/action belongs to its feature and
+    /// queues ordinary engine edits inside the host's atomic history boundary.
+    fn apply_extension_viewport_action(
+        _engine: &mut Engine<Self>,
+        _view: &crate::extensions::QualifiedId,
+        _target: crate::node::NodeId,
+        _action: &crate::extensions::ExtensionViewportAction,
+        _input: crate::extensions::ExtensionViewportActionInput,
+    ) -> Result<(), String>
+    where
+        Self: Sized,
+    {
+        Err("the application does not implement this viewport action".into())
+    }
+
     /// Prepares an admitted declarative contribution as an ordinary Golden blueprint.
     /// Preparation runs off the actor and may not acquire live resources or edit a project.
     fn prepare_extension_catalog(

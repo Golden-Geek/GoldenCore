@@ -22,6 +22,9 @@ pub struct ExtensionViewDeclaration {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ExtensionViewportEdit>>", optional)]
     pub edits: Vec<ExtensionViewportEdit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ExtensionViewportAction>>", optional)]
+    pub actions: Vec<ExtensionViewportAction>,
 }
 
 /// Selects the host-owned surface for a renderer.
@@ -89,6 +92,45 @@ pub enum ExtensionViewportAxis {
     Y,
 }
 
+/// Declares an action implemented by the application for this editor target.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ExtensionViewportAction {
+    Stroke { id: LocalId, max_samples: u32 },
+    Command { id: LocalId, label: String },
+}
+
+impl ExtensionViewportAction {
+    pub fn id(&self) -> &LocalId {
+        match self {
+            Self::Stroke { id, .. } | Self::Command { id, .. } => id,
+        }
+    }
+}
+
+pub const MAX_VIEWPORT_STROKE_SAMPLES: u32 = 256;
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionViewportSample {
+    pub x: f64,
+    pub y: f64,
+    pub pressure: f64,
+}
+
+/// One complete edit, submitted by the workbench on the live attachment.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ExtensionViewportActionInput {
+    Stroke { samples: Vec<ExtensionViewportSample> },
+    Command,
+}
+
 /// The workbench submits these on its ordinary, connection-owned edit path.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(tag = "phase", rename_all = "camelCase", deny_unknown_fields)]
@@ -105,6 +147,11 @@ pub enum ExtensionViewportGestureRequest {
     },
     End {
         gesture: uuid::Uuid,
+    },
+    Action {
+        view: ExtensionViewRequest,
+        action: LocalId,
+        input: ExtensionViewportActionInput,
     },
 }
 
@@ -166,6 +213,9 @@ pub struct ExtensionViewDescriptor {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<LocalId>>", optional)]
     pub editable_tools: Vec<LocalId>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ExtensionViewportAction>>", optional)]
+    pub actions: Vec<ExtensionViewportAction>,
 }
 
 /// The isolated renderer receives only the explicitly projected typed values.

@@ -10,8 +10,9 @@ use super::{
 };
 use crate::{
     extensions::{
-        Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionViewportAxis, ExtensionViewportEdit,
-        ExtensionViewportGestureRequest, QualifiedId,
+        Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionViewRequest, ExtensionViewportAction,
+        ExtensionViewportActionInput, ExtensionViewportAxis, ExtensionViewportEdit, ExtensionViewportGestureRequest,
+        LocalId, QualifiedId,
     },
     node::{DeclId, Node, NodeId, NodeUuid},
     parameter::{ParamValue, ParameterControlMode, ParameterSnapshot},
@@ -159,8 +160,77 @@ fn apply_gesture<T: ProjectLifecycle>(
             state.viewport_gesture(client, gesture).ok_or_else(stale_gesture)?;
             state.finish_extension_ui_session();
         }
+        ExtensionViewportGestureRequest::Action { view, action, input } => {
+            apply_action(state, client, &view, &action, input)?;
+        }
     }
     Ok(())
+}
+
+fn apply_action<T: ProjectLifecycle>(
+    state: &mut ProductionState<T>,
+    client: &UiClientLease,
+    view: &ExtensionViewRequest,
+    id: &LocalId,
+    input: ExtensionViewportActionInput,
+) -> Result<(), Diagnostic> {
+    if view.include_source || view.attachment.is_none() {
+        return Err(reject(
+            DiagnosticCode::InvalidPayload,
+            "viewport action requires an attached view",
+        ));
+    }
+    let (attachment, action, label) = {
+        let (prepared, _, attachment) = authorize_view(state, view).map_err(gesture_error)?;
+        let action = state
+            .engine
+            .extension_registry()
+            .filter(|registry| registry.viewport_write_granted(prepared))
+            .and_then(|_| prepared.declaration.actions.iter().find(|action| action.id() == id))
+            .ok_or_else(|| reject(DiagnosticCode::PermissionDenied, "the viewport action is not approved"))?;
+        let label = match (action, &input) {
+            (ExtensionViewportAction::Command { label, .. }, ExtensionViewportActionInput::Command) => label.clone(),
+            (ExtensionViewportAction::Stroke { max_samples, .. }, ExtensionViewportActionInput::Stroke { samples })
+                if (1..=*max_samples as usize).contains(&samples.len())
+                    && samples.iter().all(|sample| {
+                        [sample.x, sample.y, sample.pressure]
+                            .into_iter()
+                            .all(|value| (0.0..=1.0).contains(&value))
+                    }) =>
+            {
+                format!("Stroke in {}", prepared.declaration.label)
+            }
+            _ => return Err(reject(DiagnosticCode::InvalidPayload, "invalid viewport action input")),
+        };
+        (attachment, action.clone(), label)
+    };
+    if state.engine.has_active_edit_session() {
+        return Err(reject(
+            DiagnosticCode::Deferred,
+            "finish the active edit before committing a viewport action",
+        ));
+    }
+    let node = attachment.node;
+    let error = |message| crate::engine::EngineEditError::NodeMutationRejected {
+        edit_index: 0,
+        operation: "ExtensionViewportAction",
+        node,
+        node_type: "extension viewport".into(),
+        message,
+    };
+    state
+        .engine
+        .apply_implicit_ui_edit_session(
+            &label,
+            "__extension-viewport-action",
+            client.client_instance_id(),
+            |engine| {
+                T::apply_extension_viewport_action(engine, &view.id, node, &action, input).map_err(error)?;
+                engine.settle_edit_notifications(16)?;
+                T::settle_pending_operations(engine).map_err(error)
+            },
+        )
+        .map_err(|error| reject(DiagnosticCode::Rejected, error.to_string()))
 }
 
 fn editable_snapshot<T: Node>(engine: &Engine<T>, node: NodeId) -> Result<ParameterSnapshot, Diagnostic> {

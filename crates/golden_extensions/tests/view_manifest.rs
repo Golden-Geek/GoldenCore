@@ -90,3 +90,37 @@ fn viewport_edit_bindings_require_a_projected_numeric_field_and_both_scoped_perm
     edits.push(edits[0].clone());
     assert!(pack(valid, source).is_err());
 }
+
+#[test]
+fn viewport_actions_require_distinct_ids_bounded_strokes_and_scoped_permissions() {
+    let mut valid = manifest();
+    valid["permissions"] = json!([
+        {"kind": "projectRead", "scope": "meter", "required": true},
+        {"kind": "command", "scope": "meter", "required": false},
+        {"kind": "projectWrite", "scope": "meter", "required": false}
+    ]);
+    let view = &mut valid["views"][0];
+    view["surface"] = json!("viewport");
+    view["actions"] = json!([
+        {"kind": "stroke", "id": "brush", "maxSamples": 32},
+        {"kind": "command", "id": "clear", "label": "Clear"}
+    ]);
+    let source = b"export default () => 'Meter';".to_vec();
+    assert!(pack(valid.clone(), source.clone()).is_ok());
+    for (path, value) in [
+        ("/permissions/1/scope", json!("another-view")),
+        ("/views/0/surface", json!("text")),
+        ("/views/0/actions/0/maxSamples", json!(0)),
+        ("/views/0/actions/0/maxSamples", json!(257)),
+        ("/views/0/actions/1/label", json!("  ")),
+        ("/views/0/actions/1/id", json!("brush")),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert_eq!(
+            pack(invalid, source.clone()).err().unwrap().code,
+            DiagnosticCode::InvalidPackage,
+            "{path}"
+        );
+    }
+}

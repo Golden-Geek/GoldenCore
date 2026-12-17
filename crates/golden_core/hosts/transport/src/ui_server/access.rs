@@ -64,17 +64,21 @@ impl RequestAccessPolicy {
         }
 
         let Some(origin) = request.headers.get("origin") else {
-            if request.path.starts_with("/api/")
-                && request
-                    .headers
-                    .get("sec-fetch-site")
-                    .is_some_and(|site| !matches!(site.as_str(), "same-origin" | "none"))
-            {
-                return Err("cross-origin browser API requests require an admitted Origin");
-            }
-            // Native/headless peers share the configured listener's trusted-network boundary.
+            let origin = if request.path.starts_with("/api/") {
+                match request.headers.get("sec-fetch-site").map(String::as_str) {
+                    // Same-origin browser reads may omit Origin. Match the exact
+                    // origin used by the session bootstrap POST on this listener.
+                    Some("same-origin") if matches!(request.method.as_str(), "GET" | "HEAD") => {
+                        Some(host.origin().ascii_serialization())
+                    }
+                    None | Some("none" | "same-origin") => None,
+                    Some(_) => return Err("cross-origin browser API requests require an admitted Origin"),
+                }
+            } else {
+                None
+            };
             return Ok(RequestAdmission {
-                origin: None,
+                origin,
                 authority: host.authority().to_owned(),
             });
         };

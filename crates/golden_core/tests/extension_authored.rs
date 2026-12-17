@@ -256,8 +256,9 @@ fn nested_initializers_and_clear_commit_as_single_ordered_edits() {
 
 #[test]
 fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
-    use ExtensionViewportGestureRequest::{Begin, End, Update};
+    use ExtensionViewportGestureRequest::{Action, Begin, End, Update};
     use PermissionKind::{Command, ProjectRead, ProjectWrite};
+    use golden_core::extensions::{ExtensionViewportActionInput, ExtensionViewportSample};
 
     let directory = tempfile::tempdir().unwrap();
     let runtime = ProductionRuntime::with_extension_store(
@@ -275,7 +276,11 @@ fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
     definition["views"] = json!([{
         "id": "meter", "label": "Meter", "target": "fixture.authored:level", "module": "ui/meter.js",
         "surface": "viewport", "fields": ["value"],
-        "edits": [{"tool": "scale", "field": "value", "axis": "y", "min": 0, "max": 10}]
+        "edits": [{"tool": "scale", "field": "value", "axis": "y", "min": 0, "max": 10}],
+        "actions": [
+            {"kind": "stroke", "id": "brush", "maxSamples": 2},
+            {"kind": "command", "id": "clear", "label": "Clear"}
+        ]
     }]);
     let package = PackageArtifact::pack(
         serde_json::from_value::<PackageManifest>(definition).unwrap(),
@@ -343,8 +348,51 @@ fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
     };
     let authored_value = || value(child(&runtime, item.node_id, "value"));
     let original_undo = runtime.read_model().current_snapshot().history.undo_len;
+    let stroke = |view, pressure: Vec<f64>| Action {
+        view,
+        action: "brush".parse().unwrap(),
+        input: ExtensionViewportActionInput::Stroke {
+            samples: pressure
+                .into_iter()
+                .map(|pressure| ExtensionViewportSample {
+                    x: 0.1,
+                    y: 0.2,
+                    pressure,
+                })
+                .collect(),
+        },
+    };
+    let clear = || Action {
+        view: view.clone(),
+        action: "clear".parse().unwrap(),
+        input: ExtensionViewportActionInput::Command,
+    };
+    let mut stale = view.clone();
+    stale.attachment = Some(WireCounter::new(0));
+    assert_eq!(
+        send(&first, stroke(stale, vec![0.9])).error_code.as_deref(),
+        Some("stale_target")
+    );
+    for bad in [vec![0.4, 1.01], vec![0.4, 0.1, 0.4]] {
+        let rejected = send(&first, stroke(view.clone(), bad));
+        assert_eq!(rejected.error_code.as_deref(), Some("invalid_payload"));
+        assert_eq!(rejected.history.undo_len, original_undo);
+    }
+    let drawn = send(&first, stroke(view.clone(), vec![0.4, 0.9]));
+    assert!(drawn.success);
+    assert_eq!(drawn.history.undo_len, original_undo + 1);
+    assert_eq!(authored_value(), ParamValue::Int(9));
+    let cleared = send(&first, clear());
+    assert!(cleared.success);
+    assert_eq!(cleared.history.undo_len, original_undo + 2);
+    assert_eq!(authored_value(), ParamValue::Int(0));
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(authored_value(), ParamValue::Int(9));
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(authored_value(), ParamValue::Int(3));
     let gesture = "0c218c03-c8b4-4d95-9199-b5e807d0aa9c".parse().unwrap();
     assert!(send(&first, begin(gesture)).success);
+    assert_eq!(send(&first, clear()).error_code.as_deref(), Some("deferred"));
     assert_eq!(
         send(
             &replacement,
@@ -396,6 +444,18 @@ fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
         .success
     );
     manager.revoke_grant(&selection, &scope(ProjectWrite)).unwrap();
+    let updated = runtime.extension_registry().extension_views().next().unwrap();
+    let current_view = ExtensionViewRequest {
+        generation: updated.generation,
+        ..view.clone()
+    };
+    assert_eq!(
+        send(&replacement, stroke(current_view, vec![0.9]))
+            .error_code
+            .as_deref(),
+        Some("permission_denied")
+    );
+    assert!(updated.actions.is_empty());
     assert_eq!(
         send(
             &replacement,
