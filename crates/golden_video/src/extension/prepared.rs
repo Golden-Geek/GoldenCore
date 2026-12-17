@@ -123,6 +123,12 @@ impl PreparedVideoProgram {
         self.base.output_descriptor()
     }
 
+    /// Exact format and extent of the optional texture copied from an upstream pass.
+    pub fn texture_input_descriptor(&self) -> Option<TextureDescriptor> {
+        self.texture_input
+            .and_then(|slot| self.base.texture_input_descriptor(slot))
+    }
+
     /// Binds a prepared program to the host's currently admitted package generation.
     /// Keep a stable render-pass ID for this source instance across parameter changes.
     pub fn bind(
