@@ -3,11 +3,12 @@ use std::{cell::RefCell, collections::BTreeMap};
 use golden_core::{
     app::ProjectLifecycle,
     blueprints::BlueprintDecl,
+    edit::NodeTree,
     extensions::{
         AUTHORED_ITEM_KIND, ArchiveLimits, Cardinality, ContractDescriptor, ContractResult, Diagnostic, DiagnosticCode,
-        DiagnosticPhase, ExecutionClass, ExtensionBuilder, FallbackPolicy, FeatureBudget, Field, PackageArtifact,
-        Participation, PreparationPolicy, ResolvedContribution, RetirementPolicy, Schema, SchemaDocument,
-        SelectionScope, extension_blueprint_id,
+        DiagnosticPhase, ExecutionClass, ExtensionBuilder, ExtensionCatalogContext, FallbackPolicy, FeatureBudget,
+        Field, PackageArtifact, Participation, PreparationPolicy, ResolvedContribution, RetirementPolicy, Schema,
+        SchemaDocument, SelectionScope, extension_blueprint_id,
     },
     node::{Folder, Node, UserContainerRules},
 };
@@ -74,11 +75,18 @@ impl ProjectLifecycle for CatalogNode {
             output: empty,
             contribution: Some(SchemaDocument {
                 root: Schema::Record {
-                    fields: vec![Field {
-                        name: "label".into(),
-                        required: true,
-                        schema: Schema::String { max_bytes: 64 },
-                    }],
+                    fields: vec![
+                        Field {
+                            name: "label".into(),
+                            required: true,
+                            schema: Schema::String { max_bytes: 64 },
+                        },
+                        Field {
+                            name: "settings".into(),
+                            required: false,
+                            schema: Schema::String { max_bytes: 128 },
+                        },
+                    ],
                 },
                 definitions: Vec::new(),
             }),
@@ -122,10 +130,58 @@ impl ProjectLifecycle for CatalogNode {
             move || Folder::new(owned_label.clone()).into(),
         ))
     }
+
+    fn prepare_extension_catalog_with_context(
+        entry: &ResolvedContribution,
+        context: &ExtensionCatalogContext<'_>,
+    ) -> ContractResult<BlueprintDecl<Self>> {
+        let blueprint = Self::prepare_extension_catalog(entry)?;
+        let Some(settings) = entry
+            .declaration
+            .data
+            .as_ref()
+            .and_then(|data| data["settings"].as_str())
+        else {
+            return Ok(blueprint);
+        };
+        let settings = settings
+            .parse()
+            .ok()
+            .and_then(|id| context.authored_type(&id))
+            .ok_or_else(|| {
+                Box::new(Diagnostic::new(
+                    DiagnosticPhase::Prepare,
+                    DiagnosticCode::InvalidPayload,
+                    "settings must name an authored type from the contributing package",
+                ))
+            })?;
+        let label = blueprint.label.clone();
+        Ok(blueprint
+            .with_menu_path(["Templates"])
+            .with_catalog_parent_types(["extension_catalog_root"])
+            .with_icon("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3Crect%20width='12'%20height='12'/%3E%3C/svg%3E")
+            .with_catalog_tree(move || NodeTree::new(Folder::new(&label)).with_child(settings.instantiate())))
+    }
 }
 
 pub fn artifact(version: &str, label: &str) -> PackageArtifact {
     catalog_artifact("fixture.folders", version, label, None)
+}
+
+pub fn tree_artifact(package: &str, settings_owner: &str) -> PackageArtifact {
+    let mut manifest = catalog_artifact(package, "1.0.0", "Extension folder", None)
+        .manifest()
+        .clone();
+    manifest.contributes[0].data.as_mut().unwrap()["settings"] = json!(format!("{settings_owner}:settings"));
+    manifest.authored_types = serde_json::from_value(json!([{
+        "id": format!("{package}:settings"), "schema": 1, "label": "Settings",
+        "fields": [{
+            "id": "amount", "label": "Amount",
+            "definition": {"kind": "parameter", "default": {"Float": 0.5}}
+        }]
+    }]))
+    .unwrap();
+    PackageArtifact::pack(manifest, BTreeMap::new(), ArchiveLimits::default()).unwrap()
 }
 
 pub fn catalog_artifact(package: &str, version: &str, label: &str, provider: Option<&str>) -> PackageArtifact {

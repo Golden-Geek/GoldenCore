@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use crate::blueprints::{BlueprintDecl, BlueprintId, BlueprintInstanceMeta, BlueprintRegistry};
-use crate::edit::Edit;
+use crate::blueprints::{BlueprintDecl, BlueprintId, BlueprintInstanceMeta};
+use crate::edit::{Edit, NodeTree};
 use crate::extensions::{AUTHORED_ROW_TYPE, collection_row_item};
 use crate::node::{
     DeclId, FOLDER_NODE_TYPE, Node, NodeCreationContext, NodeId, USER_CONTEXT_NODE_TYPE, UserCreatableItem,
@@ -36,6 +36,27 @@ impl<T: Node> Engine<T> {
                     .is_some_and(|lease| lease.check().is_ok())
             })
         })
+    }
+
+    pub(crate) fn admitted_blueprint_for_parent(
+        &self,
+        blueprint_id: &BlueprintId,
+        parent: NodeId,
+    ) -> Option<&BlueprintDecl<T>> {
+        self.admitted_blueprint_decl(blueprint_id)
+            .filter(|blueprint| self.parent_matches_catalog_types(parent, blueprint.catalog_parent_types.as_deref()))
+    }
+
+    /// Prepares an active blueprint's authored subtree for a domain operation.
+    /// Insert the tree through the normal user-item edit to check the destination
+    /// and include it in the operation's history.
+    pub fn prepare_blueprint_catalog_tree(&self, node_type: &str, item_kind: &str) -> Option<NodeTree> {
+        let id = self.blueprints.catalog_blueprint_id(node_type)?;
+        let blueprint = self.admitted_blueprint_decl(&id)?;
+        if blueprint.item_kind != item_kind {
+            return None;
+        }
+        blueprint.instantiate_catalog_tree()
     }
 
     /// Returns runtime metadata for one blueprint instance root.
@@ -82,11 +103,7 @@ impl<T: Node> Engine<T> {
             items.push(collection_row_item());
         }
 
-        for item in self.blueprints.creatable_items() {
-            if self.parent_accepts_catalog_item_kind(parent, item.item_kind.as_str()) {
-                items.push(item);
-            }
-        }
+        items.extend(self.blueprint_catalog_items(parent));
         items
     }
 
@@ -122,11 +139,7 @@ impl<T: Node> Engine<T> {
             items.push(collection_row_item());
         }
 
-        for item in self.blueprints.creatable_items().into_iter() {
-            if self.parent_accepts_catalog_item_kind(parent, item.item_kind.as_str()) {
-                items.push(item);
-            }
-        }
+        items.extend(self.blueprint_catalog_items(parent));
         items
     }
 
@@ -179,8 +192,8 @@ impl<T: Node> Engine<T> {
         let preferred_label = label.unwrap_or(catalog_item.label);
         let resolved_label = self.next_unique_child_label(parent, preferred_label.as_str());
 
-        if let Some(blueprint_id) = BlueprintRegistry::<T>::parse_type_id(node_type.as_str()) {
-            if self.admitted_blueprint_decl(&blueprint_id).is_none() {
+        if let Some(blueprint_id) = self.blueprints.catalog_blueprint_id(&node_type) {
+            if self.admitted_blueprint_for_parent(&blueprint_id, parent).is_none() {
                 return Err(EngineEditError::UserItemTypeUnavailable {
                     edit_index: 0,
                     operation: "CreateCatalogItem",
@@ -235,7 +248,7 @@ impl<T: Node> Engine<T> {
         const OPERATION: &str = "CreateBlueprintInstance";
 
         let blueprint_id = BlueprintId::new(blueprint_id);
-        let Some(decl) = self.admitted_blueprint_decl(&blueprint_id) else {
+        let Some(decl) = self.admitted_blueprint_for_parent(&blueprint_id, parent) else {
             return Err(EngineEditError::UserItemTypeUnavailable {
                 edit_index,
                 operation: OPERATION,
@@ -247,8 +260,7 @@ impl<T: Node> Engine<T> {
         let blueprint_version = decl.version;
         let preferred_label = label.unwrap_or_else(|| decl.label.clone());
         let resolved_label = self.next_unique_child_label(parent, preferred_label.as_str());
-        if let Some(definition) = &decl.authored {
-            let mut tree = definition.instantiate();
+        if let Some(mut tree) = decl.instantiate_catalog_tree() {
             tree.node.node_data_mut().meta.label = resolved_label;
             return self.apply_add_user_item_tree(edit_index, tree, parent, prev_sibling, creation_context);
         }
@@ -287,6 +299,34 @@ impl<T: Node> Engine<T> {
             decl_index.insert(node.node_data().meta.decl_id.clone(), node_id);
         }
         Ok(decl_index)
+    }
+
+    fn blueprint_catalog_items(&self, parent: NodeId) -> Vec<UserCreatableItem> {
+        self.blueprints.creatable_items_matching(|blueprint| {
+            self.parent_accepts_blueprint_catalog_item(
+                parent,
+                &blueprint.item_kind,
+                blueprint.catalog_parent_types.as_deref(),
+            )
+        })
+    }
+
+    pub(crate) fn parent_accepts_blueprint_catalog_item(
+        &self,
+        parent: NodeId,
+        item_kind: &str,
+        parent_types: Option<&[String]>,
+    ) -> bool {
+        self.parent_matches_catalog_types(parent, parent_types)
+            && self.parent_accepts_catalog_item_kind(parent, item_kind)
+    }
+
+    fn parent_matches_catalog_types(&self, parent: NodeId, parent_types: Option<&[String]>) -> bool {
+        parent_types.is_none_or(|types| {
+            self.nodes
+                .get(parent)
+                .is_some_and(|node| types.iter().any(|kind| kind == node.get_type()))
+        })
     }
 
     pub(crate) fn parent_accepts_catalog_item_kind(&self, parent: NodeId, item_kind: &str) -> bool {

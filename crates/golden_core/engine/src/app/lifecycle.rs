@@ -3,7 +3,7 @@
 use super::{ProjectFileSpec, add_default_project_nodes};
 use crate::{
     engine::Engine,
-    extensions::{ContractResult, ExtensionBuilder, ModuleExtensions},
+    extensions::{ContractResult, ExtensionBuilder, ExtensionCatalogContext, ModuleExtensions},
     node::{DashboardNode, Folder, Node, NodeMeta},
 };
 
@@ -148,6 +148,17 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
             crate::extensions::DiagnosticCode::Unsupported,
             "application has no factory for this catalog contribution",
         )))
+    }
+
+    /// Prepares a catalog entry that can include checked settings from the contributing package.
+    fn prepare_extension_catalog_with_context(
+        entry: &crate::extensions::ResolvedContribution,
+        _context: &ExtensionCatalogContext<'_>,
+    ) -> ContractResult<crate::blueprints::BlueprintDecl<Self>>
+    where
+        Self: Sized,
+    {
+        Self::prepare_extension_catalog(entry)
     }
 
     /// Applies runtime-only engine setup that must run on every recreation.

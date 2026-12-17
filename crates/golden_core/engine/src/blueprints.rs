@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::edit::NodeTree;
 use crate::node::{DeclId, Node, NodeId, UserCreatableItem};
 use crate::parameter::ParamValue;
 
@@ -84,6 +85,7 @@ impl BlueprintInstanceMeta {
 }
 
 type InstantiateBlueprintFn<T> = dyn Fn() -> T + Send + Sync;
+type InstantiateCatalogTree = dyn Fn() -> NodeTree + Send + Sync;
 
 /// Blueprint declaration exposed as one dynamic node type in the unified catalog.
 pub struct BlueprintDecl<T: Node> {
@@ -98,7 +100,11 @@ pub struct BlueprintDecl<T: Node> {
     /// Optional default values keyed by decl id.
     pub defaults: HashMap<DeclId, ParamValue>,
     instantiate: Arc<InstantiateBlueprintFn<T>>,
-    pub(crate) authored: Option<Arc<crate::extensions::PreparedAuthoredType>>,
+    catalog_tree: Option<Arc<InstantiateCatalogTree>>,
+    pub(crate) unprefixed_catalog_id: bool,
+    pub(crate) catalog_parent_types: Option<Arc<[String]>>,
+    menu_path: Vec<String>,
+    icon: Option<String>,
 }
 
 impl<T: Node> Clone for BlueprintDecl<T> {
@@ -110,7 +116,11 @@ impl<T: Node> Clone for BlueprintDecl<T> {
             version: self.version,
             defaults: self.defaults.clone(),
             instantiate: self.instantiate.clone(),
-            authored: self.authored.clone(),
+            catalog_tree: self.catalog_tree.clone(),
+            unprefixed_catalog_id: self.unprefixed_catalog_id,
+            catalog_parent_types: self.catalog_parent_types.clone(),
+            menu_path: self.menu_path.clone(),
+            icon: self.icon.clone(),
         }
     }
 }
@@ -142,7 +152,11 @@ impl<T: Node> BlueprintDecl<T> {
             version: 1,
             defaults: HashMap::new(),
             instantiate: Arc::new(instantiate),
-            authored: None,
+            catalog_tree: None,
+            unprefixed_catalog_id: false,
+            catalog_parent_types: None,
+            menu_path: Vec::new(),
+            icon: None,
         }
     }
 
@@ -158,9 +172,59 @@ impl<T: Node> BlueprintDecl<T> {
         self
     }
 
-    /// Returns unified-catalog node type id (`blueprint::<id>`).
+    /// Builds a complete, ordinary authored subtree for this catalog item. The
+    /// detached factory must allocate fresh nodes on every call.
+    pub fn with_catalog_tree(mut self, instantiate: impl Fn() -> NodeTree + Send + Sync + 'static) -> Self {
+        self.catalog_tree = Some(Arc::new(instantiate));
+        self
+    }
+
+    /// Keeps a built-in item's existing catalog type when registering it as a blueprint.
+    pub fn with_unprefixed_catalog_id(mut self) -> Self {
+        self.unprefixed_catalog_id = true;
+        self
+    }
+
+    /// Limits generic Add Item creation to these actual parent node types, in
+    /// addition to the container's normal item-kind admission.
+    pub fn with_catalog_parent_types(mut self, types: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.catalog_parent_types = Some(types.into_iter().map(Into::into).collect::<Vec<_>>().into());
+        self
+    }
+
+    /// Places the item under the same menu categories on initial catalog reads and live updates.
+    pub fn with_menu_path(mut self, path: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.menu_path = path.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets the icon rendered by the standard Add menu.
+    pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// Returns the public menu entry for this blueprint.
+    pub fn catalog_item(&self) -> UserCreatableItem {
+        let item = UserCreatableItem::new(self.type_id(), &self.item_kind, &self.label)
+            .with_menu_path(self.menu_path.iter().cloned());
+        match &self.icon {
+            Some(icon) => item.with_icon(icon),
+            None => item,
+        }
+    }
+
+    pub(crate) fn instantiate_catalog_tree(&self) -> Option<NodeTree> {
+        self.catalog_tree.as_ref().map(|instantiate| instantiate())
+    }
+
+    /// Returns the node type advertised in the unified catalog.
     pub fn type_id(&self) -> String {
-        self.id.to_type_id()
+        if self.unprefixed_catalog_id {
+            self.id.to_string()
+        } else {
+            self.id.to_type_id()
+        }
     }
 
     /// Instantiates one runtime root node.
@@ -218,8 +282,18 @@ impl<T: Node> BlueprintRegistry<T> {
 
     /// Returns one blueprint declaration from a catalog node type id.
     pub fn blueprint_by_type_id(&self, node_type: &str) -> Option<&BlueprintDecl<T>> {
-        let id = Self::parse_type_id(node_type)?;
+        let id = self.catalog_blueprint_id(node_type)?;
         self.blueprint(&id)
+    }
+
+    pub(crate) fn catalog_blueprint_id(&self, node_type: &str) -> Option<BlueprintId> {
+        if let Some(id) = Self::parse_type_id(node_type) {
+            return Some(id);
+        }
+        let id = BlueprintId::new(node_type);
+        self.blueprint(&id)
+            .filter(|decl| decl.unprefixed_catalog_id)
+            .map(|_| id)
     }
 
     /// Returns all declarations.
@@ -229,10 +303,18 @@ impl<T: Node> BlueprintRegistry<T> {
 
     /// Returns declarations exposed as user-creatable catalog items.
     pub fn creatable_items(&self) -> Vec<UserCreatableItem> {
+        self.creatable_items_matching(|_| true)
+    }
+
+    pub(crate) fn creatable_items_matching(
+        &self,
+        accepts: impl Fn(&BlueprintDecl<T>) -> bool,
+    ) -> Vec<UserCreatableItem> {
         let mut items = self
             .blueprints
             .values()
-            .map(|decl| UserCreatableItem::new(decl.type_id(), decl.item_kind.clone(), decl.label.clone()))
+            .filter(|decl| accepts(decl))
+            .map(BlueprintDecl::catalog_item)
             .collect::<Vec<_>>();
         items.sort_by(|left, right| left.node_type.cmp(&right.node_type));
         items

@@ -30,10 +30,8 @@ mod project_choices;
 mod published;
 mod service;
 mod view;
-pub use authored::AUTHORED_ITEM_KIND;
-pub(crate) use authored::{
-    AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, PreparedAuthoredType, collection_row_item,
-};
+pub use authored::{AUTHORED_ITEM_KIND, PreparedAuthoredType};
+pub(crate) use authored::{AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, collection_row_item};
 pub(crate) use modifiers::{
     DecisionModifiers, modifier_selection_changed, modifier_selections, validate_modifier_candidate,
 };
@@ -49,6 +47,22 @@ type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
 type NativeHandler<I, O> = Box<dyn Fn(I) -> Result<O, String> + Send + Sync>;
 type GuestWire = (CompiledSchema, CompiledSchema);
+
+/// Checked authored declarations available to one package's catalog contribution.
+pub struct ExtensionCatalogContext<'a> {
+    pub(crate) package: &'a PackageId,
+    pub(crate) authored: &'a BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
+}
+
+impl ExtensionCatalogContext<'_> {
+    /// Resolves a settings declaration owned by the contributing package.
+    pub fn authored_type(&self, id: &QualifiedId) -> Option<Arc<PreparedAuthoredType>> {
+        if id.owner().as_str() != self.package.as_str() {
+            return None;
+        }
+        self.authored.get(id).cloned()
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PublishedRoutes {

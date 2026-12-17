@@ -16,11 +16,11 @@ use crate::{
     blueprints::BlueprintDecl,
     extensions::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
-        ExtensionActivationReview, ExtensionLease, ExtensionRegistryReport, GrantSet, HostPlatform, MAX_REGISTRATIONS,
-        ModifierSelection, PackageArtifact, PackageId, PackageOrigin, PackageProfile, PackageSelection, PackageStore,
-        Participation, PermissionKind, PermissionScope, PreparedAuthoredType, PublishedRoutes, QualifiedId,
-        RegistrySnapshot, ResolutionInput, ResolutionPlan, ResolvedPackage, SdkExport, WireCounter,
-        extension_blueprint_id,
+        ExtensionActivationReview, ExtensionCatalogContext, ExtensionLease, ExtensionRegistryReport, GrantSet,
+        HostPlatform, MAX_REGISTRATIONS, ModifierSelection, PackageArtifact, PackageId, PackageOrigin, PackageProfile,
+        PackageSelection, PackageStore, Participation, PermissionKind, PermissionScope, PreparedAuthoredType,
+        PublishedRoutes, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, ResolvedPackage, SdkExport,
+        WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestProgram, GuestScript, GuestWorker, QuotaPermit, RequestQuota},
         modifier_selections,
         native_helper::NativeHelperTrust,
@@ -1162,9 +1162,17 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     views: prepare_views(&plan, &artifacts)?,
                     modules: Default::default(),
                 };
-                let mut blueprints =
-                    prepare_blueprints::<T>(&base, &plan, |key| published.decisions.contains_key(key))?;
+                let mut blueprints = Vec::new();
                 let authored = prepare_authored(&base, &plan, &artifacts, &mut blueprints)?;
+                let catalog =
+                    prepare_blueprints::<T>(&base, &plan, &authored, |key| published.decisions.contains_key(key))?;
+                if blueprints.len() + catalog.len() > MAX_REGISTRATIONS {
+                    return Err(extension_error(
+                        DiagnosticCode::Deferred,
+                        "host extension catalog capacity exhausted",
+                    ));
+                }
+                blueprints.extend(catalog);
                 let mut prepare: BTreeSet<_> = base
                     .plan()
                     .map(|previous| plan.impact_from(previous).prepare.into_iter().collect())
@@ -1580,6 +1588,7 @@ fn prepare_authored<T: ProjectLifecycle>(
 fn prepare_blueprints<T: ProjectLifecycle>(
     base: &RegistrySnapshot,
     plan: &ResolutionPlan,
+    authored: &BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
     published: impl Fn(&crate::extensions::ContractKey) -> bool,
 ) -> ContractResult<Vec<BlueprintDecl<T>>> {
     let contributions = &plan.contributions;
@@ -1615,7 +1624,13 @@ fn prepare_blueprints<T: ProjectLifecycle>(
                 && entry.declaration.execution_class().is_none()
                 && base.is_catalog(&entry.key.contract)
             {
-                T::prepare_extension_catalog(entry)
+                T::prepare_extension_catalog_with_context(
+                    entry,
+                    &ExtensionCatalogContext {
+                        package: &entry.package.package,
+                        authored,
+                    },
+                )
             } else {
                 Err(extension_error(
                     DiagnosticCode::Unsupported,
@@ -1626,6 +1641,7 @@ fn prepare_blueprints<T: ProjectLifecycle>(
                 result
                     .map(|mut blueprint| {
                         blueprint.id = extension_blueprint_id(&entry.key.implementation);
+                        blueprint.unprefixed_catalog_id = false;
                         blueprint
                     })
                     .map_err(|mut diagnostic| {

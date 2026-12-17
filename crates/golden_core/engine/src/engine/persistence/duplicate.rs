@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::blueprints::{BlueprintInstanceMeta, BlueprintRegistry};
+use crate::blueprints::BlueprintInstanceMeta;
 use crate::edit::NodeTree;
 use crate::node::{
     DeclId, Node, NodeCreationContext, NodeId, NodeMeta, NodeReference, NodeUserPermissions, NodeUuid, UserNodeRole,
@@ -250,20 +250,22 @@ impl<T: Node> Engine<T> {
                 operation,
             );
         }
-        if let Some(blueprint_id) = BlueprintRegistry::<T>::parse_type_id(node_type) {
-            let declaration = self.admitted_blueprint_decl(&blueprint_id).ok_or_else(|| {
-                ProjectPersistenceError::Engine(EngineEditError::UserItemTypeUnavailable {
-                    edit_index: 0,
-                    operation,
-                    parent,
-                    node_type: node_type.to_string(),
-                })
-            })?;
-            if let Some(definition) = &declaration.authored {
+        if let Some(blueprint_id) = self.blueprints.catalog_blueprint_id(node_type) {
+            let declaration = self
+                .admitted_blueprint_for_parent(&blueprint_id, parent)
+                .ok_or_else(|| {
+                    ProjectPersistenceError::Engine(EngineEditError::UserItemTypeUnavailable {
+                        edit_index: 0,
+                        operation,
+                        parent,
+                        node_type: node_type.to_string(),
+                    })
+                })?;
+            if let Some(tree) = declaration.instantiate_catalog_tree() {
                 return self.prepare_user_item_subtree(
                     parent,
                     prev_sibling,
-                    definition.instantiate(),
+                    tree,
                     resolved_label,
                     initial_params,
                     operation,

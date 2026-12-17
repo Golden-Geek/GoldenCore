@@ -66,7 +66,8 @@ struct LiveCollection<'a> {
     max: u32,
 }
 
-pub(crate) struct PreparedAuthoredType {
+/// A checked Golden authored schema that can build fresh typed settings nodes.
+pub struct PreparedAuthoredType {
     definition: AuthoredType,
     pub(crate) identity: AuthoredTypeIdentity,
 }
@@ -89,17 +90,23 @@ impl PreparedAuthoredType {
 
     pub(crate) fn catalog_entry<T: Node + From<Folder>>(self: &Arc<Self>) -> BlueprintDecl<T> {
         let factory = Arc::clone(self);
-        let mut entry = BlueprintDecl::new(
+        let tree = Arc::clone(self);
+        BlueprintDecl::new(
             BlueprintId::new(format!("extensions::authored::{}", self.identity.id)),
             self.definition.label.clone(),
             AUTHORED_ITEM_KIND,
             move || factory.root().into(),
-        );
-        entry.authored = Some(self.clone());
-        entry
+        )
+        .with_catalog_tree(move || tree.instantiate())
     }
 
-    pub(crate) fn instantiate(&self) -> NodeTree {
+    /// The package's checked schema, including parameter types and defaults.
+    pub fn declaration(&self) -> &AuthoredType {
+        &self.definition
+    }
+
+    /// Builds this schema as fresh, ordinary Golden Folder and Parameter nodes.
+    pub fn instantiate(&self) -> NodeTree {
         self.folder_tree(self.root(), &self.definition.fields, &mut Vec::new())
     }
 

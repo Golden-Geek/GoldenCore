@@ -14,7 +14,7 @@ use crate::{
         AUTHORED_ROW_TYPE, AuthoredTypeIdentity, ContractResult, DiagnosticCode, PackageId, RegistrySnapshot,
         WireCounter, collection_row_item,
     },
-    node::{Node, UserCreatableItem},
+    node::Node,
 };
 
 use super::{
@@ -80,11 +80,10 @@ pub(super) fn prepare<T: ProjectLifecycle>(
         let items: Arc<[_]> = blueprints
             .iter()
             .map(|blueprint| {
-                UiCreatableUserItemDto::from(UserCreatableItem::new(
-                    blueprint.type_id(),
-                    blueprint.item_kind.clone(),
-                    blueprint.label.clone(),
-                ))
+                (
+                    UiCreatableUserItemDto::from(blueprint.catalog_item()),
+                    blueprint.catalog_parent_types.clone(),
+                )
             })
             .collect::<Vec<_>>()
             .into();
@@ -120,10 +119,14 @@ pub(super) fn prepare<T: ProjectLifecycle>(
                             let items = candidates
                                 .iter()
                                 .enumerate()
-                                .filter_map(|(index, item)| {
+                                .filter_map(|(index, (item, parent_types))| {
                                     state
                                         .engine
-                                        .parent_accepts_catalog_item_kind(*id, &item.item_kind)
+                                        .parent_accepts_blueprint_catalog_item(
+                                            *id,
+                                            &item.item_kind,
+                                            parent_types.as_deref(),
+                                        )
                                         .then_some(index)
                                 })
                                 .collect::<Vec<_>>();
@@ -175,7 +178,7 @@ pub(super) fn prepare<T: ProjectLifecycle>(
                     .iter()
                     .position(|item| item.node_type.starts_with(BLUEPRINT_TYPE_PREFIX))
                     .unwrap_or(next.len());
-                next.extend(accepted.into_iter().map(|index| items[index].clone()));
+                next.extend(accepted.into_iter().map(|index| items[index].0.clone()));
                 next[blueprint_start..].sort_by(|left, right| left.node_type.cmp(&right.node_type));
                 if next != node.creatable_user_items {
                     let patch = UiExtensionCatalogPatch {

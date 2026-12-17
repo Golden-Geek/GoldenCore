@@ -408,7 +408,19 @@ fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {
     let read = runtime.read_model();
     let history = read.current_snapshot().history.clone();
     let project = runtime.current_project_generation();
-    let artifact = fixture::artifact("1.0.0", "Extension folder");
+    let other = fixture::tree_artifact("fixture.other", "fixture.other");
+    let other = manager.stage(other.archive_bytes().to_vec()).unwrap();
+    manager.apply(ExtensionChange::Enable { selection: other }).unwrap();
+    let invalid = fixture::tree_artifact("fixture.folders", "fixture.other");
+    let refused = manager.stage(invalid.archive_bytes().to_vec()).unwrap();
+    assert_eq!(
+        manager
+            .apply(ExtensionChange::Enable { selection: refused })
+            .unwrap_err()
+            .code,
+        DiagnosticCode::InvalidPayload
+    );
+    let artifact = fixture::tree_artifact("fixture.folders", "fixture.folders");
     let selected = manager.stage(artifact.archive_bytes().to_vec()).unwrap();
     assert!(runtime.extension_registry().lease(&selected.package).is_none());
     manager
@@ -422,11 +434,14 @@ fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {
     assert_eq!(runtime.current_project_generation(), project);
     let visible = read.snapshot_for_scope(UiSubscriptionScope::WholeGraph);
     assert_eq!(visible.history, history);
-    assert!(visible.nodes.iter().any(|node| {
-        node.creatable_user_items
-            .iter()
-            .any(|item| item.node_type == CATALOG_TYPE)
-    }));
+    let item = visible
+        .nodes
+        .iter()
+        .flat_map(|node| &node.creatable_user_items)
+        .find(|item| item.node_type == CATALOG_TYPE)
+        .unwrap();
+    assert_eq!(item.menu_path, ["Templates"]);
+    assert!(item.icon.as_deref().unwrap().starts_with("data:image/svg+xml,"));
 
     runtime
         .replace_project(ProjectReplacement {
@@ -439,6 +454,29 @@ fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {
     assert!(std::sync::Arc::ptr_eq(&active, &runtime.extension_registry()));
     assert!(lease.check().is_ok());
     let root = runtime.capture_app(|engine| engine.root).unwrap();
+    runtime
+        .capture_app(|engine| {
+            let item = engine
+                .catalog_creatable_items(engine.root)
+                .into_iter()
+                .find(|item| item.node_type == CATALOG_TYPE)
+                .unwrap();
+            assert_eq!(item.menu_path, ["Templates"]);
+            assert!(item.icon.is_some());
+            assert!(engine.prepare_blueprint_catalog_tree(CATALOG_TYPE, "script").is_none());
+            let first = engine.prepare_blueprint_catalog_tree(CATALOG_TYPE, "folder").unwrap();
+            let second = engine.prepare_blueprint_catalog_tree(CATALOG_TYPE, "folder").unwrap();
+            assert_ne!(first.node.node_data().meta.uuid, second.node.node_data().meta.uuid);
+            assert_ne!(
+                first.children[0].node.node_data().meta.uuid,
+                second.children[0].node.node_data().meta.uuid
+            );
+            assert_eq!(
+                first.children[0].children[0].node.node_data().meta.decl_id.0.as_str(),
+                "amount"
+            );
+        })
+        .unwrap();
     let created = runtime
         .apply_ui_transaction(
             UiEditIntent::CreateUserItem {
@@ -451,6 +489,49 @@ fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {
         )
         .unwrap();
     assert!(created.acknowledgement.success, "{:?}", created.acknowledgement);
+    let restored_parent = created.acknowledgement.created_node.unwrap().node_id;
+    assert!(
+        runtime
+            .capture_app(move |engine| engine
+                .catalog_creatable_items(restored_parent)
+                .iter()
+                .all(|item| item.node_type != CATALOG_TYPE))
+            .unwrap()
+    );
+    let refused = runtime
+        .apply_ui_transaction(
+            UiEditIntent::CreateUserItem {
+                parent: restored_parent,
+                node_type: CATALOG_TYPE.into(),
+                label: None,
+                initial_params: Vec::new(),
+            },
+            None,
+        )
+        .unwrap();
+    assert!(!refused.acknowledgement.success);
+    let inspect = || {
+        runtime
+            .capture_app(|engine| {
+                use golden_core::{node::Node, parameter::ParamValue};
+                let wrapper = engine
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.node_data().meta.label == "Extension folder")
+                    .unwrap()
+                    .1;
+                let settings = wrapper.node_data().first_child.unwrap();
+                let identity = engine.authored_extension_type(settings).unwrap();
+                assert_eq!(identity.id.to_string(), "fixture.folders:settings");
+                let amount = engine.nodes.get(settings).unwrap().node_data().first_child.unwrap();
+                assert_eq!(
+                    engine.nodes.get(amount).unwrap().engine_param_snapshot().unwrap().value,
+                    ParamValue::Float(0.5)
+                );
+            })
+            .unwrap();
+    };
+    inspect();
     let before_removal = read.current_snapshot();
     manager
         .apply(ExtensionChange::Disable {
@@ -461,6 +542,12 @@ fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {
     let after_removal = read.current_snapshot();
     assert_eq!(after_removal.history, before_removal.history);
     assert_eq!(after_removal.nodes.len(), before_removal.nodes.len());
+    inspect();
+    assert!(
+        runtime
+            .capture_app(|engine| engine.prepare_blueprint_catalog_tree(CATALOG_TYPE, "folder").is_none())
+            .unwrap()
+    );
     assert!(!after_removal.nodes.iter().any(|node| {
         node.creatable_user_items
             .iter()
