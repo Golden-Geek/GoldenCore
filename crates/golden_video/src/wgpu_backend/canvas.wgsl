@@ -97,7 +97,8 @@ fn canvas_primitive(index: u32, uv: vec2f) -> vec4f {
         case 5u: { return canvas_color(index, min(u32(floor(point.x * 8.0)), 7u)); }
         case 6u: { return canvas_image(geometry.xy + point * geometry.zw) * canvas_color(index, 0u).a; }
         case 8u: {
-            let distance = length((point - 0.5) * 2.0);
+            let clip = shape_row(index, 3u);
+            let distance = length((clip.xy + point * clip.zw - 0.5) * 2.0);
             if distance > 1.0 { return vec4f(0.0); }
             if geometry.x < 1.0 {
                 coverage = 1.0 - smoothstep(geometry.x, 1.0, distance);

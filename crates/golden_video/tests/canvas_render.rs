@@ -103,6 +103,7 @@ fn brush_plan() -> RenderPlan {
                 solid(0.0, 1.0, 0.0, 1.0),
             )
             .unwrap(),
+            CanvasPrimitive::feathered_ellipse_at([1., 0.5], [0.08, 0.08], hard, solid(0., 0., 1., 1.)).unwrap(),
         ],
         Arc::new(image),
     )
@@ -164,6 +165,12 @@ fn verify_canvas_pixels(start: impl FnOnce(ReadbackSink) -> VideoRuntime) {
     assert_eq!(pixel(13, 7), [0, 0, 255]);
     assert!(pixel(29, 7)[2] < 180, "soft dab feathers before the hard dab edge");
     assert_eq!(pixel(15, 15), [0, 0, 0]);
+    assert_eq!(
+        pixel(31, 15),
+        [255, 0, 0],
+        "edge mark reaches the clipped canvas boundary"
+    );
+    assert_eq!(pixel(28, 15)[0], 0, "clipping does not shift the mark inward");
     assert!(pixel(2, 21)[1].abs_diff(188) <= 1);
     assert!(pixel(2, 21)[2].abs_diff(137) <= 1, "premultiplied painter order");
     assert!(pixel(15, 21)[0] > 180);

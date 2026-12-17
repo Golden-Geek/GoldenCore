@@ -429,7 +429,8 @@ float4 canvas_primitive(uint index, float2 uv) {
     }
     float coverage = 1.0;
     if (kind == 8) {
-        float distance = length((p - 0.5) * 2);
+        float4 clip = canvas_row(index, 3);
+        float distance = length((clip.xy + p * clip.zw - 0.5) * 2);
         if (distance > 1.0) return 0;
         if (geometry0.x < 1.0) coverage = 1.0 - smoothstep(geometry0.x, 1.0, distance);
     }

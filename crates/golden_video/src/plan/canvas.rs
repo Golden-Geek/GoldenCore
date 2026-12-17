@@ -127,6 +127,40 @@ impl CanvasPrimitive {
     pub fn feathered_ellipse(bounds: UnitRect, hardness: Opacity, paint: CanvasPaint) -> Option<Self> {
         let mut result = Self::new(CanvasShape::FeatheredEllipse, bounds, paint)?;
         result.geometry[0][0] = hardness.get();
+        result.geometry[1] = [0., 0., 1., 1.];
+        Some(result)
+    }
+
+    /// A mark centered in normalized canvas coordinates, clipped at the canvas edges.
+    /// The visible portion retains the original ellipse and feathering.
+    pub fn feathered_ellipse_at(
+        center: [f32; 2],
+        radii: [f32; 2],
+        hardness: Opacity,
+        paint: CanvasPaint,
+    ) -> Option<Self> {
+        if !center.iter().all(|coordinate| (0.0..=1.0).contains(coordinate))
+            || !radii.iter().all(|radius| (1.0 / 16384.0..=1.0).contains(radius))
+        {
+            return None;
+        }
+        let [cx, cy] = center;
+        let [rx, ry] = radii;
+        let original = [cx - rx, cy - ry];
+        let [x, y] = original.map(|edge| edge.max(0.));
+        let bounds = UnitRect {
+            x,
+            y,
+            width: (cx + rx).min(1.) - x,
+            height: (cy + ry).min(1.) - y,
+        };
+        let mut result = Self::feathered_ellipse(bounds, hardness, paint)?;
+        result.geometry[1] = [
+            (x - original[0]) / (2. * rx),
+            (y - original[1]) / (2. * ry),
+            bounds.width / (2. * rx),
+            bounds.height / (2. * ry),
+        ];
         Some(result)
     }
 
