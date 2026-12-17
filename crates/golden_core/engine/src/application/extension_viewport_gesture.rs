@@ -12,7 +12,7 @@ use crate::{
     extensions::{
         Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionViewRequest, ExtensionViewportAction,
         ExtensionViewportActionInput, ExtensionViewportAxis, ExtensionViewportEdit, ExtensionViewportGestureRequest,
-        LocalId, QualifiedId,
+        ExtensionViewportPointer, ExtensionViewportSample, LocalId, PermissionKind, QualifiedId,
     },
     node::{DeclId, Node, NodeId, NodeUuid},
     parameter::{ParamValue, ParameterControlMode, ParameterSnapshot},
@@ -163,6 +163,52 @@ fn apply_gesture<T: ProjectLifecycle>(
         ExtensionViewportGestureRequest::Action { view, action, input } => {
             apply_action(state, client, &view, &action, input)?;
         }
+        ExtensionViewportGestureRequest::Pointer {
+            view,
+            tool,
+            gesture,
+            input,
+        } => {
+            if view.include_source || view.attachment.is_none() {
+                return Err(reject(
+                    DiagnosticCode::InvalidPayload,
+                    "pointer input requires an attached view",
+                ));
+            }
+            if let ExtensionViewportPointer::Begin { sample } | ExtensionViewportPointer::Move { sample } = &input
+                && !sample.is_normalized()
+            {
+                return Err(reject(
+                    DiagnosticCode::InvalidPayload,
+                    "invalid normalized viewport sample",
+                ));
+            }
+            let (prepared, _, attachment) = authorize_view(state, &view).map_err(gesture_error)?;
+            let approved = state.engine.extension_registry().is_some_and(|registry| {
+                registry.viewport_permission(prepared, PermissionKind::Command)
+                    && prepared
+                        .declaration
+                        .actions
+                        .iter()
+                        .any(|action| matches!(action, ExtensionViewportAction::Pointer { id } if id == &tool))
+            });
+            if !approved {
+                return Err(reject(
+                    DiagnosticCode::PermissionDenied,
+                    "the viewport pointer tool is not approved",
+                ));
+            }
+            T::apply_extension_viewport_pointer(
+                &state.engine,
+                &view.id,
+                attachment.node,
+                &tool,
+                client,
+                gesture,
+                input,
+            )
+            .map_err(|error| reject(DiagnosticCode::Rejected, error))?;
+        }
     }
     Ok(())
 }
@@ -192,11 +238,7 @@ fn apply_action<T: ProjectLifecycle>(
             (ExtensionViewportAction::Command { label, .. }, ExtensionViewportActionInput::Command) => label.clone(),
             (ExtensionViewportAction::Stroke { max_samples, .. }, ExtensionViewportActionInput::Stroke { samples })
                 if (1..=*max_samples as usize).contains(&samples.len())
-                    && samples.iter().all(|sample| {
-                        [sample.x, sample.y, sample.pressure]
-                            .into_iter()
-                            .all(|value| (0.0..=1.0).contains(&value))
-                    }) =>
+                    && samples.iter().all(ExtensionViewportSample::is_normalized) =>
             {
                 format!("Stroke in {}", prepared.declaration.label)
             }

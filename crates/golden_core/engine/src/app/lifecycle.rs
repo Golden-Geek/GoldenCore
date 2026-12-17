@@ -152,6 +152,24 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         Err("the application does not implement this viewport action".into())
     }
 
+    /// Routes an approved pointer sample to transient application state. The view and
+    /// target have been authorized on the actor. The application fences continuing
+    /// input by the gesture, client lifetime, and the consuming feature's lifetime.
+    fn apply_extension_viewport_pointer(
+        _engine: &Engine<Self>,
+        _view: &crate::extensions::QualifiedId,
+        _target: crate::node::NodeId,
+        _tool: &crate::extensions::LocalId,
+        _client: &crate::application::UiClientLease,
+        _gesture: uuid::Uuid,
+        _input: crate::extensions::ExtensionViewportPointer,
+    ) -> Result<(), String>
+    where
+        Self: Sized,
+    {
+        Err("the application does not implement this viewport pointer tool".into())
+    }
+
     /// Prepares an admitted declarative contribution as an ordinary Golden blueprint.
     /// Preparation runs off the actor and may not acquire live resources or edit a project.
     fn prepare_extension_catalog(

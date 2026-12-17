@@ -8,6 +8,10 @@ use crate::{AlphaMode, ColorEncoding, Extent2D, PassId, TextureDescriptor, Textu
 
 use super::{Access, Binding, ComputeError, ComputeProgram, ComputeResource, Prepared, PreparedPass};
 
+#[cfg(test)]
+#[path = "tests/live_uniform.rs"]
+mod tests;
+
 #[cfg(feature = "extensions")]
 use {golden_extensions::WireCounter, golden_io::RevisionGuard};
 
@@ -230,10 +234,27 @@ impl ComputeInvocation {
 type Uniforms = Arc<BTreeMap<usize, Box<[u8]>>>;
 
 /// One fixed-size uniform stream shared by an input producer and the renderer.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LiveUniform {
     bytes: usize,
-    state: Arc<Mutex<(u64, Arc<[u8]>)>>,
+    neutral: Arc<[u8]>,
+    state: Arc<Mutex<UniformFrame>>,
+}
+
+#[derive(Clone)]
+struct UniformFrame {
+    data: Arc<[u8]>,
+    valid: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    published: bool,
+}
+
+impl std::fmt::Debug for LiveUniform {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LiveUniform")
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LiveUniform {
@@ -242,14 +263,38 @@ impl LiveUniform {
         if !(16..=4096).contains(&bytes) || !bytes.is_multiple_of(16) {
             return Err(ComputeError::Definition("Invalid transient uniform size".into()));
         }
+        let neutral: Arc<[u8]> = vec![0; bytes].into();
         Ok(Self {
             bytes,
-            state: Arc::new(Mutex::new((0, vec![0; bytes].into()))),
+            state: Arc::new(Mutex::new(UniformFrame {
+                data: neutral.clone(),
+                valid: None,
+                published: false,
+            })),
+            neutral,
         })
     }
 
     /// Publish input for the next primary tick. Readers only observe complete blocks.
     pub fn publish(&self, data: Vec<u8>) -> Result<(), ComputeError> {
+        self.publish_frame(data, None)
+    }
+
+    /// Publish input which returns to zeroes when its lifetime ends. The predicate
+    /// runs on the render worker and must only read nonblocking lifetime signals.
+    pub fn publish_while(
+        &self,
+        data: Vec<u8>,
+        valid: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<(), ComputeError> {
+        self.publish_frame(data, Some(Arc::new(valid)))
+    }
+
+    fn publish_frame(
+        &self,
+        data: Vec<u8>,
+        valid: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> Result<(), ComputeError> {
         if data.len() != self.bytes {
             return Err(ComputeError::Definition(
                 "Invalid transient uniform payload size".into(),
@@ -259,8 +304,11 @@ impl LiveUniform {
             .state
             .lock()
             .map_err(|_| ComputeError::Backend("Transient uniform is unavailable".into()))?;
-        state.0 = state.0.wrapping_add(1).max(1);
-        state.1 = data.into();
+        *state = UniformFrame {
+            data: data.into(),
+            valid,
+            published: true,
+        };
         Ok(())
     }
 }
@@ -295,15 +343,21 @@ impl UniformState {
         let Some((index, input)) = &invocation.live_uniform else {
             return false;
         };
-        let Ok(state) = input.state.lock() else { return false };
-        let (revision, data) = (state.0, state.1.clone());
-        drop(state);
+        let frame = match input.state.lock() {
+            Ok(state) => state.clone(),
+            Err(_) => return false,
+        };
+        let data = if frame.valid.is_none_or(|valid| valid()) {
+            frame.data
+        } else {
+            input.neutral.clone()
+        };
         if self.live.as_ref().is_some_and(|current| Arc::ptr_eq(current, &data)) {
             return false;
         }
         write(*index, &data);
         self.live = Some(data);
-        revision != 0
+        frame.published
     }
 }
 

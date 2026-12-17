@@ -141,12 +141,13 @@ impl PortableCompute {
             encoder.copy_texture_to_texture(input.as_image_copy(), target.as_image_copy(), target.size());
         }
         let resources = &self.resources;
-        self.force_step = self.uniforms.update(invocation, |index, bytes| {
+        let changed = self.uniforms.update(invocation, |index, bytes| {
             let Resource::Buffer(buffer) = &resources[index] else {
                 unreachable!("validated uniform index")
             };
             queue.write_buffer(buffer, 0, bytes);
         });
+        self.force_step = changed && !invocation.uses_primary_ticks();
         self.record(encoder, time, invocation.paused, invocation.reset_revision);
     }
 

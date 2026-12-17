@@ -103,12 +103,13 @@ pub enum ExtensionViewportAxis {
 pub enum ExtensionViewportAction {
     Stroke { id: LocalId, max_samples: u32 },
     Command { id: LocalId, label: String },
+    Pointer { id: LocalId },
 }
 
 impl ExtensionViewportAction {
     pub fn id(&self) -> &LocalId {
         match self {
-            Self::Stroke { id, .. } | Self::Command { id, .. } => id,
+            Self::Stroke { id, .. } | Self::Command { id, .. } | Self::Pointer { id } => id,
         }
     }
 }
@@ -121,6 +122,24 @@ pub struct ExtensionViewportSample {
     pub x: f64,
     pub y: f64,
     pub pressure: f64,
+}
+
+impl ExtensionViewportSample {
+    pub fn is_normalized(&self) -> bool {
+        [self.x, self.y, self.pressure]
+            .into_iter()
+            .all(|value| (0.0..=1.0).contains(&value))
+    }
+}
+
+/// Transient pointer input delivered to an application feature on the control actor.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "phase", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ExtensionViewportPointer {
+    Begin { sample: ExtensionViewportSample },
+    Move { sample: ExtensionViewportSample },
+    End,
+    Cancel,
 }
 
 /// One complete edit, submitted by the workbench on the live attachment.
@@ -152,6 +171,12 @@ pub enum ExtensionViewportGestureRequest {
         view: ExtensionViewRequest,
         action: LocalId,
         input: ExtensionViewportActionInput,
+    },
+    Pointer {
+        view: ExtensionViewRequest,
+        tool: LocalId,
+        gesture: uuid::Uuid,
+        input: ExtensionViewportPointer,
     },
 }
 

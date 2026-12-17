@@ -73,11 +73,19 @@ impl RegistrySnapshot {
                 } else {
                     Vec::new()
                 },
-                actions: if self.viewport_write_granted(view) {
-                    view.declaration.actions.clone()
-                } else {
-                    Vec::new()
-                },
+                actions: view
+                    .declaration
+                    .actions
+                    .iter()
+                    .filter(|action| {
+                        if matches!(action, ExtensionViewportAction::Pointer { .. }) {
+                            self.viewport_permission(view, PermissionKind::Command)
+                        } else {
+                            self.viewport_write_granted(view)
+                        }
+                    })
+                    .cloned()
+                    .collect(),
             })
         })
     }
@@ -103,17 +111,18 @@ impl RegistrySnapshot {
     }
 
     pub(crate) fn viewport_write_granted(&self, view: &PreparedView) -> bool {
+        self.viewport_permission(view, PermissionKind::Command)
+            && self.viewport_permission(view, PermissionKind::ProjectWrite)
+    }
+
+    pub(crate) fn viewport_permission(&self, view: &PreparedView, kind: PermissionKind) -> bool {
         self.plan()
             .and_then(|plan| plan.active.get(&view.package))
             .is_some_and(|active| {
-                [PermissionKind::Command, PermissionKind::ProjectWrite]
-                    .into_iter()
-                    .all(|kind| {
-                        active
-                            .grants
-                            .iter()
-                            .any(|grant| grant.kind == kind && grant.scope == view.declaration.id)
-                    })
+                active
+                    .grants
+                    .iter()
+                    .any(|grant| grant.kind == kind && grant.scope == view.declaration.id)
             })
     }
 }

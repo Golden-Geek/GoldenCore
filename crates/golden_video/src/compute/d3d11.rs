@@ -137,13 +137,14 @@ impl NativeCompute {
             self.imported_slot = Some(slot);
         }
         let resources = &self.resources;
-        self.force_step = self.uniforms.update(invocation, |index, bytes| {
+        let changed = self.uniforms.update(invocation, |index, bytes| {
             let Resource::Uniform(buffer) = &resources[index] else {
                 unreachable!("validated uniform index")
             };
             // SAFETY: this block matches the retained constant buffer size and the caller owns the context.
             unsafe { context.UpdateSubresource(buffer, 0, None, bytes.as_ptr().cast(), 0, 0) };
         });
+        self.force_step = changed && !invocation.uses_primary_ticks();
         // SAFETY: the caller supplied the context of these resources and reserved its slots.
         unsafe { self.record(context, time, invocation.paused, invocation.reset_revision) }
     }

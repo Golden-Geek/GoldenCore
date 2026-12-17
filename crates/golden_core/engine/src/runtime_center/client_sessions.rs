@@ -41,6 +41,11 @@ impl UiClientLease {
     pub fn client_instance_id(&self) -> Option<&str> {
         self.client_instance_id.as_deref()
     }
+
+    /// Compares the physical connection and its bound workbench identity.
+    pub fn same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.closed, &other.closed) && self.client_instance_id == other.client_instance_id
+    }
 }
 
 pub(super) struct UiSessionLease {

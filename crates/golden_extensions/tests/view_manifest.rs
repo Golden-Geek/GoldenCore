@@ -124,3 +124,29 @@ fn viewport_actions_require_distinct_ids_bounded_strokes_and_scoped_permissions(
         );
     }
 }
+
+#[test]
+fn transient_pointer_requires_the_views_command_scope_without_project_write() {
+    let mut valid = manifest();
+    valid["permissions"] = json!([
+        {"kind": "projectRead", "scope": "meter", "required": true},
+        {"kind": "command", "scope": "meter", "required": false}
+    ]);
+    valid["views"][0]["surface"] = json!("viewport");
+    valid["views"][0]["actions"] = json!([{"kind": "pointer", "id": "attract"}]);
+    let source = b"export default () => 'Meter';".to_vec();
+    assert!(pack(valid.clone(), source.clone()).is_ok());
+
+    let mut wrong_scope = valid.clone();
+    wrong_scope["permissions"][1]["scope"] = json!("another-view");
+    assert_eq!(
+        pack(wrong_scope, source.clone()).err().unwrap().code,
+        DiagnosticCode::InvalidPackage
+    );
+
+    valid["views"][0]["actions"] = json!([
+        {"kind": "pointer", "id": "attract"},
+        {"kind": "command", "id": "clear", "label": "Clear"}
+    ]);
+    assert_eq!(pack(valid, source).err().unwrap().code, DiagnosticCode::InvalidPackage);
+}

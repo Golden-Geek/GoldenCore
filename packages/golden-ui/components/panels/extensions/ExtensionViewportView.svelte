@@ -16,6 +16,7 @@
 	import { createViewportPointer } from '../../viewport/pointer';
 	import ExtensionViewFrame from './ExtensionViewFrame.svelte';
 	import { startViewportEdit } from './viewport-edit';
+	import { startViewportPointer } from './viewport-pointer';
 	import { hitViewportTool, viewportPressure } from './viewport-presentation';
 
 	type PointerSample = ViewPoint & { pressure: number };
@@ -63,6 +64,7 @@
 	let failure = $state(false);
 	let editFailure = $state<string>();
 	let edit = $state.raw<ReturnType<typeof startViewportEdit>>();
+	let live = $state.raw<ReturnType<typeof startViewportPointer>>();
 	let pendingAction = $state<string>();
 
 	async function commit(view: ExtensionViewRequest, action: string, input: ExtensionViewportActionInput) {
@@ -113,6 +115,8 @@
 		const stroke = capture.stroke;
 		const sent = send(phase, capture.last);
 		edit?.finish(phase === 'cancel');
+		live?.finish(phase === 'cancel');
+		live = undefined;
 		capture = undefined;
 		if (phase === 'end' && sent && stroke) {
 			void commit(stroke.view, stroke.action, { kind: 'stroke', samples: $state.snapshot(stroke.samples) });
@@ -123,12 +127,16 @@
 		extent: () => ({ width: 1, height: 1 }),
 		ghost: () => {},
 		move: (point, event) => {
-			if (capture?.stroke && !event.isTrusted) return;
+			if ((capture?.stroke || live) && !event.isTrusted) return;
+			if (live && event.type === 'pointerup') return;
 			const pressure = event.type === 'pointerup' && capture?.stroke
 				? capture.last.pressure
 				: viewportPressure(event);
 			if (!send('move', { ...point, pressure })) pointer.cancel();
-			else if (capture) edit?.update(capture.last);
+			else if (capture) {
+				edit?.update(capture.last);
+				live?.update(capture.last);
+			}
 		},
 		finish: () => finish('end'),
 		stop: () => finish('cancel')
@@ -154,6 +162,15 @@
 			? viewportActions.find((action) => action.kind === 'stroke' && action.id === tool.id)
 			: undefined;
 		const attachedRenderer = rendererKey;
+		const liveInput = tool.delivery === 'latest' && viewportActions.some(
+			(action) => action.kind === 'pointer' && action.id === tool.id
+		);
+		const gesture = ++nextGesture;
+		function showFailure(error: unknown) {
+			if (rendererKey !== attachedRenderer || (capture && capture.gesture !== gesture)) return;
+			editFailure = error instanceof Error ? error.message : String(error);
+			pointer.cancel();
+		}
 		pointer.start(event, {
 			selectable: true,
 			editable: true,
@@ -162,7 +179,7 @@
 				editFailure = undefined;
 				const sample = { ...point, pressure: viewportPressure(event) };
 				capture = {
-					tool, aspect: outputAspect ?? prepared.aspect, gesture: ++nextGesture, last: sample,
+					tool, aspect: outputAspect ?? prepared.aspect, gesture, last: sample,
 					stroke: action?.kind === 'stroke' && view
 						? { action: action.id, limit: action.maxSamples, view, samples: [] }
 						: undefined
@@ -176,14 +193,11 @@
 						sendGesture,
 						view,
 						tool.id,
-						(error) => {
-							if (rendererKey !== attachedRenderer) return;
-							editFailure = error instanceof Error ? error.message : String(error);
-							pointer.cancel();
-						},
+						showFailure,
 						() => { edit = undefined; }
 					);
 				}
+				if (liveInput && view) live = startViewportPointer(sendGesture, view, tool.id, capture.last, showFailure);
 				return true;
 			}
 		});
@@ -216,6 +230,7 @@
 		if (
 			!visibility.visible ||
 			(tool && edit && !editableTools?.includes(tool)) ||
+			(tool && live && !viewportActions.some((action) => action.kind === 'pointer' && action.id === tool)) ||
 			(stroke && !viewportActions.some((action) => action.kind === 'stroke' && action.id === stroke.action))
 		) {
 			untrack(pointer.cancel);
@@ -270,7 +285,7 @@
 			bind:this={canvas}
 			onpointerdown={start}
 			onpointermove={pointer.move}
-			onpointerup={(event) => { if (!capture?.stroke || event.isTrusted) pointer.release(event); }}
+			onpointerup={(event) => { if ((!capture?.stroke && !live) || event.isTrusted) pointer.release(event); }}
 			onpointercancel={(event) => pointer.release(event, true)}
 			onlostpointercapture={(event) => pointer.release(event, true)}>
 			{#each frame?.overlays ?? [] as overlay}

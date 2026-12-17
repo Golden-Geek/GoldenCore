@@ -4,4 +4,4 @@ import type { LocalId } from "./LocalId";
 /**
  * Declares an action implemented by the application for this editor target.
  */
-export type ExtensionViewportAction = { "kind": "stroke", id: LocalId, maxSamples: number, } | { "kind": "command", id: LocalId, label: string, };
+export type ExtensionViewportAction = { "kind": "stroke", id: LocalId, maxSamples: number, } | { "kind": "command", id: LocalId, label: string, } | { "kind": "pointer", id: LocalId, };
