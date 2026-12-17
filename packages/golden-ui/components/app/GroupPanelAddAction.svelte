@@ -3,6 +3,7 @@
 	import ContextMenu from '../common/ContextMenu.svelte';
 	import type { ContextMenuAnchor, ContextMenuItem } from '../common/context-menu';
 	import addTabIcon from '../../style/icons/panels/add_tab.svg';
+	import folderIcon from '../../style/icons/node/folder.svg';
 
 	let {
 		availablePanels = [],
@@ -60,6 +61,7 @@
 		const submenus: ContextMenuItem[] = categories.map((category) => ({
 			id: `category:${category}`,
 			label: category,
+			icon: folderIcon,
 			submenu: byCategory.get(category) ?? []
 		}));
 

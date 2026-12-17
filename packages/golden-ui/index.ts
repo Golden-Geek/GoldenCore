@@ -207,6 +207,7 @@ export type {
 	PanelDockDirection,
 	PanelExports,
 	PanelHandle,
+	PanelMenuOverrides,
 	PanelParams,
 	PanelProps,
 	PanelQuery,

@@ -32,6 +32,7 @@
 		PanelDefinition,
 		PanelExports,
 		PanelHandle,
+		PanelMenuOverrides,
 		PanelParams,
 		PanelQuery,
 		PanelSpawnPosition,
@@ -72,8 +73,9 @@
 	import warningsIcon from '../../style/icons/warning.svg';
 	import textEditorIcon from '../../style/icons/node/script.svg';
 
-	let { userPanels, initialPanels, nodeIcons } = $props<{
+	let { userPanels, panelMenu, initialPanels, nodeIcons } = $props<{
 		userPanels?: UserPanelDefinitionMap;
+		panelMenu?: PanelMenuOverrides;
 		initialPanels?: PanelSpawnRequest[];
 		nodeIcons?: NodeIconSet;
 	}>();
@@ -227,6 +229,15 @@
 						definition.panelType !== PRESET_MATRIX_PANEL) ||
 					presetManagerNode(appState.session?.graph.state ?? null)
 			)
+			.map((definition) => {
+				const override = panelMenu?.[definition.panelType];
+				if (!override) return definition;
+				return {
+					...definition,
+					title: override.title ?? definition.title,
+					category: override.category ?? definition.category
+				};
+			})
 			.sort((first, second) => first.title.localeCompare(second.title))
 	);
 

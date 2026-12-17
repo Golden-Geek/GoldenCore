@@ -59,6 +59,11 @@ export interface UserPanelDefinition {
 
 export type UserPanelDefinitionMap = Record<string, UserPanelDefinition | PanelComponent>;
 
+/** Add-menu presentation keyed by panel type. */
+export type PanelMenuOverrides = Readonly<
+	Partial<Record<string, Partial<Pick<PanelDefinition, 'title' | 'category'>>>>
+>;
+
 export interface PanelSpawnPosition {
 	referencePanelId?: string;
 	direction?: PanelDockDirection;

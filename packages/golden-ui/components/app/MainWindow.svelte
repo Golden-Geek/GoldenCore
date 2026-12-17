@@ -6,7 +6,11 @@
 	import ExtensionViewCatalog from './ExtensionViewCatalog.svelte';
 	import { appState } from '../../store/workbench.svelte';
 	import AppFooter from './AppFooter.svelte';
-	import type { PanelSpawnRequest, UserPanelDefinitionMap } from '../../dockview/panel-types';
+	import type {
+		PanelMenuOverrides,
+		PanelSpawnRequest,
+		UserPanelDefinitionMap
+	} from '../../dockview/panel-types';
 	import type { NodeIconSet } from '../../store/node-types';
 	import { platform } from '../../store/platform.svelte';
 	import WorkbenchSessionRoot from './WorkbenchSessionRoot.svelte';
@@ -20,6 +24,7 @@
 		httpBaseUrl?: string;
 		bootstrapRetryMs?: number;
 		userPanels?: UserPanelDefinitionMap;
+		panelMenu?: PanelMenuOverrides;
 		initialPanels?: PanelSpawnRequest[];
 		nodeIcons?: NodeIconSet;
 		/** App-owned controls in the shared top bar. */
@@ -51,6 +56,7 @@
 				contribution={props.header} />
 			<MainComponent
 				userPanels={props.userPanels}
+				panelMenu={props.panelMenu}
 				initialPanels={props.initialPanels}
 				nodeIcons={props.nodeIcons} />
 			<WorkbenchOverlayHost />
