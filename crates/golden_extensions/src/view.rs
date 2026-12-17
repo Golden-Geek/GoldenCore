@@ -11,6 +11,10 @@ use crate::{LocalId, PackagePath, QualifiedId, WireCounter};
 pub struct ExtensionViewDeclaration {
     pub id: LocalId,
     pub label: String,
+    /// Optional submenu in the workbench panel picker. Defaults to Extensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<String>,
     pub target: QualifiedId,
     pub module: PackagePath,
     #[serde(default, skip_serializing_if = "ExtensionViewSurface::is_text")]
@@ -231,6 +235,9 @@ pub struct ExtensionViewportInput {
 pub struct ExtensionViewDescriptor {
     pub id: QualifiedId,
     pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category: Option<String>,
     pub target: QualifiedId,
     pub generation: WireCounter,
     pub fields: Vec<LocalId>,

@@ -301,13 +301,15 @@
 		</div>
 		{#snippet actions()}
 			{#each frame?.tools ?? [] as tool (tool.id)}
+				{#if frame?.tools.length !== 1 || frame.defaultTool !== tool.id}
 				<button
 					type="button"
-					aria-pressed={selected === tool.id}
+					aria-pressed={(selected ?? frame?.defaultTool) === tool.id}
 					disabled={!!capture}
 					onclick={() => {
 						selected = selected === tool.id ? null : tool.id;
 					}}>{tool.label}</button>
+				{/if}
 			{/each}
 			{#each viewportActions as action (action.id)}
 				{#if action.kind === 'command'}

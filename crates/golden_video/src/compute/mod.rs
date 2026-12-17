@@ -119,6 +119,7 @@ impl std::fmt::Debug for ComputeProgram {
     }
 }
 
+#[derive(Clone)]
 struct Prepared {
     resources: Vec<ComputeResource>,
     reset: Vec<PreparedPass>,
@@ -128,10 +129,13 @@ struct Prepared {
     source: Box<str>,
 }
 
+#[derive(Clone)]
 struct PreparedPass {
-    #[cfg(feature = "wgpu-backend")]
+    #[cfg(any(feature = "extensions", feature = "wgpu-backend"))]
     entry: String,
     workgroups: [u32; 3],
+    #[cfg(feature = "extensions")]
+    workgroup_size: [u32; 3],
     bindings: Vec<Binding>,
     #[cfg(all(windows, feature = "d3d11"))]
     bytecode: Box<[u8]>,
@@ -165,6 +169,101 @@ impl Access {
 }
 
 impl ComputeProgram {
+    #[cfg(feature = "extensions")]
+    pub(crate) fn at_extent(
+        &self,
+        extent: crate::Extent2D,
+        resolution: &crate::extension::VideoResolution,
+        output: usize,
+        input: Option<usize>,
+        budget: u64,
+    ) -> Result<Self, ComputeError> {
+        let invalid = |message: &str| ComputeError::Definition(message.into());
+        let mut prepared = self.0.as_ref().clone();
+        let (width, height) = (extent.width(), extent.height());
+        if width.max(height) > MAX_TEXTURE_DIMENSION {
+            return Err(invalid("Host-sized resources exceed the texture limit"));
+        }
+        let pixels = u64::from(width) * u64::from(height);
+        for slot in std::iter::once(output).chain(input) {
+            let Some(ComputeResource::Texture {
+                width: old_width,
+                height: old_height,
+                ..
+            }) = prepared.resources.get_mut(slot)
+            else {
+                return Err(invalid("Host-sized input and output must be textures"));
+            };
+            if (*old_width, *old_height) != (1, 1) {
+                return Err(invalid("Host-sized input and output need 1 × 1 texture declarations"));
+            }
+            (*old_width, *old_height) = (width, height);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for &slot in &resolution.pixel_buffers {
+            let Some(ComputeResource::StorageBuffer { bytes }) = prepared.resources.get_mut(slot) else {
+                return Err(invalid("Host-sized pixel buffers must be storage buffers"));
+            };
+            if !seen.insert(slot) {
+                return Err(invalid("Duplicate host-sized pixel buffer"));
+            }
+            *bytes = u32::try_from(u64::from(*bytes) * pixels)
+                .map_err(|_| invalid("Host-sized storage buffer exceeds the byte limit"))?;
+        }
+        prepared.bytes = prepared.resources.iter().try_fold(0, |sum, resource| {
+            resource
+                .bytes()
+                .map(|bytes| sum + bytes)
+                .ok_or_else(|| invalid("Host-sized resources exceed the texture or buffer limit"))
+        })?;
+        if prepared.bytes > budget {
+            return Err(invalid("Host-sized resources exceed the program byte budget"));
+        }
+        let mut used = std::collections::BTreeSet::new();
+        for phase in [&mut prepared.reset, &mut prepared.step] {
+            let mut invocations = 0;
+            for pass in phase {
+                if resolution.dispatch.contains(&pass.entry) {
+                    let [x, y, z] = pass.workgroup_size;
+                    if z != 1
+                        || !pass
+                            .bindings
+                            .iter()
+                            .any(|binding| binding.resource == resolution.uniform)
+                    {
+                        return Err(invalid("Host-sized dispatches must be 2D and read the extent uniform"));
+                    }
+                    used.insert(pass.entry.clone());
+                    pass.workgroups = [width.div_ceil(x), height.div_ceil(y), 1];
+                } else if pass
+                    .bindings
+                    .iter()
+                    .any(|binding| binding.resource == output && binding.access.writes())
+                {
+                    return Err(invalid("Every output-writing dispatch must use the host extent"));
+                }
+                invocations += pass
+                    .workgroups
+                    .iter()
+                    .chain(&pass.workgroup_size)
+                    .map(|&size| u64::from(size))
+                    .product::<u64>();
+            }
+            if invocations > MAX_INVOCATIONS_PER_PHASE {
+                return Err(invalid("Host-sized phase exceeds its invocation budget"));
+            }
+        }
+        if used.is_empty() || used.len() != resolution.dispatch.len() {
+            return Err(invalid("Host-sized dispatch entries must exist and be distinct"));
+        }
+        Ok(Self(Arc::new(prepared)))
+    }
+
+    #[cfg(feature = "extensions")]
+    pub(crate) fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
     /// Validate trusted WGSL and prepare all referenced entry points before touching a device.
     /// `budget_bytes` is the maximum sum of the declared resource sizes for one instance.
     pub fn compile(source: &str, definition: ComputeDefinition, budget_bytes: u64) -> Result<Self, ComputeError> {
@@ -436,9 +535,11 @@ fn prepare_pass(
     #[cfg(all(windows, feature = "d3d11"))]
     let bytecode = d3d11::compile_entry(module, info, &pass.entry, &bindings)?;
     Ok(PreparedPass {
-        #[cfg(feature = "wgpu-backend")]
+        #[cfg(any(feature = "extensions", feature = "wgpu-backend"))]
         entry: pass.entry,
         workgroups: pass.workgroups,
+        #[cfg(feature = "extensions")]
+        workgroup_size: entry.workgroup_size,
         bindings: bindings.into_iter().map(|(_, binding)| binding).collect(),
         #[cfg(all(windows, feature = "d3d11"))]
         bytecode,

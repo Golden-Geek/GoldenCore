@@ -64,6 +64,7 @@ impl RegistrySnapshot {
             Some(ExtensionViewDescriptor {
                 id: id.clone(),
                 label: view.declaration.label.clone(),
+                category: view.declaration.category.clone(),
                 target: view.declaration.target.clone(),
                 generation: lease.identity().generation,
                 fields: view.declaration.fields.clone(),

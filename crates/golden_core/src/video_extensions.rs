@@ -18,8 +18,8 @@ pub fn register_video_extensions(modules: &mut ModuleExtensions<'_>, program_byt
     let descriptor = ContractDescriptor {
         owner,
         key,
-        minor: 0,
-        documentation: "Prepare a checked persistent WGSL compute program for Golden Video.".into(),
+        minor: 2,
+        documentation: "Prepare a checked persistent WGSL compute program for Golden Video. Programs can declare resolution to use the host's output extent, and bindings to project authored controls, a texture reference, and editor pointer input into GPU resources.".into(),
         input: record(Vec::new()),
         output: record(Vec::new()),
         contribution: Some(record(vec![Field {

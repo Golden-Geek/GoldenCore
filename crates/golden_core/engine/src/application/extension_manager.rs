@@ -1164,7 +1164,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 };
                 let mut blueprints = Vec::new();
                 let authored = prepare_authored(&base, &plan, &artifacts, &mut blueprints)?;
-                let catalog = prepare_blueprints::<T>(&base, &plan, &authored, &published)?;
+                let catalog = prepare_blueprints::<T>(&base, &plan, &authored, &published, &artifacts)?;
                 if blueprints.len() + catalog.len() > MAX_REGISTRATIONS {
                     return Err(extension_error(
                         DiagnosticCode::Deferred,
@@ -1589,6 +1589,7 @@ fn prepare_blueprints<T: ProjectLifecycle>(
     plan: &ResolutionPlan,
     authored: &BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
     published: &PublishedRoutes,
+    artifacts: &[PackageArtifact],
 ) -> ContractResult<Vec<BlueprintDecl<T>>> {
     let contributions = &plan.contributions;
     if contributions.len() > MAX_REGISTRATIONS {
@@ -1625,15 +1626,22 @@ fn prepare_blueprints<T: ProjectLifecycle>(
                 && entry.declaration.execution_class().is_none()
                 && base.is_catalog(&entry.key.contract)
             {
-                T::prepare_extension_catalog_with_context(
-                    entry,
-                    &ExtensionCatalogContext {
-                        package: &entry.package.package,
-                        authored,
-                        plan,
-                        views: &published.views,
-                    },
-                )
+                artifacts
+                    .iter()
+                    .find(|artifact| PackageSelection::from(*artifact) == entry.package)
+                    .ok_or_else(|| extension_error(DiagnosticCode::Unavailable, "catalog package archive unavailable"))
+                    .and_then(|artifact| {
+                        T::prepare_extension_catalog_with_context(
+                            entry,
+                            &ExtensionCatalogContext {
+                                package: &entry.package.package,
+                                artifact,
+                                authored,
+                                plan,
+                                views: &published.views,
+                            },
+                        )
+                    })
             } else {
                 Err(extension_error(
                     DiagnosticCode::Unsupported,

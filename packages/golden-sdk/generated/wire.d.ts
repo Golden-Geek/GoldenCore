@@ -34,7 +34,11 @@ export type DiagnosticDetails = {
 path: string, dependencyChain: Array<PackageId>, expected: string | null, actual: string | null, source: SourceLocation | null, recovery: string | null, affectedChoices: Array<ImplementationKey>, };
 export type DiagnosticPhase = "inspect" | "resolve" | "prepare" | "publish" | "invoke" | "retire";
 export type ExecutionClass = "rust" | "quickJs" | "wasm" | "video" | "audio" | "timeline" | "graph" | "nativeHelper";
-export type ExtensionViewDeclaration = { id: LocalId, label: string, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, edits?: Array<ExtensionViewportEdit>, actions?: Array<ExtensionViewportAction>, };
+export type ExtensionViewDeclaration = { id: LocalId, label: string,
+/**
+ * Optional submenu in the workbench panel picker. Defaults to Extensions.
+ */
+category?: string, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, edits?: Array<ExtensionViewportEdit>, actions?: Array<ExtensionViewportAction>, };
 export type ExtensionViewSurface = "text" | "viewport";
 export type ExtensionViewportAction = { "kind": "stroke", id: LocalId, maxSamples: number, } | { "kind": "command", id: LocalId, label: string, } | { "kind": "pointer", id: LocalId, };
 export type ExtensionViewportAxis = "x" | "y";
@@ -146,7 +150,11 @@ export type PackageDependency = { id: PackageId, range: VersionRange, optional: 
 export type PackageFile = { path: PackagePath, bytes: number, sha256: ContentDigest, };
 export type PackageFormat = "golden.package/1";
 export type PackageId = string;
-export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: PackageId, name: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: PackageId, name: string,
+/**
+ * Plain-text description displayed when reviewing an installed revision.
+ */
+description?: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
 export type PackagePath = string;
 export type PackageVersion = string;
 export type PackedScalar = "i32" | "u32" | "f64";

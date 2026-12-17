@@ -6,6 +6,9 @@ use ts_rs::TS;
 
 pub use crate::compute_declaration::{ComputeDefinition, ComputeFormat, ComputePass, ComputeResource};
 
+mod bindings;
+pub use bindings::{VideoBindings, VideoPointerBinding, VideoUniformBinding, VideoUniformValue};
+
 #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
 mod prepared;
 #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
@@ -39,6 +42,27 @@ pub struct VideoProgram {
     /// State initialized on reset and explicitly read from the previous tick.
     #[serde(default)]
     pub previous_tick: Vec<usize>,
+    /// Specialize allocation and dispatch to the extent supplied by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolution: Option<VideoResolution>,
+    /// Optional projections from authored settings and editor input to GPU resources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bindings: Option<VideoBindings>,
+}
+
+/// A host-sized compute program uses 1 × 1 placeholder input and output textures.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VideoResolution {
+    /// Sixteen-byte uniform containing width, height, zero, zero as four u32 values.
+    pub uniform: usize,
+    /// Storage slots whose declared byte count is the allocation per pixel.
+    #[serde(default)]
+    pub pixel_buffers: Vec<usize>,
+    /// Compute entries dispatched over the output in x and y. Guard partial edge workgroups.
+    pub dispatch: Vec<String>,
 }
 
 pub(crate) fn export_typescript(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {

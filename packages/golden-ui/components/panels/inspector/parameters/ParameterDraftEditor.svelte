@@ -81,15 +81,21 @@
 				</div>
 			{/if}
 		{:else if draft.kind === 'enum'}
-			{@const enumValue = draft.value}
+			{@const options = constraints?.enum_options ?? []}
+			{@const authored = draft.value}
+			{@const enumValue = options.find(({ value }) => value.kind === 'enum' && value.value === authored)?.variant_id ?? authored}
 			<select
 				aria-label="Stored value"
 				value={enumValue}
-				onchange={(event) => (draft = { kind: 'enum', value: event.currentTarget.value })}>
-				{#each constraints?.enum_options ?? [] as option (option.variant_id)}
+				onchange={(event) => {
+					const selected = event.currentTarget.value;
+					const option = options.find(({ variant_id }) => variant_id === selected);
+					draft = { kind: 'enum', value: option?.value.kind === 'enum' ? option.value.value : selected };
+				}}>
+				{#each options as option (option.variant_id)}
 					<option value={option.variant_id}>{option.label}</option>
 				{/each}
-				{#if !constraints?.enum_options.some((option) => option.variant_id === enumValue)}
+				{#if !options.some((option) => option.variant_id === enumValue)}
 					<option value={enumValue}>{enumValue || 'None'}</option>
 				{/if}
 			</select>

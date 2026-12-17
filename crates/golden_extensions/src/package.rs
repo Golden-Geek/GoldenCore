@@ -233,6 +233,10 @@ pub struct PackageManifest {
     pub sdk_abi: u32,
     pub id: PackageId,
     pub name: String,
+    /// Plain-text description displayed when reviewing an installed revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
     pub version: PackageVersion,
     #[serde(default)]
     pub requires: Vec<FeatureRequirement>,
@@ -300,6 +304,18 @@ impl PackageManifest {
             return Err(invalid_package(
                 "/manifest",
                 "package requires a name and a positive SDK ABI",
+            ));
+        }
+        if self.description.as_ref().is_some_and(|description| {
+            description.trim().is_empty()
+                || description.len() > 2048
+                || description
+                    .chars()
+                    .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        }) {
+            return Err(invalid_package(
+                "/description",
+                "package description must be nonempty plain text of at most 2048 UTF-8 bytes",
             ));
         }
         self.id
@@ -564,6 +580,14 @@ impl PackageManifest {
                 return Err(invalid_package(
                     &path,
                     "view requires a label and a bounded ui/*.js payload",
+                ));
+            }
+            if view.category.as_ref().is_some_and(|category| {
+                category.trim().is_empty() || category.len() > 128 || category.chars().any(char::is_control)
+            }) {
+                return Err(invalid_package(
+                    &path,
+                    "view category must be a short plain-text submenu name",
                 ));
             }
             if view.fields.len() > MAX_VIEW_FIELDS

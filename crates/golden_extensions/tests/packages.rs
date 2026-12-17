@@ -51,6 +51,25 @@ fn plan_fixture_packs_and_reopens_as_identical_immutable_bytes() {
 }
 
 #[test]
+fn description_is_optional_checked_and_preserved_in_archive_inspection() {
+    assert!(manifest().description.is_none());
+    let mut definition = manifest();
+    let description = "Transforms a Level value.\nUse the Level selector to choose it.";
+    definition.description = Some(description.into());
+    let packed = pack(definition.clone(), files());
+    let opened = PackageArtifact::read(std::io::Cursor::new(packed.archive_bytes()), ArchiveLimits::default()).unwrap();
+    assert_eq!(opened.inspection().manifest.description.as_deref(), Some(description));
+
+    for rejected in [" \n".to_owned(), "bad\0text".into(), "a".repeat(2049)] {
+        definition.description = Some(rejected);
+        assert_eq!(
+            definition.check(SchemaLimits::default()).unwrap_err().details.path,
+            "/description"
+        );
+    }
+}
+
+#[test]
 fn archive_rejects_bad_geometry_links_and_ambiguous_names() {
     let artifact = pack(manifest(), files());
     let bytes = artifact.archive_bytes();

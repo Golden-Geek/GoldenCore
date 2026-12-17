@@ -48,7 +48,7 @@
 
 	import UnknownPanel from '../panels/UnknownPanel.svelte';
 	import ExtensionViewPanel from '../panels/extensions/ExtensionViewPanel.svelte';
-	import { EXTENSION_VIEW_PANEL } from '../../store/extension-views.svelte';
+	import { EXTENSION_VIEW_PANEL, extensionViews } from '../../store/extension-views.svelte';
 	import Outliner from '../panels/outliner/OutlinerPanel.svelte';
 	import InspectorPanel from '../panels/inspector/InspectorPanel.svelte';
 	import TextEditorPanel from '../panels/text-editor/TextEditorPanel.svelte';
@@ -562,6 +562,9 @@
 				get availablePanels() {
 					return availablePanelDefinitions;
 				},
+				get availableExtensionViews() {
+					return extensionViews(appState.session);
+				},
 				onAddPanel: (panelType: string): void => {
 					addPanel(
 						{ panelType },
@@ -569,6 +572,12 @@
 							referenceGroup: group,
 							direction: 'within'
 						}
+					);
+				},
+				onAddExtensionView: (view): void => {
+					addPanel(
+						{ panelType: EXTENSION_VIEW_PANEL, title: view.label, params: { editor: view.id } },
+						{ referenceGroup: group, direction: 'within' }
 					);
 				}
 			}

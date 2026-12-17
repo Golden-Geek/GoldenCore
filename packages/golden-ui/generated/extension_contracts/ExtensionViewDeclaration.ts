@@ -9,4 +9,8 @@ import type { QualifiedId } from "./QualifiedId";
 /**
  * A browser entry bound to a package-owned authored type.
  */
-export type ExtensionViewDeclaration = { id: LocalId, label: string, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, edits?: Array<ExtensionViewportEdit>, actions?: Array<ExtensionViewportAction>, };
+export type ExtensionViewDeclaration = { id: LocalId, label: string,
+/**
+ * Optional submenu in the workbench panel picker. Defaults to Extensions.
+ */
+category?: string, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, edits?: Array<ExtensionViewportEdit>, actions?: Array<ExtensionViewportAction>, };

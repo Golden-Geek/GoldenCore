@@ -24,6 +24,28 @@ fn pack(manifest: Value, bytes: Vec<u8>) -> golden_extensions::ContractResult<Pa
 }
 
 #[test]
+fn editors_can_declare_a_panel_picker_category() {
+    let source = b"export default () => 'Meter';".to_vec();
+    let mut categorized = manifest();
+    assert!(
+        pack(manifest(), source.clone()).unwrap().manifest().views[0]
+            .category
+            .is_none()
+    );
+    categorized["views"][0]["category"] = json!("Media");
+    let artifact = pack(categorized.clone(), source.clone()).unwrap();
+    assert_eq!(artifact.manifest().views[0].category.as_deref(), Some("Media"));
+
+    for category in ["\nMedia", "  "] {
+        categorized["views"][0]["category"] = json!(category);
+        assert_eq!(
+            pack(categorized.clone(), source.clone()).err().unwrap().code,
+            DiagnosticCode::InvalidPackage
+        );
+    }
+}
+
+#[test]
 fn only_declared_local_types_and_granted_direct_fields_bind_an_editor() {
     let source = b"export default () => 'Meter';".to_vec();
     let artifact = pack(manifest(), source.clone()).unwrap();

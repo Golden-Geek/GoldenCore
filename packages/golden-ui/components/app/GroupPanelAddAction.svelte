@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { PanelDefinition } from '../../dockview/panel-types';
+	import type { ExtensionViewDescriptor } from '../../generated/extension_contracts/ExtensionViewDescriptor';
 	import ContextMenu from '../common/ContextMenu.svelte';
 	import type { ContextMenuAnchor, ContextMenuItem } from '../common/context-menu';
 	import addTabIcon from '../../style/icons/panels/add_tab.svg';
@@ -7,16 +8,20 @@
 
 	let {
 		availablePanels = [],
-		onAddPanel
+		availableExtensionViews,
+		onAddPanel,
+		onAddExtensionView
 	}: {
 		availablePanels: ReadonlyArray<PanelDefinition>;
+		availableExtensionViews: ReadonlyArray<ExtensionViewDescriptor>;
 		onAddPanel: (panelType: string) => void;
+		onAddExtensionView: (view: ExtensionViewDescriptor) => void;
 	} = $props();
 
 	let menuOpen = $state(false);
 	let triggerElement: HTMLButtonElement | null = $state(null);
 
-	const canAddPanels = $derived(availablePanels.length > 0);
+	const canAddPanels = $derived(availablePanels.length > 0 || availableExtensionViews.length > 0);
 
 	let menuAnchor = $derived.by((): ContextMenuAnchor | null => {
 		if (!triggerElement) {
@@ -46,15 +51,24 @@
 		const topLevel: ContextMenuItem[] = [];
 		const byCategory = new Map<string, ContextMenuItem[]>();
 
-		for (const panel of availablePanels) {
-			const category = panel.category?.trim();
+		function append(item: ContextMenuItem, category?: string) {
 			if (category) {
 				const bucket = byCategory.get(category) ?? [];
-				bucket.push(toMenuItem(panel));
+				bucket.push(item);
 				byCategory.set(category, bucket);
 			} else {
-				topLevel.push(toMenuItem(panel));
+				topLevel.push(item);
 			}
+		}
+		for (const panel of availablePanels) {
+			append(toMenuItem(panel), panel.category?.trim());
+		}
+		for (const view of availableExtensionViews) {
+			append({
+				id: `extension-view:${view.id}`,
+				label: view.label,
+				action: () => onAddExtensionView(view)
+			}, view.category?.trim() || 'Extensions');
 		}
 
 		const categories = [...byCategory.keys()].sort((a, b) => a.localeCompare(b));

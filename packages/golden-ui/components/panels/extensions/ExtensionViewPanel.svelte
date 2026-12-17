@@ -20,11 +20,26 @@
 
 	const session = $derived(appState.session);
 	const view = $derived(extensionViews(session).find(({ id }) => id === panel.editor));
-	const target = $derived(
-		typeof panel.targetUuid === 'string'
-			? session?.graph.state.nodesById.getByUuid(panel.targetUuid)
-			: undefined
-	);
+	const followsSelection = $derived(typeof panel.targetUuid !== 'string');
+	const target = $derived.by(() => {
+		if (!session || !view) return;
+		const graph = session.graph.state;
+		if (typeof panel.targetUuid === 'string') return graph.nodesById.getByUuid(panel.targetUuid);
+		const selected = session.selectedNodeId;
+		if (selected === null) return;
+		for (let id: number | undefined = selected; id !== undefined; id = graph.parentById.get(id)) {
+			const node = graph.nodesById.get(id);
+			if (node?.authored_type === view.target) return node;
+		}
+		const children = graph.nodesById.get(selected)?.children ?? [];
+		return children.flatMap((id) => {
+			const node = graph.nodesById.get(id);
+			return node?.node_type === 'folder' && !node.authored_type
+				? node.children.map((child) => graph.nodesById.get(child))
+				: [node];
+		})
+			.find((node) => node?.authored_type === view.target);
+	});
 	const active = $derived(
 		Boolean(
 			target &&
@@ -185,6 +200,8 @@
 		<p role="status">{failure.message}</p>
 	{:else if !view}
 		<p role="status">The extension editor or its read grant is unavailable.</p>
+	{:else if followsSelection && !target}
+		<p role="status">Select a compatible item to use {view.label}.</p>
 	{:else if !active}
 		<p role="status">The editor target is unavailable or inactive.</p>
 	{:else}
@@ -212,6 +229,9 @@
 		inline-size: 100%;
 		block-size: 100%;
 		grid-template-rows: minmax(0, 1fr) auto;
+	}
+	.extension-editor:not(:has([data-native-preview-backdrop])) {
+		background-color: var(--gc-color-panel);
 	}
 	p {
 		margin: 0.75rem;

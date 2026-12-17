@@ -51,12 +51,18 @@ type GuestWire = (CompiledSchema, CompiledSchema);
 /// Checked declarations and bindings available to one package's catalog contribution.
 pub struct ExtensionCatalogContext<'a> {
     pub(crate) package: &'a PackageId,
+    pub(crate) artifact: &'a PackageArtifact,
     pub(crate) authored: &'a BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
     pub(crate) plan: &'a ResolutionPlan,
     pub(crate) views: &'a view::PublishedViews,
 }
 
 impl ExtensionCatalogContext<'_> {
+    /// The exact package archive contributing this catalog item.
+    pub fn artifact(&self) -> &PackageArtifact {
+        self.artifact
+    }
+
     /// Resolves a settings declaration owned by the contributing package.
     pub fn authored_type(&self, id: &QualifiedId) -> Option<Arc<PreparedAuthoredType>> {
         if id.owner().as_str() != self.package.as_str() {

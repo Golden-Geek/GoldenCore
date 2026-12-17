@@ -33,6 +33,8 @@ fn definition() -> VideoProgram {
         output: 1,
         texture_input: None,
         previous_tick: vec![0],
+        resolution: None,
+        bindings: None,
     }
 }
 
@@ -89,6 +91,59 @@ fn owner(artifact: &PackageArtifact, generation: u64) -> ActiveExtension {
         generation: WireCounter::new(generation),
         origin: PackageOrigin::Installed,
     }
+}
+
+#[test]
+fn video_binding_paths_pack_typed_values_and_reject_resource_conflicts() {
+    use golden_parameters::ParamValue;
+    let mut definition = definition();
+    definition
+        .compute
+        .resources
+        .push(ComputeResource::UniformBuffer { bytes: 16 });
+    definition.bindings = Some(
+        serde_json::from_value(json!({
+            "uniforms": [{ "resource": 2, "values": [
+                { "kind": "scalar", "field": "settings/enabled" },
+                { "kind": "choice", "field": "mode", "values": { "pulse": 2.5 } },
+                { "kind": "constant", "value": 0.0 },
+                { "kind": "constant", "value": 0.0 }
+            ] }]
+        }))
+        .unwrap(),
+    );
+    let data = json!({ "program": "counter.json" });
+    let valid = artifact(&definition, WGSL);
+    let loaded = VideoProgram::read(&valid, Some(&data)).unwrap();
+    let bindings = loaded.bindings.unwrap();
+    let packed = bindings
+        .pack_uniforms(|path| match path {
+            "settings/enabled" => Some(ParamValue::Bool(true)),
+            "mode" => Some(ParamValue::Enum("pulse".into())),
+            _ => None,
+        })
+        .unwrap();
+    let expected: Vec<_> = [1.0_f32, 2.5, 0.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    assert_eq!(packed, vec![(2, expected)]);
+    assert!(
+        bindings
+            .pack_uniforms(|_| None)
+            .unwrap_err()
+            .contains("settings/enabled")
+    );
+
+    definition.bindings.as_mut().unwrap().pointer =
+        Some(serde_json::from_value(json!({ "resource": 2, "tool": "input" })).unwrap());
+    let conflicting = artifact(&definition, WGSL);
+    assert!(
+        VideoProgram::read(&conflicting, Some(&data))
+            .unwrap_err()
+            .to_string()
+            .contains("multiple bindings")
+    );
 }
 
 #[test]

@@ -128,6 +128,28 @@ impl ComputeInvocation {
         self.descriptor
     }
 
+    #[cfg(feature = "extensions")]
+    pub(crate) fn at_extent(
+        &self,
+        extent: Extent2D,
+        resolution: &crate::extension::VideoResolution,
+        input: Option<usize>,
+        budget: u64,
+    ) -> Result<Self, ComputeError> {
+        let program = self.program.at_extent(extent, resolution, self.output, input, budget)?;
+        let mut invocation = Self::new(program, self.output)?.on_primary_ticks();
+        let mut bytes = [0; 16];
+        bytes[..4].copy_from_slice(&extent.width().to_le_bytes());
+        bytes[4..8].copy_from_slice(&extent.height().to_le_bytes());
+        invocation.set_uniform(resolution.uniform, &bytes)?;
+        Ok(invocation)
+    }
+
+    #[cfg(feature = "extensions")]
+    pub(crate) fn program_is_shared(&self) -> bool {
+        self.program.is_shared()
+    }
+
     /// Copy an upstream render target to a read-only slot on the same GPU before dispatch.
     pub fn set_texture_input(&mut self, slot: usize, source: TextureId) -> Result<(), ComputeError> {
         let valid = self

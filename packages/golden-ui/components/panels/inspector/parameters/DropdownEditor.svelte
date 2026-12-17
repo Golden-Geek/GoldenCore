@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { appState } from '../../../../store/workbench.svelte';
 	import { createUiEditSession, sendSetParamIntent } from '../../../../store/ui-intents';
-	import type { UiNodeDto } from '../../../../types';
+	import type { ParamEnumOption, UiNodeDto } from '../../../../types';
 	import { presetMemberInterpolates, presetModeOwner } from '../../presets/preset-model';
 
 	let {
@@ -30,9 +30,13 @@
 		const authored = param?.value.kind === 'enum' ? param.value.value : '';
 		if (modeOwner && !modeOwner.inherit && authored === 'automatic')
 			return interpolates ? 'interpolate' : 'start';
-		return !interpolates && authored === 'interpolate' ? 'start' : authored;
+		if (!interpolates && authored === 'interpolate') return 'start';
+		const choice = param?.constraints.enum_options.find(({ value }: ParamEnumOption) =>
+			value.kind === 'enum' && value.value === authored
+		);
+		return choice?.variant_id ?? authored;
 	});
-	let options = $derived.by(() => {
+	let options = $derived.by((): ParamEnumOption[] => {
 		const choices = param?.constraints.enum_options ?? [];
 		if (!modeOwner) return choices;
 		return choices.filter(
@@ -59,11 +63,13 @@
 			return;
 		}
 		draftValue = nextValue;
+		const choice = options.find((option) => option.variant_id === nextValue);
+		const next = choice?.value.kind === 'enum' ? choice.value.value : nextValue;
 		await editSession.begin();
 		try {
 			await sendSetParamIntent(
 				liveNode.node_id,
-				{ kind: 'enum', value: nextValue },
+				{ kind: 'enum', value: next },
 				param.event_behaviour
 			);
 		} finally {

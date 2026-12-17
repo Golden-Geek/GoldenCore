@@ -14,6 +14,7 @@
 	import type { Diagnostic } from '../../generated/extension_contracts/Diagnostic';
 	import ExtensionRegistry from './ExtensionRegistry.svelte';
 	import ExtensionDevelopment from './ExtensionDevelopment.svelte';
+	import ExtensionPackageDetails from './ExtensionPackageDetails.svelte';
 
 	const { close }: { close: () => void } = $props();
 	let dialog: HTMLDialogElement;
@@ -373,6 +374,7 @@
 				{/if}
 				{#if selection && review}
 					<h3>{review.proposed.manifest.name} {review.proposed.manifest.version}</h3>
+					<ExtensionPackageDetails manifest={review.proposed.manifest} />
 					<dl>
 						<dt>Source</dt>
 						<dd>Local archive</dd>
