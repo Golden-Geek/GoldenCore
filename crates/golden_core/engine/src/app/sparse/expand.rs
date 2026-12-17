@@ -193,6 +193,9 @@ fn build_structural_baseline_record_from_expanded_record<T>(
 where
     T: ProjectNode + From<Folder>,
 {
+    if super::is_embedded_authored_folder(&recreated, record.user_role) {
+        return super::embedded_authored_folder_baseline(recreated);
+    }
     let attach_under_parent = record.user_role == UserNodeRole::ItemRoot
         && parent_node.is_some_and(|parent| {
             parent.user_container_accepts_item(record.node_type.as_str(), recreated.user_item_kind())

@@ -296,6 +296,9 @@ where
         .nodes
         .get(node_id)
         .ok_or(ProjectPersistenceError::MissingNode(node_id))?;
+    if super::is_embedded_authored_folder(&recreated, current.node_data().user_role) {
+        return super::embedded_authored_folder_baseline(recreated);
+    }
     let current_uuid = current.node_data().meta.uuid;
     let node_type = current.get_type().to_string();
     let parent_id = current.node_data().parent;

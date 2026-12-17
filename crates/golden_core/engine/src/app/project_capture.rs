@@ -5,9 +5,10 @@ use crate::engine::{Engine, PROJECT_FILE_VERSION, ProjectFile, ProjectNodeRecord
 use crate::node::{Node, NodeId, NodeMeta, NodeUuid, UserNodeRole};
 
 use super::sparse::{
-    baseline_has_user_items, find_declared_child_baseline, project_data_for_sparse_record,
-    project_meta_delta_from_runtime, project_meta_for_sparse_record, project_meta_from_runtime,
-    project_persisted_data_from_runtime, sparse_baseline_child_identity_count, sparse_json_cache_key,
+    baseline_has_user_items, embedded_authored_folder_baseline, find_declared_child_baseline,
+    is_embedded_authored_folder, project_data_for_sparse_record, project_meta_delta_from_runtime,
+    project_meta_for_sparse_record, project_meta_from_runtime, project_persisted_data_from_runtime,
+    sparse_baseline_child_identity_count, sparse_json_cache_key,
 };
 use super::{Folder, ProjectNode, node_is_app_data_persisted};
 
@@ -378,6 +379,9 @@ where
     T: ProjectNode + From<Folder>,
 {
     let current = required_node(graph, node_id)?;
+    if is_embedded_authored_folder(&recreated, current.user_role) {
+        return embedded_authored_folder_baseline(recreated);
+    }
     let attach_under_parent = current.user_role == UserNodeRole::ItemRoot
         && current
             .parent

@@ -10,8 +10,8 @@ use std::{
 };
 
 use golden_core::{
-    app::create_new_project_engine,
-    application::{ProductionRuntime, ProjectReplacement},
+    app::{create_new_project_engine, load_sparse_project_file},
+    application::{ProductionRuntime, ProjectReplacement, ProjectSaveRequest},
     extensions::{
         ArchiveLimits, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionChange, PackageArtifact, PackageStore,
         PermissionScope,
@@ -554,6 +554,22 @@ fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {
             .any(|item| item.node_type == CATALOG_TYPE)
     }));
     assert!(manager.status().installed.contains_key(&selected.package));
+    let path = directory.path().join("embedded-settings.json");
+    runtime
+        .save_project(ProjectSaveRequest {
+            path: path.to_string_lossy().into(),
+            ui_state: None,
+        })
+        .unwrap();
+    runtime
+        .replace_project(ProjectReplacement {
+            engine: load_sparse_project_file::<CatalogNode, _>(&path).unwrap(),
+            project_file: UiProjectFileSpec::default(),
+            reason: "reopen embedded settings without the package".into(),
+            recover: false,
+        })
+        .unwrap();
+    inspect();
 }
 
 #[test]

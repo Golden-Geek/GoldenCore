@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::engine::{Engine, ProjectNodeMeta, ProjectNodeRecord, ProjectPersistenceError};
-use crate::node::{DeclId, Node, NodeMeta, NodeUuid, UserNodeRole};
+use crate::node::{DeclId, Folder, Node, NodeMeta, NodeUuid, UserNodeRole};
 use crate::parameter::Parameter;
 
 mod declarations;
@@ -14,6 +14,24 @@ pub(super) use encode::{SparseEncodeCache, encode_sparse_node_record};
 pub(super) use expand::{
     expand_sparse_project_file, expand_sparse_project_file_with_report, sparse_baseline_child_identity_count,
 };
+
+pub(super) fn is_embedded_authored_folder(node: &dyn Node, role: UserNodeRole) -> bool {
+    role == UserNodeRole::Regular
+        && node
+            .as_any()
+            .downcast_ref::<Folder>()
+            .is_some_and(|folder| folder.authored_type().is_some())
+}
+
+pub(super) fn embedded_authored_folder_baseline<T: Node>(
+    folder: T,
+) -> Result<ProjectNodeRecord, ProjectPersistenceError> {
+    // Its fields are stored in the document. The scratch graph only needs the
+    // folder's own metadata and schema identity, without admitting it as an item.
+    Engine::new(folder)
+        .to_project_file_with(|node| node.project_encode_data())
+        .map(|project| project.root)
+}
 
 pub(super) fn find_declared_child_baseline<'a>(
     children: &'a [ProjectNodeRecord],
