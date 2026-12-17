@@ -1164,8 +1164,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 };
                 let mut blueprints = Vec::new();
                 let authored = prepare_authored(&base, &plan, &artifacts, &mut blueprints)?;
-                let catalog =
-                    prepare_blueprints::<T>(&base, &plan, &authored, |key| published.decisions.contains_key(key))?;
+                let catalog = prepare_blueprints::<T>(&base, &plan, &authored, &published)?;
                 if blueprints.len() + catalog.len() > MAX_REGISTRATIONS {
                     return Err(extension_error(
                         DiagnosticCode::Deferred,
@@ -1589,7 +1588,7 @@ fn prepare_blueprints<T: ProjectLifecycle>(
     base: &RegistrySnapshot,
     plan: &ResolutionPlan,
     authored: &BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
-    published: impl Fn(&crate::extensions::ContractKey) -> bool,
+    published: &PublishedRoutes,
 ) -> ContractResult<Vec<BlueprintDecl<T>>> {
     let contributions = &plan.contributions;
     if contributions.len() > MAX_REGISTRATIONS {
@@ -1610,10 +1609,12 @@ fn prepare_blueprints<T: ProjectLifecycle>(
                 .is_some_and(ExecutionClass::uses_guest_wire)
                 && match entry.declaration.kind {
                     Participation::Provide | Participation::Replace => {
-                        base.accepts_guest_decision(&entry.key.contract) || published(&entry.key.contract)
+                        base.accepts_guest_decision(&entry.key.contract)
+                            || published.decisions.contains_key(&entry.key.contract)
                     }
                     Participation::Modify => {
-                        base.accepts_guest_modifier(&entry.key.contract) || published(&entry.key.contract)
+                        base.accepts_guest_modifier(&entry.key.contract)
+                            || published.decisions.contains_key(&entry.key.contract)
                     }
                     _ => false,
                 }
@@ -1629,6 +1630,8 @@ fn prepare_blueprints<T: ProjectLifecycle>(
                     &ExtensionCatalogContext {
                         package: &entry.package.package,
                         authored,
+                        plan,
+                        views: &published.views,
                     },
                 )
             } else {

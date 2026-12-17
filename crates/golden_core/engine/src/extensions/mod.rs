@@ -48,10 +48,12 @@ type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
 type NativeHandler<I, O> = Box<dyn Fn(I) -> Result<O, String> + Send + Sync>;
 type GuestWire = (CompiledSchema, CompiledSchema);
 
-/// Checked authored declarations available to one package's catalog contribution.
+/// Checked declarations and bindings available to one package's catalog contribution.
 pub struct ExtensionCatalogContext<'a> {
     pub(crate) package: &'a PackageId,
     pub(crate) authored: &'a BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
+    pub(crate) plan: &'a ResolutionPlan,
+    pub(crate) views: &'a view::PublishedViews,
 }
 
 impl ExtensionCatalogContext<'_> {
@@ -61,6 +63,22 @@ impl ExtensionCatalogContext<'_> {
             return None;
         }
         self.authored.get(id).cloned()
+    }
+
+    /// Looks up a binding admitted from the contributing package.
+    pub fn contribution(&self, contract: &ContractKey, id: &QualifiedId) -> Option<&ResolvedContribution> {
+        self.plan.contributions.iter().find(|entry| {
+            entry.key.contract == *contract && entry.key.implementation == *id && entry.package.package == *self.package
+        })
+    }
+
+    /// Looks up an editor declared by the contributing package. Runtime access
+    /// still depends on the view's active permission grants.
+    pub fn view(&self, id: &QualifiedId) -> Option<&ExtensionViewDeclaration> {
+        self.views
+            .get(id)
+            .filter(|view| view.package == *self.package)
+            .map(|view| view.declaration.as_ref())
     }
 }
 
