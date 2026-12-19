@@ -29,6 +29,11 @@ browser entry under `ui` with an `entry` path and a `path` such as
 `ui/panel.js`. Browser entries bundle separately and can use DOM types.
 `--debug` keeps project-relative source maps in the archive.
 
+Use the SDK's `presentation` fields to add searchable card information, a
+project website, an icon, and screenshots. List the icon and screenshot paths
+in `assets` so they ship with the revision. The Golden Extension SDK README
+describes the fields and image limits.
+
 Use `--dependency publisher.golden-extension` for each selected publisher.
 The compiler reads its contracts from the validated archive.
 `golden_extension publisher-sdk ARCHIVE OUTPUT-DIRECTORY` exports declarations

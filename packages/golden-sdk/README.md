@@ -14,9 +14,35 @@ my-host --export-extension-sdk ./host-sdk
 `defineExtension` declares package metadata and activation together. Bind a
 handler by its declared ID during activation. Decision handlers receive a typed
 value and return a proposal. The host checks and applies any resulting edits.
-Set the optional `description` to plain text explaining what the package does
-and where to use it. Manage Extensions displays it alongside the declared
-panels, authored types, and contributions.
+Set `description` to plain text explaining what the package does and where to
+use it. Manage Extensions shows it alongside the package's declared capabilities.
+For a searchable card, add optional `presentation` metadata to `defineExtension`.
+The card uses a short summary and author name, with the description and package
+ID as fallbacks. The manager searches names, IDs, authors, tags, summaries, and
+full descriptions together.
+
+```ts
+// Fields inside defineExtension({ ... })
+description: 'Adjust project levels from a panel that follows your selection.',
+presentation: {
+  author: 'Studio North',
+  summary: 'A project-level controller',
+  tags: ['Control', 'Levels'],
+  website: 'https://github.com/studio-north/levels',
+  icon: 'assets/icon.png',
+  screenshots: [{ path: 'assets/editor.webp', caption: 'The level editor' }]
+},
+assets: ['assets/icon.png', 'assets/editor.webp'],
+```
+
+Use plain text for the author (128 UTF-8 bytes), summary and screenshot captions
+(240 bytes each), description (2,048 bytes), and up to 12 tags (48 bytes each).
+Use an HTTPS project or repository URL without credentials. Include visual
+assets in the archive as PNG, JPEG, or WebP. The icon can use up to 48 KiB and
+512 pixels per side. Include up to four screenshots, each up to 1 MiB and
+2,560 pixels per side. Captions describe the screenshot for screen reader users.
+The manager displays the extension glyph when an icon is absent or unreadable.
+
 Each entry in `views` can set `category` to name its submenu in the workbench
 tab’s Add Panel menu. The default submenu is **Extensions**. Panels opened
 from this menu follow the selection and display a compatible authored item.

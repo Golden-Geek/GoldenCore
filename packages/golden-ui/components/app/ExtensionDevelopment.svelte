@@ -130,12 +130,19 @@
 		justify-self: start;
 		padding: 0.35rem 0.6rem;
 	}
-	input {
+	button, input {
 		font: inherit;
 		color: inherit;
-		background: var(--gc-color-input, #202837);
-		border: 1px solid rgb(from var(--gc-color-text) r g b / 22%);
+		background: rgb(from var(--gc-color-text) r g b / 6%);
+		border: 1px solid var(--extension-border);
 		border-radius: 0.3rem;
+		transition: background-color var(--extension-motion), border-color var(--extension-motion);
+	}
+	button:hover:enabled {
+		border-color: rgb(from var(--gc-color-focus) r g b / 43%);
+		background: rgb(from var(--gc-color-accent) r g b / 18%);
+	}
+	input {
 		padding: 0.35rem 0.55rem;
 	}
 	.scope {

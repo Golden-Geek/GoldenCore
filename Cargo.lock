@@ -2773,6 +2773,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "ts-rs",
+ "url",
  "uuid",
  "windows 0.61.3",
 ]
@@ -2793,6 +2794,7 @@ dependencies = [
 name = "golden_host_desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "core-foundation 0.10.1",
  "core-graphics",
  "dirs 6.0.0",

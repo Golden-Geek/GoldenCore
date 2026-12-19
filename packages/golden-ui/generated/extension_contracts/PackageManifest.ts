@@ -9,6 +9,7 @@ import type { PackageFile } from "./PackageFile";
 import type { PackageFormat } from "./PackageFormat";
 import type { PackageId } from "./PackageId";
 import type { PackagePath } from "./PackagePath";
+import type { PackagePresentation } from "./PackagePresentation";
 import type { PackageVersion } from "./PackageVersion";
 import type { PermissionNeed } from "./PermissionNeed";
 import type { PlatformVariant } from "./PlatformVariant";
@@ -19,4 +20,4 @@ export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: Packa
 /**
  * Plain-text description displayed when reviewing an installed revision.
  */
-description?: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+description?: string, presentation?: PackagePresentation, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };

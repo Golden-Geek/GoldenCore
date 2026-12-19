@@ -17,8 +17,8 @@ use crate::{
     ArchiveLimits, AuthoredDefinition, AuthoredType, ContentDigest, ContractDescriptor, ContractId, ContractKey,
     ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass, ExtensionViewDeclaration,
     HostPlatform, InvalidIdentity, LocalId, MAX_REGISTRATIONS, MAX_VIEW_FIELDS, MAX_VIEW_SOURCE_BYTES, Namespace,
-    PackageId, PackagePath, PackageVersion, Participation, PermissionKind, PermissionNeed, SchemaLimits,
-    ServiceDescriptor, ServiceExecution, ServiceRequirement,
+    PackageId, PackagePath, PackagePresentation, PackageVersion, Participation, PermissionKind, PermissionNeed,
+    SchemaLimits, ServiceDescriptor, ServiceExecution, ServiceRequirement,
     archive::{self, MANIFEST_PATH},
     canonical::canonical_serialized,
     payload::decode_bounded_json,
@@ -237,6 +237,9 @@ pub struct PackageManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub presentation: Option<PackagePresentation>,
     pub version: PackageVersion,
     #[serde(default)]
     pub requires: Vec<FeatureRequirement>,
@@ -317,6 +320,9 @@ impl PackageManifest {
                 "/description",
                 "package description must be nonempty plain text of at most 2048 UTF-8 bytes",
             ));
+        }
+        if let Some(presentation) = &self.presentation {
+            presentation.check(&self.files)?;
         }
         self.id
             .check_external(&"golden".parse().expect("valid reserved namespace"))

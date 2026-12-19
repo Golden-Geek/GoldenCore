@@ -154,8 +154,10 @@ export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: Packa
 /**
  * Plain-text description displayed when reviewing an installed revision.
  */
-description?: string, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+description?: string, presentation?: PackagePresentation, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
 export type PackagePath = string;
+export type PackagePresentation = { author?: string, summary?: string, tags?: Array<string>, website?: string, icon?: PackagePath, screenshots?: Array<PackageScreenshot>, };
+export type PackageScreenshot = { path: PackagePath, caption: string, };
 export type PackageVersion = string;
 export type PackedScalar = "i32" | "u32" | "f64";
 export type ParamValue = { "Trigger": never[] } | { "Int": number } | { "Float": number } | { "Str": string } | { "Bytes": Array<number> } | { "File": string } | { "Enum": string } | { "Bool": boolean } | { "CssValue": CssValue } | { "Vec2": [number, number] } | { "Vec3": [number, number, number] } | { "Color": [number, number, number, number] } | { "Reference": NodeReference };

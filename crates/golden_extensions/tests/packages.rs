@@ -70,6 +70,51 @@ fn description_is_optional_checked_and_preserved_in_archive_inspection() {
 }
 
 #[test]
+fn presentation_round_trips_and_requires_packaged_raster_assets() {
+    let mut definition = manifest();
+    definition.files.clear();
+    let icon: PackagePath = "assets/icon.png".parse().unwrap();
+    let screenshot: PackagePath = "assets/editor.webp".parse().unwrap();
+    let presentation = PackagePresentation {
+        author: Some("Studio North".into()),
+        summary: Some("A quick control for project levels.".into()),
+        tags: vec!["Levels".into()],
+        website: Some("https://example.com/levels".into()),
+        icon: Some(icon.clone()),
+        screenshots: vec![PackageScreenshot {
+            path: screenshot.clone(),
+            caption: "The level editor".into(),
+        }],
+    };
+    definition.presentation = Some(presentation.clone());
+    let mut payloads = files();
+    payloads.insert(icon.clone(), vec![1]);
+    payloads.insert(screenshot, vec![1]);
+    let artifact = pack(definition.clone(), payloads.clone());
+    assert_eq!(artifact.manifest().presentation, Some(presentation));
+
+    let pack_error = |definition, payloads| {
+        PackageArtifact::pack(definition, payloads, ArchiveLimits::default())
+            .unwrap_err()
+            .details
+            .path
+    };
+    for rejected in [
+        "file:///tmp/icon.png",
+        "javascript:void(0)",
+        "https://user@example.com/",
+    ] {
+        let mut bad = definition.clone();
+        bad.presentation.as_mut().unwrap().website = Some(rejected.into());
+        assert_eq!(pack_error(bad, payloads.clone()), "/presentation/website");
+    }
+    payloads.insert(icon.clone(), vec![0; 48 * 1024 + 1]);
+    assert_eq!(pack_error(definition.clone(), payloads.clone()), "/presentation/icon");
+    payloads.remove(&icon);
+    assert_eq!(pack_error(definition, payloads), "/presentation/icon");
+}
+
+#[test]
 fn archive_rejects_bad_geometry_links_and_ambiguous_names() {
     let artifact = pack(manifest(), files());
     let bytes = artifact.archive_bytes();

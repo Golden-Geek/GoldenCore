@@ -179,17 +179,19 @@
 		padding: 0.35rem 0.6rem;
 		font: inherit;
 		color: inherit;
-		background: rgb(32 40 51);
-		border: 1px solid rgb(from var(--gc-color-text) r g b / 18%);
+		background: rgb(from var(--gc-color-text) r g b / 6%);
+		border: 1px solid var(--extension-border);
 		border-radius: 0.35rem;
+		transition: background-color var(--extension-motion), border-color var(--extension-motion);
 	}
 	button {
 		text-align: start;
 		overflow-wrap: anywhere;
 	}
+	button:hover:enabled,
 	button[aria-pressed='true'] {
-		border-color: var(--gc-color-focus);
-		background: rgb(49 64 84);
+		border-color: rgb(from var(--gc-color-focus) r g b / 43%);
+		background: rgb(from var(--gc-color-accent) r g b / 18%);
 	}
 	h3,
 	h4,

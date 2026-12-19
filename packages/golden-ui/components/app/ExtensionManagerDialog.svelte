@@ -1,12 +1,17 @@
 <script lang="ts">
 	import { invoke } from '@tauri-apps/api/core';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
+	import { flip } from 'svelte/animate';
+	import { fade, slide } from 'svelte/transition';
+	import { prefersReducedMotion } from 'svelte/motion';
 	import { appState } from '../../store/workbench.svelte';
 	import type { ExtensionManagerReply } from '../../generated/extension_contracts/ExtensionManagerReply';
 	import type { ExtensionManagerRequest } from '../../generated/extension_contracts/ExtensionManagerRequest';
 	import type { ExtensionActivationReview } from '../../generated/extension_contracts/ExtensionActivationReview';
 	import type { ExtensionDevelopmentStatus } from '../../generated/extension_contracts/ExtensionDevelopmentStatus';
 	import type { ExtensionStatus } from '../../generated/extension_contracts/ExtensionStatus';
+	import type { ExtensionListing } from '../../generated/extension_contracts/ExtensionListing';
+	import type { ExtensionScreenshot } from '../../generated/extension_contracts/ExtensionScreenshot';
 	import type { ExtensionRegistryReport } from '../../generated/extension_contracts/ExtensionRegistryReport';
 	import type { ExtensionProjectChoice } from '../../generated/extension_contracts/ExtensionProjectChoice';
 	import type { PackageSelection } from '../../generated/extension_contracts/PackageSelection';
@@ -15,15 +20,36 @@
 	import ExtensionRegistry from './ExtensionRegistry.svelte';
 	import ExtensionDevelopment from './ExtensionDevelopment.svelte';
 	import ExtensionPackageDetails from './ExtensionPackageDetails.svelte';
+	import ExtensionPackageCard from './ExtensionPackageCard.svelte';
+	import {
+		extensionSearchIndex,
+		extensionSearchScore,
+		extensionSearchTerms
+	} from './extension-search';
+	import extensionIcon from '../../style/icons/extension.svg?raw';
+	import installIcon from '../../style/icons/add.svg?raw';
+
+	const views = [
+		{ id: 'installed', label: 'Installed' },
+		{ id: 'available', label: 'Available' },
+		{ id: 'registry', label: 'Registry' },
+		{ id: 'development', label: 'Development' }
+	] as const;
+	type View = (typeof views)[number]['id'];
 
 	const { close }: { close: () => void } = $props();
 	let dialog: HTMLDialogElement;
+	let search = $state<HTMLInputElement>();
+	let cancelConfirmation = $state<HTMLButtonElement>();
 	let status = $state<ExtensionStatus | null>(null);
 	let development = $state<ExtensionDevelopmentStatus | null>(null);
 	let registry = $state<ExtensionRegistryReport | null>(null);
-	let view = $state<'packages' | 'registry' | 'development'>('packages');
+	let view = $state<View>('installed');
+	let query = $state('');
+	let listings = $state<ExtensionListing[]>([]);
 	let selection = $state<PackageSelection | null>(null);
 	let review = $state<ExtensionActivationReview | null>(null);
+	let screenshots = $state<ExtensionScreenshot[]>([]);
 	let approvals = $state<string[]>([]);
 	let confirmation = $state<{
 		request: ExtensionManagerRequest;
@@ -33,6 +59,9 @@
 	let failure = $state<Diagnostic | string | null>(null);
 	let message = $state('');
 	let busy = $state(false);
+	let catalogFailure = $state<Diagnostic | string | null>(null);
+	let catalogKey = '{}';
+	let confirmationTrigger: HTMLElement | null = null;
 	let refreshPending = false;
 	let operationVersion = 0;
 	let registryHistory: number | null = null;
@@ -43,12 +72,72 @@
 	const permissionLabel = ({ kind, scope }: PermissionScope) =>
 		kind.replace(/[A-Z]/g, (letter) => ' ' + letter.toLowerCase()) + ' · ' + scope;
 
-	const packages = $derived(Object.keys(status?.installed ?? {}).sort());
-	const digestOptions = $derived(selection ? (status?.installed[selection.package] ?? []) : []);
+	const duration = $derived(prefersReducedMotion.current ? 0 : 185);
+	const packages = $derived.by(() => {
+		const byPackage = new Map<string, ExtensionListing[]>();
+		for (const listing of listings) {
+			const { package: id, digest } = listing.selection;
+			if (!status?.installed[id]?.includes(digest)) continue;
+			const releases = byPackage.get(id) ?? [];
+			releases.push(listing);
+			byPackage.set(id, releases);
+		}
+		return Object.entries(status?.installed ?? {}).map(([id, digests]) => {
+			const releases = byPackage.get(id) ?? [];
+			const currentDigest = status?.desiredEnabled[id];
+			const current = releases.find(({ selection }) => selection.digest === currentDigest);
+			const preferred = current ?? releases[0];
+			// The host returns releases in SemVer precedence order, ignoring build metadata.
+			const latest = releases[0];
+			const update =
+				current && latest && current.version.split('+')[0] !== latest.version.split('+')[0]
+					? latest
+					: undefined;
+			return {
+				id,
+				preferred,
+				defaultDigest:
+					currentDigest && digests.includes(currentDigest)
+						? currentDigest
+						: (preferred?.selection.digest ?? digests[0]),
+				options: [
+					...releases.map(({ selection, version }) => ({ digest: selection.digest, version })),
+					...digests
+						.filter((digest) => !releases.some((release) => release.selection.digest === digest))
+						.map((digest) => ({ digest, version: null }))
+				],
+				update,
+				words: extensionSearchIndex(id, releases),
+				state: status?.active[id]
+					? status.active[id].origin.kind === 'development'
+						? ('Development' as const)
+						: ('Active' as const)
+					: currentDigest
+						? ('Unavailable' as const)
+						: ('Disabled' as const)
+			};
+		});
+	});
+	const matches = $derived.by(() => {
+		const terms = extensionSearchTerms(query);
+		return packages
+			.map((card) => ({ card, score: extensionSearchScore(card.words, terms) }))
+			.filter(({ score }) => score >= 0)
+			.sort(
+				(left, right) =>
+					right.score - left.score ||
+					(left.card.preferred?.name ?? left.card.id).localeCompare(
+						right.card.preferred?.name ?? right.card.id
+					)
+			)
+			.map(({ card }) => ({ ...card, expanded: selection?.package === card.id }));
+	});
 	const active = $derived(selection && status?.active[selection.package]);
 	const runtimeIssue = $derived(
 		development && status?.active[development.package]?.origin.kind === 'development'
-			? status?.diagnostics.find((item) => item.phase === 'invoke' && item.package === development?.package)
+			? status?.diagnostics.find(
+					(item) => item.phase === 'invoke' && item.package === development?.package
+				)
 			: undefined
 	);
 	const enabled = $derived(selection && status?.desiredEnabled[selection.package]);
@@ -75,17 +164,42 @@
 	const candidate = $derived(status?.candidate);
 	const issue = $derived(
 		failure ??
+			(view === 'installed' ? catalogFailure : null) ??
 			(view === 'development'
 				? null
-				: candidate?.diagnostic ?? status?.diagnostics.find((item) => item.package === selection?.package))
+				: (candidate?.diagnostic ??
+					status?.diagnostics.find((item) => item.package === selection?.package)))
 	);
 
 	function keepStatus(next: ExtensionStatus) {
 		status = next;
 		if (selection && !next.installed[selection.package]?.includes(selection.digest)) {
-			selection = null;
-			review = null;
-			approvals = [];
+			clearSelection();
+		}
+	}
+
+	function clearSelection() {
+		selection = null;
+		review = null;
+		screenshots = [];
+		approvals = [];
+	}
+
+	async function syncCatalog() {
+		const key = JSON.stringify(status?.installed ?? {});
+		if (key === catalogKey) {
+			catalogFailure = null;
+			return;
+		}
+		try {
+			const reply = await invokeManager({ kind: 'catalog' });
+			if (reply.kind === 'catalog' && key === JSON.stringify(status?.installed ?? {})) {
+				listings = reply.listings;
+				catalogKey = key;
+				catalogFailure = null;
+			}
+		} catch (error) {
+			if (catalogKey !== key) catalogFailure = diagnostic(error);
 		}
 	}
 
@@ -101,6 +215,7 @@
 				keepStatus(reply.status);
 				development = reply.development;
 			}
+			if (view === 'installed') await syncCatalog();
 			if (
 				!busy &&
 				view === 'registry' &&
@@ -178,18 +293,27 @@
 				case 'status':
 					keepStatus(reply.status);
 					development = reply.development;
-					if (request.kind === 'revoke' && selection) await loadReview(selection);
-					else if (request.kind !== 'startDevelopment' && request.kind !== 'stopDevelopment')
-						review = null;
+					if (
+						selection &&
+						(request.kind === 'revoke' ||
+							request.kind === 'apply' ||
+							request.kind === 'disable' ||
+							request.kind === 'retryConfirmation')
+					) {
+						await loadReview(selection);
+					}
+					if (view === 'installed') await syncCatalog();
 					break;
 				case 'installed':
 					keepStatus(reply.status);
+					query = '';
+					await syncCatalog();
 					await loadReview(reply.selection);
+					await revealCard(reply.selection.package);
 					message = 'Installed. Review the revision before applying it.';
 					break;
 				case 'review':
-					review = reply.review;
-					approvals = [];
+					keepReview(reply);
 					if (request.kind === 'approve') message = 'Approvals saved.';
 					break;
 				case 'registry':
@@ -201,6 +325,7 @@
 					message = reply.directory;
 					break;
 				case 'cancelled':
+				case 'websiteOpened':
 					break;
 			}
 		} catch (error) {
@@ -212,35 +337,75 @@
 	}
 
 	async function loadReview(next: PackageSelection) {
-		selection = next;
-		review = null;
-		approvals = [];
+		if (selection?.digest !== next.digest) {
+			clearSelection();
+			selection = next;
+		}
 		const reply = await invokeManager({ kind: 'review', selection: next });
-		if (reply.kind === 'review') review = reply.review;
+		if (reply.kind === 'review') keepReview(reply);
+	}
+
+	function keepReview(reply: Extract<ExtensionManagerReply, { kind: 'review' }>) {
+		review = reply.review;
+		screenshots = reply.screenshots;
+		approvals = [];
 	}
 
 	function inspect(next: PackageSelection) {
+		if (busy || (selection?.digest === next.digest && review && !stale)) return;
 		selection = next;
 		review = null;
+		screenshots = [];
 		approvals = [];
 		void run({ kind: 'review', selection: next });
 	}
 
-	function choosePackage(packageId: string) {
-		const digest = status?.desiredEnabled[packageId] ?? status?.installed[packageId]?.[0];
-		if (digest) inspect({ package: packageId, digest });
+	async function revealCard(id: string) {
+		await tick();
+		document.getElementById('gc-extension-card-' + id)?.scrollIntoView({
+			block: 'nearest',
+			behavior: duration ? 'smooth' : 'instant'
+		});
 	}
 
-	function requestRemoval(packageId: string) {
-		confirmation = {
+	function toggleCard(id: string, digest: string) {
+		if (busy) return;
+		if (selection?.package === id) clearSelection();
+		else {
+			inspect({ package: id, digest });
+			void revealCard(id);
+		}
+	}
+
+	function chooseView(next: View) {
+		view = next;
+		if (next === 'registry') void run({ kind: 'registry' });
+		else void refresh();
+	}
+
+	async function confirm(next: NonNullable<typeof confirmation>) {
+		confirmationTrigger =
+			document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		confirmation = next;
+		await tick();
+		cancelConfirmation?.focus();
+	}
+
+	function dismissConfirmation() {
+		confirmation = null;
+		confirmationTrigger?.focus();
+	}
+
+	function requestRemoval(packageId: string, name: string) {
+		void confirm({
 			request: { kind: 'remove', package: packageId },
 			label: 'Remove Extension',
-			question: `Remove all installed revisions of ${packageId}?`
-		};
+			question: `Remove all installed revisions of ${name}?`
+		});
 	}
 
 	function requestRevocation(selection: PackageSelection, permission: PermissionScope) {
-		confirmation = {
+		void confirm({
 			request: {
 				kind: 'revoke',
 				selection,
@@ -248,11 +413,12 @@
 			},
 			label: 'Revoke Approval',
 			question: `Revoke ${permissionLabel(permission)} for this revision?`
-		};
+		});
 	}
 
 	onMount(() => {
 		dialog.showModal();
+		search?.focus();
 		void refresh();
 		const timer = setInterval(() => void refresh(), 1200);
 		return () => clearInterval(timer);
@@ -265,266 +431,388 @@
 	aria-busy={busy}
 	oncancel={(event) => {
 		event.preventDefault();
-		if (!busy) close();
+		if (!busy) {
+			if (confirmation) dismissConfirmation();
+			else close();
+		}
 	}}>
 	<header>
-		<h2 id="gc-extension-manager-title">Extensions</h2>
+		<div class="title">
+			<span class="title-icon" aria-hidden="true">{@html extensionIcon}</span>
+			<h2 id="gc-extension-manager-title">Extensions</h2>
+		</div>
 		<button type="button" disabled={busy} onclick={close}>Close</button>
 	</header>
 	<div class="toolbar view-switch" role="group" aria-label="Extension manager view">
-		<button
-			type="button"
-			aria-pressed={view === 'packages'}
-			disabled={busy}
-			onclick={() => (view = 'packages')}>Packages</button>
-		<button
-			type="button"
-			aria-pressed={view === 'registry'}
-			disabled={busy}
-			onclick={() => {
-				view = 'registry';
-				void run({ kind: 'registry' });
-			}}>Registry</button>
-		<button
-			type="button"
-			aria-pressed={view === 'development'}
-			disabled={busy}
-			onclick={() => {
-				view = 'development';
-				void refresh();
-			}}>Development</button>
+		{#each views as item (item.id)}
+			<button
+				type="button"
+				aria-pressed={view === item.id}
+				disabled={busy}
+				onclick={() => chooseView(item.id)}>{item.label}</button>
+		{/each}
 	</div>
-	{#if view === 'registry'}
-		{#if registry}<ExtensionRegistry report={registry} {busy} choose={chooseProvider} />{:else}<p>
-				Loading registry…
-			</p>{/if}
-	{:else if view === 'development'}
-		<ExtensionDevelopment
-			{development}
-			active={development ? status?.active[development.package] : undefined}
-			{runtimeIssue}
-			reviewedPackage={review?.proposed.manifest.id}
-			permissions={developmentPermissions}
-			{busy}
-			start={(packageId, permissions) => run({ kind: 'startDevelopment', package: packageId, permissions })}
-			stop={() => run({ kind: 'stopDevelopment' })} />
-	{:else}
-		<div class="toolbar">
-			<button type="button" disabled={busy} onclick={() => run({ kind: 'install' })}
-				>Install…</button>
-			<button type="button" disabled={busy} onclick={() => run({ kind: 'exportHostSdk' })}
-				>Export Host SDK…</button>
+	<div class="body">
+		{#if view === 'registry'}
+			{#if registry}<ExtensionRegistry report={registry} {busy} choose={chooseProvider} />{:else}<p>
+					Loading registry…
+				</p>{/if}
+		{:else if view === 'development'}
+			<ExtensionDevelopment
+				{development}
+				active={development ? status?.active[development.package] : undefined}
+				{runtimeIssue}
+				reviewedPackage={review?.proposed.manifest.id}
+				permissions={developmentPermissions}
+				{busy}
+				start={(packageId, permissions) =>
+					run({ kind: 'startDevelopment', package: packageId, permissions })}
+				stop={() => run({ kind: 'stopDevelopment' })} />
+		{:else}
+			<div class="toolbar package-toolbar">
+				<input
+					bind:this={search}
+					bind:value={query}
+					type="search"
+					aria-label="Search extensions"
+					placeholder="Search by name, author, tag, or description"
+					spellcheck={false}
+					maxlength="160" />
+				<div class="toolbar package-tools">
+					<button
+						class="extension-action primary"
+						type="button"
+						disabled={busy}
+						onclick={() => {
+							view = 'installed';
+							void run({ kind: 'install' });
+						}}>
+						<span class="action-glyph" aria-hidden="true">{@html installIcon}</span>
+						Install from File…
+					</button>
+					<button type="button" disabled={busy} onclick={() => run({ kind: 'exportHostSdk' })}
+						>Export Host SDK…</button>
+				</div>
+			</div>
+			{#if view === 'available' || !matches.length}
+				<div class="empty" role="status" in:fade={{ duration }}>
+					<span class="empty-icon" aria-hidden="true">{@html extensionIcon}</span>
+					{#if view === 'available'}
+						<h3>No community library connected</h3>
+					{:else if !status}
+						<h3>Loading extensions…</h3>
+					{:else if packages.length}
+						<h3>No matching extensions</h3>
+						<button
+							type="button"
+							onclick={() => {
+								query = '';
+								search?.focus();
+							}}>Clear search</button>
+					{:else}
+						<h3>No extensions installed.</h3>
+					{/if}
+				</div>
+			{:else}
+				<p class="result-count" role="status">
+					{matches.length}{matches.length !== packages.length ? ` of ${packages.length}` : ''} installed
+				</p>
+				<section class="package-grid" aria-label="Installed extensions">
+					{#each matches as card (card.id)}
+						{@const expanded = card.expanded}
+						{@const preferred = card.preferred}
+						{@const latest = card.update}
+						{@const version = preferred?.version}
+						{@const action = latest
+							? `Update to ${latest.version}`
+							: version
+								? `${card.state === 'Disabled' ? 'Enable' : 'Manage'} ${version}`
+								: 'Review'}
+						<article
+							class="package-card"
+							data-extension-id={card.id}
+							class:expanded
+							animate:flip={{ duration }}
+							transition:fade={{ duration: duration / 2 }}>
+							<ExtensionPackageCard
+								id={card.id}
+								listing={preferred}
+								status={card.state}
+								{expanded}
+								{busy}
+								{action}
+								toggle={() => toggleCard(card.id, card.defaultDigest)}
+								choose={() => {
+									inspect(latest?.selection ?? { package: card.id, digest: card.defaultDigest });
+									void revealCard(card.id);
+								}}
+								openWebsite={() =>
+									preferred && run({ kind: 'openWebsite', selection: preferred.selection })}
+								remove={() => requestRemoval(card.id, preferred?.name ?? card.id)} />
+							<div id={'gc-extension-details-' + card.id}>
+								{#if expanded && selection}
+									<section
+										class="revision"
+										aria-label="Extension revision"
+										transition:slide={{ duration }}>
+										<div class="toolbar revision-toolbar">
+											<label>
+												Installed version
+												<select
+													disabled={busy}
+													value={selection.digest}
+													onchange={(event) =>
+														inspect({ package: card.id, digest: event.currentTarget.value })}>
+													{#each card.options as option (option.digest)}
+														<option value={option.digest}>
+															{option.version ?? option.digest.slice(0, 12)}{option.version &&
+															card.options.some(
+																(other) =>
+																	other.digest !== option.digest && other.version === option.version
+															)
+																? ` · ${option.digest.slice(0, 12)}`
+																: ''}{option.digest === enabled ? ' · Enabled' : ''}
+														</option>
+													{/each}
+												</select>
+											</label>
+											{#if enabled}
+												<button
+													type="button"
+													disabled={busy}
+													onclick={() => run({ kind: 'disable', package: card.id })}>
+													Disable
+												</button>
+											{/if}
+										</div>
+										{#if review}
+											{@render revisionDetails(selection, review)}
+										{:else if busy}
+											<p role="status">Loading revision…</p>
+										{:else}
+											<button type="button" onclick={() => selection && inspect(selection)}
+												>Retry Review</button>
+										{/if}
+									</section>
+								{/if}
+							</div>
+						</article>
+					{/each}
+				</section>
+			{/if}
+		{/if}
+	</div>
+	{#if confirmation || status?.activeButUnsaved || issue || message || (candidate && candidate.phase !== 'failed' && (view !== 'development' || !development))}
+		<footer>
+			{#if confirmation}
+				<div class="confirmation">
+					<p>{confirmation.question}</p>
+					<div class="toolbar">
+						<button type="button" bind:this={cancelConfirmation} onclick={dismissConfirmation}
+							>Cancel</button>
+						<button
+							class="extension-action danger"
+							type="button"
+							disabled={busy}
+							onclick={() => confirmation && run(confirmation.request)}
+							>{confirmation.label}</button>
+					</div>
+				</div>
+			{/if}
 			{#if status?.activeButUnsaved}
 				<button type="button" disabled={busy} onclick={() => run({ kind: 'retryConfirmation' })}
 					>Retry Saving</button>
 			{/if}
+			{#if candidate && candidate.phase !== 'failed' && (view !== 'development' || !development)}
+				<p class="notice" role="status">Candidate {candidate.phase}</p>
+			{/if}
+			{#if issue}
+				<div class="notice error" role="alert">
+					{typeof issue === 'string' ? issue : issue.message}
+					{#if typeof issue !== 'string' && issue.details.source}
+						<small
+							>{issue.details.source.file}:{issue.details.source.line}:{issue.details.source
+								.column}</small>
+					{/if}
+					{#if typeof issue !== 'string' && issue.details.recovery}
+						<small>{issue.details.recovery}</small>
+					{/if}
+				</div>
+			{/if}
+			{#if message}<p class="notice" role="status">{message}</p>{/if}
+		</footer>
+	{/if}
+</dialog>
+
+{#snippet revisionDetails(selection: PackageSelection, review: ExtensionActivationReview)}
+	<h3>{review.proposed.manifest.name} {review.proposed.manifest.version}</h3>
+	<div class="revision-columns">
+		<div>
+			{#if review.proposed.manifest.presentation?.tags?.length}
+				<ul class="tags" aria-label="Tags">
+					{#each review.proposed.manifest.presentation.tags as tag}<li>{tag}</li>{/each}
+				</ul>
+			{/if}
+			{#if screenshots.length}
+				<div class="screenshots" aria-label="Screenshots">
+					{#each screenshots as screenshot}
+						<figure>
+							<img
+								src={screenshot.image}
+								alt={screenshot.caption}
+								loading="lazy"
+								decoding="async" />
+							<figcaption>{screenshot.caption}</figcaption>
+						</figure>
+					{/each}
+				</div>
+			{/if}
+			<ExtensionPackageDetails manifest={review.proposed.manifest} />
+			<details>
+				<summary>Archive details</summary>
+				<dl>
+					<dt>Package</dt>
+					<dd>{selection.package}</dd>
+					<dt>Source</dt>
+					<dd>Local archive</dd>
+					<dt>Selected archive</dt>
+					<dd>{review.proposed.digest}</dd>
+					<dt>Enabled release</dt>
+					<dd>
+						{review.current?.manifest.version ??
+							(review.currentDigest ? 'Archive unavailable' : 'None')}
+					</dd>
+					{#if active}
+						<dt>Active archive</dt>
+						<dd>{active.selection.digest}</dd>
+					{/if}
+					{#if review.affectedDependents.length}
+						<dt>Required dependents</dt>
+						<dd>{review.affectedDependents.join(', ')}</dd>
+					{/if}
+				</dl>
+			</details>
 		</div>
-		<div class="content">
-			<nav aria-label="Installed extensions">
-				{#each packages as packageId (packageId)}
-					<button
-						type="button"
-						disabled={busy}
-						aria-pressed={selection?.package === packageId}
-						onclick={() => choosePackage(packageId)}>
-						<strong>{packageId}</strong>
-						<span
-							>{status?.active[packageId]
-								? status.active[packageId].origin.kind === 'development'
-									? 'Development active'
-									: 'Active'
-								: status?.desiredEnabled[packageId]
-									? 'Enabled · Unavailable'
-									: 'Installed · Disabled'}</span>
-					</button>
-				{:else}
-					<p>{status ? 'No extensions installed.' : 'Loading extensions…'}</p>
-				{/each}
-			</nav>
-			<section aria-label="Extension revision">
-				{#if selection}
-					<div class="toolbar">
-						<label>
-							Installed revision
-							<select
-								disabled={busy}
-								value={selection.digest}
-								onchange={(event) =>
-									selection &&
-									inspect({ package: selection.package, digest: event.currentTarget.value })}>
-								{#each digestOptions as digest (digest)}
-									<option value={digest}
-										>{digest.slice(0, 12)}{digest === enabled ? ' · Enabled' : ''}</option>
-								{/each}
-							</select>
-						</label>
-						{#if enabled}
-							<button
-								type="button"
-								disabled={busy}
-								onclick={() => selection && run({ kind: 'disable', package: selection.package })}>
-								Disable
-							</button>
+		<div class="activation">
+			<h4>Requested permissions</h4>
+			{#each proposedPermissions as permission (scopeKey(permission))}
+				{@const previous = previousPermissions.find(
+					(item) => scopeKey(item) === scopeKey(permission)
+				)}
+				<div class="permission">
+					<label>
+						{#if approved.has(scopeKey(permission))}
+							<input type="checkbox" checked disabled />
+						{:else}
+							<input
+								type="checkbox"
+								value={scopeKey(permission)}
+								disabled={busy ||
+									review.currentDigest === selection.digest ||
+									permission.kind === 'nativeHelper'}
+								bind:group={approvals} />
 						{/if}
+						{permissionLabel(permission)}
+						<small
+							>{permission.required ? 'Required' : 'Optional'}{review.current && !previous
+								? ' · Added'
+								: previous?.required !== permission.required && previous
+									? ' · Changed'
+									: ''}</small>
+					</label>
+					{#if approved.has(scopeKey(permission))}
 						<button
 							type="button"
 							disabled={busy}
-							onclick={() => selection && requestRemoval(selection.package)}>Remove…</button>
-					</div>
-				{/if}
-				{#if selection && review}
-					<h3>{review.proposed.manifest.name} {review.proposed.manifest.version}</h3>
-					<ExtensionPackageDetails manifest={review.proposed.manifest} />
-					<dl>
-						<dt>Source</dt>
-						<dd>Local archive</dd>
-						<dt>Selected archive</dt>
-						<dd>{review.proposed.digest}</dd>
-						<dt>Enabled release</dt>
-						<dd>
-							{review.current?.manifest.version ??
-								(review.currentDigest ? 'Archive unavailable' : 'None')}
-						</dd>
-						{#if active}
-							<dt>Active archive</dt>
-							<dd>{active.selection.digest}</dd>
-						{/if}
-						{#if review.affectedDependents.length}
-							<dt>Required dependents</dt>
-							<dd>{review.affectedDependents.join(', ')}</dd>
-						{/if}
-					</dl>
-					<h4>Requested permissions</h4>
-					{#each proposedPermissions as permission (scopeKey(permission))}
-						{@const previous = previousPermissions.find(
-							(item) => scopeKey(item) === scopeKey(permission)
-						)}
-						<div class="permission">
-							<label>
-								{#if approved.has(scopeKey(permission))}
-									<input type="checkbox" checked disabled />
-								{:else}
-									<input
-										type="checkbox"
-										value={scopeKey(permission)}
-										disabled={busy ||
-											review.currentDigest === selection.digest ||
-											permission.kind === 'nativeHelper'}
-										bind:group={approvals} />
-								{/if}
-								{permissionLabel(permission)}
-								<small
-									>{permission.required ? 'Required' : 'Optional'}{review.current && !previous
-										? ' · Added'
-										: previous?.required !== permission.required && previous
-											? ' · Changed'
-											: ''}</small>
-							</label>
-							{#if approved.has(scopeKey(permission))}
-								<button
-									type="button"
-									disabled={busy}
-									onclick={() => selection && requestRevocation(selection, permission)}
-									>Revoke…</button>
-							{/if}
-						</div>
-					{:else}
-						<p>No permissions requested.</p>
-					{/each}
-					{#if removedPermissions.length}
-						<p>Removed requests: {removedPermissions.map(permissionLabel).join(', ')}</p>
+							onclick={() => selection && requestRevocation(selection, permission)}>Revoke…</button>
 					{/if}
-					{#if proposedPermissions.some((permission) => permission.kind === 'nativeHelper')}
-						<p>Native helper trust requires separate approval.</p>
-					{/if}
-					<div class="toolbar">
-						{#if stale}
-							<button type="button" disabled={busy} onclick={() => selection && inspect(selection)}
-								>Review Again</button>
-						{:else}
-							{#if approvals.length}
-								<button
-									type="button"
-									disabled={busy}
-									onclick={() =>
-										selection &&
-										review &&
-										run({
-											kind: 'approve',
-											selection,
-											epoch: review.epoch,
-											permissions: proposedPermissions
-												.filter((permission) => approvals.includes(scopeKey(permission)))
-												.map(({ kind, scope }) => ({ kind, scope }))
-										})}>Save Approvals</button>
-							{/if}
-							<button
-								type="button"
-								disabled={busy ||
-									requiredUnapproved ||
-									active?.selection.digest === selection.digest}
-								onclick={() =>
-									selection && review && run({ kind: 'apply', selection, epoch: review.epoch })}>
-								{enabled && enabled !== selection.digest ? 'Apply Update' : 'Apply'}
-							</button>
-						{/if}
-					</div>
-				{/if}
-				{#if confirmation}
-					<div class="confirmation">
-						<p>{confirmation.question}</p>
-						<div class="toolbar">
-							<button
-								type="button"
-								disabled={busy}
-								onclick={() => confirmation && run(confirmation.request)}
-								>{confirmation.label}</button>
-							<button type="button" onclick={() => (confirmation = null)}>Cancel</button>
-						</div>
-					</div>
-				{/if}
-			</section>
-		</div>
-	{/if}
-	{#if candidate && (view !== 'development' || !development)}
-		<p class="notice">
-			Candidate {candidate.phase}{candidate.change && 'selection' in candidate.change
-				? ` · ${candidate.change.selection.digest.slice(0, 12)}`
-				: ''}
-		</p>
-	{/if}
-	{#if issue}
-		<div class="notice error" role="alert">
-			{typeof issue === 'string' ? issue : issue.message}
-			{#if typeof issue !== 'string' && issue.details.source}
-				<small
-					>{issue.details.source.file}:{issue.details.source.line}:{issue.details.source
-						.column}</small>
+				</div>
+			{:else}
+				<p>No permissions requested.</p>
+			{/each}
+			{#if removedPermissions.length}
+				<p>Removed requests: {removedPermissions.map(permissionLabel).join(', ')}</p>
 			{/if}
-			{#if typeof issue !== 'string' && issue.details.recovery}<small
-					>{issue.details.recovery}</small
-				>{/if}
+			{#if proposedPermissions.some((permission) => permission.kind === 'nativeHelper')}
+				<p>Native helper trust requires separate approval.</p>
+			{/if}
+			<div class="toolbar">
+				{#if stale}
+					<button type="button" disabled={busy} onclick={() => selection && inspect(selection)}
+						>Review Again</button>
+				{:else}
+					{#if approvals.length}
+						<button
+							type="button"
+							disabled={busy}
+							onclick={() =>
+								selection &&
+								review &&
+								run({
+									kind: 'approve',
+									selection,
+									epoch: review.epoch,
+									permissions: proposedPermissions
+										.filter((permission) => approvals.includes(scopeKey(permission)))
+										.map(({ kind, scope }) => ({ kind, scope }))
+								})}>Save Approvals</button>
+					{/if}
+					<button
+						type="button"
+						disabled={busy || requiredUnapproved || active?.selection.digest === selection.digest}
+						onclick={() =>
+							selection && review && run({ kind: 'apply', selection, epoch: review.epoch })}>
+						{enabled && enabled !== selection.digest ? 'Apply Update' : 'Apply'}
+					</button>
+				{/if}
+			</div>
 		</div>
-	{/if}
-	{#if message}<p class="notice" role="status">{message}</p>{/if}
-</dialog>
+	</div>
+{/snippet}
 
 <style>
 	dialog {
-		inline-size: min(58rem, calc(100vw - 3rem));
-		max-block-size: calc(100dvh - 3rem);
-		padding: 1.15rem;
+		--extension-muted: rgb(from var(--gc-color-text) r g b / 72%);
+		--extension-border: rgb(from var(--gc-color-text) r g b / 14%);
+		--extension-motion: 185ms;
+		inline-size: min(81rem, calc(100vw - 2.5rem));
+		block-size: min(52rem, calc(100dvh - 2.5rem));
+		max-inline-size: none;
+		max-block-size: none;
+		box-sizing: border-box;
+		padding: 0;
+		overflow: hidden;
 		color: var(--gc-color-text);
-		background: rgb(24 30 39);
-		border: 1px solid rgb(from var(--gc-color-text) r g b / 22%);
-		border-radius: 0.75rem;
+		background: var(--gc-color-panel);
+		border: 1px solid var(--extension-border);
+		border-radius: 0.8rem;
+		box-shadow: 0 1.4rem 3rem rgb(0 0 0 / 35%);
+		font: inherit;
+	}
+	dialog[open] {
+		display: flex;
+		flex-direction: column;
+		animation: manager-enter var(--extension-motion) ease-out;
 	}
 	dialog::backdrop {
-		background: rgb(9 14 21 / 74%);
+		background: rgb(9 14 21 / 67%);
+		backdrop-filter: blur(0.25rem);
+	}
+	@keyframes manager-enter {
+		from {
+			opacity: 0;
+			transform: translateY(0.4rem) scale(0.99);
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
 	}
 	header,
+	.title,
 	.toolbar,
-	.permission {
+	.permission,
+	.confirmation {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
@@ -532,56 +820,215 @@
 	}
 	header {
 		justify-content: space-between;
-		margin-block-end: 0.7rem;
+		padding: 0.9rem 1.25rem 0.55rem;
 	}
-	.view-switch {
-		margin-block-end: 0.8rem;
+	.title-icon,
+	.empty-icon,
+	.action-glyph {
+		display: inline-grid;
+		place-items: center;
+		color: var(--gc-color-focus);
+	}
+	.title-icon :global(svg) {
+		width: 1.1rem;
+		fill: currentColor;
+	}
+	.empty-icon :global(svg) {
+		width: 1.7rem;
+		fill: currentColor;
+	}
+	.action-glyph :global(svg) {
+		width: 0.8rem;
+		height: 0.8rem;
 	}
 	h2,
 	h3,
 	h4,
 	p {
-		margin: 0.35rem 0;
+		margin: 0;
 	}
-	.content {
-		display: grid;
-		grid-template-columns: minmax(12rem, 0.7fr) minmax(16rem, 1.7fr);
-		gap: 1rem;
-		margin-block-start: 1rem;
+	h2 {
+		font-size: 1.12rem;
 	}
-	nav {
-		display: grid;
-		align-content: start;
-		gap: 0.35rem;
-	}
-	nav button {
-		display: grid;
-		gap: 0.2rem;
-		text-align: start;
+	h3 {
+		font-size: 1rem;
 		overflow-wrap: anywhere;
 	}
-	nav span,
+	h4 {
+		font-size: 0.9rem;
+	}
+	.view-switch {
+		padding: 0 1.25rem 0.55rem;
+		gap: 0.25rem;
+		border-block-end: 1px solid var(--extension-border);
+	}
+	.view-switch button {
+		background: transparent;
+		border-color: transparent;
+		color: var(--extension-muted);
+	}
+	.view-switch button[aria-pressed='true'] {
+		background: rgb(from var(--gc-color-accent) r g b / 18%);
+		border-color: rgb(from var(--gc-color-focus) r g b / 30%);
+		color: var(--gc-color-text);
+	}
+	.body {
+		flex: 1;
+		min-block-size: 0;
+		padding: 1rem 1.25rem 1.25rem;
+		overflow: auto;
+		scrollbar-gutter: stable;
+		overscroll-behavior: contain;
+	}
+	.package-toolbar {
+		justify-content: space-between;
+		gap: 0.75rem;
+	}
+	.package-toolbar input {
+		flex: 1 1 18rem;
+		min-inline-size: 0;
+		max-inline-size: 29rem;
+	}
+	.package-tools {
+		margin-inline-start: auto;
+	}
+	.result-count {
+		margin-block: 0.9rem 0.45rem;
+		color: var(--extension-muted);
+		font-size: 0.77rem;
+	}
+	.package-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+		gap: 0.75rem;
+		align-items: stretch;
+	}
+	.package-card {
+		min-inline-size: 0;
+		min-block-size: 10.1rem;
+		display: flex;
+		flex-direction: column;
+		border: 1px solid var(--extension-border);
+		border-radius: 0.6rem;
+		background: rgb(from var(--gc-color-text) r g b / 3%);
+		transition:
+			background-color var(--extension-motion),
+			border-color var(--extension-motion),
+			box-shadow var(--extension-motion),
+			translate var(--extension-motion);
+	}
+	.package-card:hover,
+	.package-card:focus-within {
+		background: rgb(from var(--gc-color-text) r g b / 6%);
+		border-color: rgb(from var(--gc-color-focus) r g b / 43%);
+	}
+	.package-card:not(.expanded):hover {
+		translate: 0 -0.12rem;
+		box-shadow: 0 0.35rem 0.8rem rgb(0 0 0 / 16%);
+	}
+	.package-card.expanded,
+	.package-card:has(.revision) {
+		grid-column: 1 / -1;
+	}
+	.package-card.expanded {
+		min-block-size: 0;
+		border-color: rgb(from var(--gc-color-focus) r g b / 45%);
+	}
+	.empty {
+		display: grid;
+		min-block-size: 15rem;
+		place-content: center;
+		justify-items: center;
+		gap: 0.65rem;
+		margin-block-start: 1rem;
+		padding: 1.25rem;
+		border: 1px dashed var(--extension-border);
+		border-radius: 0.65rem;
+		text-align: center;
+	}
+	.notice,
 	small,
-	dt {
-		color: rgb(from var(--gc-color-text) r g b / 73%);
+	dt,
+	figcaption,
+	.activation > p {
+		color: var(--extension-muted);
 	}
-	button,
-	select {
-		padding: 0.35rem 0.6rem;
-		font: inherit;
-		color: inherit;
-		background: rgb(32 40 51);
-		border: 1px solid rgb(from var(--gc-color-text) r g b / 18%);
-		border-radius: 0.35rem;
+	.revision {
+		padding: 0.9rem;
 	}
-	button:hover:enabled,
-	button[aria-pressed='true'] {
-		border-color: var(--gc-color-focus);
-		background: rgb(49 64 84);
+	.revision-toolbar {
+		justify-content: space-between;
+		margin-block-end: 0.85rem;
 	}
-	button:disabled,
-	select:disabled {
-		opacity: 0.55;
+	.revision-toolbar label {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		color: var(--extension-muted);
+	}
+	.revision-toolbar select {
+		max-inline-size: min(20rem, 65vw);
+	}
+	.revision-columns {
+		display: grid;
+		grid-template-columns: minmax(0, 3fr) minmax(16rem, 2fr);
+		gap: 1rem;
+		margin-block-start: 0.65rem;
+	}
+	.activation {
+		display: grid;
+		align-self: start;
+		align-content: start;
+		gap: 0.6rem;
+		padding: 0.7rem;
+		border: 1px solid var(--extension-border);
+		border-radius: 0.45rem;
+		background: rgb(from var(--gc-color-panel) r g b / 70%);
+	}
+	.tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+		margin: 0 0 0.65rem;
+		padding: 0;
+		list-style: none;
+	}
+	.tags li {
+		padding: 0.15rem 0.45rem;
+		border-radius: 0.3rem;
+		color: var(--extension-muted);
+		background: rgb(from var(--gc-color-text) r g b / 8%);
+		font-size: 0.73rem;
+	}
+	.screenshots {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+		gap: 0.55rem;
+	}
+	figure {
+		margin: 0;
+		min-inline-size: 0;
+		border-radius: 0.4rem;
+		border: 1px solid var(--extension-border);
+		overflow: hidden;
+	}
+	figure img {
+		display: block;
+		inline-size: 100%;
+		block-size: clamp(6rem, 22vh, 12rem);
+		object-fit: contain;
+		background: var(--gc-color-panel);
+	}
+	figcaption {
+		padding: 0.35rem 0.5rem;
+		border-block-start: 1px solid var(--extension-border);
+		font-size: 0.75rem;
+		overflow-wrap: anywhere;
+	}
+	details summary {
+		color: var(--extension-muted);
+		cursor: pointer;
 	}
 	dl {
 		display: grid;
@@ -594,17 +1041,96 @@
 	}
 	.permission {
 		justify-content: space-between;
-		padding-block: 0.2rem;
 	}
 	.permission label {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.35rem;
+		overflow-wrap: anywhere;
 	}
-	.confirmation,
-	.notice {
-		margin-block-start: 0.8rem;
+	button,
+	select,
+	input[type='search'],
+	dialog :global(.extension-action) {
+		min-block-size: 1.8rem;
+		box-sizing: border-box;
+		padding: 0.32rem 0.58rem;
+		font: inherit;
+		font-size: 0.79rem;
+		color: inherit;
+		background: rgb(from var(--gc-color-text) r g b / 6%);
+		border: 1px solid var(--extension-border);
+		border-radius: 0.35rem;
+		transition:
+			background-color var(--extension-motion),
+			border-color var(--extension-motion),
+			opacity var(--extension-motion),
+			box-shadow var(--extension-motion);
+	}
+	button,
+	dialog :global(.extension-action) {
+		cursor: pointer;
+	}
+	input[type='search'] {
+		padding-inline: 0.7rem;
+		min-block-size: 2rem;
+	}
+	input[type='search']::placeholder {
+		color: var(--extension-muted);
+	}
+	input[type='search']:focus {
+		border-color: rgb(from var(--gc-color-focus) r g b / 70%);
+		box-shadow: 0 0 0 0.15rem rgb(from var(--gc-color-focus) r g b / 13%);
+	}
+	button:hover:enabled,
+	dialog :global(.extension-action:hover:enabled) {
+		background: rgb(from var(--gc-color-text) r g b / 13%);
+		border-color: rgb(from var(--gc-color-focus) r g b / 46%);
+	}
+	dialog :global(:focus-visible) {
+		outline: 1px solid var(--gc-color-focus);
+		outline-offset: 0.12rem;
+	}
+	dialog :global(.extension-action.primary) {
+		background: rgb(from var(--gc-color-accent) r g b / 23%);
+		border-color: rgb(from var(--gc-color-focus) r g b / 35%);
+	}
+	dialog :global(.extension-action.primary:hover:enabled) {
+		background: rgb(from var(--gc-color-accent) r g b / 38%);
+	}
+	dialog :global(.extension-action.icon-button) {
+		display: inline-grid;
+		place-items: center;
+		inline-size: 1.8rem;
+		padding: 0;
+		color: var(--extension-muted);
+	}
+	dialog :global(.extension-action.danger:hover:enabled) {
+		color: rgb(255 184 161);
+		border-color: rgb(214 120 96 / 60%);
+		background: rgb(125 49 35 / 28%);
+	}
+	button:disabled,
+	select:disabled,
+	dialog :global(.extension-action:disabled) {
+		opacity: 0.55;
+		cursor: default;
+	}
+	footer {
+		display: grid;
+		gap: 0.45rem;
+		padding: 0.65rem 1.25rem;
+		border-block-start: 1px solid var(--extension-border);
+		font-size: 0.8rem;
+		max-block-size: 25%;
+		overflow: auto;
+	}
+	footer > button {
+		justify-self: start;
+	}
+	.confirmation {
+		justify-content: space-between;
 	}
 	.notice {
 		overflow-wrap: anywhere;
@@ -615,9 +1141,29 @@
 	.error small {
 		display: block;
 	}
-	@media (max-width: 46rem) {
-		.content {
+	@media (max-width: 47rem) {
+		.revision-columns {
 			grid-template-columns: minmax(0, 1fr);
+		}
+		.package-tools {
+			margin-inline-start: 0;
+		}
+	}
+	@media (max-width: 34rem) {
+		dialog {
+			inline-size: calc(100vw - 1rem);
+			block-size: calc(100dvh - 1rem);
+		}
+		header,
+		.view-switch,
+		.body,
+		footer {
+			padding-inline: 0.7rem;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		dialog {
+			--extension-motion: 0ms;
 		}
 	}
 </style>

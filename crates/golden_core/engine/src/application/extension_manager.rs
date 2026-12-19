@@ -477,6 +477,19 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     /// Compares the exact installed bytes with the current local selection without preparing guest code.
     pub fn review_activation(&self, selection: &PackageSelection) -> ContractResult<ExtensionActivationReview> {
+        self.review_installed(selection).map(|(review, _)| review)
+    }
+
+    /// Reopens one exact installed archive for read-only inspection.
+    pub fn installed_artifact(&self, selection: &PackageSelection) -> ContractResult<PackageArtifact> {
+        self.state().store()?.staged(&selection.package, selection.digest)
+    }
+
+    /// Returns the review and the same checked archive used to build it.
+    pub fn review_installed(
+        &self,
+        selection: &PackageSelection,
+    ) -> ContractResult<(ExtensionActivationReview, PackageArtifact)> {
         let state = self.state();
         let _publication = state.begin_publish()?;
         let registry = self.runtime.extension_registry();
@@ -485,10 +498,14 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let proposed = store.staged(&selection.package, selection.digest)?;
         let current_digest = profile.enabled.get(&selection.package).copied();
         let current = current_digest.and_then(|digest| {
-            store
-                .staged(&selection.package, digest)
-                .ok()
-                .map(|artifact| artifact.inspection())
+            if digest == selection.digest {
+                Some(proposed.inspection())
+            } else {
+                store
+                    .staged(&selection.package, digest)
+                    .ok()
+                    .map(|artifact| artifact.inspection())
+            }
         });
         let affected_dependents = registry.plan().map_or_else(Vec::new, |plan| {
             plan.required_disable(&[selection.package.clone()].into())
@@ -508,14 +525,15 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .map(PermissionScope::from)
             .filter(|scope| grants.allows(&proposed, scope))
             .collect();
-        Ok(ExtensionActivationReview {
+        let review = ExtensionActivationReview {
             epoch: registry.epoch(),
             proposed: proposed.inspection(),
             current_digest,
             current,
             approved,
             affected_dependents,
-        })
+        };
+        Ok((review, proposed))
     }
 
     /// Saves the explicitly approved scopes for a reviewed revision without activating it.

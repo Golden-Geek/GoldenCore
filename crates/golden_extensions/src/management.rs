@@ -5,7 +5,8 @@ use ts_rs::TS;
 
 use crate::{
     ContentDigest, ContractKey, DecisionChoice, Diagnostic, HostContract, ImplementationKey, PackageId,
-    PackageInspection, PackageOrigin, PackageSelection, PermissionScope, QualifiedId, ResolutionPlan, WireCounter,
+    PackageInspection, PackageOrigin, PackagePresentation, PackageSelection, PackageVersion, PermissionScope,
+    QualifiedId, ResolutionPlan, WireCounter,
 };
 
 /// Authoritative identity for an active package generation.
@@ -80,6 +81,26 @@ pub struct ExtensionActivationReview {
     pub affected_dependents: Vec<PackageId>,
 }
 
+/// Display metadata for a locally installed revision. Catalog listings are ordered by version precedence.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionListing {
+    pub selection: PackageSelection,
+    pub name: String,
+    pub version: PackageVersion,
+    pub description: Option<String>,
+    pub presentation: Option<PackagePresentation>,
+    pub icon: Option<String>,
+}
+
+/// An archive screenshot safe to display as an image.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionScreenshot {
+    pub image: String,
+    pub caption: String,
+}
+
 /// Read-only registry report captured by the local desktop or launch adapter.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -140,9 +161,13 @@ pub struct ExtensionItemCommand {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ExtensionManagerRequest {
     Status,
+    Catalog,
     Registry,
     Install,
     Review {
+        selection: PackageSelection,
+    },
+    OpenWebsite {
         selection: PackageSelection,
     },
     Approve {
@@ -209,9 +234,14 @@ pub enum ExtensionManagerReply {
         selection: PackageSelection,
         status: Box<ExtensionStatus>,
     },
+    Catalog {
+        listings: Vec<ExtensionListing>,
+    },
     Review {
         review: Box<ExtensionActivationReview>,
+        screenshots: Vec<ExtensionScreenshot>,
     },
+    WebsiteOpened,
     Registry {
         report: Box<ExtensionRegistryReport>,
     },

@@ -1,16 +1,20 @@
 use std::{
+    io::Cursor,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use golden_engine::{
     app::ProjectLifecycle,
     application::ProductionRuntime,
     extensions::{
-        ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionChange, ExtensionManagerReply as Reply,
-        ExtensionManagerRequest as Request, PermissionKind,
+        ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionActivationReview, ExtensionChange,
+        ExtensionListing, ExtensionManagerReply as Reply, ExtensionManagerRequest as Request, ExtensionScreenshot,
+        PackageArtifact, PackagePath, PackageSelection, PermissionKind,
     },
 };
+use image::{ImageFormat, ImageReader};
 use tauri::{Manager, Runtime, Url, WebviewWindow};
 
 use crate::extension_development::DevelopmentServer;
@@ -55,21 +59,67 @@ impl LocalExtensionManager {
                     }
                 }
                 Task::Manage(Request::Status) => status(manager.status()),
+                Task::Manage(Request::Catalog) => {
+                    let mut listings: Vec<_> = manager
+                        .status()
+                        .installed
+                        .into_iter()
+                        .flat_map(|(package, digests)| {
+                            digests.into_iter().map(move |digest| PackageSelection {
+                                package: package.clone(),
+                                digest,
+                            })
+                        })
+                        .filter_map(|selection| {
+                            let artifact = manager.installed_artifact(&selection).ok()?;
+                            let manifest = artifact.manifest();
+                            let icon = manifest
+                                .presentation
+                                .as_ref()
+                                .and_then(|details| details.icon.as_ref())
+                                .and_then(|path| image_url(&artifact, path, 512));
+                            Some(ExtensionListing {
+                                selection,
+                                name: manifest.name.clone(),
+                                version: manifest.version.clone(),
+                                description: manifest.description.clone(),
+                                presentation: manifest.presentation.clone(),
+                                icon,
+                            })
+                        })
+                        .collect();
+                    listings.sort_by(|left, right| right.version.version().cmp_precedence(left.version.version()));
+                    Reply::Catalog { listings }
+                }
                 Task::Manage(Request::Registry) => Reply::Registry {
                     report: Box::new(manager.registry_report()?),
                 },
-                Task::Manage(Request::Review { selection }) => Reply::Review {
-                    review: Box::new(manager.review_activation(&selection)?),
-                },
+                Task::Manage(Request::Review { selection }) => review_reply(manager.review_installed(&selection)?),
+                Task::Manage(Request::OpenWebsite { selection }) => {
+                    let archive = manager.installed_artifact(&selection)?;
+                    let url = archive
+                        .manifest()
+                        .presentation
+                        .as_ref()
+                        .and_then(|details| details.website_url())
+                        .ok_or_else(|| {
+                            command_error(DiagnosticCode::Unavailable, "This extension has no project website.")
+                        })?;
+                    open::that_detached(url.as_str()).map_err(|error| {
+                        command_error(
+                            DiagnosticCode::Unavailable,
+                            format!("Could not open the project website. {error}"),
+                        )
+                    })?;
+                    Reply::WebsiteOpened
+                }
                 Task::Manage(Request::Approve {
                     selection,
                     epoch,
                     permissions,
                 }) => {
                     manager.approve_activation(&selection, epoch, &permissions)?;
-                    Reply::Review {
-                        review: Box::new(manager.review_activation(&selection)?),
-                    }
+                    review_reply(manager.review_installed(&selection)?)
                 }
                 Task::Manage(Request::Apply { selection, epoch }) => status(manager.apply_reviewed(&selection, epoch)?),
                 Task::Manage(Request::Revoke { selection, permission }) => {
@@ -117,6 +167,45 @@ impl LocalExtensionManager {
     }
 }
 
+fn review_reply((review, archive): (ExtensionActivationReview, PackageArtifact)) -> Reply {
+    let screenshots = archive
+        .manifest()
+        .presentation
+        .as_ref()
+        .into_iter()
+        .flat_map(|details| &details.screenshots)
+        .filter_map(|screenshot| {
+            Some(ExtensionScreenshot {
+                image: image_url(&archive, &screenshot.path, 2560)?,
+                caption: screenshot.caption.clone(),
+            })
+        })
+        .collect();
+    Reply::Review {
+        review: Box::new(review),
+        screenshots,
+    }
+}
+
+fn image_url(archive: &PackageArtifact, path: &PackagePath, max_dimension: u32) -> Option<String> {
+    let bytes = archive.file(path.as_str())?;
+    let format = ImageFormat::from_path(path.as_str()).ok()?;
+    if image::guess_format(bytes).ok()? != format {
+        return None;
+    }
+    let (width, height) = ImageReader::with_format(Cursor::new(bytes), format)
+        .into_dimensions()
+        .ok()?;
+    if width == 0 || height == 0 || width.max(height) > max_dimension {
+        return None;
+    }
+    Some(format!(
+        "data:{};base64,{}",
+        format.to_mime_type(),
+        STANDARD.encode(bytes)
+    ))
+}
+
 pub(super) struct ExtensionManagerWindow {
     pub manager: LocalExtensionManager,
     pub workbench: Url,
@@ -137,7 +226,7 @@ pub(super) async fn manage_extensions<R: Runtime>(window: WebviewWindow<R>, requ
             )
         })?;
 
-    let _operation = if matches!(request, Request::Status) {
+    let _operation = if matches!(request, Request::Status | Request::Catalog) {
         None
     } else {
         Some(state.operation.try_lock().map_err(|_| {

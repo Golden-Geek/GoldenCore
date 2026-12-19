@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+base64 = "0.22"
 dirs = "6"
 golden_engine = { path = "../../engine" }
 golden_protocol = { path = "../../services/protocol" }
