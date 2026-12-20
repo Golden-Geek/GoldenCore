@@ -628,6 +628,46 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         self.commit(prepared)
     }
 
+    /// Activates a revision explicitly chosen for installation or update by a local user.
+    /// Scoped grants are bound to that exact archive. Native trust and resource bindings
+    /// remain governed by their own authorities.
+    pub fn activate_local(&self, selection: &PackageSelection, epoch: WireCounter) -> ContractResult<ExtensionStatus> {
+        let state = self.state();
+        {
+            let _publication = state.begin_publish()?;
+            self.check_review_epoch(epoch)?;
+            self.check_review_writable()?;
+            let store = state.store()?;
+            let status = self.status();
+            if status
+                .active
+                .get(&selection.package)
+                .is_some_and(|active| active.origin == PackageOrigin::Installed && active.selection == *selection)
+            {
+                return Ok(status);
+            }
+            if status.confirmed_enabled.get(&selection.package) != Some(&selection.digest) {
+                let artifact = store.staged(&selection.package, selection.digest)?;
+                let permissions = artifact
+                    .manifest()
+                    .permissions
+                    .iter()
+                    .filter(|permission| permission.kind != PermissionKind::NativeHelper)
+                    .map(PermissionScope::from)
+                    .collect();
+                store.approve_staged(selection, &permissions)?;
+            }
+        }
+        self.apply_reviewed(selection, epoch)
+    }
+
+    /// Installs and activates an explicitly chosen archive in the local profile.
+    pub fn install_local_file(&self, path: &Path) -> ContractResult<PackageSelection> {
+        let selection = self.stage_file(path)?;
+        self.activate_local(&selection, self.runtime.extension_registry().epoch())?;
+        Ok(selection)
+    }
+
     fn check_review_epoch(&self, epoch: WireCounter) -> ContractResult<()> {
         if self.runtime.extension_registry().epoch() != epoch {
             return Err(extension_error(

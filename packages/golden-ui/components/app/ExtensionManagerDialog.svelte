@@ -50,7 +50,6 @@
 	let selection = $state<PackageSelection | null>(null);
 	let review = $state<ExtensionActivationReview | null>(null);
 	let screenshots = $state<ExtensionScreenshot[]>([]);
-	let approvals = $state<string[]>([]);
 	let confirmation = $state<{
 		request: ExtensionManagerRequest;
 		label: string;
@@ -155,11 +154,6 @@
 				!proposedPermissions.some((proposed) => scopeKey(previous) === scopeKey(proposed))
 		)
 	);
-	const requiredUnapproved = $derived(
-		proposedPermissions.some(
-			(permission) => permission.required && !approved.has(scopeKey(permission))
-		)
-	);
 	const stale = $derived(Boolean(review && status && status.epoch !== review.epoch));
 	const candidate = $derived(status?.candidate);
 	const issue = $derived(
@@ -182,7 +176,6 @@
 		selection = null;
 		review = null;
 		screenshots = [];
-		approvals = [];
 	}
 
 	async function syncCatalog() {
@@ -293,10 +286,12 @@
 				case 'status':
 					keepStatus(reply.status);
 					development = reply.development;
-					if (
+					if (request.kind === 'activate') {
+						await loadReview(request.selection);
+						await revealCard(request.selection.package);
+					} else if (
 						selection &&
 						(request.kind === 'revoke' ||
-							request.kind === 'apply' ||
 							request.kind === 'disable' ||
 							request.kind === 'retryConfirmation')
 					) {
@@ -310,11 +305,10 @@
 					await syncCatalog();
 					await loadReview(reply.selection);
 					await revealCard(reply.selection.package);
-					message = 'Installed. Review the revision before applying it.';
+					message = 'Installed and active.';
 					break;
 				case 'review':
 					keepReview(reply);
-					if (request.kind === 'approve') message = 'Approvals saved.';
 					break;
 				case 'registry':
 					registry = reply.report;
@@ -348,7 +342,6 @@
 	function keepReview(reply: Extract<ExtensionManagerReply, { kind: 'review' }>) {
 		review = reply.review;
 		screenshots = reply.screenshots;
-		approvals = [];
 	}
 
 	function inspect(next: PackageSelection) {
@@ -356,8 +349,12 @@
 		selection = next;
 		review = null;
 		screenshots = [];
-		approvals = [];
 		void run({ kind: 'review', selection: next });
+	}
+
+	function activate(next: PackageSelection) {
+		if (!status) return;
+		void run({ kind: 'activate', selection: next, epoch: status.epoch });
 	}
 
 	async function revealCard(id: string) {
@@ -543,8 +540,15 @@
 								{action}
 								toggle={() => toggleCard(card.id, card.defaultDigest)}
 								choose={() => {
-									inspect(latest?.selection ?? { package: card.id, digest: card.defaultDigest });
-									void revealCard(card.id);
+									const next = latest?.selection ?? {
+										package: card.id,
+										digest: card.defaultDigest
+									};
+									if (latest || card.state === 'Disabled') activate(next);
+									else {
+										inspect(next);
+										void revealCard(card.id);
+									}
 								}}
 								openWebsite={() =>
 									preferred && run({ kind: 'openWebsite', selection: preferred.selection })}
@@ -700,26 +704,15 @@
 					(item) => scopeKey(item) === scopeKey(permission)
 				)}
 				<div class="permission">
-					<label>
-						{#if approved.has(scopeKey(permission))}
-							<input type="checkbox" checked disabled />
-						{:else}
-							<input
-								type="checkbox"
-								value={scopeKey(permission)}
-								disabled={busy ||
-									review.currentDigest === selection.digest ||
-									permission.kind === 'nativeHelper'}
-								bind:group={approvals} />
-						{/if}
+					<span class="permission-description">
 						{permissionLabel(permission)}
 						<small
-							>{permission.required ? 'Required' : 'Optional'}{review.current && !previous
+							>{approved.has(scopeKey(permission)) ? 'Approved' : 'Unapproved'} · {permission.required ? 'Required' : 'Optional'}{review.current && !previous
 								? ' · Added'
 								: previous?.required !== permission.required && previous
 									? ' · Changed'
 									: ''}</small>
-					</label>
+					</span>
 					{#if approved.has(scopeKey(permission))}
 						<button
 							type="button"
@@ -740,29 +733,12 @@
 				{#if stale}
 					<button type="button" disabled={busy} onclick={() => selection && inspect(selection)}
 						>Review Again</button>
-				{:else}
-					{#if approvals.length}
-						<button
-							type="button"
-							disabled={busy}
-							onclick={() =>
-								selection &&
-								review &&
-								run({
-									kind: 'approve',
-									selection,
-									epoch: review.epoch,
-									permissions: proposedPermissions
-										.filter((permission) => approvals.includes(scopeKey(permission)))
-										.map(({ kind, scope }) => ({ kind, scope }))
-								})}>Save Approvals</button>
-					{/if}
+				{:else if active?.selection.digest !== selection.digest}
 					<button
 						type="button"
-						disabled={busy || requiredUnapproved || active?.selection.digest === selection.digest}
-						onclick={() =>
-							selection && review && run({ kind: 'apply', selection, epoch: review.epoch })}>
-						{enabled && enabled !== selection.digest ? 'Apply Update' : 'Apply'}
+						disabled={busy}
+						onclick={() => activate(selection)}>
+						{enabled && enabled !== selection.digest ? 'Update' : 'Enable'}
 					</button>
 				{/if}
 			</div>
@@ -1042,7 +1018,7 @@
 	.permission {
 		justify-content: space-between;
 	}
-	.permission label {
+	.permission-description {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;

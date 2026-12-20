@@ -270,7 +270,7 @@ evidence.
 
 ## Local launch approval
 
-Stage the archive with `--install-extension ARCHIVE`. Request a local review
+Stage the archive with `--stage-extension ARCHIVE`. Request a local review
 with `--review-extension-native PACKAGE ARCHIVE_SHA256 REVIEW.json`. The review
 includes the chosen platform variant, executable and private file digests, and
 the package's requested scopes. After reviewing the executable and its declared

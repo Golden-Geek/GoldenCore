@@ -111,6 +111,61 @@ fn local_review_approves_exact_scopes_and_fences_activation() {
 }
 
 #[test]
+fn local_archive_install_activates_and_grants_each_new_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(directory.path().join("profile"), ArchiveLimits::default()).unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(store),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let archive = |version, scope| {
+        let mut manifest = fixture::artifact(version, "Local Archive").manifest().clone();
+        manifest.permissions = serde_json::from_value(serde_json::json!([
+            {"kind":"projectRead", "scope":scope, "required":false}
+        ]))
+        .unwrap();
+        let artifact = PackageArtifact::pack(manifest, Default::default(), ArchiveLimits::default()).unwrap();
+        let path = directory.path().join(format!("{version}.golden-extension"));
+        std::fs::write(&path, artifact.archive_bytes()).unwrap();
+        (path, PermissionScope::from(&artifact.manifest().permissions[0]))
+    };
+    let (first_path, first_scope) = archive("1.0.0", "read-source");
+    let first = manager.install_local_file(&first_path).unwrap();
+    assert_eq!(manager.status().active[&first.package].selection, first);
+    assert_eq!(
+        manager.review_activation(&first).unwrap().approved,
+        [first_scope].into()
+    );
+
+    let (next_path, next_scope) = archive("1.1.0", "read-replacement");
+    let failed = fixture::with_preflight(
+        |_| {
+            Err(Box::new(Diagnostic::new(
+                DiagnosticPhase::Prepare,
+                DiagnosticCode::Rejected,
+                "rejected update",
+            )))
+        },
+        || manager.install_local_file(&next_path),
+    );
+    assert_eq!(failed.unwrap_err().code, DiagnosticCode::Rejected);
+    assert_eq!(manager.status().active[&first.package].selection, first);
+    let next = manager.install_local_file(&next_path).unwrap();
+    assert_eq!(manager.status().active[&next.package].selection, next);
+    assert_eq!(
+        manager.review_activation(&next).unwrap().approved,
+        [next_scope.clone()].into()
+    );
+    manager.revoke_grant(&next, &next_scope).unwrap();
+    assert!(manager.review_activation(&next).unwrap().approved.is_empty());
+    manager.install_local_file(&next_path).unwrap();
+    assert!(manager.review_activation(&next).unwrap().approved.is_empty());
+}
+
+#[test]
 fn native_review_is_separate_and_fenced_by_the_local_manager() {
     let directory = tempfile::tempdir().unwrap();
     let store = || PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap();
@@ -154,6 +209,11 @@ fn native_review_is_separate_and_fenced_by_the_local_manager() {
         );
         return;
     }
+    assert_eq!(
+        manager.activate_local(&selection, ordinary.epoch).unwrap_err().code,
+        DiagnosticCode::PermissionDenied
+    );
+    assert!(!store().grants().unwrap().allows(&artifact, &permission));
 
     let (epoch, review) = manager.review_native_helper(&selection).unwrap();
     let independent = fixture::artifact("1.0.0", "Active");

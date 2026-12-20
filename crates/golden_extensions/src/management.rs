@@ -223,12 +223,7 @@ pub enum ExtensionManagerRequest {
     OpenWebsite {
         selection: PackageSelection,
     },
-    Approve {
-        selection: PackageSelection,
-        epoch: WireCounter,
-        permissions: BTreeSet<PermissionScope>,
-    },
-    Apply {
+    Activate {
         selection: PackageSelection,
         epoch: WireCounter,
     },

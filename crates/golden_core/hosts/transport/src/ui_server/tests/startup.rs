@@ -153,7 +153,7 @@ fn native_launch_approval_reopens_the_reviewed_archive_and_does_not_enable_it() 
             .allows(&artifact, &native_permission)
     };
     let result = run(vec![
-        Operation::Install(archive_path),
+        Operation::Stage(archive_path),
         Operation::ReviewNative {
             selection,
             output: review.clone(),

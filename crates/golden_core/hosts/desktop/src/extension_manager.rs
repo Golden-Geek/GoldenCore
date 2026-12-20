@@ -43,7 +43,7 @@ impl LocalExtensionManager {
             };
             Ok(match task {
                 Task::Install(path) => Reply::Installed {
-                    selection: manager.stage_file(&path)?,
+                    selection: manager.install_local_file(&path)?,
                     status: Box::new(manager.status()),
                 },
                 Task::Export(directory) => {
@@ -113,15 +113,9 @@ impl LocalExtensionManager {
                     })?;
                     Reply::WebsiteOpened
                 }
-                Task::Manage(Request::Approve {
-                    selection,
-                    epoch,
-                    permissions,
-                }) => {
-                    manager.approve_activation(&selection, epoch, &permissions)?;
-                    review_reply(manager.review_installed(&selection)?)
+                Task::Manage(Request::Activate { selection, epoch }) => {
+                    status(manager.activate_local(&selection, epoch)?)
                 }
-                Task::Manage(Request::Apply { selection, epoch }) => status(manager.apply_reviewed(&selection, epoch)?),
                 Task::Manage(Request::Revoke { selection, permission }) => {
                     status(manager.revoke_grant(&selection, &permission)?)
                 }
@@ -247,7 +241,7 @@ pub(super) async fn manage_extensions<R: Runtime>(window: WebviewWindow<R>, requ
         Request::Install => {
             let Some(file) = rfd::AsyncFileDialog::new()
                 .set_parent(&window)
-                .set_title("Install Golden extension")
+                .set_title("Install and enable Golden extension")
                 .add_filter("Golden Extension", &["golden-extension"])
                 .pick_file()
                 .await

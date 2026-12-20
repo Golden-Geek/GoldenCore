@@ -45,6 +45,27 @@ fn endpoint_authorization_is_an_explicit_local_launch_flag() {
 }
 
 #[test]
+fn install_and_stage_are_distinct_local_launch_operations() {
+    let parsed = parse_launch_args([
+        "--headless",
+        "--install-extension",
+        "install.golden-extension",
+        "--stage-extension",
+        "review.golden-extension",
+    ])
+    .unwrap();
+    assert!(matches!(
+        parsed.extension_launch.as_slice(),
+        [ExtensionLaunchOperation::Install(install), ExtensionLaunchOperation::Stage(review)]
+            if install == &PathBuf::from("install.golden-extension")
+                && review == &PathBuf::from("review.golden-extension")
+    ));
+    for flag in ["--install-extension", "--stage-extension"] {
+        assert!(parse_launch_args([flag, "--headless"]).is_err());
+    }
+}
+
+#[test]
 fn extension_update_and_remove_are_explicit_launch_operations() {
     let digest = "03".repeat(32);
     let parsed = parse_launch_args([

@@ -210,13 +210,17 @@ where
                 }
                 parsed.extension_development = Some(package.as_ref().parse().map_err(Error::other)?);
             }
-            "--install-extension" => {
+            flag @ ("--install-extension" | "--stage-extension") => {
                 let path = args
                     .next()
-                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "--install-extension requires a path"))?;
-                parsed
-                    .extension_launch
-                    .push(ExtensionLaunchOperation::Install(PathBuf::from(path.as_ref())));
+                    .filter(|value| !value.as_ref().is_empty() && !value.as_ref().starts_with("--"))
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, format!("{flag} requires a path")))?;
+                let path = PathBuf::from(path.as_ref());
+                parsed.extension_launch.push(if flag == "--install-extension" {
+                    ExtensionLaunchOperation::Install(path)
+                } else {
+                    ExtensionLaunchOperation::Stage(path)
+                });
             }
             "--export-extension-registry" => {
                 let path = args
@@ -816,7 +820,8 @@ fn print_usage() {
     println!("  --export-extension-sdk DIRECTORY  Write offline contracts, declarations and examples.");
     println!("  --export-extension-registry PATH  Write the live local extension registry at startup.");
     println!("  --extension-dev PACKAGE  Authorize a local development session for one package.");
-    println!("  --install-extension PATH  Stage a local extension archive.");
+    println!("  --install-extension PATH  Install and enable a local extension archive with its scoped permissions.");
+    println!("  --stage-extension PATH  Import an archive for inspection or native approval without enabling it.");
     println!("  --review-extension-native PACKAGE DIGEST FILE  Write an exact native trust review.");
     println!("  --approve-extension-native FILE EXECUTABLE_DIGEST  Trust the reviewed helper with your OS privileges.");
     println!("  --enable-extension PACKAGE DIGEST  Enable an exact installed extension revision.");

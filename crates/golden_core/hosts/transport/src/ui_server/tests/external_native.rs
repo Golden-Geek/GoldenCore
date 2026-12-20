@@ -250,7 +250,7 @@ fn standalone_payload_audit_delivers_events_and_fences_updates_and_shutdown() {
     let refusal = run(
         &profile,
         vec![
-            Operation::Install(unsupported_path),
+            Operation::Stage(unsupported_path),
             Operation::ReviewNative {
                 selection: PackageSelection::from(&unsupported),
                 output: unsupported_review.clone(),
@@ -265,8 +265,8 @@ fn standalone_payload_audit_delivers_events_and_fences_updates_and_shutdown() {
     run(
         &profile,
         vec![
-            Operation::Install(first.file.clone()),
-            Operation::Install(next.file.clone()),
+            Operation::Stage(first.file.clone()),
+            Operation::Stage(next.file.clone()),
             Operation::ReviewNative {
                 selection: first.selection.clone(),
                 output: first_review.clone(),

@@ -129,8 +129,10 @@ pub struct UiPreferencesConfig {
 /// Trusted local extension operations to perform before accepting sessions.
 #[derive(Clone, Debug)]
 pub enum ExtensionLaunchOperation {
-    /// Stage a local archive without enabling it.
+    /// Install and activate a local archive with its requested scoped permissions.
     Install(PathBuf),
+    /// Import an archive for inspection without activating it.
+    Stage(PathBuf),
     /// Write a review of the exact native payload and requested privileges to a new file.
     ReviewNative {
         /// The installed archive to review for this host platform.
@@ -616,8 +618,15 @@ fn run_ui_server_with_ready<T: ProjectLifecycle + 'static, S>(
         use golden_engine::application::ExtensionChange;
         match operation {
             ExtensionLaunchOperation::Install(path) => {
+                let selection = extensions.install_local_file(&path).map_err(Error::other)?;
+                println!(
+                    "Installed and enabled extension {} {}",
+                    selection.package, selection.digest
+                );
+            }
+            ExtensionLaunchOperation::Stage(path) => {
                 let selection = extensions.stage_file(&path).map_err(Error::other)?;
-                println!("Installed extension {} {}", selection.package, selection.digest);
+                println!("Staged extension {} {}", selection.package, selection.digest);
             }
             ExtensionLaunchOperation::ReviewNative { selection, output } => {
                 let (_, reviewed) = extensions.review_native_helper(&selection).map_err(Error::other)?;
