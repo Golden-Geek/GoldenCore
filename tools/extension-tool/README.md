@@ -27,9 +27,12 @@ resource directory or set `GOLDEN_EXTENSION_TOOL_ROOT` to an existing bundle.
 When using the shared Golden desktop host, allow `create_extension` and
 `manage_extensions` in the main workbench window's Tauri permissions.
 
-Use **File → Manage Extensions…** to install an archive, review the exact
-revision's permissions, and apply it. **Registry** shows registered contracts
-and their available implementations. To capture the same registry from a
+Use **File → Manage Extensions… → Install from File** to approve the selected
+archive's declared scopes and activate it. Installing a replacement revision
+approves its scopes and switches to it in the same action. You can later revoke
+scopes or disable the package in the manager. Archives with native helpers use
+the exact-payload trust review. **Registry** shows registered contracts and
+their available implementations. To capture the same registry from a
 local launch, pass `--export-extension-registry PATH`. The output is taken
 after restoring the profile and applying earlier extension launch operations.
 
