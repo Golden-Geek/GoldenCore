@@ -262,6 +262,10 @@ pub struct PackageManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ExtensionViewDeclaration>>", optional)]
     pub views: Vec<ExtensionViewDeclaration>,
+    /// Public project commands on the package's own authored items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<crate::PackageItemCommand>>", optional)]
+    pub commands: Vec<crate::PackageItemCommand>,
     #[serde(default)]
     pub contributes: Vec<Contribution>,
     #[serde(default)]
@@ -342,6 +346,7 @@ impl PackageManifest {
             self.uses_services.iter().map(|service| service.methods.len()).sum(),
             self.authored_types.len(),
             self.views.len(),
+            self.commands.len(),
             self.contributes.len(),
             self.variants.len(),
         ]
@@ -486,6 +491,93 @@ impl PackageManifest {
         let owner = Namespace::from(self.id.clone());
         let published = index_unique("/publishes", &self.publishes, |contract| &contract.key)?;
         let contributions = index_unique("/contributes", &self.contributes, |entry| &entry.id)?;
+        index_unique("/commands", &self.commands, |entry| &entry.id)?;
+        for command in &self.commands {
+            let path = format!("/commands/{}", command.id);
+            let decision = published.get(&command.contract).filter(|decision| {
+                decision.cardinality == crate::Cardinality::Single
+                    && decision.participation.contains(&Participation::Provide)
+                    && !decision.participation.contains(&Participation::Modify)
+                    && decision.classes.contains(&ExecutionClass::QuickJs)
+                    && matches!(decision.input.root, crate::Schema::Record { .. })
+                    && matches!(decision.output.root, crate::Schema::Record { .. })
+            });
+            let Some(decision) = decision else {
+                return Err(invalid_package(
+                    &path,
+                    "command requires its own structured QuickJS decision",
+                ));
+            };
+            let default = decision.default_implementation.as_ref();
+            if !self.contributes.iter().any(|entry| {
+                entry.key() == command.contract
+                    && entry.execution_class() == Some(ExecutionClass::QuickJs)
+                    && entry.kind == Participation::Provide
+                    && default.is_some_and(|id| id.owner() == &owner && id.local() == &entry.id)
+            }) {
+                return Err(invalid_package(
+                    &path,
+                    "command requires its own structured QuickJS decision and default provider",
+                ));
+            }
+            for (root, declared) in [
+                (&decision.input.root, &command.read),
+                (&decision.output.root, &command.write),
+            ] {
+                let crate::Schema::Record { fields } = root else {
+                    unreachable!("structured command decision")
+                };
+                let names = fields.iter().map(|field| field.name.as_str()).collect::<BTreeSet<_>>();
+                if !names.into_iter().eq(declared.iter().map(LocalId::as_str)) {
+                    return Err(invalid_package(
+                        &path,
+                        "command decision fields must match its read and write declarations",
+                    ));
+                }
+            }
+            if command.label.trim().is_empty()
+                || command.label.len() > 128
+                || command.label.chars().any(char::is_control)
+                || command.placements.is_empty()
+                || command.write.is_empty()
+                || command.read.union(&command.write).count() > 32
+            {
+                return Err(invalid_package(
+                    &path,
+                    "invalid command label, placement or field count",
+                ));
+            }
+            let target = self.authored_types.iter().find(|ty| ty.id == command.target);
+            if !target.is_some_and(|target| {
+                command.read.union(&command.write).all(|id| {
+                    target.fields.iter().any(|field| {
+                        &field.id == id
+                            && matches!(&field.definition, crate::AuthoredDefinition::Parameter { default, .. }
+                            if !matches!(default, golden_parameters::ParamValue::Reference(_)))
+                    })
+                })
+            }) {
+                return Err(invalid_package(
+                    &path,
+                    "command fields must be direct data parameters on a package-owned item",
+                ));
+            }
+            if [PermissionKind::Command, PermissionKind::ProjectWrite]
+                .into_iter()
+                .chain((!command.read.is_empty()).then_some(PermissionKind::ProjectRead))
+                .any(|kind| {
+                    !self
+                        .permissions
+                        .iter()
+                        .any(|need| need.kind == kind && need.scope == command.id)
+                })
+            {
+                return Err(invalid_package(
+                    &path,
+                    "command requires declared permissions scoped to its local ID",
+                ));
+            }
+        }
         let mut available_fields = limits.max_schema_fields;
         index_unique("/publishesServices", &self.publishes_services, |service| &service.key)?;
         let native_services = self

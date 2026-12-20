@@ -8,6 +8,7 @@ import type { PackageDependency } from "./PackageDependency";
 import type { PackageFile } from "./PackageFile";
 import type { PackageFormat } from "./PackageFormat";
 import type { PackageId } from "./PackageId";
+import type { PackageItemCommand } from "./PackageItemCommand";
 import type { PackagePath } from "./PackagePath";
 import type { PackagePresentation } from "./PackagePresentation";
 import type { PackageVersion } from "./PackageVersion";
@@ -20,4 +21,8 @@ export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: Packa
 /**
  * Plain-text description displayed when reviewing an installed revision.
  */
-description?: string, presentation?: PackagePresentation, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+description?: string, presentation?: PackagePresentation, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>,
+/**
+ * Public project commands on the package's own authored items.
+ */
+commands?: Array<PackageItemCommand>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };

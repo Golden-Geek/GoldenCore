@@ -7,7 +7,8 @@ use super::*;
 use crate::engine::{CausalBranch, EngineEditError, NodeAttachment};
 use crate::extensions::{
     ChoiceRequest, ContractKey, DecisionChoice, DecisionModifiers, DecisionResult, Diagnostic, DiagnosticCode,
-    DiagnosticPhase, QualifiedId, RegistrySnapshot, WireCounter, modifier_selection_changed, modifier_selections,
+    DiagnosticPhase, ExtensionLease, QualifiedId, RegistrySnapshot, WireCounter, modifier_selection_changed,
+    modifier_selections,
 };
 use crate::node::NodeUuid;
 use crate::parameter::ParameterEventBehaviour;
@@ -118,7 +119,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         I: Clone + PartialEq + Serialize + Send + 'static,
         O: DeserializeOwned + Send + 'static,
     {
-        self.apply_extension_decision_inner(None, None, command, observe, propose)
+        self.apply_extension_decision_inner(None, None, None, command, observe, propose)
             .map(|done| done.receipt)
     }
 
@@ -135,12 +136,13 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         I: Clone + PartialEq + Serialize + Send + 'static,
         O: DeserializeOwned + Send + 'static,
     {
-        self.apply_extension_decision_inner(Some(cause.clone()), None, command, observe, propose)
+        self.apply_extension_decision_inner(None, Some(cause.clone()), None, command, observe, propose)
             .map(|done| done.receipt)
     }
 
     pub(super) fn apply_extension_app_decision<I, O>(
         &self,
+        package: Option<ExtensionLease>,
         guard: ExtensionOperationGuard,
         command: ExtensionDecisionCommand,
         observe: impl Fn(&Engine<T>, NodeId) -> Result<(Option<QualifiedId>, I), String> + Send + 'static,
@@ -152,6 +154,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     {
         let started = Instant::now();
         let done = self.apply_extension_decision_inner(
+            package,
             None,
             Some((Arc::new(guard), encode_operation_reply::<O>)),
             command,
@@ -180,6 +183,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
 
     fn apply_extension_decision_inner<I, O>(
         &self,
+        package: Option<ExtensionLease>,
         reaction: Option<ExtensionObservationCause>,
         operation: Option<(Arc<ExtensionOperationGuard>, EncodeReply<O>)>,
         command: ExtensionDecisionCommand,
@@ -203,6 +207,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         let cancellation = command.cancellation.clone();
         let admission_reaction = reaction.clone();
         let admission_guard = operation.as_ref().map(|(guard, _)| guard.clone());
+        let admission_package = package.clone();
         let control = self.inner.control.handle();
         let (ticket, observe) = control
             .call(move |state| {
@@ -231,15 +236,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     .transpose()?;
                 let (requested, input) = observe(engine, node)
                     .map_err(|message| command_error(request_id, DiagnosticCode::Rejected, message))?;
-                let choice = registry
-                    .select_decision::<I, O>(&key, ChoiceRequest::Selected(requested.as_ref()))
+                let choice = select_command::<I, O>(&registry, &key, requested.as_ref(), admission_package.as_ref())
                     .map_err(|error| annotate(request_id, error))?;
-                let modifiers = registry
-                    .modifiers_for(
-                        &key,
-                        Some(target_uuid),
-                        &modifier_selections(engine).map_err(|error| annotate(request_id, error))?,
-                    )
+                let modifiers = command_modifiers(engine, &registry, &key, target_uuid, admission_package.is_some())
                     .map_err(|error| annotate(request_id, error))?;
                 Ok::<_, ApplicationError>((
                     CommandTicket {
@@ -265,12 +264,20 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 "command was cancelled",
             ));
         }
-        let decision = ticket.registry.invoke_resolved::<I, O>(
-            &command.key,
-            ticket.choice.clone(),
-            ticket.input.clone(),
-            &ticket.modifiers,
-        );
+        let decision = match &package {
+            Some(owner) => ticket.registry.invoke_package_command::<I, O>(
+                &command.key,
+                owner,
+                ticket.choice.clone(),
+                &ticket.input,
+            ),
+            None => ticket.registry.invoke_resolved::<I, O>(
+                &command.key,
+                ticket.choice.clone(),
+                ticket.input.clone(),
+                &ticket.modifiers,
+            ),
+        };
         let read_model = self.inner.read_model.clone();
         let project_document = self.inner.project_document.clone();
         let publication_hook = self.inner.read_model_publication_hook.clone();
@@ -321,14 +328,14 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     }
                     let node = ticket.target.node;
                     check_target(engine, node, request_id)?;
-                    let modifiers = ticket
-                        .registry
-                        .modifiers_for(
-                            &command.key,
-                            Some(command.target),
-                            &modifier_selections(engine).map_err(|error| annotate(request_id, error))?,
-                        )
-                        .map_err(|error| annotate(request_id, error))?;
+                    let modifiers = command_modifiers(
+                        engine,
+                        &ticket.registry,
+                        &command.key,
+                        command.target,
+                        package.is_some(),
+                    )
+                    .map_err(|error| annotate(request_id, error))?;
                     if modifiers != ticket.modifiers {
                         return Err(annotate(request_id, modifier_selection_changed(&command.key)));
                     }
@@ -351,10 +358,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         ));
                     }
                     let decision = decision.map_err(|error| annotate(request_id, error))?;
-                    let live_route = ticket
-                        .registry
-                        .select_decision::<I, O>(&command.key, ChoiceRequest::Selected(requested.as_ref()))
-                        .map_err(|error| annotate(request_id, error))?;
+                    let live_route =
+                        select_command::<I, O>(&ticket.registry, &command.key, requested.as_ref(), package.as_ref())
+                            .map_err(|error| annotate(request_id, error))?;
                     if live_route != ticket.choice {
                         return Err(command_error(
                             request_id,
@@ -420,6 +426,31 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             })?
             .output
     }
+}
+
+fn select_command<I: 'static, O: 'static>(
+    registry: &RegistrySnapshot,
+    key: &ContractKey,
+    requested: Option<&QualifiedId>,
+    package: Option<&ExtensionLease>,
+) -> crate::extensions::ContractResult<DecisionChoice> {
+    match package {
+        Some(owner) => registry.select_package_command(key, owner),
+        None => registry.select_decision::<I, O>(key, ChoiceRequest::Selected(requested)),
+    }
+}
+
+fn command_modifiers<T: ProjectLifecycle>(
+    engine: &Engine<T>,
+    registry: &RegistrySnapshot,
+    key: &ContractKey,
+    target: NodeUuid,
+    package_command: bool,
+) -> crate::extensions::ContractResult<DecisionModifiers> {
+    if package_command {
+        return Ok(DecisionModifiers::default());
+    }
+    registry.modifiers_for(key, Some(target), &modifier_selections(engine)?)
 }
 
 fn check_admission<T: ProjectLifecycle>(

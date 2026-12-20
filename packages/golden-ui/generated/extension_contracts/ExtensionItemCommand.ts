@@ -8,4 +8,8 @@ import type { QualifiedId } from "./QualifiedId";
  * A registered project command that applies one typed decision to a target item UUID.
  * The contract supplies the decision input and output schemas.
  */
-export type ExtensionItemCommand = { id: QualifiedId, label: string, contract: ContractKey, targetNodeType: string, placements: Array<CommandPlacement>, suggestedShortcut: CommandShortcut | null, };
+export type ExtensionItemCommand = { id: QualifiedId, label: string, contract: ContractKey, targetNodeType: string,
+/**
+ * Exact package-owned type when this command targets an authored item.
+ */
+targetAuthoredType?: QualifiedId, placements: Array<CommandPlacement>, suggestedShortcut: CommandShortcut | null, };

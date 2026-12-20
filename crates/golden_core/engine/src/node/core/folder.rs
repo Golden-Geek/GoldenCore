@@ -12,6 +12,7 @@ mod persistence;
 pub struct Folder {
     node_data: NodeData,
     schema_owned: bool,
+    accepts_authored_items: bool,
     preset_collection: Option<PresetCollection>,
     authored_type: Option<AuthoredTypeIdentity>,
     authored_rows: Option<AuthoredRows>,
@@ -25,6 +26,7 @@ impl Folder {
         Self {
             node_data,
             schema_owned: false,
+            accepts_authored_items: false,
             preset_collection: None,
             authored_type: None,
             authored_rows: None,
@@ -73,6 +75,13 @@ impl Folder {
     pub(crate) fn is_schema_owned(&self) -> bool {
         self.schema_owned
     }
+
+    /// Admits public extension blueprints into an ordinary organizational folder.
+    pub fn allow_authored_items(&mut self) {
+        if !self.schema_owned {
+            self.accepts_authored_items = true;
+        }
+    }
 }
 
 impl Node for Folder {
@@ -83,6 +92,10 @@ impl Node for Folder {
         self.preset_collection
             .map(PresetCollection::rules)
             .or_else(|| self.schema_owned.then_some(UserContainerRules::new(&[])))
+            .or_else(|| {
+                self.accepts_authored_items
+                    .then_some(UserContainerRules::new(&[AUTHORED_ITEM_KIND]))
+            })
     }
     fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
         self.preset_collection.map(PresetCollection::items).unwrap_or_default()
@@ -123,6 +136,7 @@ impl Node for Folder {
     fn project_encode_data(&self) -> Result<serde_json::Value, String> {
         persistence::encode(
             self.schema_owned,
+            self.accepts_authored_items,
             self.preset_collection,
             self.authored_type.as_ref(),
             self.authored_rows.as_ref(),
@@ -131,6 +145,7 @@ impl Node for Folder {
     fn project_decode_data(&mut self, data: &serde_json::Value) -> Result<(), String> {
         (
             self.schema_owned,
+            self.accepts_authored_items,
             self.preset_collection,
             self.authored_type,
             self.authored_rows,

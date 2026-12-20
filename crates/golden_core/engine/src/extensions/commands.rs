@@ -4,7 +4,8 @@ use serde::Deserialize;
 
 use crate::{
     application::{ExtensionAppOperation, ExtensionDecisionCommand, ExtensionParameterWrite},
-    node::{NodeId, NodeUuid},
+    node::{Node, NodeId, NodeUuid},
+    parameter::ParamValue,
 };
 
 use super::*;
@@ -127,9 +128,15 @@ impl ExtensionBuilder<'_> {
 }
 
 impl RegistrySnapshot {
-    /// Lists the app-owned item decisions that can be placed in the workbench.
+    /// Lists item decisions that can be placed in the workbench.
     pub fn item_commands(&self) -> impl Iterator<Item = &ExtensionItemCommand> {
-        self.item_commands.values().map(|command| &command.descriptor)
+        self.item_commands.values().map(|command| &command.descriptor).chain(
+            self.published
+                .commands
+                .values()
+                .filter(|command| self.guests.get(&command.package).is_some_and(|worker| worker.is_live()))
+                .map(|command| &command.descriptor),
+        )
     }
 
     pub(crate) fn item_command_operation<T: ProjectLifecycle>(
@@ -143,12 +150,152 @@ impl RegistrySnapshot {
             target: NodeUuid,
         }
         let invocation: Invocation = Invocation::deserialize(payload).map_err(|error| error.to_string())?;
+        if let Some(command) = self.published.commands.get(&invocation.id)
+            && let Some(owner) = self.lease(&command.package)
+        {
+            return Ok(command.operation(owner, invocation.target));
+        }
         let operation = self
             .item_commands
             .get(&invocation.id)
             .and_then(|command| command.operation.downcast_ref::<ItemOperation<T>>())
             .ok_or_else(|| format!("Extension command {} is unavailable.", invocation.id))?;
         Ok(operation(invocation.target))
+    }
+}
+
+pub(crate) type PreparedPackageCommands = BTreeMap<QualifiedId, Arc<PreparedPackageCommand>>;
+
+pub(crate) struct PreparedPackageCommand {
+    pub(super) package: PackageId,
+    descriptor: ExtensionItemCommand,
+    declaration: PackageItemCommand,
+}
+
+pub(crate) fn prepare_package_commands(
+    base: &RegistrySnapshot,
+    plan: &ResolutionPlan,
+    artifacts: &[PackageArtifact],
+) -> ContractResult<PreparedPackageCommands> {
+    let mut commands = BTreeMap::new();
+    for artifact in artifacts {
+        let Some(active) = plan
+            .active
+            .get(&artifact.manifest().id)
+            .filter(|active| active.selection.digest == artifact.digest())
+        else {
+            continue;
+        };
+        let package = &active.selection.package;
+        for declaration in &artifact.manifest().commands {
+            if [PermissionKind::Command, PermissionKind::ProjectWrite]
+                .into_iter()
+                .chain((!declaration.read.is_empty()).then_some(PermissionKind::ProjectRead))
+                .any(|kind| {
+                    !active
+                        .grants
+                        .iter()
+                        .any(|grant| grant.kind == kind && grant.scope == declaration.id)
+                })
+            {
+                continue;
+            }
+            require_registration_capacity(base.item_commands.len() + commands.len(), &declaration.contract)?;
+            let id = QualifiedId::new(package.clone().into(), declaration.id.clone());
+            if base.item_commands.contains_key(&id) || commands.contains_key(&id) {
+                return Err(diagnostic(
+                    DiagnosticPhase::Prepare,
+                    DiagnosticCode::Conflict,
+                    &declaration.contract,
+                    format!("duplicate command {id}"),
+                ));
+            }
+            commands.insert(
+                id.clone(),
+                Arc::new(PreparedPackageCommand {
+                    package: package.clone(),
+                    descriptor: ExtensionItemCommand {
+                        id,
+                        label: declaration.label.clone(),
+                        contract: declaration.contract.clone(),
+                        target_node_type: "folder".into(),
+                        target_authored_type: Some(declaration.target.clone()),
+                        placements: declaration.placements.clone(),
+                        suggested_shortcut: None,
+                    },
+                    declaration: declaration.clone(),
+                }),
+            );
+        }
+    }
+    Ok(commands)
+}
+
+impl PreparedPackageCommand {
+    fn operation<T: ProjectLifecycle>(
+        self: &Arc<Self>,
+        owner: ExtensionLease,
+        target: NodeUuid,
+    ) -> ExtensionAppOperation<T> {
+        let command = ExtensionDecisionCommand {
+            label: self.descriptor.label.clone(),
+            key: self.descriptor.contract.clone(),
+            target,
+            cancellation: Default::default(),
+        };
+        let read = self.clone();
+        let write = self.clone();
+        let expected = owner.clone();
+        ExtensionAppOperation::package_decision(
+            owner,
+            command,
+            move |engine: &Engine<T>, node| {
+                let identity = engine.authored_extension_type(node);
+                if !identity.is_some_and(|ty| ty.id == read.declaration.target)
+                    || !engine
+                        .authored_extension_lease(node)
+                        .is_ok_and(|lease| lease.same(&expected))
+                {
+                    return Err("command target must be an item of the declared package type".into());
+                }
+                let fields = crate::application::command_fields(engine, target, &read.declaration.read)?;
+                let values = fields
+                    .into_iter()
+                    .map(|(id, (node, _))| {
+                        let value = engine
+                            .nodes
+                            .get(node)
+                            .and_then(Node::engine_param_snapshot)
+                            .ok_or_else(|| format!("{id} must be a typed parameter"))?
+                            .value;
+                        Ok((id, value))
+                    })
+                    .collect::<Result<BTreeMap<LocalId, ParamValue>, String>>()?;
+                Ok((None, values))
+            },
+            move |engine: &Engine<T>, _, values: &BTreeMap<LocalId, ParamValue>| {
+                if values.keys().any(|id| !write.declaration.write.contains(id)) {
+                    return Err("command proposed a field outside its write declaration".into());
+                }
+                let fields = crate::application::command_fields(engine, target, &values.keys().cloned().collect())?;
+                fields
+                    .into_iter()
+                    .map(|(id, (node, uuid))| {
+                        let value = values[&id].clone();
+                        let current = engine
+                            .nodes
+                            .get(node)
+                            .and_then(Node::engine_param_snapshot)
+                            .ok_or_else(|| format!("{id} must be a typed parameter"))?
+                            .value;
+                        if std::mem::discriminant(&current) != std::mem::discriminant(&value) {
+                            return Err(format!("command value differs from the declared type of {id}"));
+                        }
+                        Ok(ExtensionParameterWrite { target: uuid, value })
+                    })
+                    .collect()
+            },
+        )
     }
 }
 

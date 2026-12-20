@@ -9,11 +9,11 @@ use golden_core::{
     app::{create_new_project_engine, load_sparse_project_file},
     application::{ProductionRuntime, ProjectReplacement, ProjectSaveRequest, UiClientLease},
     extensions::{
-        ArchiveLimits, AuthoredDefinition, DiagnosticCode, ExtensionChange, ExtensionViewRequest,
+        AUTHORED_ITEM_KIND, ArchiveLimits, AuthoredDefinition, DiagnosticCode, ExtensionChange, ExtensionViewRequest,
         ExtensionViewportGestureRequest, PackageArtifact, PackageManifest, PackageStore, PermissionKind,
         PermissionScope, WireCounter,
     },
-    node::{DeclId, Node, NodeId, NodeReference, NodeUuid, UserNodeRole},
+    node::{DeclId, Folder, Node, NodeId, NodeReference, NodeUuid, UserNodeRole},
     parameter::{ParamValue, ParameterConstraints, ParameterEventBehaviour, RangeConstraint},
     ui_sync::{
         UiCreateUserItemInitialParam, UiDuplicateNodeSpec, UiEditIntent, UiNodeDataDto, UiNodeDto, UiProjectFileSpec,
@@ -116,6 +116,23 @@ fn value(node: UiNodeDto) -> ParamValue {
         UiNodeDataDto::Parameter { param } => param.value.clone(),
         _ => panic!("{} is not a parameter", node.meta.label),
     }
+}
+
+#[test]
+fn ordinary_folder_authored_item_admission_survives_reload() {
+    let mut folder = Folder::new("Package Items");
+    let legacy = folder.project_encode_data().unwrap();
+    assert!(!folder.user_container_accepts_item("folder", AUTHORED_ITEM_KIND));
+    folder.allow_authored_items();
+    let saved = folder.project_encode_data().unwrap();
+    let mut restored = Folder::new("Project Root");
+    restored.project_decode_data(&saved).unwrap();
+    assert!(restored.user_container_accepts_item("folder", AUTHORED_ITEM_KIND));
+    restored.project_decode_data(&legacy).unwrap();
+    assert!(!restored.user_container_accepts_item("folder", AUTHORED_ITEM_KIND));
+    let mut closed = Folder::new_schema_owned("Fixed Fields");
+    closed.allow_authored_items();
+    assert!(!closed.user_container_accepts_item("folder", AUTHORED_ITEM_KIND));
 }
 
 #[test]

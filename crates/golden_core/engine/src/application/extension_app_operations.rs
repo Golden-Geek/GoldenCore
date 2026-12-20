@@ -2,7 +2,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::sync::{Weak, mpsc};
 
 use super::*;
-use crate::extensions::{DiagnosticCode, QualifiedId, RegistrySnapshot, guest::RequestQuota};
+use crate::extensions::{DiagnosticCode, ExtensionLease, QualifiedId, RegistrySnapshot, guest::RequestQuota};
 use golden_protocol::UiNodeMetaDto;
 use golden_script::{ScriptAppOperationRequest, ScriptAppOperationResult};
 
@@ -38,7 +38,22 @@ impl<T: ProjectLifecycle> ExtensionAppOperation<T> {
         O: DeserializeOwned + Serialize + Send + 'static,
     {
         Self(Box::new(move |runtime, guard| {
-            runtime.apply_extension_app_decision(guard, command, observe, propose)
+            runtime.apply_extension_app_decision(None, guard, command, observe, propose)
+        }))
+    }
+
+    pub(crate) fn package_decision<I, O>(
+        owner: ExtensionLease,
+        command: ExtensionDecisionCommand,
+        observe: impl Fn(&Engine<T>, NodeId) -> Result<(Option<QualifiedId>, I), String> + Send + 'static,
+        propose: impl FnOnce(&Engine<T>, NodeId, &O) -> Result<Vec<ExtensionParameterWrite>, String> + Send + 'static,
+    ) -> Self
+    where
+        I: Clone + PartialEq + Serialize + Send + 'static,
+        O: DeserializeOwned + Serialize + Send + 'static,
+    {
+        Self(Box::new(move |runtime, guard| {
+            runtime.apply_extension_app_decision(Some(owner), guard, command, observe, propose)
         }))
     }
 }

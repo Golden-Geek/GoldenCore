@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
@@ -43,7 +43,7 @@ pub struct ExtensionProjectScope {
 /// Host policy for reading and subscribing to typed fields.
 pub type ExtensionObservationScope = ExtensionProjectScope;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScopeUse {
     Observe,
     Gesture,
@@ -149,7 +149,7 @@ impl ExtensionObservationCause {
     ) -> Result<HashSet<NodeUuid>, ApplicationError> {
         let binding = &self.binding;
         let (policy, active) = check_binding(state, binding, ScopeUse::Observe)?;
-        if target != binding.target_uuid || key != &policy.feature {
+        if target != binding.target_uuid || policy.feature.as_ref() != Some(key) {
             return Err(reject(
                 DiagnosticCode::PermissionDenied,
                 "reaction is outside its target or feature",
@@ -381,13 +381,18 @@ pub(super) fn bind_authorized_scope<T: ProjectLifecycle>(
     })
 }
 
+pub(super) struct ScopeAuthorization {
+    feature: Option<ContractKey>,
+    fields: HashSet<DeclId>,
+}
+
 fn authorize<'a, T: ProjectLifecycle>(
     state: &'a ProductionState<T>,
     owner: &ExtensionLease,
     scope: &LocalId,
     target_uuid: NodeUuid,
     use_scope: ScopeUse,
-) -> Result<(ExtensionProjectScope, &'a ResolvedPackage), ApplicationError> {
+) -> Result<(ScopeAuthorization, &'a ResolvedPackage), ApplicationError> {
     owner.check().map_err(ApplicationError::Extension)?;
     let engine = &state.engine;
     let package = &owner.identity().selection.package;
@@ -405,24 +410,26 @@ fn authorize<'a, T: ProjectLifecycle>(
     }
     let plan = registry.plan().expect("active extension lease has a resolution plan");
     let active = plan.active.get(package).expect("active extension lease has a package");
-    let policy = use_scope
-        .policy::<T>(scope)
-        .ok_or_else(|| reject(DiagnosticCode::PermissionDenied, "host does not provide this scope"))?;
-    let owns_feature = plan
-        .feature(&policy.feature)
-        .is_some_and(|feature| feature.publisher.as_ref() == Some(&active.selection));
-    let bound_feature = active
-        .feature_binding(&policy.feature)
-        .is_some_and(|binding| binding.target.is_some());
-    if !(owns_feature || bound_feature)
-        || !use_scope
-            .grants()
-            .into_iter()
-            .all(|kind| has_grant(active, scope, kind))
+    if !use_scope
+        .grants()
+        .into_iter()
+        .all(|kind| has_grant(active, scope, kind))
     {
         return Err(reject(
             DiagnosticCode::PermissionDenied,
             "package lacks the feature binding or scoped grants",
+        ));
+    }
+    let policy = use_scope.policy::<T>(scope);
+    let owned_type = QualifiedId::new(package.clone().into(), scope.clone());
+    let owned_definition = registry
+        .authored
+        .get(&owned_type)
+        .filter(|_| use_scope == ScopeUse::Observe);
+    if policy.is_none() && owned_definition.is_none() {
+        return Err(reject(
+            DiagnosticCode::PermissionDenied,
+            "host does not provide this scope",
         ));
     }
     if state.project_pause_error().is_some() {
@@ -433,6 +440,44 @@ fn authorize<'a, T: ProjectLifecycle>(
         .filter(|node| engine.is_descendant_of(*node, engine.root) && engine.is_effectively_enabled(*node))
         .ok_or_else(|| reject(DiagnosticCode::StaleTarget, "scoped target is absent or inactive"))?;
     let authored = engine.authored_extension_type(node);
+    if let Some(definition) = owned_definition
+        && authored.is_some_and(|identity| identity.id == owned_type)
+    {
+        engine
+            .authored_extension_lease(node)
+            .map_err(ApplicationError::Extension)?;
+        let fields = definition
+            .declaration()
+            .fields
+            .iter()
+            .filter(|field| {
+                matches!(
+                    field.definition,
+                    crate::extensions::AuthoredDefinition::Parameter { .. }
+                )
+            })
+            .map(|field| DeclId(field.id.to_string()))
+            .collect();
+        return Ok((ScopeAuthorization { feature: None, fields }, active));
+    }
+    let policy = policy.ok_or_else(|| {
+        reject(
+            DiagnosticCode::PermissionDenied,
+            "scope does not grant this target type",
+        )
+    })?;
+    let owns_feature = plan
+        .feature(&policy.feature)
+        .is_some_and(|feature| feature.publisher.as_ref() == Some(&active.selection));
+    let bound_feature = active
+        .feature_binding(&policy.feature)
+        .is_some_and(|binding| binding.target.is_some());
+    if !(owns_feature || bound_feature) {
+        return Err(reject(
+            DiagnosticCode::PermissionDenied,
+            "package lacks the feature binding",
+        ));
+    }
     let matches_type = match &policy.target_type {
         ExtensionObservationTarget::Native(expected) => {
             authored.is_none() && engine.nodes.get(node).is_some_and(|node| node.get_type() == expected)
@@ -450,7 +495,13 @@ fn authorize<'a, T: ProjectLifecycle>(
             .authored_extension_lease(node)
             .map_err(ApplicationError::Extension)?;
     }
-    Ok((policy, active))
+    Ok((
+        ScopeAuthorization {
+            feature: Some(policy.feature),
+            fields: policy.fields,
+        },
+        active,
+    ))
 }
 
 fn has_grant(active: &ResolvedPackage, scope: &LocalId, kind: PermissionKind) -> bool {
@@ -509,11 +560,33 @@ fn bind_fields<T: Node>(
     Ok(bound)
 }
 
+pub(crate) fn command_fields<T: Node>(
+    engine: &Engine<T>,
+    target: NodeUuid,
+    fields: &BTreeSet<LocalId>,
+) -> Result<BTreeMap<LocalId, (NodeId, NodeUuid)>, String> {
+    if fields.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let target = engine.node_attachment(target).ok_or("command target is detached")?;
+    let names = fields.iter().map(|field| DeclId(field.to_string())).collect();
+    bind_fields(engine, target, &names)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|field| {
+            Ok((
+                field.name.0.parse().map_err(|_| "invalid scoped field ID")?,
+                (field.attachment.node, field.uuid),
+            ))
+        })
+        .collect()
+}
+
 pub(super) fn check_binding<'a, T: ProjectLifecycle>(
     state: &'a ProductionState<T>,
     binding: &ProjectScopeBinding,
     use_scope: ScopeUse,
-) -> Result<(ExtensionProjectScope, &'a ResolvedPackage), ApplicationError> {
+) -> Result<(ScopeAuthorization, &'a ResolvedPackage), ApplicationError> {
     if state.project_generation() != binding.project_generation {
         return Err(reject(DiagnosticCode::StaleProject, "scoped project was replaced"));
     }

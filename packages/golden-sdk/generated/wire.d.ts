@@ -5,6 +5,7 @@ export type AuthoredDefinition = { "kind": "parameter", default: ParamValue, con
 export type AuthoredField = { id: LocalId, label: string, help: string, required: boolean, definition: AuthoredDefinition, };
 export type AuthoredType = { id: QualifiedId, schema: number, label: string, help: string, fields: Array<AuthoredField>, };
 export type Cardinality = "single" | "multiple";
+export type CommandPlacement = "menu" | "toolbar" | "nodeContext";
 export type ContentDigest = string;
 export type ContractAvailability = { "kind": "available" } | { "kind": "unavailable", reason: string, };
 export type ContractDescriptor = { owner: Namespace, key: ContractKey, minor: number, documentation: string, input: SchemaDocument, output: SchemaDocument, contribution: SchemaDocument | null, participation: Array<Participation>, cardinality: Cardinality, selection: SelectionScope, classes: Array<ExecutionClass>, budget: FeatureBudget, permissions: Array<PermissionNeed>, defaultImplementation: QualifiedId | null, fallback: FallbackPolicy, preparation: PreparationPolicy, retirement: RetirementPolicy, };
@@ -161,11 +162,44 @@ export type PackageDependency = { id: PackageId, range: VersionRange, optional: 
 export type PackageFile = { path: PackagePath, bytes: number, sha256: ContentDigest, };
 export type PackageFormat = "golden.package/1";
 export type PackageId = string;
+export type PackageItemCommand = {
+/**
+ * Stable local command ID and permission scope.
+ */
+id: LocalId,
+/**
+ * Workbench and history label.
+ */
+label: string,
+/**
+ * A pure, data-only decision published by the command's package.
+ */
+contract: ContractKey,
+/**
+ * Exact authored item type owned by the package.
+ */
+target: QualifiedId,
+/**
+ * Direct parameters projected into the decision as tagged Golden values.
+ */
+read: Array<LocalId>,
+/**
+ * Direct parameters to which the decision can propose exact values.
+ */
+write: Array<LocalId>,
+/**
+ * Workbench surfaces that expose the command.
+ */
+placements: Array<CommandPlacement>, };
 export type PackageManifest = { format: PackageFormat, sdkAbi: number, id: PackageId, name: string,
 /**
  * Plain-text description displayed when reviewing an installed revision.
  */
-description?: string, presentation?: PackagePresentation, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+description?: string, presentation?: PackagePresentation, version: PackageVersion, requires: Array<FeatureRequirement>, optional: Array<FeatureRequirement>, dependencies: Array<PackageDependency>, permissions: Array<PermissionNeed>, publishes: Array<ContractDescriptor>, publishesServices?: Array<ServiceDescriptor>, usesServices?: Array<ServiceRequirement>, authoredTypes: Array<AuthoredType>, views?: Array<ExtensionViewDeclaration>,
+/**
+ * Public project commands on the package's own authored items.
+ */
+commands?: Array<PackageItemCommand>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
 export type PackagePath = string;
 export type PackagePresentation = { author?: string, summary?: string, tags?: Array<string>, website?: string, icon?: PackagePath, screenshots?: Array<PackageScreenshot>, };
 export type PackageScreenshot = { path: PackagePath, caption: string, };

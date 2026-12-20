@@ -197,6 +197,67 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
 }
 
 impl RegistrySnapshot {
+    pub(crate) fn select_package_command(
+        &self,
+        key: &ContractKey,
+        owner: &ExtensionLease,
+    ) -> ContractResult<DecisionChoice> {
+        let handle = self
+            .resolve_decision_for(owner, key)?
+            .ok_or_else(|| published_error(key, DiagnosticCode::Unavailable, "command decision is unavailable"))?;
+        let (descriptor, _) = self.published_entry(&handle)?;
+        Ok(self.published_choice(descriptor, ChoiceRequest::Selected(None)))
+    }
+
+    pub(crate) fn invoke_package_command<I: Serialize, O: DeserializeOwned>(
+        &self,
+        key: &ContractKey,
+        owner: &ExtensionLease,
+        choice: DecisionChoice,
+        input: &I,
+    ) -> ContractResult<DecisionResult<O>> {
+        let handle = self
+            .resolve_decision_for(owner, key)?
+            .ok_or_else(|| published_error(key, DiagnosticCode::Unavailable, "command decision is unavailable"))?;
+        let (descriptor, schema) = self.published_entry(&handle)?;
+        let implementation = choice.effective.ok_or_else(|| {
+            published_error(
+                key,
+                DiagnosticCode::Unavailable,
+                "command default provider is unavailable",
+            )
+        })?;
+        let input = serde_json::to_vec(input).map_err(|_| {
+            published_error(
+                key,
+                DiagnosticCode::InvalidPayload,
+                "command input could not be encoded",
+            )
+        })?;
+        let deadline = guest::request_deadline(descriptor.budget);
+        let output = self.invoke_guest_wire(
+            descriptor,
+            &schema.wire,
+            &implementation,
+            Cow::Owned(input),
+            decode_data,
+            deadline,
+        )?;
+        let output = serde_json::from_value(output).map_err(|_| {
+            published_error(
+                key,
+                DiagnosticCode::InvalidPayload,
+                "command result must contain typed parameter values",
+            )
+        })?;
+        Ok(DecisionResult {
+            implementation,
+            requested: choice.requested,
+            status: choice.status,
+            output,
+        })
+    }
+
     pub(super) fn resolve_decision_for(
         &self,
         consumer: &ExtensionLease,

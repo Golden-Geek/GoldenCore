@@ -116,6 +116,21 @@ is reattached or a project is replaced. Call `subscription.dispose()` to
 release the cursor. A package can retain up to 16 subscriptions per
 generation and each cursor allows one read at a time.
 
+Declare a project command in `commands` to expose a pure decision on one
+of the package’s `authoredTypes`. Set `target` to the qualified authored
+type and `contract` to a structured decision the package publishes. Bind
+its default provider with `ctx.features.bind`. The two record schemas must
+name the direct fields in `read` and `write`. They exchange tagged Golden
+parameter values, such as `{ Float: 3 }`. Optional output fields allow a
+proposal to leave those parameters alone.
+
+Approve `command` and `projectWrite` at the command’s local ID. Commands
+that capture values also require `projectRead` at that ID. Golden displays
+the command in its declared `placements` and validates the whole proposal
+before accepting its history step. For observations on an owned authored
+item, approve `projectRead` and `projectObserve` at the local authored
+type ID and pass that ID as the subscription scope.
+
 The `golden_extension` tool uses the host's archive parser. Its
 `publisher-sdk ARCHIVE OUTPUT-DIRECTORY` command exports feature and service
 signatures. Supply `--host host-sdk/sdk.json` and repeat `--dependency ARCHIVE`

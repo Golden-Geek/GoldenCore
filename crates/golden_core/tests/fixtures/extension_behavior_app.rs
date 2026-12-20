@@ -63,6 +63,7 @@ impl ProjectLifecycle for BehaviorNode {
                 label: "Apply Level transform".into(),
                 contract: level::key(),
                 target_node_type: "level".into(),
+                target_authored_type: None,
                 placements: [
                     CommandPlacement::Menu,
                     CommandPlacement::Toolbar,

@@ -125,12 +125,32 @@ pub struct ExtensionProjectChoice {
 }
 
 /// Workbench surfaces in which an item command may appear.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CommandPlacement {
     Menu,
     Toolbar,
     NodeContext,
+}
+
+/// Project command declared by an extension for one of its authored item types.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageItemCommand {
+    /// Stable local command ID and permission scope.
+    pub id: crate::LocalId,
+    /// Workbench and history label.
+    pub label: String,
+    /// A pure, data-only decision published by the command's package.
+    pub contract: ContractKey,
+    /// Exact authored item type owned by the package.
+    pub target: QualifiedId,
+    /// Direct parameters projected into the decision as tagged Golden values.
+    pub read: BTreeSet<crate::LocalId>,
+    /// Direct parameters to which the decision can propose exact values.
+    pub write: BTreeSet<crate::LocalId>,
+    /// Workbench surfaces that expose the command.
+    pub placements: BTreeSet<CommandPlacement>,
 }
 
 /// A shortcut suggestion. The editor must obtain a local assignment before using it.
@@ -152,6 +172,10 @@ pub struct ExtensionItemCommand {
     pub label: String,
     pub contract: ContractKey,
     pub target_node_type: String,
+    /// Exact package-owned type when this command targets an authored item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_authored_type: Option<QualifiedId>,
     pub placements: BTreeSet<CommandPlacement>,
     pub suggested_shortcut: Option<CommandShortcut>,
 }

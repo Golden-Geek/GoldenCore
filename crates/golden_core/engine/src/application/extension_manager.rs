@@ -24,8 +24,8 @@ use crate::{
         guest::{GuestHost, GuestProgram, GuestScript, GuestWorker, QuotaPermit, RequestQuota},
         modifier_selections,
         native_helper::NativeHelperTrust,
-        prepare_published_decisions, prepare_services, prepare_views, resolve_extensions, sort_diagnostics,
-        validate_modifier_candidate,
+        prepare_package_commands, prepare_published_decisions, prepare_services, prepare_views, resolve_extensions,
+        sort_diagnostics, validate_modifier_candidate,
     },
 };
 
@@ -1175,6 +1175,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                         || (change.is_none() && development_edit.is_none_or(DevelopmentEdit::closing)),
                 )?;
                 let published = PublishedRoutes {
+                    commands: prepare_package_commands(&base, &plan, &artifacts)?,
                     decisions: prepare_published_decisions(&base, &plan)?,
                     services: prepare_services(&base, &plan)?,
                     views: prepare_views(&plan, &artifacts)?,

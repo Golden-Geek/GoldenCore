@@ -42,7 +42,7 @@ fn export_level_sdk() {
 #[ignore = "requires the externally authored cue archives"]
 fn independently_packed_workflow() {
     let root = evidence();
-    let traces = [exercise(&root), exercise(&root)];
+    let traces = [exercise(&root, "profile-first"), exercise(&root, "profile-second")];
     assert_eq!(
         traces[0], traces[1],
         "same operations on fresh profiles must have the same normalized trace"
@@ -50,21 +50,32 @@ fn independently_packed_workflow() {
     std::fs::write(root.join("workflow.json"), serde_json::to_vec_pretty(&traces).unwrap()).unwrap();
 }
 
-fn exercise(root: &std::path::Path) -> Vec<Value> {
-    let directory = tempfile::tempdir().unwrap();
+fn exercise(root: &std::path::Path, profile: &str) -> Vec<Value> {
     let mut engine = create_new_project_engine::<BehaviorNode>().unwrap();
     prepare_engine_for_runtime(&mut engine).unwrap();
     engine.set_ui_event_log_capacity(16);
     let runtime = ProductionRuntime::with_extension_store(
         engine,
         UiProjectFileSpec::default(),
-        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+        Some(PackageStore::open(root.join(profile), ArchiveLimits::default()).unwrap()),
     )
     .unwrap();
     let manager = runtime.extensions();
     let consumer = manager.stage_file(&root.join("set-117.golden-extension")).unwrap();
     let publisher = manager.stage_file(&root.join("set-041.golden-extension")).unwrap();
     let enable = |selection| manager.apply(ExtensionChange::Enable { selection }).unwrap();
+    enable(consumer.clone());
+    assert!(
+        !runtime
+            .extension_registry()
+            .item_commands()
+            .any(|command| { command.id.to_string() == "studio.cue-controller:advance" })
+    );
+    manager
+        .apply(ExtensionChange::Disable {
+            package: consumer.package.clone(),
+        })
+        .unwrap();
     manager
         .approve_activation(
             &consumer,
@@ -85,6 +96,26 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
                 PermissionScope {
                     kind: PermissionKind::ProjectObserve,
                     scope: "levels".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::Command,
+                    scope: "advance".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::ProjectRead,
+                    scope: "advance".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::ProjectWrite,
+                    scope: "advance".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::ProjectRead,
+                    scope: "cue-state".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::ProjectObserve,
+                    scope: "cue-state".parse().unwrap(),
                 },
             ]
             .into(),
@@ -146,7 +177,13 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
         }
     };
 
-    let command = runtime.extension_registry().item_commands().next().unwrap().id.clone();
+    let command = runtime
+        .extension_registry()
+        .item_commands()
+        .find(|command| command.id.to_string() == "fixture.core:apply-level")
+        .unwrap()
+        .id
+        .clone();
     let dispatch = || {
         runtime
             .apply_ui_transaction(
@@ -314,21 +351,21 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
     trace.push(apply(7.0));
 
     let observe_method = "observe".parse().unwrap();
-    let guest_observation = |op, target: NodeUuid, field| {
+    let guest_observation = |op, target: NodeUuid, field, scope| {
         let method = runtime
             .resolve_published_service_method(&owner(), &state_service, &observe_method)
             .unwrap()
             .unwrap();
-        let input = serde_json::to_vec(&json!({"op": op, "target": target, "field": field})).unwrap();
+        let input = serde_json::to_vec(&json!({"op": op, "target": target, "field": field, "scope": scope})).unwrap();
         runtime.invoke_published_service_method(&method, &input).unwrap()
     };
-    let guest = |op| guest_observation(op, target, "value");
+    let guest = |op| guest_observation(op, target, "value", "levels");
     let wrong_target = runtime
         .capture_app(move |engine| fixture::uuid(engine, choice))
         .unwrap();
     for (field, item) in [("private", target), ("value", wrong_target)] {
         assert_eq!(
-            guest_observation("open", item, field)["diagnostic"],
+            guest_observation("open", item, field, "levels")["diagnostic"],
             "permission_denied"
         );
     }
@@ -422,7 +459,7 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
                 .unwrap()
         })
         .unwrap();
-    assert_eq!(guest_observation("open", new_target, "value")["value"], 3);
+    assert_eq!(guest_observation("open", new_target, "value", "levels")["value"], 3);
     manager
         .revoke_grant(
             &consumer,
@@ -432,7 +469,7 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
             },
         )
         .unwrap();
-    let revoked = guest_observation("open", new_target, "value");
+    let revoked = guest_observation("open", new_target, "value", "levels");
     assert_eq!(revoked["diagnostic"], "permission_denied");
     trace.push(json!({
         "guestObservation": "Level.value",
@@ -440,5 +477,72 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
         "resnapshot": resnapshot, "recovery": recovered, "detach": detached, "replacement": replaced,
         "rejected": rejected, "revoked": revoked,
     }));
+
+    wait_status(true);
+    let item_type = "studio.cue-controller:cue-state";
+    let root_node = runtime.capture_app(|engine| engine.root).unwrap();
+    let create = runtime
+        .apply_ui_transaction(
+            UiEditIntent::CreateUserItem {
+                parent: root_node,
+                node_type: format!("blueprint::extensions::authored::{item_type}"),
+                label: None,
+                initial_params: Vec::new(),
+            },
+            None,
+        )
+        .unwrap()
+        .acknowledgement;
+    assert!(create.success, "{create:?}");
+    let authored = runtime
+        .read_model()
+        .current_snapshot()
+        .nodes
+        .iter()
+        .find(|node| node.authored_type.as_deref() == Some(item_type))
+        .unwrap()
+        .uuid;
+    let watch = |op| guest_observation(op, authored, "value", "cue-state");
+    assert_eq!(watch("open")["value"], 3);
+    let command_id = "studio.cue-controller:advance";
+    let command = |target| {
+        runtime
+            .apply_ui_transaction(
+                UiEditIntent::InvokeAppOperation {
+                    namespace: "golden.extension-command".into(),
+                    operation: "invoke".into(),
+                    payload: json!({"id": command_id, "target": target}),
+                },
+                None,
+            )
+            .unwrap()
+            .acknowledgement
+    };
+    let before = runtime.read_model().current_snapshot().history.undo_len;
+    let wrong = command(new_target);
+    assert!(!wrong.success, "{wrong:?}");
+    let first = command(authored);
+    assert!(first.success, "{first:?}");
+    assert_eq!(first.history.undo_len, before + 1);
+    let output = first.result.unwrap().value;
+    assert_eq!(
+        output["output"],
+        json!({"value": {"Float": 7.0}, "witness": {"Float": 1.0}})
+    );
+    let committed = watch("poll");
+    assert_eq!(committed["changes"], json!([{"field": "value", "from": 3, "to": 7}]));
+    let failed = command(authored);
+    assert!(!failed.success, "{failed:?}");
+    assert_eq!(failed.history.undo_len, before + 1);
+    let rejected = watch("poll");
+    assert_eq!(rejected["changes"], json!([]));
+    assert_eq!(watch("resnapshot")["value"], 7);
+    undo();
+    let undone = watch("poll");
+    assert_eq!(undone["changes"], json!([{"field": "value", "from": 7, "to": 3}]));
+    trace.push(
+        json!({"packageCommand": command_id, "decision": output, "commit": committed, "undo": undone,
+        "invalidTarget": wrong.error_code, "invalidWrite": failed.error_code, "rejected": rejected, "historyDelta": 1}),
+    );
     trace
 }

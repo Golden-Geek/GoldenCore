@@ -483,8 +483,8 @@ impl<T: Node> Engine<T> {
             (None, _)
                 if child.user_item_kind() == AUTHORED_ITEM_KIND
                     && !self
-                        .nodes
-                        .get(parent)
+                        .catalog_factory_node(parent)
+                        .and_then(|owner| self.nodes.get(owner))
                         .is_some_and(|node| node.user_container_accepts_item(child.get_type(), AUTHORED_ITEM_KIND)) =>
             {
                 Err(collection_error(

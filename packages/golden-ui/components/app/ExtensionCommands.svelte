@@ -23,12 +23,17 @@
 	let commands = $state<ItemCommand[]>([]);
 	let shortcutsOpen = $state(false);
 
+	const matchesTarget = (command: ItemCommand, node: { node_type: string; authored_type?: string | null }) =>
+		command.targetAuthoredType
+			? node.authored_type === command.targetAuthoredType
+			: node.node_type === command.targetNodeType;
+
 	const canInvoke = (command: ItemCommand, uuid: string | null): boolean => {
 		if (session.status !== 'connected' || !uuid) return false;
 		const node = session.graph.state.nodesById.getByUuid(uuid);
 		return Boolean(
 			node &&
-			node.node_type === command.targetNodeType &&
+			matchesTarget(command, node) &&
 			session.isNodeEnabledInHierarchy(node.node_id)
 		);
 	};
@@ -59,6 +64,7 @@
 	const toolbar = $derived(commands.filter((command) => command.placements.includes('toolbar')));
 
 	$effect(() => {
+		void session.getCustomEventPayload('golden.extension_catalog_changed');
 		if (session.status !== 'connected' || !session.client.extensionCommands) {
 			commands = [];
 			return;
@@ -108,7 +114,7 @@
 					? commands
 							.filter(
 								(command) =>
-									command.targetNodeType === node.node_type &&
+									matchesTarget(command, node) &&
 									command.placements.includes('nodeContext')
 							)
 							.map((command) => menuItem(command, node.uuid))
