@@ -28,9 +28,11 @@ pub(super) struct Object(OwnedFd);
 
 impl Object {
     pub(super) fn create(bytes: NonZeroU32) -> io::Result<Self> {
+        let length = libc::off_t::try_from(bytes.get())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "shared mapping is too large"))?;
         let object = new_object()?;
         // SAFETY: this is a new object with a bounded positive length.
-        result(unsafe { libc::ftruncate(object.as_raw_fd(), libc::off_t::from(bytes.get())) })?;
+        result(unsafe { libc::ftruncate(object.as_raw_fd(), length) })?;
         #[cfg(target_os = "linux")]
         // SAFETY: the memfd was created with sealing allowed and has not been transferred.
         result(unsafe { libc::fcntl(object.as_raw_fd(), libc::F_ADD_SEALS, SEALS) })?;
