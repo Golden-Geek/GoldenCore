@@ -46,6 +46,35 @@ The manager displays the extension glyph when an icon is absent or unreadable.
 Each entry in `views` can set `category` to name its submenu in the workbench
 tab’s Add Panel menu. The default submenu is **Extensions**. Panels opened
 from this menu follow the selection and display a compatible authored item.
+
+A viewport can record gestures as ordinary authored collection rows. Declare
+the stroke tool ID and sample limit in `actions`, then match that ID in the
+editor's stroke-delivery tool. Use `append.collection` to name the collection
+from the authored target. The path can cross folders. `copy` maps destination
+row parameters to source paths on that target. `samples` names a collection
+directly inside the new row and maps its typed parameters to `position`
+(Vec2), `x`, `y`, or `pressure` (Float). Other parameters keep their schema
+defaults. A command with `clear` names an authored collection with a minimum
+of zero rows.
+
+```ts
+actions: [
+  {
+    kind: 'stroke', id: 'trace', maxSamples: 32,
+    append: {
+      collection: ['takes'], label: 'Take',
+      copy: { strength: ['pen', 'strength'] },
+      samples: { collection: 'points', fields: { xy: 'position', force: 'pressure' } },
+    },
+  },
+  { kind: 'command', id: 'erase', label: 'Clear takes', clear: ['takes'] },
+],
+```
+
+Scope `command` and `projectWrite` permissions to the view ID. The host checks
+the active attachment and grants, validates every sample before attaching the
+row, and commits each action as one history step.
+
 For host-sized video compute, `VideoProgram.resolution` names a 16-byte extent
 uniform, per-pixel storage buffers, and the compute entries dispatched across
 the output. Use 1 × 1 input and output texture placeholders and guard partial

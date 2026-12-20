@@ -148,6 +148,53 @@ fn viewport_actions_require_distinct_ids_bounded_strokes_and_scoped_permissions(
 }
 
 #[test]
+fn viewport_collection_actions_check_paths_and_parameter_types_when_packed() {
+    let mut valid = manifest();
+    valid["permissions"] = json!([
+        {"kind": "projectRead", "scope": "meter", "required": true},
+        {"kind": "command", "scope": "meter", "required": false},
+        {"kind": "projectWrite", "scope": "meter", "required": false}
+    ]);
+    valid["authoredTypes"][0]["fields"].as_array_mut().unwrap().push(json!({
+        "id": "tracks", "label": "Tracks", "definition": {"kind": "collection", "maxRows": 2, "fields": [
+            {"id": "trim", "label": "Trim", "definition": {"kind": "parameter", "default": {"Float": 0}}},
+            {"id": "points", "label": "Points", "definition": {"kind": "collection", "maxRows": 4, "fields": [
+                {"id": "horizontal", "label": "X", "definition": {"kind": "parameter", "default": {"Float": 0}}},
+                {"id": "vertical", "label": "Y", "definition": {"kind": "parameter", "default": {"Float": 0}}}
+            ]}}
+        ]}
+    }));
+    let view = &mut valid["views"][0];
+    view["surface"] = json!("viewport");
+    view["actions"] = json!([
+        {"kind": "stroke", "id": "trace", "maxSamples": 4, "append": {
+            "collection": ["tracks"], "label": "Track", "copy": {"trim": ["gain"]},
+            "samples": {"collection": "points", "fields": {"horizontal": "x", "vertical": "y"}}
+        }},
+        {"kind": "command", "id": "discard", "label": "Discard", "clear": ["tracks"]}
+    ]);
+    let source = b"export default () => 'Meter';".to_vec();
+    assert!(pack(valid.clone(), source.clone()).is_ok());
+    for (path, value) in [
+        ("/views/0/actions/0/maxSamples", json!(5)),
+        ("/views/0/actions/0/append/collection", json!(["gain"])),
+        ("/views/0/actions/0/append/copy/trim", json!(["tracks", "trim"])),
+        ("/views/0/actions/0/append/samples/fields/horizontal", json!("position")),
+        ("/views/0/actions/1/clear", json!([])),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert_eq!(
+            pack(invalid, source.clone()).err().unwrap().code,
+            DiagnosticCode::InvalidPackage,
+            "{path}"
+        );
+    }
+    valid["authoredTypes"][0]["fields"][1]["definition"]["minRows"] = json!(1);
+    assert_eq!(pack(valid, source).err().unwrap().code, DiagnosticCode::InvalidPackage);
+}
+
+#[test]
 fn transient_pointer_requires_the_views_command_scope_without_project_write() {
     let mut valid = manifest();
     valid["permissions"] = json!([

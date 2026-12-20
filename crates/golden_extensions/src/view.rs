@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
+use golden_parameters::ParamValue;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{LocalId, PackagePath, QualifiedId, WireCounter};
+use crate::{AuthoredDefinition, AuthoredField, LocalId, PackagePath, QualifiedId, WireCounter};
 
 /// A browser entry bound to a package-owned authored type.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -96,7 +97,7 @@ pub enum ExtensionViewportAxis {
     Y,
 }
 
-/// Declares an action implemented by the application for this editor target.
+/// Declares a package-bound or application-provided action on the editor target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -105,9 +106,23 @@ pub enum ExtensionViewportAxis {
     deny_unknown_fields
 )]
 pub enum ExtensionViewportAction {
-    Stroke { id: LocalId, max_samples: u32 },
-    Command { id: LocalId, label: String },
-    Pointer { id: LocalId },
+    Stroke {
+        id: LocalId,
+        max_samples: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        append: Option<ExtensionViewportAppend>,
+    },
+    Command {
+        id: LocalId,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        clear: Option<Vec<LocalId>>,
+    },
+    Pointer {
+        id: LocalId,
+    },
 }
 
 impl ExtensionViewportAction {
@@ -115,6 +130,124 @@ impl ExtensionViewportAction {
         match self {
             Self::Stroke { id, .. } | Self::Command { id, .. } | Self::Pointer { id } => id,
         }
+    }
+
+    pub(crate) fn matches_authored_fields(&self, fields: &[AuthoredField]) -> bool {
+        match self {
+            Self::Stroke {
+                max_samples,
+                append: Some(append),
+                ..
+            } => append.matches(fields, *max_samples),
+            Self::Command { clear: Some(path), .. } => matches!(
+                authored_field(fields, path),
+                Some(AuthoredDefinition::Collection { min_rows: 0, .. })
+            ),
+            _ => true,
+        }
+    }
+}
+
+/// Appends one row containing copies of authored parameters and the ordered stroke samples.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionViewportAppend {
+    /// Path from the target through folders to the ordered collection.
+    pub collection: Vec<LocalId>,
+    pub label: String,
+    /// Row parameter ID to parameter path from the target, through folders only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(as = "Option<BTreeMap<LocalId, Vec<LocalId>>>", optional)]
+    pub copy: BTreeMap<LocalId, Vec<LocalId>>,
+    pub samples: ExtensionViewportSampleFields,
+}
+
+impl ExtensionViewportAppend {
+    fn matches(&self, fields: &[AuthoredField], sample_limit: u32) -> bool {
+        let Some(AuthoredDefinition::Collection { fields: row, .. }) = authored_field(fields, &self.collection) else {
+            return false;
+        };
+        let Some(AuthoredDefinition::Collection {
+            min_rows,
+            max_rows,
+            fields: sample,
+        }) = authored_field(row, std::slice::from_ref(&self.samples.collection))
+        else {
+            return false;
+        };
+        !self.label.trim().is_empty()
+            && self.label.len() <= 128
+            && !self.label.chars().any(char::is_control)
+            && *min_rows <= 1
+            && sample_limit <= *max_rows
+            && !self.samples.fields.is_empty()
+            && self.samples.fields.iter().all(|(id, input)| {
+                let Some(AuthoredDefinition::Parameter { default, .. }) =
+                    authored_field(sample, std::slice::from_ref(id))
+                else {
+                    return false;
+                };
+                match input {
+                    ExtensionViewportSampleValue::Position => matches!(default, ParamValue::Vec2(..)),
+                    _ => matches!(default, ParamValue::Float(_)),
+                }
+            })
+            && self.copy.iter().all(|(id, path)| {
+                match (
+                    authored_field(row, std::slice::from_ref(id)),
+                    authored_field(fields, path),
+                ) {
+                    (
+                        Some(AuthoredDefinition::Parameter { default: dst, .. }),
+                        Some(AuthoredDefinition::Parameter { default: src, .. }),
+                    ) => {
+                        !matches!(src, ParamValue::Trigger() | ParamValue::Reference(_))
+                            && std::mem::discriminant(dst) == std::mem::discriminant(src)
+                    }
+                    _ => false,
+                }
+            })
+    }
+}
+
+/// Maps ordered viewport samples to the direct parameters of a nested collection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionViewportSampleFields {
+    pub collection: LocalId,
+    pub fields: BTreeMap<LocalId, ExtensionViewportSampleValue>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionViewportSampleValue {
+    Position,
+    X,
+    Y,
+    Pressure,
+}
+
+impl ExtensionViewportSampleValue {
+    pub fn parameter(self, sample: &ExtensionViewportSample) -> ParamValue {
+        match self {
+            Self::Position => ParamValue::Vec2(sample.x, sample.y),
+            Self::X => ParamValue::Float(sample.x),
+            Self::Y => ParamValue::Float(sample.y),
+            Self::Pressure => ParamValue::Float(sample.pressure),
+        }
+    }
+}
+
+fn authored_field<'a>(fields: &'a [AuthoredField], path: &[LocalId]) -> Option<&'a AuthoredDefinition> {
+    let (id, rest) = path.split_first()?;
+    let definition = &fields
+        .iter()
+        .find(|field| field.required && field.id == *id)?
+        .definition;
+    match (definition, rest) {
+        (_, []) => Some(definition),
+        (AuthoredDefinition::Folder { fields, .. }, rest) => authored_field(fields, rest),
+        _ => None,
     }
 }
 

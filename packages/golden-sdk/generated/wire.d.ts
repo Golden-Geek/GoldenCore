@@ -40,7 +40,16 @@ export type ExtensionViewDeclaration = { id: LocalId, label: string,
  */
 category?: string, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, edits?: Array<ExtensionViewportEdit>, actions?: Array<ExtensionViewportAction>, };
 export type ExtensionViewSurface = "text" | "viewport";
-export type ExtensionViewportAction = { "kind": "stroke", id: LocalId, maxSamples: number, } | { "kind": "command", id: LocalId, label: string, } | { "kind": "pointer", id: LocalId, };
+export type ExtensionViewportAction = { "kind": "stroke", id: LocalId, maxSamples: number, append?: ExtensionViewportAppend, } | { "kind": "command", id: LocalId, label: string, clear?: Array<LocalId>, } | { "kind": "pointer", id: LocalId, };
+export type ExtensionViewportAppend = {
+/**
+ * Path from the target through folders to the ordered collection.
+ */
+collection: Array<LocalId>, label: string,
+/**
+ * Row parameter ID to parameter path from the target, through folders only.
+ */
+copy?: { [key in LocalId]: Array<LocalId> }, samples: ExtensionViewportSampleFields, };
 export type ExtensionViewportAxis = "x" | "y";
 export type ExtensionViewportBounds = { x: number, y: number, width: number, height: number, };
 export type ExtensionViewportDelivery = "latest" | "stroke";
@@ -53,6 +62,8 @@ export type ExtensionViewportInput = { gesture: number, tool: LocalId, phase: Ex
 pressure?: number, };
 export type ExtensionViewportOverlay = { bounds: ExtensionViewportBounds, tone: ExtensionViewportTone, };
 export type ExtensionViewportPhase = "begin" | "move" | "end" | "cancel";
+export type ExtensionViewportSampleFields = { collection: LocalId, fields: { [key in LocalId]: ExtensionViewportSampleValue }, };
+export type ExtensionViewportSampleValue = "position" | "x" | "y" | "pressure";
 export type ExtensionViewportTone = "accent" | "muted" | "warning";
 export type ExtensionViewportTool = { id: LocalId, label: string, hit: ExtensionViewportBounds, delivery: ExtensionViewportDelivery, };
 export type FallbackPolicy = "rejectInvocation" | "useBuiltIn";

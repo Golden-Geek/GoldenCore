@@ -658,6 +658,16 @@ impl PackageManifest {
                         "invalid viewport action label, ID or sample limit",
                     ));
                 }
+                if view
+                    .actions
+                    .iter()
+                    .any(|action| !action.matches_authored_fields(&target.fields))
+                {
+                    return Err(invalid_package(
+                        &path,
+                        "viewport action does not match the target's authored fields",
+                    ));
+                }
                 if view.edits.iter().any(|edit| {
                     !edit.min.is_finite()
                         || !(edit.max - edit.min).is_finite()

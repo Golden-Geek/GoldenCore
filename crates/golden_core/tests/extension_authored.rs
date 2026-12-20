@@ -268,6 +268,20 @@ fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
     )
     .unwrap();
     let mut definition = serde_json::to_value(artifact("1.0.0", 1).manifest()).unwrap();
+    let fields = definition["authoredTypes"][0]["fields"].as_array_mut().unwrap();
+    fields.push(json!({
+        "id": "recording", "label": "Recording", "definition": {"kind": "folder", "fields": [
+            {"id": "gain", "label": "Gain", "definition": {"kind": "parameter", "default": {"Float": 0.6}}},
+            {"id": "takes", "label": "Takes", "definition": {"kind": "collection", "maxRows": 1, "fields": [
+                {"id": "level", "label": "Level", "definition": {"kind": "parameter", "default": {"Float": 0.0}}},
+                {"id": "knots", "label": "Knots", "definition": {"kind": "collection", "minRows": 1, "maxRows": 2, "fields": [
+                    {"id": "xy", "label": "Position", "definition": {"kind": "parameter", "default": {"Vec2": [0.0, 0.0]}}},
+                    {"id": "weight", "label": "Weight", "definition": {"kind": "parameter", "default": {"Float": 0.5},
+                     "constraints": {"policy": "Reject", "range": {"kind": "uniform", "min": 0.0, "max": 0.95}}}}
+                ]}}
+            ]}}
+        ]}
+    }));
     definition["permissions"] = json!([
         {"kind": "projectRead", "scope": "meter", "required": true},
         {"kind": "command", "scope": "meter", "required": false},
@@ -279,7 +293,13 @@ fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
         "edits": [{"tool": "scale", "field": "value", "axis": "y", "min": 0, "max": 10}],
         "actions": [
             {"kind": "stroke", "id": "brush", "maxSamples": 2},
-            {"kind": "command", "id": "clear", "label": "Clear"}
+            {"kind": "command", "id": "clear", "label": "Clear"},
+            {"kind": "stroke", "id": "record", "maxSamples": 2, "append": {
+                "collection": ["recording", "takes"], "label": "Take",
+                "copy": {"level": ["recording", "gain"]},
+                "samples": {"collection": "knots", "fields": {"xy": "position", "weight": "pressure"}}
+            }},
+            {"kind": "command", "id": "erase-takes", "label": "Erase takes", "clear": ["recording", "takes"]}
         ]
     }]);
     let package = PackageArtifact::pack(
@@ -390,6 +410,52 @@ fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
     assert_eq!(authored_value(), ParamValue::Int(9));
     edit(&runtime, UiEditIntent::Undo);
     assert_eq!(authored_value(), ParamValue::Int(3));
+    let recording = child(&runtime, item.node_id, "recording");
+    let takes = || child(&runtime, recording.node_id, "takes");
+    let record = |pressure| {
+        let Action { view, input, .. } = stroke(view.clone(), pressure) else {
+            unreachable!()
+        };
+        send(
+            &first,
+            Action {
+                view,
+                action: "record".parse().unwrap(),
+                input,
+            },
+        )
+    };
+    let invalid = record(vec![0.4, 0.99]);
+    assert_eq!(invalid.error_code.as_deref(), Some("rejected"));
+    assert!(takes().children.is_empty());
+    assert_eq!(invalid.history.undo_len, original_undo);
+    let recorded = record(vec![0.4, 0.9]);
+    assert!(recorded.success, "{recorded:?}");
+    assert_eq!(recorded.history.undo_len, original_undo + 1);
+    let take = takes().children[0];
+    assert_eq!(value(child(&runtime, take, "level")), ParamValue::Float(0.6));
+    let knots = child(&runtime, take, "knots").children;
+    assert_eq!(knots.len(), 2);
+    assert_eq!(value(child(&runtime, knots[0], "xy")), ParamValue::Vec2(0.1, 0.2));
+    assert_eq!(value(child(&runtime, knots[1], "weight")), ParamValue::Float(0.9));
+    let full = record(vec![0.5]);
+    assert!(!full.success);
+    assert_eq!(full.history.undo_len, recorded.history.undo_len);
+    let erased = send(
+        &first,
+        Action {
+            view: view.clone(),
+            action: "erase-takes".parse().unwrap(),
+            input: ExtensionViewportActionInput::Command,
+        },
+    );
+    assert!(erased.success, "{erased:?}");
+    assert_eq!(erased.history.undo_len, recorded.history.undo_len + 1);
+    assert!(takes().children.is_empty());
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(takes().children, [take]);
+    edit(&runtime, UiEditIntent::Undo);
+    assert!(takes().children.is_empty());
     let gesture = "0c218c03-c8b4-4d95-9199-b5e807d0aa9c".parse().unwrap();
     assert!(send(&first, begin(gesture)).success);
     assert_eq!(send(&first, clear()).error_code.as_deref(), Some("deferred"));

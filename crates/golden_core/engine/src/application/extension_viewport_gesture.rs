@@ -10,9 +10,10 @@ use super::{
 };
 use crate::{
     extensions::{
-        Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionViewRequest, ExtensionViewportAction,
-        ExtensionViewportActionInput, ExtensionViewportAxis, ExtensionViewportEdit, ExtensionViewportGestureRequest,
-        ExtensionViewportPointer, ExtensionViewportSample, LocalId, PermissionKind, QualifiedId,
+        AuthoredFieldValue, AuthoredRowValues, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionViewRequest,
+        ExtensionViewportAction, ExtensionViewportActionInput, ExtensionViewportAppend, ExtensionViewportAxis,
+        ExtensionViewportEdit, ExtensionViewportGestureRequest, ExtensionViewportPointer, ExtensionViewportSample,
+        LocalId, PermissionKind, QualifiedId,
     },
     node::{DeclId, Node, NodeId, NodeUuid},
     parameter::{ParamValue, ParameterControlMode, ParameterSnapshot},
@@ -267,12 +268,81 @@ fn apply_action<T: ProjectLifecycle>(
             "__extension-viewport-action",
             client.client_instance_id(),
             |engine| {
-                T::apply_extension_viewport_action(engine, &view.id, node, &action, input).map_err(error)?;
+                match (&action, input) {
+                    (
+                        ExtensionViewportAction::Stroke {
+                            append: Some(binding), ..
+                        },
+                        ExtensionViewportActionInput::Stroke { samples },
+                    ) => {
+                        append_stroke(engine, node, binding, &samples).map_err(error)?;
+                    }
+                    (
+                        ExtensionViewportAction::Command { clear: Some(path), .. },
+                        ExtensionViewportActionInput::Command,
+                    ) => {
+                        let collection = authored_node(engine, node, path).map_err(error)?;
+                        for edit in engine.prepare_authored_collection_clear(collection)? {
+                            engine.edits.push(edit);
+                        }
+                    }
+                    (_, input) => {
+                        T::apply_extension_viewport_action(engine, &view.id, node, &action, input).map_err(error)?
+                    }
+                }
                 engine.settle_edit_notifications(16)?;
                 T::settle_pending_operations(engine).map_err(error)
             },
         )
         .map_err(|error| reject(DiagnosticCode::Rejected, error.to_string()))
+}
+
+fn append_stroke<T: Node>(
+    engine: &mut Engine<T>,
+    target: NodeId,
+    binding: &ExtensionViewportAppend,
+    samples: &[ExtensionViewportSample],
+) -> Result<(), String> {
+    let collection = authored_node(engine, target, &binding.collection)?;
+    let mut row = AuthoredRowValues::new();
+    for (field, path) in &binding.copy {
+        let source = authored_node(engine, target, path)?;
+        let value = engine
+            .nodes
+            .get(source)
+            .and_then(Node::engine_param_snapshot)
+            .ok_or("the viewport source parameter is unavailable")?
+            .value;
+        row.insert(field.clone(), AuthoredFieldValue::Parameter(value));
+    }
+    let sample_rows = samples
+        .iter()
+        .map(|sample| {
+            binding
+                .samples
+                .fields
+                .iter()
+                .map(|(field, lane)| (field.clone(), AuthoredFieldValue::Parameter(lane.parameter(sample))))
+                .collect()
+        })
+        .collect();
+    row.insert(
+        binding.samples.collection.clone(),
+        AuthoredFieldValue::Collection(sample_rows),
+    );
+    let (_, edit) = engine
+        .prepare_authored_collection_append(collection, &binding.label, row)
+        .map_err(|error| error.to_string())?;
+    engine.edits.push(edit);
+    Ok(())
+}
+
+fn authored_node<T: Node>(engine: &Engine<T>, target: NodeId, path: &[LocalId]) -> Result<NodeId, String> {
+    let node = path.iter().try_fold(target, |parent, id| {
+        crate::app::live_child_by_decl(engine, parent, id.as_str())
+    });
+    node.filter(|node| engine.is_effectively_enabled(*node))
+        .ok_or_else(|| "the viewport field is missing or disabled".into())
 }
 
 fn editable_snapshot<T: Node>(engine: &Engine<T>, node: NodeId) -> Result<ParameterSnapshot, Diagnostic> {
