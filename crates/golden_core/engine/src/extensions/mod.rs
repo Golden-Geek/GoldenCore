@@ -40,9 +40,15 @@ pub(crate) use prepared::prepare_module_contributions;
 pub use prepared::{ContributionInput, PreparedContribution, PreparedDecision};
 pub(crate) use published::prepare_published_decisions;
 pub use published::{PublishedDecision, PublishedDecisionDescription};
-pub(crate) use service::prepare_services;
+pub(crate) use service::{GuestFaultHandler, prepare_services};
 pub use service::{PublishedServiceCall, PublishedServiceMethod};
 pub(crate) use view::{PreparedView, prepare_views};
+
+/// A terminal guest error can itself cause a generation change before the
+/// caller receives the error. Successful replies still require a live lease.
+pub(crate) fn is_guest_fault(issue: &Diagnostic) -> bool {
+    matches!(issue.code, DiagnosticCode::GuestFault | DiagnosticCode::Timeout)
+}
 
 type Opaque = Box<dyn Any + Send + Sync>;
 type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
@@ -419,7 +425,9 @@ impl RegistrySnapshot {
         lease.check().map_err(annotate)?;
         let payload = prepare_guest_input(binding, input_schema, input, &decode, budget)?;
         let output = worker.invoke_before(&binding.declaration, payload, budget, deadline);
-        lease.check().map_err(annotate)?;
+        if !output.as_ref().is_err_and(|issue| is_guest_fault(issue)) {
+            lease.check().map_err(annotate)?;
+        }
         let value = decode_guest_output(
             binding,
             output_schema,
@@ -460,6 +468,12 @@ impl RegistrySnapshot {
 
     pub(crate) fn without_revoked_generations(&self, epoch: WireCounter, plan: ResolutionPlan) -> Self {
         let kept = |id: &PackageId| plan.active.contains_key(id);
+        let contributions: BTreeSet<_> = plan.contributions.iter().map(|entry| &entry.key).collect();
+        let blueprints: std::collections::HashSet<_> = plan
+            .contributions
+            .iter()
+            .map(|entry| extension_blueprint_id(&entry.key.implementation))
+            .collect();
         Self {
             description: self.description.clone(),
             contracts: self.contracts.clone(),
@@ -491,7 +505,7 @@ impl RegistrySnapshot {
                     .published
                     .modules
                     .iter()
-                    .filter(|(_, module)| kept(&module.selection.package))
+                    .filter(|(key, _)| contributions.contains(*key))
                     .map(|(key, module)| (key.clone(), module.clone()))
                     .collect(),
             },
@@ -505,7 +519,13 @@ impl RegistrySnapshot {
             blueprints: self
                 .blueprints
                 .iter()
-                .filter(|id| extension_blueprint_package(id).is_some_and(|id| kept(&id)))
+                .filter(|id| {
+                    if id.as_str().starts_with("extensions::authored::") {
+                        extension_blueprint_package(id).is_some_and(|id| kept(&id))
+                    } else {
+                        blueprints.contains(*id)
+                    }
+                })
                 .cloned()
                 .collect(),
             authored: self

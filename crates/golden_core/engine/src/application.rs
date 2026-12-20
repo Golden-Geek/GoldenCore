@@ -439,7 +439,11 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             Default::default()
         };
         let result = registry.invoke_resolved(key, choice, input, &modifiers);
-        if !Arc::ptr_eq(&registry, &self.extension_registry()) {
+        if !result
+            .as_ref()
+            .is_err_and(|issue| crate::extensions::is_guest_fault(issue))
+            && !Arc::ptr_eq(&registry, &self.extension_registry())
+        {
             use crate::extensions::{Diagnostic, DiagnosticCode, DiagnosticPhase};
             return Err(Box::new(Diagnostic::new(
                 DiagnosticPhase::Invoke,

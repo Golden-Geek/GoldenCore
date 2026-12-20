@@ -279,6 +279,12 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 &ticket.modifiers,
             ),
         };
+        let decision = match decision {
+            Err(error) if crate::extensions::is_guest_fault(&error) => {
+                return Err(annotate(request_id, error));
+            }
+            other => other,
+        };
         let read_model = self.inner.read_model.clone();
         let project_document = self.inner.project_document.clone();
         let publication_hook = self.inner.read_model_publication_hook.clone();

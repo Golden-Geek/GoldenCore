@@ -27,8 +27,11 @@ const SERVICE_REPLY_POLL: Duration = Duration::from_millis(2);
 
 type RegistryRef = Weak<ArcSwap<RegistrySnapshot>>;
 
+pub(crate) type GuestFaultHandler = Arc<dyn Fn(&ExtensionLease, Diagnostic) + Send + Sync>;
+
 #[derive(Clone)]
 pub(super) struct ServiceWatch {
+    on_fault: GuestFaultHandler,
     registry: RegistryRef,
     consumer: ExtensionLease,
 }
@@ -78,13 +81,9 @@ impl ServiceWatch {
         ))
     }
 
-    pub(super) fn worker_stopped(&self) {
-        if let Some(registry) = self.registry.upgrade() {
-            registry
-                .load()
-                .guests
-                .values()
-                .for_each(|worker| worker.refresh_service_availability());
+    pub(super) fn worker_stopped(&self, issue: &Diagnostic) {
+        if issue.code != DiagnosticCode::Cancelled {
+            (self.on_fault)(&self.consumer, issue.clone());
         }
     }
 }
@@ -861,7 +860,11 @@ impl PendingBehaviorService for PendingServiceCall {
 
 impl PendingServiceCall {
     fn receive_checked(&self, timeout: Duration) -> Option<ContractResult<Vec<u8>>> {
-        if let Err(error) = self.frame.check() {
+        // Quarantine revokes the publisher before returning the causal error.
+        // Only that invocation may wait for its error across the lease fence.
+        if let Err(error) = self.frame.check()
+            && !matches!(&self.pending, ServicePending::Guest(call) if call.caused_fault())
+        {
             return Some(Err(error));
         }
         let result = match &self.pending {
@@ -872,7 +875,9 @@ impl PendingServiceCall {
     }
 
     fn finish(&self, result: ContractResult<Vec<u8>>) -> ContractResult<Vec<u8>> {
-        self.frame.check()?;
+        if result.is_ok() || !matches!(&self.pending, ServicePending::Guest(call) if call.caused_fault()) {
+            self.frame.check()?;
+        }
         let handle = &self.frame.handle;
         let bytes = result.map_err(|mut error| {
             error.package = Some(handle.publisher.identity().selection.package.clone());
@@ -923,12 +928,13 @@ fn wire_error(error: Box<Diagnostic>) -> Vec<u8> {
 }
 
 impl RegistrySnapshot {
-    pub(crate) fn announce_service_availability(&self, registry: &Arc<ArcSwap<Self>>) {
+    pub(crate) fn announce_service_availability(&self, registry: &Arc<ArcSwap<Self>>, on_fault: GuestFaultHandler) {
         for worker in self.native.values() {
             worker.watch_availability(registry);
         }
         for (id, worker) in &self.guests {
             worker.watch_services(ServiceWatch {
+                on_fault: on_fault.clone(),
                 registry: Arc::downgrade(registry),
                 consumer: self.lease(id).expect("published worker has a generation lease"),
             });

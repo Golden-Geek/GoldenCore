@@ -86,6 +86,7 @@ struct Progress {
     retiring: Vec<RetiringExtension>,
     unsaved: Option<Unconfirmed>,
     pending_revocations: BTreeSet<(PackageSelection, PermissionScope)>,
+    guest_faults: BTreeMap<PackageId, (ActiveExtension, Diagnostic)>,
 }
 
 struct RetiringExtension {
@@ -147,6 +148,7 @@ impl ManagerState {
                 retiring: Vec::new(),
                 unsaved: None,
                 pending_revocations: BTreeSet::new(),
+                guest_faults: BTreeMap::new(),
             }),
             serial: AtomicU64::new(0),
             pending: AtomicUsize::new(0),
@@ -675,7 +677,6 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .unwrap_or_else(|| progress.profile.enabled.clone());
         let mut diagnostics = registry.plan().map(|plan| plan.diagnostics.clone()).unwrap_or_default();
         diagnostics.extend(registry.guests.iter().filter_map(|(package, worker)| {
-            registry.lease(package).filter(|lease| lease.is_live())?;
             let mut issue = worker.fault()?;
             issue.package = Some(package.clone());
             Some(issue)
@@ -797,12 +798,65 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         Ok(self.status())
     }
 
-    fn quarantine_revoked(&self, base: Arc<RegistrySnapshot>, roots: &BTreeSet<PackageId>) -> ContractResult<bool> {
-        if roots.is_empty() {
-            return Ok(false);
+    fn guest_fault_handler(&self) -> crate::extensions::GuestFaultHandler {
+        let runtime = Arc::downgrade(&self.runtime.inner);
+        Arc::new(move |owner, mut issue| {
+            let Some(inner) = runtime.upgrade() else { return };
+            let runtime = ProductionRuntime { inner };
+            let manager = runtime.extensions();
+            let id = &owner.identity().selection.package;
+            issue.package = Some(id.clone());
+            let mut base = {
+                // Fence candidates before releasing the cutover lock. A late
+                // error from a retired worker cannot withdraw its replacement.
+                let state = manager.state();
+                let mut progress = state.progress.lock().expect("extension progress poisoned");
+                let base = runtime.extension_registry();
+                if !owner.is_live() || !base.leases.get(id).is_some_and(|active| active.same(owner)) {
+                    return;
+                }
+                progress
+                    .guest_faults
+                    .insert(id.clone(), (owner.identity().clone(), issue.clone()));
+                for package in base.plan().unwrap().required_disable(&[id.clone()].into()) {
+                    base.leases[&package].revoke();
+                }
+                let _ = state
+                    .serial
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |serial| serial.checked_add(1));
+                base
+            };
+            let deadline = Instant::now() + REMOVE_RETIREMENT_BUDGET;
+            while base.leases.get(id).is_some_and(|active| active.same(owner)) {
+                let quarantine = base.plan().unwrap().quarantine_fault(id, issue.clone());
+                match manager.publish_withdrawal(base, quarantine) {
+                    Ok(false) => {}
+                    Err(error) if error.code == DiagnosticCode::Busy && Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    _ => return,
+                }
+                base = runtime.extension_registry();
+            }
+        })
+    }
+
+    fn quarantine_revoked(&self, mut base: Arc<RegistrySnapshot>, roots: &BTreeSet<PackageId>) -> ContractResult<bool> {
+        while roots.iter().any(|id| base.leases.contains_key(id)) {
+            let quarantine = base
+                .plan()
+                .expect("revoked packages belong to a live plan")
+                .quarantine(roots);
+            if self.publish_withdrawal(base, quarantine)? {
+                return Ok(true);
+            }
+            base = self.runtime.extension_registry();
         }
-        let plan = base.plan().expect("revoked packages belong to a live plan");
-        let quarantine = plan.quarantine(roots);
+        Ok(false)
+    }
+
+    fn publish_withdrawal(&self, base: Arc<RegistrySnapshot>, quarantine: ResolutionPlan) -> ContractResult<bool> {
+        let plan = base.plan().expect("withdrawn packages belong to a live plan");
         let mut retiring = Vec::new();
         for id in plan
             .retire_order
@@ -840,10 +894,15 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let read_model = self.runtime.inner.read_model.clone();
         let project_document = self.runtime.inner.project_document.clone();
         let publication_hook = self.runtime.inner.read_model_publication_hook.clone();
-        self.runtime
+        let on_fault = self.guest_fault_handler();
+        Ok(self
+            .runtime
             .inner
             .control
             .call(move |state| {
+                if !Arc::ptr_eq(&published.load_full(), &base) {
+                    return false;
+                }
                 let before = state.engine.ui_event_log().last().map(|event| event.time);
                 for id in &removed {
                     state.engine.unregister_blueprint(id);
@@ -855,7 +914,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     progress.retiring.extend(retiring);
                     progress.prune_retired();
                 }
-                next.announce_service_availability(&published);
+                next.announce_service_availability(&published, on_fault);
                 if manager.closed.load(Ordering::Acquire) {
                     manager.close(&next);
                 }
@@ -869,9 +928,10 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     &mut state.engine,
                     capture,
                 );
+                true
             })
-            .map_err(control_error)?;
-        Ok(true)
+            .map_err(control_error)?
+            .output)
     }
 
     /// Disables a package, verifies retirement and releases its managed archives.
@@ -1033,12 +1093,13 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         reviewed_epoch: Option<WireCounter>,
     ) -> ContractResult<PreparedParts<T>> {
         let expected = store.profile()?;
-        let grants = admission
-            .manager
-            .progress
-            .lock()
-            .expect("extension progress poisoned")
-            .effective_grants(expected.grants.clone());
+        let (grants, mut faults) = {
+            let progress = admission.manager.progress.lock().expect("extension progress poisoned");
+            (
+                progress.effective_grants(expected.grants.clone()),
+                progress.guest_faults.clone(),
+            )
+        };
         let mut enabled = expected.enabled.clone();
         let installed_change = match change {
             Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }) => {
@@ -1134,7 +1195,31 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             }
         }
         artifacts.extend(development.values().map(|revision| revision.artifact.clone()));
-        let development_attachments = attachments(development);
+        let activating = match (change, development_edit) {
+            (Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }), _) => {
+                Some(&selection.package)
+            }
+            (_, Some(edit @ DevelopmentEdit::Replace(_))) => Some(edit.package()),
+            _ => None,
+        };
+        let mut development_attachments = attachments(development);
+        faults.retain(|id, (owner, _)| {
+            activating != Some(id)
+                && match owner.origin {
+                    PackageOrigin::Installed => {
+                        !development.contains_key(id) && enabled.get(id) == Some(&owner.selection.digest)
+                    }
+                    PackageOrigin::Development { attachment } => development_attachments
+                        .iter()
+                        .any(|root| root.attachment == attachment && root.artifact.digest() == owner.selection.digest),
+                }
+        });
+        development_attachments.retain(|root| !faults.contains_key(&root.artifact.manifest().id));
+        let available: Vec<_> = selection
+            .iter()
+            .filter(|entry| !faults.contains_key(&entry.package))
+            .cloned()
+            .collect();
         let builtins: Vec<_> = base.builtin_implementations().collect();
         let mut prepared_native = BTreeMap::new();
         let (mut plan, blueprints, authored, guests, leases, native, published) = loop {
@@ -1142,19 +1227,25 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             let mut plan = resolve_extensions(ResolutionInput {
                 host: base.description(),
                 installed: &artifacts,
-                enabled: &selection,
+                enabled: &available,
                 grants: &grants,
                 development: &development_attachments,
                 builtins: &builtins,
                 modifiers: &[],
             })?;
-            let activating = match (change, development_edit) {
-                (Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }), _) => {
-                    Some(&selection.package)
+            for (id, (_, issue)) in &faults {
+                if let Some(digest) = enabled.get(id) {
+                    plan.desired.insert(
+                        id.clone(),
+                        PackageSelection {
+                            package: id.clone(),
+                            digest: *digest,
+                        },
+                    );
                 }
-                (_, Some(edit @ DevelopmentEdit::Replace(_))) => Some(edit.package()),
-                _ => None,
-            };
+                plan.blocked.insert(id.clone());
+                plan.diagnostics.push(issue.clone());
+            }
             if let Some(package) = activating {
                 if !plan.active.contains_key(package) {
                     return Err(Box::new(
@@ -1370,6 +1461,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let publication_hook = self.runtime.inner.read_model_publication_hook.clone();
         let published = self.runtime.inner.extensions.clone();
         let candidate_registry = next.clone();
+        let on_fault = self.guest_fault_handler();
         let retired_workers: Vec<_> = retiring
             .iter()
             .filter_map(|lease| {
@@ -1461,6 +1553,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     }
                 }
                 cutover.development.publish(development_edit, development);
+                cutover
+                    .guest_faults
+                    .retain(|id, _| next.plan().is_some_and(|plan| plan.blocked.contains(id)));
                 state.engine.extension_registry = Some(next.clone());
                 published.store(next.clone());
                 cutover.retiring.extend(retired_workers);
@@ -1469,7 +1564,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     candidate.phase = ExtensionCandidatePhase::Confirming;
                 }
                 drop(cutover);
-                next.announce_service_availability(&published);
+                next.announce_service_availability(&published, on_fault);
                 if manager.closed.load(Ordering::Acquire) {
                     manager.close(&next);
                 }

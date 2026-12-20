@@ -447,9 +447,24 @@ fn published_quickjs_decision_uses_the_plan_package_and_preserves_a_working_gene
         invoke(ChoiceRequest::Selected(Some(&double))).err().unwrap().code,
         DiagnosticCode::InvalidPayload
     );
-    let looping = stage(
+    assert!(manager.status().active.contains_key(&selected.package));
+    let throwing = stage(
         &runtime,
         "1.0.3",
+        b"export default {activate(ctx){ctx.features.bind('double',()=>{throw Error('failed')})}}",
+    );
+    manager.apply(ExtensionChange::Enable { selection: throwing }).unwrap();
+    assert_eq!(
+        invoke(ChoiceRequest::Selected(Some(&double))).err().unwrap().code,
+        DiagnosticCode::GuestFault
+    );
+    assert!(!manager.status().active.contains_key(&selected.package));
+    let fallback = invoke(ChoiceRequest::Selected(Some(&double))).unwrap();
+    assert_eq!(fallback.status, ChoiceStatus::Fallback);
+    assert_eq!(fallback.output.value, 3.0);
+    let looping = stage(
+        &runtime,
+        "1.0.4",
         b"export default {activate(ctx){ctx.features.bind('double',()=>{while(true){}})}}",
     );
     manager.apply(ExtensionChange::Enable { selection: looping }).unwrap();

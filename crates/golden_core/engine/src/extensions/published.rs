@@ -170,6 +170,10 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 deadline,
             )
         })();
+        let output = match output {
+            Err(error) if super::is_guest_fault(&error) => return Err(error),
+            other => other,
+        };
         let live = self.extension_registry();
         live.current_published_package(&handle.consumer, &handle.key)?;
         live.current_published_package(&handle.publisher, &handle.key)?;

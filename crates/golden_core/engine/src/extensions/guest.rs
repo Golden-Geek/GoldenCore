@@ -162,6 +162,7 @@ enum GuestHandler {
 }
 
 struct Invocation {
+    terminal: Arc<AtomicBool>,
     handler: GuestHandler,
     input: Vec<u8>,
     maximum_output: usize,
@@ -175,11 +176,16 @@ struct Invocation {
 type AdmissionCheck = Arc<dyn Fn() -> ContractResult<()> + Send + Sync>;
 
 pub(crate) struct PendingGuestCall {
+    terminal: Arc<AtomicBool>,
     result: Receiver<Reply>,
     deadline: Instant,
 }
 
 impl PendingGuestCall {
+    pub(super) fn caused_fault(&self) -> bool {
+        self.terminal.load(Ordering::Acquire)
+    }
+
     pub(crate) fn receive(&self, timeout: Duration) -> Option<ContractResult<Vec<u8>>> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -222,9 +228,9 @@ impl AvailabilityInbox {
         self.watch.lock().expect("service watch mutex poisoned").clone()
     }
 
-    fn worker_stopped(&self) {
+    fn worker_stopped(&self, issue: &Diagnostic) {
         if let Some(watch) = self.watch() {
-            watch.worker_stopped();
+            watch.worker_stopped(issue);
         }
     }
 }
@@ -303,10 +309,10 @@ impl GuestWorker {
                         if let Err(error) = notify {
                             let diagnostic = guest_error(DiagnosticPhase::Invoke, error, source_map.as_deref());
                             if diagnostic.code != DiagnosticCode::Cancelled {
-                                *runtime_fault.lock().expect("guest fault poisoned") = Some(*diagnostic);
+                                *runtime_fault.lock().expect("guest fault poisoned") = Some((*diagnostic).clone());
                             }
                             worker.close_command_admission();
-                            inbox.worker_stopped();
+                            inbox.worker_stopped(&diagnostic);
                             return;
                         }
                         last_availability = Some(snapshot);
@@ -325,6 +331,7 @@ impl GuestWorker {
                     };
                     let remaining = call.deadline.saturating_duration_since(Instant::now());
                     let Invocation {
+                        terminal,
                         handler,
                         input,
                         maximum_output,
@@ -401,14 +408,13 @@ impl GuestWorker {
                     );
                     let result =
                         result.map_err(|error| guest_error(DiagnosticPhase::Invoke, error, source_map.as_deref()));
-                    if faulted {
-                        if let Err(diagnostic) = &result
-                            && diagnostic.code != DiagnosticCode::Cancelled
-                        {
+                    if faulted && let Err(diagnostic) = &result {
+                        if diagnostic.code != DiagnosticCode::Cancelled {
+                            terminal.store(true, Ordering::Release);
                             *runtime_fault.lock().expect("guest fault poisoned") = Some((**diagnostic).clone());
                         }
                         worker.close_command_admission();
-                        inbox.worker_stopped();
+                        inbox.worker_stopped(diagnostic);
                     }
                     let _ = reply.send((result, permits));
                     if faulted {
@@ -559,9 +565,11 @@ impl GuestWorker {
         let weight = input.len() + maximum_output;
         let permits = [self.host_requests.reserve(weight)?, self.requests.reserve(weight)?];
         let (reply, result) = mpsc::sync_channel(1);
+        let terminal = Arc::new(AtomicBool::new(false));
         self.worker
             .send_weighted(
                 Invocation {
+                    terminal: terminal.clone(),
                     handler,
                     input,
                     maximum_output,
@@ -579,7 +587,11 @@ impl GuestWorker {
                     invoke_error(DiagnosticCode::Unavailable, "extension behavior is unavailable")
                 }
             })?;
-        Ok(PendingGuestCall { result, deadline })
+        Ok(PendingGuestCall {
+            result,
+            deadline,
+            terminal,
+        })
     }
 }
 

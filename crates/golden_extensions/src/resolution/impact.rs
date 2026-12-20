@@ -138,9 +138,27 @@ impl ResolutionPlan {
     /// Removes the revoked generations and the consumers bound to them. A later
     /// resolution attempt can prepare optional consumers with their reduced bindings.
     pub fn quarantine(&self, revoked: &BTreeSet<PackageId>) -> Self {
-        let affected = graph::affected(&self.dependency_graph(false), revoked);
+        self.withdraw(revoked, None)
+    }
+
+    /// Withdraw a failed owner and required consumers while keeping optional
+    /// consumers on their original generations with unavailable bindings.
+    pub fn quarantine_fault(&self, owner: &PackageId, fault: Diagnostic) -> Self {
+        self.withdraw(&[owner.clone()].into(), Some(fault))
+    }
+
+    fn withdraw(&self, roots: &BTreeSet<PackageId>, fault: Option<Diagnostic>) -> Self {
+        let affected = graph::affected(&self.dependency_graph(fault.is_some()), roots);
         let mut plan = self.clone();
         plan.active.retain(|id, _| !affected.contains_key(id));
+        for package in plan.active.values_mut() {
+            for binding in &mut package.bindings {
+                if matches!(&binding.target, Some(BindingTarget::Package { selection }) if affected.contains_key(&selection.package))
+                {
+                    binding.target = None;
+                }
+            }
+        }
         plan.blocked.extend(affected.keys().cloned());
         plan.prepare_order.retain(|id| !affected.contains_key(id));
         plan.retire_order.retain(|id| !affected.contains_key(id));
@@ -152,8 +170,16 @@ impl ResolutionPlan {
         });
         plan.services
             .retain(|service| !affected.contains_key(&service.publisher.package));
-        plan.contributions
-            .retain(|entry| !affected.contains_key(&entry.package.package));
+        let features: BTreeSet<_> = plan.features.iter().map(|feature| &feature.descriptor.key).collect();
+        plan.contributions.retain(|entry| {
+            !affected.contains_key(&entry.package.package)
+                && features.contains(&entry.key.contract)
+                && entry
+                    .declaration
+                    .gated_by
+                    .as_ref()
+                    .is_none_or(|gate| features.contains(&gate.key()))
+        });
         let keys: BTreeSet<_> = plan
             .contributions
             .iter()
@@ -166,10 +192,16 @@ impl ResolutionPlan {
                 let mut reason = Diagnostic::new(
                     DiagnosticPhase::Retire,
                     DiagnosticCode::DependencyMissing,
-                    "a bound dependency has lost an approval",
+                    if fault.is_some() {
+                        "a required dependency stopped after a runtime fault"
+                    } else {
+                        "a bound dependency has lost an approval"
+                    },
                 );
                 reason.details.dependency_chain.extend([id.clone(), dependency.clone()]);
                 reason
+            } else if let Some(issue) = &fault {
+                issue.clone()
             } else {
                 Diagnostic::new(
                     DiagnosticPhase::Retire,

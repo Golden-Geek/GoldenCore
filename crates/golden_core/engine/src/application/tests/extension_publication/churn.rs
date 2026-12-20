@@ -15,6 +15,8 @@ const INPUT: &[u8] = br#""orange""#;
 
 enum Build {
     Valid,
+    Fault,
+    AvailabilityFault,
     MissingHandler,
     SyntaxError,
     Incompatible,
@@ -31,6 +33,8 @@ fn revision(value: usize, with_view: bool, build: Build) -> PackageArtifact {
         definition["authoredTypes"][0]["schema"] = json!(2);
     }
     let script = match build {
+        Build::Fault => "export default {activate(ctx){ctx.services.bind('color',name=>{if(name==='fault')throw Error('failed');return 2})}}".to_owned(),
+        Build::AvailabilityFault => "export default {activate(ctx){ctx.services.bind('color',()=>2);ctx.services.onAvailability(()=>{throw Error('observer failed')})}}".to_owned(),
         Build::MissingHandler => "export default {activate(){}}".to_owned(),
         Build::SyntaxError => "export default {activate(}".to_owned(),
         _ => format!("export default {{activate(ctx){{ctx.services.bind('color',()=>{value})}}}}"),
@@ -168,6 +172,208 @@ impl ServiceProfile {
         assert_eq!(registry.extension_views().count(), 0);
         assert!(registry.plan().unwrap().services.is_empty());
     }
+}
+
+#[test]
+fn availability_fault_in_development_stays_off_until_session_close() {
+    let fixture = ServiceProfile::new();
+    let runtime = &fixture.runtime;
+    let manager = runtime.extensions();
+    let installed = fixture.stage_approved(&revision(1, false, Build::Valid));
+    fixture.enable(&installed);
+    let original = fixture.service(&installed);
+    let broken = revision(2, false, Build::AvailabilityFault);
+    let session = manager
+        .start_development(installed.package.clone(), approvals(&broken))
+        .unwrap();
+    manager
+        .apply_development(&session, broken.archive_bytes().to_vec())
+        .unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while runtime.extension_registry().lease(&installed.package).is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "faulting observer stayed published"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let (_, other, _) = fixture.install("studio.other", "1.0.0", None);
+    fixture.enable(&other);
+    let status = manager.status();
+    assert!(!status.active.contains_key(&installed.package));
+    assert_eq!(status.confirmed_enabled[&installed.package], installed.digest);
+    assert!(
+        status
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == DiagnosticCode::GuestFault)
+    );
+    let restored = manager.stop_development(&session).unwrap();
+    assert_eq!(restored.active[&installed.package].selection, installed);
+    assert_eq!(
+        runtime
+            .invoke_published_service_method(&original, INPUT)
+            .unwrap_err()
+            .code,
+        DiagnosticCode::StaleGeneration
+    );
+    assert_eq!(
+        runtime
+            .invoke_published_service_method(&fixture.service(&installed), INPUT)
+            .unwrap(),
+        json!(1)
+    );
+}
+
+#[test]
+fn retired_guest_exception_cannot_quarantine_its_replacement() {
+    let fixture = ServiceProfile::new();
+    let runtime = &fixture.runtime;
+    let manager = runtime.extensions();
+    let failing = fixture.stage_approved(&revision(2, false, Build::Fault));
+    let next = fixture.stage_approved(&revision(3, false, Build::Valid));
+    fixture.enable(&failing);
+    let old = runtime.extension_registry();
+    let (entered, release) = fixture.hold_next_provider_reply();
+    let pending = runtime
+        .start_published_service_method(&fixture.service(&failing), br#""fault""#)
+        .unwrap();
+    entered.recv_timeout(WAIT).unwrap();
+    manager
+        .apply(ExtensionChange::Update {
+            selection: next.clone(),
+        })
+        .unwrap();
+    let replacement = runtime.extension_registry();
+    release.send(()).unwrap();
+    assert!(old.guests[&failing.package].wait_for_retirement(WAIT));
+    assert!(pending.wait().is_err());
+    assert!(Arc::ptr_eq(&replacement, &runtime.extension_registry()));
+    assert_eq!(
+        runtime
+            .invoke_published_service_method(&fixture.service(&next), INPUT)
+            .unwrap(),
+        json!(3)
+    );
+    assert!(manager.status().diagnostics.is_empty());
+}
+
+#[test]
+fn same_revision_retry_replaces_the_faulted_lease_and_clears_the_diagnostic() {
+    let fixture = ServiceProfile::new();
+    let runtime = &fixture.runtime;
+    let manager = runtime.extensions();
+    let failing = fixture.stage_approved(&revision(2, false, Build::Fault));
+    fixture.enable(&failing);
+    let old = runtime.extension_registry();
+    let stale = fixture.service(&failing);
+    let issue = runtime
+        .invoke_published_service_method(&stale, br#""fault""#)
+        .unwrap_err();
+    assert_eq!(issue.code, DiagnosticCode::GuestFault);
+    assert!(old.guests[&failing.package].wait_for_retirement(WAIT));
+    assert!(!manager.status().active.contains_key(&failing.package));
+    fixture.enable(&failing);
+    let status = manager.status();
+    assert_ne!(
+        status.active[&failing.package].generation,
+        old.lease(&failing.package).unwrap().identity().generation
+    );
+    assert!(status.diagnostics.is_empty());
+    assert_eq!(
+        runtime.invoke_published_service_method(&stale, INPUT).unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+    assert_eq!(
+        runtime
+            .invoke_published_service_method(&fixture.service(&failing), INPUT)
+            .unwrap(),
+        json!(2)
+    );
+}
+
+#[test]
+fn fatal_guest_fault_withdraws_required_bindings_until_explicit_retry() {
+    let fixture = ServiceProfile::new();
+    let runtime = &fixture.runtime;
+    let manager = runtime.extensions();
+    let original = fixture.stage_approved(&revision(1, true, Build::Valid));
+    let failing = fixture.stage_approved(&revision(2, true, Build::Fault));
+    let (_, required, _) = fixture.install("studio.required", "1.0.0", Some(false));
+    let (_, optional, _) = fixture.install("studio.optional", "1.0.0", Some(true));
+    let (_, independent, _) = fixture.install("studio.independent", "1.0.0", None);
+    for selection in [&original, &required, &optional, &independent] {
+        fixture.enable(selection);
+    }
+    fixture.create_swatch();
+    let change = |selection: &PackageSelection| ExtensionChange::Update {
+        selection: selection.clone(),
+    };
+    manager.apply(change(&failing)).unwrap();
+    let before = runtime.extension_registry();
+    let view = fixture.attach(2);
+    let failed = fixture.service(&failing);
+    let relay = fixture.service(&required);
+    let fallback = fixture.service(&optional);
+    let unrelated = fixture.service(&independent);
+    let invoke = |method: &PublishedServiceMethod| runtime.invoke_published_service_method(method, INPUT);
+    assert_eq!(invoke(&relay).unwrap(), json!(2));
+    let history = runtime.read_model().current_snapshot().history.clone();
+    let pending = manager.prepare(change(&independent)).unwrap();
+    let error = runtime
+        .invoke_published_service_method(&failed, br#""fault""#)
+        .unwrap_err();
+    assert_eq!(error.code, DiagnosticCode::GuestFault);
+    assert!(before.guests[&failing.package].wait_for_retirement(WAIT));
+    let status = manager.status();
+    for package in [&failing.package, &required.package] {
+        assert!(!status.active.contains_key(package), "{package} stayed active");
+        assert_eq!(
+            before.lease(package).unwrap().check().unwrap_err().code,
+            DiagnosticCode::StaleGeneration
+        );
+    }
+    assert!(before.guests[&required.package].wait_for_retirement(WAIT));
+    assert_eq!(status.confirmed_enabled[&failing.package], failing.digest);
+    assert_eq!(status.desired_enabled[&required.package], required.digest);
+    assert!(
+        status
+            .diagnostics
+            .iter()
+            .any(|issue| issue.package.as_ref() == Some(&failing.package) && issue.code == DiagnosticCode::GuestFault)
+    );
+    assert!(runtime.extension_registry().extension_views().next().is_none());
+    assert!(runtime.read_extension_view(view.clone()).is_err());
+    assert_eq!(invoke(&relay).unwrap_err().code, DiagnosticCode::StaleGeneration);
+    assert_eq!(invoke(&fallback).unwrap(), json!(11));
+    assert_eq!(invoke(&unrelated).unwrap(), json!(42));
+    assert_eq!(
+        manager.commit(pending).unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+
+    let (_, other, _) = fixture.install("studio.other", "1.0.0", None);
+    fixture.enable(&other);
+    let after = manager.status();
+    assert!(!after.active.contains_key(&failing.package));
+    assert!(!after.active.contains_key(&required.package));
+    assert_eq!(after.active[&independent.package], status.active[&independent.package]);
+    assert_eq!(invoke(&unrelated).unwrap(), json!(42));
+    assert_eq!(invoke(&fixture.service(&optional)).unwrap(), json!(11));
+
+    let recovered = manager.apply(change(&original)).unwrap();
+    assert_eq!(recovered.active[&original.package].selection, original);
+    assert_ne!(
+        recovered.active[&required.package].generation,
+        before.lease(&required.package).unwrap().identity().generation
+    );
+    assert_eq!(invoke(&fixture.service(&required)).unwrap(), json!(1));
+    assert_eq!(invoke(&fixture.service(&optional)).unwrap(), json!(1));
+    assert_eq!(invoke(&failed).unwrap_err().code, DiagnosticCode::StaleGeneration);
+    assert_eq!(invoke(&relay).unwrap_err().code, DiagnosticCode::StaleGeneration);
+    assert!(runtime.read_extension_view(view).is_err());
+    fixture.attach(1);
+    assert_eq!(runtime.read_model().current_snapshot().history, history);
 }
 
 #[test]
