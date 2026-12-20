@@ -114,6 +114,16 @@ struct Unconfirmed {
 
 impl ManagerState {
     #[cfg(test)]
+    pub(super) fn pending_preparations(&self) -> usize {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn guest_host(&self) -> &GuestHost {
+        &self.guest_host
+    }
+
+    #[cfg(test)]
     pub(super) fn set_guest_reply_hook(&self, hook: crate::extensions::guest::GuestReplyHook) {
         *self.guest_host.before_reply.lock().unwrap() = Some(hook);
     }

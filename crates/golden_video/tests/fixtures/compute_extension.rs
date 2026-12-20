@@ -229,7 +229,7 @@ fn a_revoked_candidate_never_installs_and_an_in_flight_plan_retires_at_completio
     let control = runtime.null_control().unwrap();
     let first = submit(&mut runtime, compute_plan(invocation.clone(), false));
     let first = installed(&runtime, first);
-    wait_for(|| control.snapshot().last_submitted);
+    wait_for(|| control.snapshot().last_submitted.filter(|token| token.serial > 0));
     assert_eq!(first.bytes, BYTES);
 
     control.fail_next_prepare_after(1);
@@ -261,6 +261,89 @@ fn a_revoked_candidate_never_installs_and_an_in_flight_plan_retires_at_completio
     assert!(control.complete_through(control.snapshot().last_submitted.unwrap()));
     assert!(matches!(outcome(&runtime, replace), OutcomeKind::ProjectChanged(actual) if actual == project));
     assert_eq!(runtime.snapshot().resources.unwrap().bytes_used, 0);
+}
+
+#[test]
+fn extension_frames_pin_their_plan_and_device_loss_fences_old_completions() {
+    let package = artifact(&definition(), WGSL);
+    let prepared = prepare(&package, &approve(&package), BYTES).unwrap();
+    let first = RevisionSource::default();
+    let second = RevisionSource::default();
+    let bind = |generation, source: &RevisionSource| {
+        prepared
+            .bind(&owner(&package, generation), source.reader().guard_at(0), None, &[])
+            .unwrap()
+    };
+    let mut runtime = VideoRuntime::spawn_null(
+        runtime_config(1024),
+        NullConfig {
+            auto_complete: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let control = runtime.null_control().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let epoch = runtime.read_time().unwrap().epoch();
+    runtime
+        .replace_clock(clock.clone(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL)
+        .unwrap();
+    wait_for(|| (runtime.read_time().unwrap().epoch() != epoch).then_some(()));
+
+    let request = submit(&mut runtime, compute_plan(bind(1, &first), false));
+    let old = installed(&runtime, request);
+    let a = wait_for(|| control.snapshot().last_submitted.filter(|token| token.serial > 0));
+    let request = submit(&mut runtime, compute_plan(bind(2, &second), true));
+    wait_for(|| runtime.snapshot().prepared.then_some(()));
+    first.advance();
+    clock.0.store(16_666_667, Ordering::Relaxed);
+    let live = installed(&runtime, request);
+    let b = wait_for(|| {
+        control
+            .snapshot()
+            .last_submitted
+            .filter(|token| token.serial > a.serial)
+    });
+    assert_eq!(a.device, b.device);
+    assert_ne!(old.identity, live.identity);
+    assert_eq!((old.bytes, live.bytes), (BYTES, BYTES + 4));
+    // The backend records a submitted token before the worker publishes the
+    // corresponding resource snapshot. Observe the same generation in both.
+    let overlap = wait_for(|| runtime.snapshot().resources.filter(|r| r.active == Some(live)));
+    assert_eq!(overlap.retiring_generations, 1);
+    assert_eq!(overlap.bytes_used, old.bytes + live.bytes);
+    assert_eq!(control.snapshot().live, 3);
+    assert!(control.complete_through(a));
+    let drained = wait_for(|| runtime.snapshot().resources.filter(|r| r.retiring_generations == 0));
+    assert_eq!(drained.bytes_used, live.bytes);
+    assert_eq!(control.snapshot().live, 2);
+
+    // Fail the first recreation while the replacement still has a submitted frame.
+    control.fail_next_resets(1);
+    control.lose_device();
+    clock.0.store(33_333_334, Ordering::Relaxed);
+    let rebuilt = wait_for(|| {
+        let current = runtime.snapshot().resources?.active?;
+        (current.device != live.device).then_some(current)
+    });
+    assert_eq!(control.snapshot().reset_attempts, 2);
+    assert_eq!(rebuilt.identity, live.identity);
+    assert_ne!(rebuilt.generation, live.generation);
+    assert_eq!(rebuilt.bytes, live.bytes);
+    let c = wait_for(|| {
+        control
+            .snapshot()
+            .last_submitted
+            .filter(|token| token.device == rebuilt.device && token.serial > 0)
+    });
+    runtime.close();
+    assert!(!control.complete_through(b));
+    assert_eq!(control.snapshot().live, 2);
+    assert!(control.complete_through(c));
+    assert!(runtime.retirement().wait(WAIT));
+    let final_state = control.snapshot();
+    assert_eq!(final_state.created, final_state.dropped);
+    assert_eq!((final_state.live, final_state.live_bytes), (0, 0));
 }
 
 fn verify_offscreen(start: impl FnOnce([ReadbackSink; 2]) -> VideoRuntime) {

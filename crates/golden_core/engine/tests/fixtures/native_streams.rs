@@ -17,6 +17,10 @@ use serde_json::json;
 
 use super::{VARIANT, approve, run_directories, runtime, wait_for};
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "process_sample.rs"]
+mod process_sample;
+
 const SAMPLE_BYTES: u32 = 300_033;
 const MIB: u32 = 1024 * 1024;
 
@@ -148,6 +152,78 @@ fn payload_for(directory: &Path, package: &str) -> PathBuf {
                 identity.is_some_and(|identity| identity["package"] == package)
             })
     })
+}
+
+/// Run explicitly. Each generation launches a process and claims the whole
+/// shared-stream budget, so a leaked reservation blocks the very next probe.
+pub(super) fn churn() {
+    let directory = tempfile::tempdir().unwrap();
+    let host = runtime(directory.path());
+    let manager = host.extensions();
+    let binary = fs::read(std::env::current_exe().unwrap()).unwrap();
+    let package = provider(&binary, "test.native-stream-churn", "stream");
+    let permission = PermissionScope {
+        kind: PermissionKind::SharedStream,
+        scope: "bulk-reading".parse().unwrap(),
+    };
+    let mut previous = WireCounter::new(0);
+    for cycle in 1..=25 {
+        let selection = manager.stage(package.archive_bytes().to_vec()).unwrap();
+        approve(&manager, &selection);
+        let review = manager.review_activation(&selection).unwrap();
+        manager
+            .approve_activation(&selection, review.epoch, &[permission.clone()].into())
+            .unwrap();
+        for crash in [false, true] {
+            let status = manager
+                .apply(ExtensionChange::Enable {
+                    selection: selection.clone(),
+                })
+                .unwrap();
+            let generation = status.active[&selection.package].generation;
+            assert!(generation.get() > previous.get());
+            previous = generation;
+            let lease = host.extension_registry().lease(&selection.package).unwrap();
+            let payload = payload_for(directory.path(), selection.package.as_str());
+            let subscribe =
+                || host.subscribe_native_stream(&lease, &permission.scope, layout("fixture-bytes", 1, 64 * MIB));
+            let stream = subscribe().unwrap();
+            let sample = wait_for(|| stream.try_receive().unwrap());
+            assert_eq!(sample.sequence.get(), 1);
+            assert_eq!(sample.bytes, vec![50; SAMPLE_BYTES as usize]);
+            assert_eq!(subscribe().err().unwrap().code, DiagnosticCode::Busy);
+            if crash {
+                fs::write(payload.join("exit-now"), []).unwrap();
+                wait_for(|| lease.check().is_err().then_some(()));
+            }
+            manager
+                .apply(ExtensionChange::Disable {
+                    package: selection.package.clone(),
+                })
+                .unwrap();
+            assert_eq!(lease.check().unwrap_err().code, DiagnosticCode::StaleGeneration);
+            assert_eq!(stream.try_receive().unwrap_err().code, DiagnosticCode::StaleGeneration);
+            drop(stream);
+            wait_for(|| {
+                (manager.status().retiring.is_empty() && run_directories(directory.path()).is_empty()).then_some(())
+            });
+            assert!(host.extension_registry().lease(&selection.package).is_none());
+        }
+        let removed = manager.remove(&selection.package).unwrap();
+        assert!(removed.active.is_empty() && removed.retiring.is_empty() && removed.installed.is_empty());
+        assert!(manager.installed_artifact(&selection).is_err());
+        println!("cycle={cycle} generation={} live_helpers=0 retiring=0", previous.get());
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        process_sample::record(cycle);
+    }
+    let replay = host
+        .read_model()
+        .replay(None, golden_core::ui_sync::UiSubscriptionScope::WholeGraph);
+    println!(
+        "retained_events={} replay_json_bytes={}",
+        replay.events.len(),
+        serde_json::to_vec(&replay).unwrap().len()
+    );
 }
 
 pub(super) fn verify() {

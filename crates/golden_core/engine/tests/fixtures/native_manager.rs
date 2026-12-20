@@ -68,6 +68,10 @@ impl ProjectLifecycle for TestNode {
 
 pub(super) fn run() {
     let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|argument| argument == "--native-stream-churn") {
+        streams::churn();
+        return;
+    }
     #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
     if args
         .get(1)

@@ -12,6 +12,8 @@ use crate::extensions::{
 };
 use serde_json::json;
 
+mod churn;
+
 crate::define_node_enum!(
     pub(super) enum ExtensionPublicationNode {}
 );
@@ -116,8 +118,10 @@ impl ServiceProfile {
     }
 
     fn open(path: &Path) -> ProductionRuntime<ExtensionPublicationNode> {
+        let mut root = crate::node::Folder::new("root");
+        root.allow_authored_items();
         ProductionRuntime::with_extension_store(
-            Engine::new(crate::node::Folder::new("root").into()),
+            Engine::new(root.into()),
             UiProjectFileSpec::default(),
             Some(PackageStore::open(path, ArchiveLimits::default()).unwrap()),
         )
@@ -130,6 +134,24 @@ impl ServiceProfile {
         version: &str,
         lookup: Option<bool>,
     ) -> (PackageArtifact, PackageSelection, PermissionScope) {
+        let (manifest, source) = Self::service_package(owner, version, lookup);
+        let approval = PermissionScope::from(&manifest.permissions[0]);
+        let artifact = PackageArtifact::pack(
+            manifest,
+            [("behavior.js".parse().unwrap(), source.to_vec())].into(),
+            ArchiveLimits::default(),
+        )
+        .unwrap();
+        let selection = self
+            .runtime
+            .extensions()
+            .stage(artifact.archive_bytes().to_vec())
+            .unwrap();
+        self.store.set_grant(&artifact, &approval, true).unwrap();
+        (artifact, selection, approval)
+    }
+
+    fn service_package(owner: &str, version: &str, lookup: Option<bool>) -> (PackageManifest, &'static [u8]) {
         let handler = if lookup.is_some() { "relay" } else { "color" };
         let mut manifest: PackageManifest = serde_json::from_value(json!({
             "format":"golden.package/1", "sdkAbi":1, "id":owner, "version":version, "name":owner,
@@ -165,20 +187,7 @@ impl ServiceProfile {
             } else {
                 br#"export default {activate(ctx){ctx.services.bind('color',()=>42)}}"#
             };
-        let approval = PermissionScope::from(&manifest.permissions[0]);
-        let artifact = PackageArtifact::pack(
-            manifest,
-            [("behavior.js".parse().unwrap(), source.to_vec())].into(),
-            ArchiveLimits::default(),
-        )
-        .unwrap();
-        let selection = self
-            .runtime
-            .extensions()
-            .stage(artifact.archive_bytes().to_vec())
-            .unwrap();
-        self.store.set_grant(&artifact, &approval, true).unwrap();
-        (artifact, selection, approval)
+        (manifest, source)
     }
 
     fn enable(&self, selection: &PackageSelection) {

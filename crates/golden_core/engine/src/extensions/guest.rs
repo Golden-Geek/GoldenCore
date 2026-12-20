@@ -57,6 +57,16 @@ impl Default for GuestHost {
 }
 
 impl GuestHost {
+    #[cfg(test)]
+    pub(crate) fn worker_pool(&self) -> &RetirementPool {
+        &self.workers
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admitted_requests(&self) -> (usize, usize) {
+        *self.requests.admitted.lock().unwrap()
+    }
+
     pub(crate) fn host_request_budget(&self) -> Arc<RequestQuota> {
         self.requests.clone()
     }
