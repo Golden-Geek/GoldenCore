@@ -47,6 +47,12 @@ Each entry in `views` can set `category` to name its submenu in the workbench
 tab’s Add Panel menu. The default submenu is **Extensions**. Panels opened
 from this menu follow the selection and display a compatible authored item.
 
+An authored field with `definition: { kind: 'curve', canBeDisabled: true, enabled: false }`
+creates a native Golden curve that starts disabled. Use `enabled: true` for
+a curve that starts active. The Inspector supports adding keys, editing
+easing and adjusting the range. Keys are project data and do not change the
+schema fingerprint. Curves can also be declared inside collection rows.
+
 A viewport can record gestures as ordinary authored collection rows. Declare
 the stroke tool ID and sample limit in `actions`, then match that ID in the
 editor's stroke-delivery tool. Use `append.collection` to name the collection

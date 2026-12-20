@@ -354,6 +354,25 @@ fn authored_schema_hashes_ordinary_golden_data_and_structure_only() {
 }
 
 #[test]
+fn authored_curve_enablement_is_validated_and_part_of_the_schema() {
+    let mut schema: AuthoredType = serde_json::from_value(json!({
+        "id":"studio.levels:meter", "schema":1, "label":"Meter", "fields":[
+            {"id":"profile","label":"Profile","definition":{"kind":"curve","enabled":false}}
+        ]
+    }))
+    .unwrap();
+    assert!(schema.identity().is_err());
+    let profile = |enabled| AuthoredDefinition::Curve {
+        can_be_disabled: true,
+        enabled,
+    };
+    schema.fields[0].definition = profile(false);
+    let digest = schema.fingerprint().unwrap();
+    schema.fields[0].definition = profile(true);
+    assert_ne!(schema.fingerprint().unwrap(), digest);
+}
+
+#[test]
 fn nested_authored_collections_reserve_space_for_the_declared_maxima() {
     let mut definition: AuthoredType = serde_json::from_value(json!({
         "id":"studio.levels:meters", "schema":1, "label":"Meters", "fields":[

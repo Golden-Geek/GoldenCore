@@ -3,4 +3,4 @@ import type { AuthoredField } from "./AuthoredField";
 import type { ParamValue } from "./ParamValue";
 import type { ParameterConstraints } from "./ParameterConstraints";
 
-export type AuthoredDefinition = { "kind": "parameter", default: ParamValue, constraints: ParameterConstraints, } | { "kind": "folder", canBeDisabled: boolean, fields: Array<AuthoredField>, } | { "kind": "collection", minRows: number, maxRows: number, fields: Array<AuthoredField>, };
+export type AuthoredDefinition = { "kind": "parameter", default: ParamValue, constraints: ParameterConstraints, } | { "kind": "curve", canBeDisabled: boolean, enabled: boolean, } | { "kind": "folder", canBeDisabled: boolean, fields: Array<AuthoredField>, } | { "kind": "collection", minRows: number, maxRows: number, fields: Array<AuthoredField>, };

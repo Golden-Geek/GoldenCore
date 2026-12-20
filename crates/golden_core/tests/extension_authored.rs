@@ -136,6 +136,50 @@ fn ordinary_folder_authored_item_admission_survives_reload() {
 }
 
 #[test]
+fn authored_curve_rows_use_native_editable_keys() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let mut definition = serde_json::to_value(artifact("1.0.0", 1).manifest()).unwrap();
+    let fields = definition["authoredTypes"][0]["fields"][3]["definition"]["fields"]
+        .as_array_mut()
+        .unwrap();
+    fields.push(
+        json!({"id":"response","label":"Response","definition":{"kind":"curve","canBeDisabled":true,"enabled":false}}),
+    );
+    let package = PackageArtifact::pack(
+        serde_json::from_value::<PackageManifest>(definition).unwrap(),
+        BTreeMap::new(),
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let selection = manager.stage(package.archive_bytes().to_vec()).unwrap();
+    manager.apply(ExtensionChange::Enable { selection }).unwrap();
+    let root = runtime.capture_app(|engine| engine.root).unwrap();
+    edit(&runtime, create(root, TYPE, "Instrument"));
+    let curve = named(&runtime, "Response");
+    assert_eq!(curve.node_type, "animation_curve");
+    assert!(curve.meta.can_be_disabled && !curve.meta.enabled);
+    let keys = runtime
+        .read_model()
+        .current_snapshot()
+        .nodes
+        .iter()
+        .filter(|n| curve.children.contains(&n.node_id) && n.node_type == "animation_curve_key")
+        .map(|n| n.node_id)
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 2);
+    let sample = || child(&runtime, keys[0], "value");
+    set(&runtime, sample().node_id, ParamValue::Float(0.35));
+    assert_eq!(value(sample()), ParamValue::Float(0.35));
+}
+
+#[test]
 fn nested_initializers_and_clear_commit_as_single_ordered_edits() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = ProductionRuntime::with_extension_store(

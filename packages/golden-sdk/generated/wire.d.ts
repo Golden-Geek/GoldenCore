@@ -1,7 +1,7 @@
 // Generated from Golden Extensions wire types. Do not edit manually.
 export declare const SDK_ABI: 1;
 export type ArchiveLimits = { maxFiles: number, maxPayloadBytes: number, maxManifestBytes: number, maxArchiveBytes: number, };
-export type AuthoredDefinition = { "kind": "parameter", default: ParamValue, constraints: ParameterConstraints, } | { "kind": "folder", canBeDisabled: boolean, fields: Array<AuthoredField>, } | { "kind": "collection", minRows: number, maxRows: number, fields: Array<AuthoredField>, };
+export type AuthoredDefinition = { "kind": "parameter", default: ParamValue, constraints: ParameterConstraints, } | { "kind": "curve", canBeDisabled: boolean, enabled: boolean, } | { "kind": "folder", canBeDisabled: boolean, fields: Array<AuthoredField>, } | { "kind": "collection", minRows: number, maxRows: number, fields: Array<AuthoredField>, };
 export type AuthoredField = { id: LocalId, label: string, help: string, required: boolean, definition: AuthoredDefinition, };
 export type AuthoredType = { id: QualifiedId, schema: number, label: string, help: string, fields: Array<AuthoredField>, };
 export type Cardinality = "single" | "multiple";

@@ -10,7 +10,10 @@ use crate::{
     blueprints::{BlueprintDecl, BlueprintId},
     edit::NodeTree,
     engine::{Engine, EngineEditError},
-    node::{DeclId, Folder, Node, NodeId, NodeUserPermissions, PresentationHint, UserCreatableItem, UserNodeRole},
+    node::{
+        DeclId, Folder, Node, NodeId, NodeUserPermissions, PresentationHint, UserCreatableItem, UserNodeRole,
+        curve::CurveNode,
+    },
     parameter::{ParamValue, Parameter, ParameterChangeCheck},
 };
 
@@ -125,6 +128,16 @@ impl PreparedAuthoredType {
                 parameter.constraints = constraints.clone();
                 NodeTree::new(parameter)
             }
+            AuthoredDefinition::Curve {
+                can_be_disabled,
+                enabled,
+            } => {
+                let mut curve = CurveNode::new_with_label(&field.label);
+                let meta = &mut curve.node_data_mut().meta;
+                meta.can_be_disabled = *can_be_disabled;
+                meta.enabled = *enabled;
+                NodeTree::new(curve)
+            }
             AuthoredDefinition::Folder {
                 can_be_disabled,
                 fields,
@@ -212,7 +225,7 @@ fn validate_defaults(fields: &[AuthoredField]) -> ContractResult<()> {
             AuthoredDefinition::Folder { fields, .. } | AuthoredDefinition::Collection { fields, .. } => {
                 validate_defaults(fields)?;
             }
-            AuthoredDefinition::Parameter { .. } => {}
+            AuthoredDefinition::Parameter { .. } | AuthoredDefinition::Curve { .. } => {}
         }
     }
     Ok(())
@@ -256,6 +269,9 @@ fn field_matches<T: Node>(
 ) -> bool {
     let data = node.node_data();
     match definition {
+        AuthoredDefinition::Curve { can_be_disabled, .. } => {
+            node.as_any().is::<CurveNode>() && data.meta.can_be_disabled == *can_be_disabled
+        }
         AuthoredDefinition::Parameter { default, constraints } => {
             node.as_any().downcast_ref::<Parameter>().is_some_and(|parameter| {
                 discriminant(&parameter.value) == discriminant(default)
@@ -387,7 +403,7 @@ impl<T: Node> Engine<T> {
                     }
                     fields = nested;
                 }
-                AuthoredDefinition::Parameter { .. } => return None,
+                AuthoredDefinition::Parameter { .. } | AuthoredDefinition::Curve { .. } => return None,
             }
         }
         None

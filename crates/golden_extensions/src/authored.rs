@@ -52,6 +52,12 @@ pub enum AuthoredDefinition {
         #[serde(default)]
         constraints: ParameterConstraints,
     },
+    /// A native Golden curve. Its keys, easing and range are editable project data.
+    Curve {
+        #[serde(default)]
+        can_be_disabled: bool,
+        enabled: bool,
+    },
     Folder {
         #[serde(default)]
         can_be_disabled: bool,
@@ -107,7 +113,7 @@ fn check_materialized_size(fields: &[AuthoredField], limit: u32) -> ContractResu
     fn size(fields: &[AuthoredField]) -> u64 {
         fields.iter().fold(0u64, |total, field| {
             let children = match &field.definition {
-                AuthoredDefinition::Parameter { .. } => 0,
+                AuthoredDefinition::Parameter { .. } | AuthoredDefinition::Curve { .. } => 0,
                 AuthoredDefinition::Folder { fields, .. } => size(fields),
                 AuthoredDefinition::Collection { max_rows, fields, .. } => {
                     u64::from(*max_rows).saturating_mul(1u64.saturating_add(size(fields)))
@@ -138,6 +144,10 @@ enum StructuralDefinition<'a> {
     Parameter {
         default: ParamValue,
         constraints: ParameterConstraints,
+    },
+    Curve {
+        can_be_disabled: bool,
+        enabled: bool,
     },
     Folder {
         can_be_disabled: bool,
@@ -173,6 +183,18 @@ fn structural_fields<'a>(
                 return Err(invalid_contract(&path, "duplicate authored declaration ID"));
             }
             let definition = match &field.definition {
+                AuthoredDefinition::Curve {
+                    can_be_disabled,
+                    enabled,
+                } => {
+                    if !enabled && !can_be_disabled {
+                        return Err(invalid_contract(&path, "a disabled curve must allow enablement"));
+                    }
+                    StructuralDefinition::Curve {
+                        can_be_disabled: *can_be_disabled,
+                        enabled: *enabled,
+                    }
+                }
                 AuthoredDefinition::Folder {
                     can_be_disabled,
                     fields,
