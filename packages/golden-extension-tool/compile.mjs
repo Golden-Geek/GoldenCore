@@ -111,12 +111,14 @@ export async function buildProject({ root, host, dependencies = [], output, oper
 
 		const options = hostOptions(hostSnapshot, dependencySnapshots);
 		const args = output ? ['publish', candidate, output] : [operation, candidate];
+		const validationStarted = performance.now();
 		const result = native([...args, ...options]);
+		const validationMs = performance.now() - validationStarted;
 		for (const item of result.report.compatibility?.diagnostics ?? []) {
 			mapPointer(item.diagnostic, metadata);
 		}
 		result.report.build = { typecheck: 'valid', sources: inputs.sourceFiles, debug };
-		return { ...result, watchFiles: [...new Set([...inputs.sourceFiles, ...assetNames])].sort() };
+		return { ...result, validationMs, watchFiles: [...new Set([...inputs.sourceFiles, ...assetNames])].sort() };
 	} catch (error) {
 		throw withSource(error, metadata);
 	} finally {

@@ -225,15 +225,19 @@ fn exchange<T: ProjectLifecycle + 'static>(
                     bytes,
                 } = queue.newest.take().expect("notified development job");
                 drop(queue);
-                let receipt = manager
-                    .prepare_development_candidate(candidate, bytes)
-                    .and_then(|prepared| manager.commit(prepared));
+                let prepare_started = Instant::now();
+                let prepared = manager.prepare_development_candidate(candidate, bytes);
+                let prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
+                let commit_started = Instant::now();
+                let receipt = prepared.and_then(|prepared| manager.commit(prepared));
+                let commit_ms = commit_started.elapsed().as_secs_f64() * 1000.0;
                 let packet = match receipt {
                     Ok(status) => {
                         publish_current(feedback, revision, Phase::Applied, Vec::new());
                         json!({
                             "event": "applied", "revision": revision, "epoch": status.epoch,
                             "active": status.active.get(session.package()),
+                            "hostTimingMs": { "prepare": prepare_ms, "commit": commit_ms },
                         })
                     }
                     Err(diagnostic) => {

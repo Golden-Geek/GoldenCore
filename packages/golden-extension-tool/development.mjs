@@ -33,6 +33,7 @@ export async function runDevelopment({ root, connect, dependencies, report }) {
 	let retries = 0;
 	let tracked;
 	let build;
+	let submitted;
 	let closeTimer;
 	let feedbackLimit = 0;
 	const jobs = new Set();
@@ -95,8 +96,9 @@ export async function runDevelopment({ root, connect, dependencies, report }) {
 		process.once('SIGINT', stop);
 		process.once('SIGTERM', stop);
 
-		function buildNewest(current) {
+		function buildNewest(current, scheduledAt) {
 			if (closing || current !== revision) return;
+			const buildStarted = performance.now();
 			const work = mkdtempSync(path.join(scratch, 'source-'));
 			const output = path.join(work, 'candidate.golden-extension');
 			const worker = new Worker(new URL('./development-build.mjs', import.meta.url), {
@@ -110,6 +112,7 @@ export async function runDevelopment({ root, connect, dependencies, report }) {
 			});
 			worker.once('message', async (result) => {
 				if (closing || current !== revision) return;
+				const buildMs = performance.now() - buildStarted;
 				if (result.diagnostics) {
 					announceFailure(result.diagnostics, current);
 					return;
@@ -122,6 +125,10 @@ export async function runDevelopment({ root, connect, dependencies, report }) {
 					tracked = new Set(['extension.ts', 'package.json', 'package-lock.json', ...result.watchFiles]);
 					if (socket.writableNeedDrain) await once(socket, 'drain');
 					if (!closing && !socket.destroyed && current === revision) {
+					submitted = {
+						revision: current, at: performance.now(), debounce: buildStarted - scheduledAt,
+						build: buildMs, finalValidation: result.validationMs
+					};
 						socket.cork();
 						socket.write(header(2, current, bytes.length));
 						socket.write(bytes);
@@ -157,12 +164,13 @@ export async function runDevelopment({ root, connect, dependencies, report }) {
 				return;
 			}
 			const current = ++revision;
+			const scheduledAt = performance.now();
 			socket.write(header(1, current, 0));
 			clearTimeout(timer);
 			build?.worker.terminate();
 			timer = setTimeout(() => {
 				try {
-					buildNewest(current);
+					buildNewest(current, scheduledAt);
 				} catch (error) {
 					announceFailure([diagnostic('rejected', error.message)], current);
 				}
@@ -178,7 +186,12 @@ export async function runDevelopment({ root, connect, dependencies, report }) {
 		onChange();
 		for await (const message of messages) {
 			if (message.revision !== undefined && message.revision !== revision) continue;
-			report(message);
+			if (message.event === 'applied' && submitted?.revision === message.revision) {
+				const { debounce, build, finalValidation, at } = submitted;
+				report({ ...message, authorTimingMs: { debounce, build, finalValidation, submissionToReply: performance.now() - at } });
+			} else {
+				report(message);
+			}
 			if (message.event === 'detached') return failed ? 2 : 0;
 			if (message.event === 'rejected' && message.revision === undefined) failed = true;
 			if (!closing && message.event === 'rejected' && message.revision !== undefined

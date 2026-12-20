@@ -5,7 +5,11 @@ import { BuildFailure, diagnostic } from './diagnostics.mjs';
 try {
 	const result = await buildProject(workerData);
 	if (result.status === 0) {
-		parentPort.postMessage({ digest: result.report.inspection.digest, watchFiles: result.watchFiles });
+		parentPort.postMessage({
+			digest: result.report.inspection.digest,
+			watchFiles: result.watchFiles,
+			validationMs: result.validationMs
+		});
 	} else {
 		parentPort.postMessage({ diagnostics: result.report.compatibility.diagnostics.map(({ diagnostic }) => diagnostic) });
 	}

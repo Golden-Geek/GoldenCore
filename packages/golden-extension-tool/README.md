@@ -71,6 +71,13 @@ available. Choose **Stop Development** to close the listener and restore the
 installed selection. Disconnecting the author tool also restores the
 installed selection. A subsequent connection opens a fresh development lifetime.
 
+With `dev --json`, each successful revision includes `authorTimingMs` when
+the tool submitted the archive. It reports the debounce delay, worker build
+time, final archive validation and write time within that build, and the
+round trip from archive submission to the host reply. Hosts that include
+`hostTimingMs` report preparation and commit durations inside that round trip.
+These are elapsed milliseconds measured by the tool and host separately.
+
 Run `golden_extension --help` for arguments. `--json` emits reports or
 diagnostics with Golden error codes. Invalid commands and failed validation
 exit with status 2. Source diagnostics include a file, line, column and
