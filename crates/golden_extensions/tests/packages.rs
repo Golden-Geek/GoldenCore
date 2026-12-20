@@ -51,6 +51,40 @@ fn plan_fixture_packs_and_reopens_as_identical_immutable_bytes() {
 }
 
 #[test]
+fn command_uses_require_one_declared_route_and_matching_permission() {
+    let mut definition = manifest();
+    definition.uses_commands = vec![PackageCommandRequirement {
+        id: "studio.other:launch".parse().unwrap(),
+        scope: "launch".parse().unwrap(),
+    }];
+    let reject = |package: &PackageManifest, reason: &str| {
+        let error = package.check(SchemaLimits::default()).unwrap_err();
+        assert!(error.details.path.starts_with("/usesCommands"), "{error:?}");
+        assert!(error.message.contains(reason), "{error:?}");
+    };
+    reject(&definition, "dependency");
+    definition.dependencies = serde_json::from_value(json!([
+        {"id":"studio.other", "range":"^1", "optional":true}
+    ]))
+    .unwrap();
+    reject(&definition, "Command scope");
+    definition.permissions = serde_json::from_value(json!([
+        {"kind":"projectWrite", "scope":"launch", "required":false},
+        {"kind":"command", "scope":"other", "required":false}
+    ]))
+    .unwrap();
+    reject(&definition, "Command scope");
+    definition.permissions[1].scope = "launch".parse().unwrap();
+    let artifact = pack(definition.clone(), files());
+    assert_eq!(artifact.manifest().uses_commands, definition.uses_commands);
+    definition.uses_commands.push(definition.uses_commands[0].clone());
+    reject(&definition, "duplicate");
+    definition.uses_commands.pop();
+    definition.uses_commands[0].id = "studio.levels:unknown".parse().unwrap();
+    reject(&definition, "self-use");
+}
+
+#[test]
 fn description_is_optional_checked_and_preserved_in_archive_inspection() {
     assert!(manifest().description.is_none());
     let mut definition = manifest();

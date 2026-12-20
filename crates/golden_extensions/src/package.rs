@@ -266,6 +266,10 @@ pub struct PackageManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<crate::PackageItemCommand>>", optional)]
     pub commands: Vec<crate::PackageItemCommand>,
+    /// Exact commands this package can discover or invoke with local approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<crate::PackageCommandRequirement>>", optional)]
+    pub uses_commands: Vec<crate::PackageCommandRequirement>,
     #[serde(default)]
     pub contributes: Vec<Contribution>,
     #[serde(default)]
@@ -347,6 +351,7 @@ impl PackageManifest {
             self.authored_types.len(),
             self.views.len(),
             self.commands.len(),
+            self.uses_commands.len(),
             self.contributes.len(),
             self.variants.len(),
         ]
@@ -492,6 +497,37 @@ impl PackageManifest {
         let published = index_unique("/publishes", &self.publishes, |contract| &contract.key)?;
         let contributions = index_unique("/contributes", &self.contributes, |entry| &entry.id)?;
         index_unique("/commands", &self.commands, |entry| &entry.id)?;
+        index_unique("/usesCommands", &self.uses_commands, |entry| &entry.id)?;
+        for requirement in &self.uses_commands {
+            let path = format!("/usesCommands/{}", requirement.id);
+            let publisher = requirement
+                .id
+                .owner()
+                .as_str()
+                .parse::<PackageId>()
+                .map_err(|_| invalid_package(&path, "command publisher must be a package"))?;
+            if publisher == self.id {
+                if !self
+                    .commands
+                    .iter()
+                    .any(|command| &command.id == requirement.id.local())
+                {
+                    return Err(invalid_package(&path, "self-use must name a declared command"));
+                }
+            } else if !self.dependencies.iter().any(|dependency| dependency.id == publisher) {
+                return Err(invalid_package(
+                    &path,
+                    "foreign command requires a declared package dependency",
+                ));
+            }
+            if !self
+                .permissions
+                .iter()
+                .any(|need| need.kind == PermissionKind::Command && need.scope == requirement.scope)
+            {
+                return Err(invalid_package(&path, "command use requires a declared Command scope"));
+            }
+        }
         for command in &self.commands {
             let path = format!("/commands/{}", command.id);
             let decision = published.get(&command.contract).filter(|decision| {

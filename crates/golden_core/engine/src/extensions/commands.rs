@@ -133,6 +133,7 @@ impl RegistrySnapshot {
         self.item_commands.values().map(|command| &command.descriptor).chain(
             self.published
                 .commands
+                .items
                 .values()
                 .filter(|command| self.guests.get(&command.package).is_some_and(|worker| worker.is_live()))
                 .map(|command| &command.descriptor),
@@ -150,7 +151,7 @@ impl RegistrySnapshot {
             target: NodeUuid,
         }
         let invocation: Invocation = Invocation::deserialize(payload).map_err(|error| error.to_string())?;
-        if let Some(command) = self.published.commands.get(&invocation.id)
+        if let Some(command) = self.published.commands.items.get(&invocation.id)
             && let Some(owner) = self.lease(&command.package)
         {
             return Ok(command.operation(owner, invocation.target));
@@ -162,9 +163,117 @@ impl RegistrySnapshot {
             .ok_or_else(|| format!("Extension command {} is unavailable.", invocation.id))?;
         Ok(operation(invocation.target))
     }
+
+    pub(super) fn command_availability(&self, caller: &ExtensionLease) -> Vec<CommandAvailability> {
+        self.published
+            .commands
+            .requirements(caller)
+            .into_iter()
+            .flatten()
+            .map(|(id, _)| {
+                let status = match self.guest_command(caller, id) {
+                    Ok((_, owner)) => ServiceAvailabilityStatus::Available {
+                        generation: owner.identity().generation,
+                    },
+                    Err(error) if error.code == DiagnosticCode::PermissionDenied => {
+                        ServiceAvailabilityStatus::PermissionDenied
+                    }
+                    Err(_) => ServiceAvailabilityStatus::Unavailable,
+                };
+                CommandAvailability { id: id.clone(), status }
+            })
+            .collect()
+    }
+
+    pub(crate) fn guest_command(
+        &self,
+        caller: &ExtensionLease,
+        id: &QualifiedId,
+    ) -> ContractResult<(&Arc<PreparedPackageCommand>, ExtensionLease)> {
+        caller.check()?;
+        let package = &caller.identity().selection.package;
+        if !self.leases.get(package).is_some_and(|active| active.same(caller)) {
+            return Err(command_diagnostic(
+                id,
+                DiagnosticCode::StaleGeneration,
+                "command caller retired",
+            ));
+        }
+        let scope = self
+            .published
+            .commands
+            .requirements(caller)
+            .and_then(|requirements| requirements.get(id))
+            .ok_or_else(|| {
+                command_diagnostic(
+                    id,
+                    DiagnosticCode::PermissionDenied,
+                    "caller did not declare this command",
+                )
+            })?;
+        let active = &self.plan().expect("active caller has a plan").active[package];
+        if !active
+            .grants
+            .iter()
+            .any(|grant| grant.kind == PermissionKind::Command && &grant.scope == scope)
+        {
+            return Err(command_diagnostic(
+                id,
+                DiagnosticCode::PermissionDenied,
+                "caller lacks the approved command scope",
+            ));
+        }
+        let unavailable = || command_diagnostic(id, DiagnosticCode::Unavailable, "published command is unavailable");
+        let command = self.published.commands.items.get(id).ok_or_else(unavailable)?;
+        let owner = self
+            .lease(&command.package)
+            .filter(ExtensionLease::is_live)
+            .ok_or_else(unavailable)?;
+        if &command.package != package && !active.bindings.iter().any(|binding| {
+            matches!(&binding.requirement, BindingRequirement::Package { id, .. } if id == &command.package)
+                && matches!(&binding.target, Some(BindingTarget::Package { selection }) if selection == &owner.identity().selection)
+        }) {
+            return Err(unavailable());
+        }
+        if self
+            .select_package_command(command.contract(), &owner)?
+            .effective
+            .is_none()
+        {
+            return Err(unavailable());
+        }
+        Ok((command, owner))
+    }
 }
 
-pub(crate) type PreparedPackageCommands = BTreeMap<QualifiedId, Arc<PreparedPackageCommand>>;
+#[derive(Default)]
+pub(crate) struct PreparedPackageCommands {
+    items: BTreeMap<QualifiedId, Arc<PreparedPackageCommand>>,
+    uses: BTreeMap<PackageId, BTreeMap<QualifiedId, LocalId>>,
+}
+
+impl PreparedPackageCommands {
+    fn requirements(&self, caller: &ExtensionLease) -> Option<&BTreeMap<QualifiedId, LocalId>> {
+        self.uses.get(&caller.identity().selection.package)
+    }
+
+    pub(super) fn keeping(&self, kept: impl Fn(&PackageId) -> bool) -> Self {
+        Self {
+            items: self
+                .items
+                .iter()
+                .filter(|(_, command)| kept(&command.package))
+                .map(|(id, command)| (id.clone(), command.clone()))
+                .collect(),
+            uses: self
+                .uses
+                .iter()
+                .filter(|(package, _)| kept(package))
+                .map(|(package, requirements)| (package.clone(), requirements.clone()))
+                .collect(),
+        }
+    }
+}
 
 pub(crate) struct PreparedPackageCommand {
     pub(super) package: PackageId,
@@ -177,7 +286,7 @@ pub(crate) fn prepare_package_commands(
     plan: &ResolutionPlan,
     artifacts: &[PackageArtifact],
 ) -> ContractResult<PreparedPackageCommands> {
-    let mut commands = BTreeMap::new();
+    let mut commands = PreparedPackageCommands::default();
     for artifact in artifacts {
         let Some(active) = plan
             .active
@@ -187,6 +296,17 @@ pub(crate) fn prepare_package_commands(
             continue;
         };
         let package = &active.selection.package;
+        if !artifact.manifest().uses_commands.is_empty() {
+            commands.uses.insert(
+                package.clone(),
+                artifact
+                    .manifest()
+                    .uses_commands
+                    .iter()
+                    .map(|requirement| (requirement.id.clone(), requirement.scope.clone()))
+                    .collect(),
+            );
+        }
         for declaration in &artifact.manifest().commands {
             if [PermissionKind::Command, PermissionKind::ProjectWrite]
                 .into_iter()
@@ -200,9 +320,9 @@ pub(crate) fn prepare_package_commands(
             {
                 continue;
             }
-            require_registration_capacity(base.item_commands.len() + commands.len(), &declaration.contract)?;
+            require_registration_capacity(base.item_commands.len() + commands.items.len(), &declaration.contract)?;
             let id = QualifiedId::new(package.clone().into(), declaration.id.clone());
-            if base.item_commands.contains_key(&id) || commands.contains_key(&id) {
+            if base.item_commands.contains_key(&id) || commands.items.contains_key(&id) {
                 return Err(diagnostic(
                     DiagnosticPhase::Prepare,
                     DiagnosticCode::Conflict,
@@ -210,7 +330,7 @@ pub(crate) fn prepare_package_commands(
                     format!("duplicate command {id}"),
                 ));
             }
-            commands.insert(
+            commands.items.insert(
                 id.clone(),
                 Arc::new(PreparedPackageCommand {
                     package: package.clone(),
@@ -232,7 +352,11 @@ pub(crate) fn prepare_package_commands(
 }
 
 impl PreparedPackageCommand {
-    fn operation<T: ProjectLifecycle>(
+    pub(crate) fn contract(&self) -> &ContractKey {
+        &self.descriptor.contract
+    }
+
+    pub(crate) fn operation<T: ProjectLifecycle>(
         self: &Arc<Self>,
         owner: ExtensionLease,
         target: NodeUuid,
@@ -297,6 +421,12 @@ impl PreparedPackageCommand {
             },
         )
     }
+}
+
+pub(crate) fn command_diagnostic(id: &QualifiedId, code: DiagnosticCode, message: &str) -> Box<Diagnostic> {
+    let mut error = Diagnostic::new(DiagnosticPhase::Invoke, code, message);
+    error.declaration = Some(id.to_string());
+    Box::new(error)
 }
 
 fn valid_shortcut_key(key: &str) -> bool {

@@ -4,6 +4,7 @@ mod fixture;
 
 use std::{
     path::PathBuf,
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -13,8 +14,8 @@ use golden_core::{
     app::{create_new_project_engine, prepare_engine_for_runtime},
     application::{ProductionRuntime, ProjectReplacement},
     extensions::{
-        ArchiveLimits, ChoiceRequest, ExtensionChange, PackageStore, PermissionKind, PermissionScope, SdkExport,
-        describe_host,
+        ArchiveLimits, ChoiceRequest, DiagnosticCode, ExtensionChange, PackageStore, PermissionKind, PermissionScope,
+        SdkExport, describe_host,
     },
     node::{DeclId, NodeUuid},
     parameter::{ParamValue, ParameterEventBehaviour},
@@ -78,6 +79,23 @@ fn exercise(root: &std::path::Path, profile: &str) -> Vec<Value> {
         .unwrap();
     manager
         .approve_activation(
+            &publisher,
+            manager.status().epoch,
+            &[
+                PermissionKind::Command,
+                PermissionKind::ProjectRead,
+                PermissionKind::ProjectWrite,
+            ]
+            .into_iter()
+            .map(|kind| PermissionScope {
+                kind,
+                scope: "mark".parse().unwrap(),
+            })
+            .collect(),
+        )
+        .unwrap();
+    manager
+        .approve_activation(
             &consumer,
             manager.status().epoch,
             &[
@@ -116,6 +134,14 @@ fn exercise(root: &std::path::Path, profile: &str) -> Vec<Value> {
                 PermissionScope {
                     kind: PermissionKind::ProjectObserve,
                     scope: "cue-state".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::Command,
+                    scope: "bank-mark".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::Command,
+                    scope: "self-advance".parse().unwrap(),
                 },
             ]
             .into(),
@@ -346,7 +372,7 @@ fn exercise(root: &std::path::Path, profile: &str) -> Vec<Value> {
     trace.push(check_error("missing", "unavailable"));
     trace.push(apply(4.0));
 
-    enable(publisher);
+    enable(publisher.clone());
     trace.push(wait_status(true));
     trace.push(apply(7.0));
 
@@ -543,6 +569,191 @@ fn exercise(root: &std::path::Path, profile: &str) -> Vec<Value> {
     trace.push(
         json!({"packageCommand": command_id, "decision": output, "commit": committed, "undo": undone,
         "invalidTarget": wrong.error_code, "invalidWrite": failed.error_code, "rejected": rejected, "historyDelta": 1}),
+    );
+    let mark_type = "studio.cue-bank:cue-mark";
+    let create = runtime
+        .apply_ui_transaction(
+            UiEditIntent::CreateUserItem {
+                parent: root_node,
+                node_type: format!("blueprint::extensions::authored::{mark_type}"),
+                label: None,
+                initial_params: Vec::new(),
+            },
+            None,
+        )
+        .unwrap()
+        .acknowledgement;
+    assert!(create.success, "{create:?}");
+    let mark = runtime
+        .read_model()
+        .current_snapshot()
+        .nodes
+        .iter()
+        .find(|node| node.authored_type.as_deref() == Some(mark_type))
+        .unwrap()
+        .uuid;
+    let mark_value = || {
+        runtime
+            .capture_app(move |engine| {
+                let target = engine.node_id_by_uuid(mark).unwrap();
+                let field = engine
+                    .process_tree_snapshot()
+                    .find_child_by_decl_id(target, "value")
+                    .unwrap();
+                level::value(engine, field)
+            })
+            .unwrap()
+    };
+    assert_eq!(mark_value(), ParamValue::Float(2.0));
+
+    let mark_command = "studio.cue-bank:mark".parse().unwrap();
+    let self_command = command_id.parse().unwrap();
+    let turn = "studio.cue-controller.command-turn@1".parse().unwrap();
+    let apply_method = "apply".parse().unwrap();
+    let availability_method = "availability".parse().unwrap();
+    let wait_command = |expected| {
+        let handle = runtime
+            .resolve_published_service_method(&owner(), &state_service, &availability_method)
+            .unwrap()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let actual = runtime.invoke_published_service_method(&handle, b"true").unwrap();
+            if actual == expected {
+                return actual;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected command status {expected}, got {actual}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let route = || {
+        runtime
+            .resolve_published_service_method(&owner(), &turn, &apply_method)
+            .unwrap()
+            .unwrap()
+    };
+    let input = |id: &golden_core::extensions::QualifiedId, target: NodeUuid, twice| {
+        serde_json::to_vec(&json!({"command": id.local(), "target": target, "twice": twice})).unwrap()
+    };
+    let selected = wait_command("available");
+    let before = runtime.read_model().current_snapshot().history.undo_len;
+    let bare = runtime
+        .invoke_published_service_method(&route(), &input(&mark_command, mark, false))
+        .unwrap_err();
+    assert_eq!(bare.code, DiagnosticCode::PermissionDenied);
+    let readonly = runtime
+        .resolve_published_service_method(&owner(), &state_service, &availability_method)
+        .unwrap()
+        .unwrap();
+    let readonly_error = runtime
+        .start_published_service_with_project_command(&readonly, b"true", &mark_command, mark)
+        .err()
+        .unwrap();
+    assert_eq!(readonly_error.code, DiagnosticCode::PermissionDenied);
+    let invoke = |id: &_, selected, requested, twice| {
+        runtime
+            .start_published_service_with_project_command(&route(), &input(id, requested, twice), id, selected)
+            .unwrap()
+            .wait()
+            .unwrap()
+    };
+    let wrong = invoke(&mark_command, mark, authored, false);
+    assert_eq!(wrong["diagnostic"], "permission_denied");
+    let cycle = invoke(&self_command, authored, authored, false);
+    assert_eq!(cycle["diagnostic"], "cycle");
+    assert_eq!(mark_value(), ParamValue::Float(2.0));
+    thread::scope(|scope| {
+        let (entered, inside) = mpsc::sync_channel(1);
+        let (resume, wait) = mpsc::sync_channel(1);
+        let actor = &runtime;
+        scope.spawn(move || {
+            actor
+                .capture_app(move |_| {
+                    entered.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                })
+                .unwrap();
+        });
+        inside.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(runtime.runtime_metrics().control_queue_depth, 0);
+        let pending = runtime
+            .start_published_service_with_project_command(
+                &route(),
+                &input(&mark_command, mark, false),
+                &mark_command,
+                mark,
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while runtime.runtime_metrics().control_queue_depth == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let queued = runtime.runtime_metrics().control_queue_depth;
+        drop(pending);
+        resume.send(()).unwrap();
+        assert_eq!(
+            queued, 1,
+            "expected the guest command to queue behind the control barrier"
+        );
+    });
+    assert_eq!(mark_value(), ParamValue::Float(2.0));
+    assert_eq!(runtime.read_model().current_snapshot().history.undo_len, before);
+    let receipt = invoke(&mark_command, mark, mark, true);
+    assert_eq!(
+        receipt,
+        json!({"level": 5, "origin": "studio.cue-controller", "diagnostic": "rejected",
+            "implementation": "studio.cue-bank:add-mark",
+            "generation": runtime.current_project_generation().get().to_string()})
+    );
+    assert_eq!(mark_value(), ParamValue::Float(5.0));
+    assert_eq!(runtime.read_model().current_snapshot().history.undo_len, before + 1);
+    let mut history = vec![mark_value()];
+    for _ in 0..2 {
+        undo();
+        assert_eq!(mark_value(), ParamValue::Float(2.0));
+        assert_eq!(runtime.read_model().current_snapshot().history.undo_len, before);
+        history.push(mark_value());
+        let redo = runtime
+            .apply_ui_transaction(UiEditIntent::Redo, None)
+            .unwrap()
+            .acknowledgement;
+        assert!(redo.success, "{redo:?}");
+        assert_eq!(mark_value(), ParamValue::Float(5.0));
+        assert_eq!(runtime.read_model().current_snapshot().history.undo_len, before + 1);
+        history.push(mark_value());
+    }
+    undo();
+    assert_eq!(mark_value(), ParamValue::Float(2.0));
+    manager
+        .apply(ExtensionChange::Disable {
+            package: publisher.package.clone(),
+        })
+        .unwrap();
+    let missing = wait_command("unavailable");
+    enable(publisher);
+    let restored = wait_command("available");
+    manager
+        .revoke_grant(
+            &consumer,
+            &PermissionScope {
+                kind: PermissionKind::Command,
+                scope: "bank-mark".parse().unwrap(),
+            },
+        )
+        .unwrap();
+    let revoked = wait_command("permissionDenied");
+    let no_grant = runtime
+        .start_published_service_with_project_command(&route(), &input(&mark_command, mark, false), &mark_command, mark)
+        .err()
+        .unwrap();
+    assert_eq!(no_grant.code, DiagnosticCode::PermissionDenied);
+    trace.push(
+        json!({"guestCommand": mark_command, "available": selected, "wrongTarget": wrong,
+        "cycle": cycle, "cancelledBeforeCommit": true, "singleCommit": receipt, "history": history, "undo": 2, "providerDisabled": missing,
+        "providerRestored": restored, "callerRevoked": revoked }),
     );
     trace
 }

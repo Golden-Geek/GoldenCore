@@ -14,10 +14,11 @@ use super::file_broker::FileTurn;
 use super::network_broker::HttpTurn;
 use super::*;
 use crate::application::{
-    GuestObservation, NativeEventSubscription, NativeStreamSubscription, NativeWorker, PendingNativeCall,
-    ProductionRuntime, ProjectObservations,
+    GuestCommandRequest, GuestObservation, NativeEventSubscription, NativeStreamSubscription, NativeWorker,
+    PendingNativeCall, ProductionRuntime, ProjectCommandTurn, ProjectObservations,
 };
 use crate::extensions::native_helper::{NativeDirection, NativeRouteKey, NativeRouteKind, NativeStreamLayout};
+use crate::node::NodeUuid;
 
 mod decision;
 
@@ -33,7 +34,7 @@ pub(super) struct ServiceWatch {
 }
 
 impl ServiceWatch {
-    pub(super) fn snapshot(&self) -> Option<Vec<ServiceAvailability>> {
+    pub(super) fn snapshot(&self) -> Option<(Vec<ServiceAvailability>, Vec<CommandAvailability>)> {
         let registry = self.registry.upgrade()?.load_full();
         let id = &self.consumer.identity().selection.package;
         if !self.consumer.is_live()
@@ -45,7 +46,7 @@ impl ServiceWatch {
             return None;
         }
         let caller = registry.plan()?.active.get(id)?;
-        Some(
+        Some((
             caller
                 .bindings
                 .iter()
@@ -73,7 +74,8 @@ impl ServiceWatch {
                     })
                 })
                 .collect(),
-        )
+            registry.command_availability(&self.consumer),
+        ))
     }
 
     pub(super) fn worker_stopped(&self) {
@@ -294,6 +296,39 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         .map(PublishedServiceCall)
     }
 
+    /// Gives one effectful service call permission to dispatch an exact project command on an exact target.
+    /// The service package still needs a declared command use and its approved Command grant.
+    pub fn start_published_service_with_project_command(
+        &self,
+        handle: &PublishedServiceMethod,
+        input: &[u8],
+        id: &QualifiedId,
+        target: NodeUuid,
+    ) -> ContractResult<PublishedServiceCall> {
+        let registry = self.extension_registry();
+        let (service, _, _, _) = registry.service_method(handle)?;
+        if service.descriptor.effect != ServiceEffect::ProjectCommand {
+            return Err(command_diagnostic(
+                id,
+                DiagnosticCode::PermissionDenied,
+                "this service does not declare project command effects",
+            ));
+        }
+        registry.guest_command(&handle.publisher, id)?;
+        start_service(
+            self.extension_registry_ref(),
+            handle,
+            Cow::Borrowed(input),
+            None,
+            Some(ResourceTurns {
+                command: Some(self.project_command_turn(id.clone(), target)),
+                ..Default::default()
+            }),
+            self.project_observations(),
+        )
+        .map(PublishedServiceCall)
+    }
+
     /// Allow a trusted local action to expose specific approved file scopes to one
     /// published QuickJS service call. Nested calls do not inherit this authority.
     pub fn start_published_service_with_file_scopes(
@@ -360,6 +395,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         let network = select(PermissionKind::Network);
         let devices = select(PermissionKind::Device);
         let turns = ResourceTurns {
+            command: None,
             files: (!files.is_empty())
                 .then(|| manager.file_broker().turn(handle.publisher.clone(), &files, writable))
                 .transpose()?,
@@ -460,6 +496,7 @@ struct ResourceTurns {
     files: Option<Arc<FileTurn>>,
     network: Option<Arc<HttpTurn>>,
     devices: Option<DeviceTurn>,
+    command: Option<ProjectCommandTurn>,
 }
 
 struct GuestServiceHost(Arc<ServiceFrame>, ResourceTurns);
@@ -479,6 +516,57 @@ impl Drop for GuestServiceHost {
 }
 
 impl BehaviorServiceHost for GuestServiceHost {
+    fn start_command(&self, input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Invocation {
+            id: QualifiedId,
+            target: NodeUuid,
+        }
+        let frame = &self.0;
+        frame.check().map_err(wire_error)?;
+        let input: Invocation = serde_json::from_slice(&input).map_err(|_| {
+            wire_error(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::InvalidPayload,
+                &frame.handle.key,
+                "invalid project command invocation",
+            ))
+        })?;
+        let turn = self.1.command.as_ref().ok_or_else(|| {
+            wire_error(command_diagnostic(
+                &input.id,
+                DiagnosticCode::PermissionDenied,
+                "this service call has no project command selection",
+            ))
+        })?;
+        if turn.id != input.id || turn.target != input.target {
+            return Err(wire_error(command_diagnostic(
+                &input.id,
+                DiagnosticCode::PermissionDenied,
+                "this turn grants a different command or target",
+            )));
+        }
+        let registry = live_registry(&frame.registry, &frame.handle.key).map_err(wire_error)?;
+        let (command, owner) = registry
+            .guest_command(&frame.handle.publisher, &input.id)
+            .map_err(wire_error)?;
+        frame
+            .check_nested_route(command.contract(), &owner)
+            .map_err(wire_error)?;
+        let check = frame.clone();
+        turn.start(GuestCommandRequest {
+            id: input.id,
+            target: input.target,
+            caller: frame.handle.publisher.clone(),
+            owner,
+            command: command.clone(),
+            deadline: frame.deadline,
+            check: Arc::new(move || check.check()),
+        })
+        .map_err(wire_error)
+    }
+
     fn create_observation(
         &self,
         scope: String,
@@ -665,6 +753,16 @@ fn start_service(
             DiagnosticPhase::Invoke,
             DiagnosticCode::PermissionDenied,
             "this service requires explicit local resource authority",
+        ));
+    }
+    if service.descriptor.effect == ServiceEffect::ProjectCommand
+        && resources.as_ref().is_none_or(|authority| authority.command.is_none())
+    {
+        return Err(service_error(
+            service,
+            DiagnosticPhase::Invoke,
+            DiagnosticCode::PermissionDenied,
+            "this service requires an explicitly selected project command and target",
         ));
     }
     if input.len() > method.budget.max_input_bytes as usize {
@@ -875,13 +973,13 @@ impl RegistrySnapshot {
             && self
                 .plan()
                 .and_then(|plan| plan.service(key))
-                .is_some_and(|service| service.descriptor.effect == ServiceEffect::LocalResource)
+                .is_some_and(|service| service.descriptor.effect != ServiceEffect::ReadOnly)
         {
             return Err(diagnostic(
                 DiagnosticPhase::Invoke,
                 DiagnosticCode::PermissionDenied,
                 key,
-                "this service requires explicit local resource authority",
+                "this service requires explicit local authority",
             ));
         }
         Ok(handle)

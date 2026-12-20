@@ -5,6 +5,7 @@ export type AuthoredDefinition = { "kind": "parameter", default: ParamValue, con
 export type AuthoredField = { id: LocalId, label: string, help: string, required: boolean, definition: AuthoredDefinition, };
 export type AuthoredType = { id: QualifiedId, schema: number, label: string, help: string, fields: Array<AuthoredField>, };
 export type Cardinality = "single" | "multiple";
+export type CommandAvailability = { id: QualifiedId, status: ServiceAvailabilityStatus, };
 export type CommandPlacement = "menu" | "toolbar" | "nodeContext";
 export type ContentDigest = string;
 export type ContractAvailability = { "kind": "available" } | { "kind": "unavailable", reason: string, };
@@ -86,6 +87,7 @@ allowed_types?: Array<FileTypeGroup>,
  */
 allowed_extensions?: Array<string>, };
 export type FileTypeGroup = "audio" | "video" | "script";
+export type GuestCommandReceipt = { command: QualifiedId, origin: PackageId, projectGeneration: WireCounter, implementation: QualifiedId, output: { [key in LocalId]: ParamValue }, };
 export type HostContract = { descriptor: ContractDescriptor, availability: ContractAvailability, };
 export type HostDescription = { sdkAbi: number, id: Namespace, build: string, classes: Array<ExecutionClass>, platform: HostPlatform | null, limits: SchemaLimits, archiveLimits: ArchiveLimits, contracts: Array<HostContract>, };
 export type HostPlatform = { os: LocalId, arch: LocalId, };
@@ -158,6 +160,15 @@ cached_name?: string | null,
  */
 relative_path_from_root?: Array<string>, };
 export type NodeUuid = string;
+export type PackageCommandRequirement = {
+/**
+ * Command ID, including its publishing package.
+ */
+id: QualifiedId,
+/**
+ * Local Command grant that permits use of this route.
+ */
+scope: LocalId, };
 export type PackageDependency = { id: PackageId, range: VersionRange, optional: boolean, };
 export type PackageFile = { path: PackagePath, bytes: number, sha256: ContentDigest, };
 export type PackageFormat = "golden.package/1";
@@ -199,7 +210,11 @@ description?: string, presentation?: PackagePresentation, version: PackageVersio
 /**
  * Public project commands on the package's own authored items.
  */
-commands?: Array<PackageItemCommand>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+commands?: Array<PackageItemCommand>,
+/**
+ * Exact commands this package can discover or invoke with local approval.
+ */
+usesCommands?: Array<PackageCommandRequirement>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
 export type PackagePath = string;
 export type PackagePresentation = { author?: string, summary?: string, tags?: Array<string>, website?: string, icon?: PackagePath, screenshots?: Array<PackageScreenshot>, };
 export type PackageScreenshot = { path: PackagePath, caption: string, };
@@ -415,7 +430,7 @@ export type ServiceAvailability = { key: ContractKey, method: LocalId, status: S
 export type ServiceAvailabilityStatus = { "kind": "available", generation: WireCounter, } | { "kind": "unavailable" } | { "kind": "permissionDenied" };
 export type ServiceCancellation = "cancel";
 export type ServiceDescriptor = { owner: PackageId, key: ContractKey, minor: number, effect: ServiceEffect, cancellation: ServiceCancellation, methods: Array<ServiceMethod>, execution?: ServiceExecution, events?: Array<NativeServiceEvent>, };
-export type ServiceEffect = "readOnly" | "localResource";
+export type ServiceEffect = "readOnly" | "localResource" | "projectCommand";
 export type ServiceExecution = "quickJs" | "nativeHelper";
 export type ServiceMethod = { id: LocalId, handler?: LocalId, input: SchemaDocument, output: SchemaDocument, budget: FeatureBudget, scope: LocalId, };
 export type ServiceRequirement = { owner: PackageId, key: ContractKey, minMinor: number, optional: boolean, methods: Array<LocalId>, };

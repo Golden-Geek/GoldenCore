@@ -295,8 +295,9 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
 #[cfg(feature = "extension-contracts")]
 fn generate_extension_author_types(out_file: &Path) -> Result<(), String> {
     use golden_extensions::{
-        Diagnostic, ExtensionViewportFrame, ExtensionViewportInput, HostDescription, PackageManifest,
-        ProjectObservationPage, ProjectObservationSnapshot, PublisherDescription, SDK_ABI, ServiceAvailability,
+        CommandAvailability, Diagnostic, ExtensionViewportFrame, ExtensionViewportInput, GuestCommandReceipt,
+        HostDescription, PackageManifest, ProjectObservationPage, ProjectObservationSnapshot, PublisherDescription,
+        SDK_ABI, ServiceAvailability,
         native_helper::{NativeHelperFrame, NativeHostFrame},
     };
     use std::{collections::BTreeMap, fmt::Write};
@@ -328,6 +329,8 @@ fn generate_extension_author_types(out_file: &Path) -> Result<(), String> {
     declarations.visit::<PublisherDescription>();
     declarations.visit::<Diagnostic>();
     declarations.visit::<ServiceAvailability>();
+    declarations.visit::<CommandAvailability>();
+    declarations.visit::<GuestCommandReceipt>();
     declarations.visit::<ProjectObservationPage>();
     declarations.visit::<ProjectObservationSnapshot>();
     declarations.visit::<ExtensionViewportFrame>();

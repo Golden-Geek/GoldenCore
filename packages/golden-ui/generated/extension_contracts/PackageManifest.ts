@@ -4,6 +4,7 @@ import type { ContractDescriptor } from "./ContractDescriptor";
 import type { Contribution } from "./Contribution";
 import type { ExtensionViewDeclaration } from "./ExtensionViewDeclaration";
 import type { FeatureRequirement } from "./FeatureRequirement";
+import type { PackageCommandRequirement } from "./PackageCommandRequirement";
 import type { PackageDependency } from "./PackageDependency";
 import type { PackageFile } from "./PackageFile";
 import type { PackageFormat } from "./PackageFormat";
@@ -25,4 +26,8 @@ description?: string, presentation?: PackagePresentation, version: PackageVersio
 /**
  * Public project commands on the package's own authored items.
  */
-commands?: Array<PackageItemCommand>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };
+commands?: Array<PackageItemCommand>,
+/**
+ * Exact commands this package can discover or invoke with local approval.
+ */
+usesCommands?: Array<PackageCommandRequirement>, contributes: Array<Contribution>, behavior: PackagePath | null, variants: Array<PlatformVariant>, files: Array<PackageFile>, };

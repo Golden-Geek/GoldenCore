@@ -14,6 +14,8 @@ pub enum ServiceEffect {
     ReadOnly,
     /// May change a resource explicitly selected by a trusted local caller.
     LocalResource,
+    /// May invoke one project command explicitly selected by the trusted local caller.
+    ProjectCommand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -97,10 +99,7 @@ impl ServiceDescriptor {
     pub(crate) fn checked_fields(&self, limits: SchemaLimits) -> ContractResult<u32> {
         let native = self.execution == ServiceExecution::NativeHelper;
         if native && self.effect != ServiceEffect::ReadOnly {
-            return Err(invalid_contract(
-                "/effect",
-                "local resource effects require a QuickJS service",
-            ));
+            return Err(invalid_contract("/effect", "local effects require a QuickJS service"));
         }
         if !Namespace::from(self.owner.clone()).owns(self.key.id())
             || (self.methods.is_empty() && self.events.is_empty())

@@ -32,7 +32,7 @@ mod service;
 mod view;
 pub use authored::{AUTHORED_ITEM_KIND, AuthoredFieldValue, AuthoredRowValues, PreparedAuthoredType};
 pub(crate) use authored::{AUTHORED_ROW_KIND, AUTHORED_ROW_TYPE, AuthoredRows, collection_row_item};
-pub(crate) use commands::prepare_package_commands;
+pub(crate) use commands::{PreparedPackageCommand, command_diagnostic, prepare_package_commands};
 pub(crate) use modifiers::{
     DecisionModifiers, modifier_selection_changed, modifier_selections, validate_modifier_candidate,
 };
@@ -465,13 +465,7 @@ impl RegistrySnapshot {
             contracts: self.contracts.clone(),
             item_commands: self.item_commands.clone(),
             published: PublishedRoutes {
-                commands: self
-                    .published
-                    .commands
-                    .iter()
-                    .filter(|(_, command)| kept(&command.package))
-                    .map(|(id, command)| (id.clone(), command.clone()))
-                    .collect(),
+                commands: self.published.commands.keeping(kept),
                 decisions: self
                     .published
                     .decisions

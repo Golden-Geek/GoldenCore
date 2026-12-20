@@ -11,6 +11,7 @@ pub use error::{ApplicationError, CommittedSave};
 pub use golden_runtime::{ControlError, ControlErrorKind};
 mod app_operations;
 mod extension_app_operations;
+pub(crate) use extension_app_operations::{GuestCommandRequest, ProjectCommandTurn};
 mod extension_catalog;
 mod extension_commands;
 mod extension_gestures;

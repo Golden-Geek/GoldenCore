@@ -83,6 +83,13 @@ pub type BehaviorServiceReply = Result<Vec<u8>, Vec<u8>>;
 
 /// Services available under the current invocation's authority and deadline.
 pub trait BehaviorServiceHost: Send + Sync {
+    /// Admits the locally selected project command.
+    fn start_command(&self, _input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        Err(
+            br#"{"code":"permission_denied","phase":"invoke","message":"this call has no project command authority"}"#
+                .to_vec(),
+        )
+    }
     /// Returns the implementation keys of a published decision bound to the caller.
     fn feature_candidates(&self, key: &str) -> BehaviorServiceReply;
     /// Admits a call to a pure package decision bound to the current guest.
@@ -322,6 +329,14 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
     resources.set("openDevice", open_device)?;
     api.set("resources", resources)?;
     api.set("events", observation_api(ctx, slot.clone())?)?;
+    let command_slot = slot.clone();
+    let command = QuickJsFunction::new(ctx.clone(), move |input: QuickJsValue<'js>| {
+        start_call(input, &command_slot, |host, bytes| host.start_command(bytes))
+    })?;
+    let commands = ctx
+        .eval::<QuickJsFunction, _>("request => ({ invoke: (id, target) => request({ id, target }) })")?
+        .call::<_, QuickJsObject>((command,))?;
+    api.set("commands", commands)?;
     let features = QuickJsObject::new(ctx.clone())?;
     let decision_slot = slot.clone();
     features.set(

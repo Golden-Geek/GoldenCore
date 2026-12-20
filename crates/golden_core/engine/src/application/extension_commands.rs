@@ -270,6 +270,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 owner,
                 ticket.choice.clone(),
                 &ticket.input,
+                operation.as_ref().and_then(|(guard, _)| guard.guest_deadline()),
             ),
             None => ticket.registry.invoke_resolved::<I, O>(
                 &command.key,
@@ -401,6 +402,11 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                             DiagnosticCode::Cancelled,
                             "command was cancelled",
                         ));
+                    }
+                    if let Some((guard, _)) = &operation {
+                        guard
+                            .check_guest_before_commit()
+                            .map_err(|(code, message)| command_error(request_id, code, message))?;
                     }
                     apply_writes(engine, node, &command.label, writes, ticket.causal_branch)
                         .map_err(|error| command_error(request_id, DiagnosticCode::Rejected, error.to_string()))?;

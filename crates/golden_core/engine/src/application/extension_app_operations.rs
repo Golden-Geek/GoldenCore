@@ -6,6 +6,9 @@ use crate::extensions::{DiagnosticCode, ExtensionLease, QualifiedId, RegistrySna
 use golden_protocol::UiNodeMetaDto;
 use golden_script::{ScriptAppOperationRequest, ScriptAppOperationResult};
 
+mod guest;
+pub(crate) use guest::{GuestCommandRequest, ProjectCommandTurn};
+
 type Invoke<T> = Box<
     dyn FnOnce(&ProductionRuntime<T>, ExtensionOperationGuard) -> Result<ExtensionAppOperationReceipt, ApplicationError>
         + Send,
@@ -114,6 +117,10 @@ pub(super) enum ExtensionOperationOwner {
         source: NodeId,
         owner: Weak<()>,
     },
+    Guest {
+        check: guest::Check,
+        deadline: Instant,
+    },
 }
 
 impl ExtensionOperationOwner {
@@ -142,6 +149,9 @@ impl ExtensionOperationOwner {
                     ));
                 }
             }
+            Self::Guest { check, .. } => {
+                check().map_err(|error| (error.code, error.message))?;
+            }
         }
         Ok(())
     }
@@ -167,11 +177,27 @@ impl ExtensionOperationGuard {
 
     pub(super) fn admit_reply(&self, value: serde_json::Value) -> Result<ExtensionOperationReply, String> {
         match self.owner {
-            ExtensionOperationOwner::Ui { .. } => Ok(ExtensionOperationReply::Ui(value)),
+            ExtensionOperationOwner::Ui { .. } | ExtensionOperationOwner::Guest { .. } => {
+                Ok(ExtensionOperationReply::Ui(value))
+            }
             ExtensionOperationOwner::Script { .. } => {
                 ScriptAppOperationRequest::admit_result(value).map(ExtensionOperationReply::Script)
             }
         }
+    }
+
+    pub(super) fn guest_deadline(&self) -> Option<Instant> {
+        match self.owner {
+            ExtensionOperationOwner::Guest { deadline, .. } => Some(deadline),
+            _ => None,
+        }
+    }
+
+    pub(super) fn check_guest_before_commit(&self) -> Result<(), (DiagnosticCode, String)> {
+        if let ExtensionOperationOwner::Guest { check, .. } = &self.owner {
+            check().map_err(|error| (error.code, error.message))?;
+        }
+        Ok(())
     }
 }
 

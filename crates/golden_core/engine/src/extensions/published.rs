@@ -215,6 +215,7 @@ impl RegistrySnapshot {
         owner: &ExtensionLease,
         choice: DecisionChoice,
         input: &I,
+        caller_deadline: Option<std::time::Instant>,
     ) -> ContractResult<DecisionResult<O>> {
         let handle = self
             .resolve_decision_for(owner, key)?
@@ -235,6 +236,7 @@ impl RegistrySnapshot {
             )
         })?;
         let deadline = guest::request_deadline(descriptor.budget);
+        let deadline = caller_deadline.map_or(deadline, |caller| deadline.min(caller));
         let output = self.invoke_guest_wire(
             descriptor,
             &schema.wire,

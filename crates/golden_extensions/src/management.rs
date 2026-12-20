@@ -153,6 +153,35 @@ pub struct PackageItemCommand {
     pub placements: BTreeSet<CommandPlacement>,
 }
 
+/// One exact project command requested by this package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PackageCommandRequirement {
+    /// Command ID, including its publishing package.
+    pub id: QualifiedId,
+    /// Local Command grant that permits use of this route.
+    pub scope: crate::LocalId,
+}
+
+/// Availability of one declared command route in a calling package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandAvailability {
+    pub id: QualifiedId,
+    pub status: crate::ServiceAvailabilityStatus,
+}
+
+/// Authoritative result of one command invoked by a guest service.
+#[derive(Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestCommandReceipt {
+    pub command: QualifiedId,
+    pub origin: PackageId,
+    pub project_generation: WireCounter,
+    pub implementation: QualifiedId,
+    pub output: std::collections::BTreeMap<crate::LocalId, golden_parameters::ParamValue>,
+}
+
 /// A shortcut suggestion. The editor must obtain a local assignment before using it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

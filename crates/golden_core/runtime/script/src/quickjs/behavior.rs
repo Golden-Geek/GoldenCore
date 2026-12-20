@@ -96,7 +96,8 @@ pub struct QuickJsBehavior {
     // Drop all VM-owned values before the context and runtime.
     handlers: Handlers,
     services: Handlers,
-    availability: Option<Handler>,
+    service_availability: Option<Handler>,
+    command_availability: Option<Handler>,
     read_error_stack: Handler,
     service_turn: services::ServiceSlot,
     context: QuickJsContext,
@@ -163,7 +164,8 @@ impl QuickJsBehavior {
         let mut behavior = Self {
             handlers: BTreeMap::new(),
             services: BTreeMap::new(),
-            availability: None,
+            service_availability: None,
+            command_availability: None,
             read_error_stack,
             service_turn: Rc::default(),
             context,
@@ -171,21 +173,34 @@ impl QuickJsBehavior {
             interrupts,
             cancellation,
         };
-        (behavior.handlers, behavior.services, behavior.availability) =
-            behavior.timed(Duration::from_millis(250), || {
-                behavior.context.with(|ctx| {
-                    if let Some(bootstrap) = bootstrap {
-                        ctx.eval::<(), _>(bootstrap).map_err(|_| BehaviorError::GuestFault)?;
-                    }
-                    activate_module(ctx, source, handlers, services, &behavior.read_error_stack)
-                })
-            })?;
+        (
+            behavior.handlers,
+            behavior.services,
+            behavior.service_availability,
+            behavior.command_availability,
+        ) = behavior.timed(Duration::from_millis(250), || {
+            behavior.context.with(|ctx| {
+                if let Some(bootstrap) = bootstrap {
+                    ctx.eval::<(), _>(bootstrap).map_err(|_| BehaviorError::GuestFault)?;
+                }
+                activate_module(ctx, source, handlers, services, &behavior.read_error_stack)
+            })
+        })?;
         Ok(behavior)
     }
 
     /// Delivers the latest committed availability snapshot to the registered observer.
     pub fn notify_service_availability(&self, snapshot: &[u8]) -> Result<(), BehaviorError> {
-        let Some(observer) = &self.availability else {
+        self.notify_availability(&self.service_availability, snapshot)
+    }
+
+    /// Delivers the latest committed project command availability to the registered observer.
+    pub fn notify_command_availability(&self, snapshot: &[u8]) -> Result<(), BehaviorError> {
+        self.notify_availability(&self.command_availability, snapshot)
+    }
+
+    fn notify_availability(&self, observer: &Option<Handler>, snapshot: &[u8]) -> Result<(), BehaviorError> {
+        let Some(observer) = observer else {
             return Ok(());
         };
         self.timed(Duration::from_millis(20), || {
@@ -282,11 +297,11 @@ fn activate_module(
     handlers: BTreeSet<String>,
     services: BTreeSet<String>,
     read_error_stack: &Handler,
-) -> Result<(Handlers, Handlers, Option<Handler>), BehaviorError> {
+) -> Result<(Handlers, Handlers, Option<Handler>, Option<Handler>), BehaviorError> {
     let features = registration(handlers);
     let services = registration(services);
-    let availability = registration(BTreeSet::from(["availability".into()]));
-    let availability_binding = availability.clone();
+    let service_availability = registration(BTreeSet::from(["availability".into()]));
+    let command_availability = registration(BTreeSet::from(["availability".into()]));
     let operation = (|| {
         let (module, ready) = Module::declare(ctx.clone(), BEHAVIOR_MODULE, source)?.eval()?;
         settle(MaybePromise::from_value(ready.into_value()))?;
@@ -295,13 +310,11 @@ fn activate_module(
         let api = QuickJsObject::new(ctx.clone())?;
         api.set("features", binding_api(&ctx, features.clone())?)?;
         let service_api = binding_api(&ctx, services.clone())?;
-        service_api.set(
-            "onAvailability",
-            QuickJsFunc::from(move |observer: QuickJsFunction<'_>| {
-                bind_handler(&availability_binding, "availability", observer)
-            }),
-        )?;
+        availability_api(&service_api, service_availability.clone())?;
         api.set("services", service_api)?;
+        let commands = QuickJsObject::new(ctx.clone())?;
+        availability_api(&commands, command_availability.clone())?;
+        api.set("commands", commands)?;
         let result: MaybePromise = activate.call((api,))?;
         settle(result)?;
         Ok(())
@@ -309,8 +322,13 @@ fn activate_module(
 
     let feature_handlers = close_bindings(&features);
     let service_handlers = close_bindings(&services);
-    let observer = close_bindings(&availability).remove("availability");
-    if features.borrow().invalid || services.borrow().invalid || availability.borrow().invalid {
+    let service_observer = close_bindings(&service_availability).remove("availability");
+    let command_observer = close_bindings(&command_availability).remove("availability");
+    if features.borrow().invalid
+        || services.borrow().invalid
+        || service_availability.borrow().invalid
+        || command_availability.borrow().invalid
+    {
         return Err(BehaviorError::Bindings(
             "handler binding is duplicate or undeclared".into(),
         ));
@@ -318,7 +336,17 @@ fn activate_module(
     map_js(&ctx, operation, read_error_stack)?;
     check_bindings(&features.borrow(), "feature")?;
     check_bindings(&services.borrow(), "service")?;
-    Ok((feature_handlers, service_handlers, observer))
+    Ok((feature_handlers, service_handlers, service_observer, command_observer))
+}
+
+fn availability_api(
+    api: &QuickJsObject<'_>,
+    registration: Rc<RefCell<BindingRegistration>>,
+) -> Result<(), QuickJsError> {
+    api.set(
+        "onAvailability",
+        QuickJsFunc::from(move |observer: QuickJsFunction<'_>| bind_handler(&registration, "availability", observer)),
+    )
 }
 
 fn registration(remaining: BTreeSet<String>) -> Rc<RefCell<BindingRegistration>> {

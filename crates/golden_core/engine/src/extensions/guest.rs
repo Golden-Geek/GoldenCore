@@ -278,10 +278,19 @@ impl GuestWorker {
                         && let Some(behavior) = &behavior
                         && let Some(watch) = inbox.watch()
                         && let Some(snapshot) = watch.snapshot()
-                        && last_availability.as_ref() != Some(&snapshot)
                     {
-                        let input = serde_json::to_vec(&snapshot).expect("serializable service availability");
-                        if let Err(error) = behavior.notify_service_availability(&input) {
+                        let notify = (|| {
+                            if last_availability.as_ref().map(|(services, _)| services) != Some(&snapshot.0) {
+                                let input = serde_json::to_vec(&snapshot.0).expect("serializable service availability");
+                                behavior.notify_service_availability(&input)?;
+                            }
+                            if last_availability.as_ref().map(|(_, commands)| commands) != Some(&snapshot.1) {
+                                let input = serde_json::to_vec(&snapshot.1).expect("serializable command availability");
+                                behavior.notify_command_availability(&input)?;
+                            }
+                            Ok(())
+                        })();
+                        if let Err(error) = notify {
                             let diagnostic = guest_error(DiagnosticPhase::Invoke, error, source_map.as_deref());
                             if diagnostic.code != DiagnosticCode::Cancelled {
                                 *runtime_fault.lock().expect("guest fault poisoned") = Some(*diagnostic);

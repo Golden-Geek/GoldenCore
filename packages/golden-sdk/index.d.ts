@@ -1,8 +1,11 @@
 import type {
+	CommandAvailability,
 	Contribution,
 	ExtensionViewportFrame,
 	ExtensionViewportInput,
 	FeatureRequirement,
+	GuestCommandReceipt,
+	PackageCommandRequirement,
 	PackageDependency,
 	PackageManifest,
 	ParamValue,
@@ -16,9 +19,11 @@ import type {
 export { schema } from './schema.js';
 
 export type {
+	CommandAvailability,
 	ContractDescriptor,
 	Diagnostic,
 	HostDescription,
+	GuestCommandReceipt,
 	NativeAccept,
 	NativeCredit,
 	NativeDirection,
@@ -35,6 +40,7 @@ export type {
 	NativeVersion,
 	NativeVersionRange,
 	PackageManifest,
+	PackageCommandRequirement,
 	ProjectObservationPage,
 	ProjectObservationSnapshot,
 	PublisherDescription,
@@ -75,7 +81,7 @@ type Metadata = ReadonlyData<
 	Pick<PackageManifest, 'id' | 'name' | 'version'> &
 		Partial<Omit<PackageManifest,
 			'id' | 'name' | 'version' | 'format' | 'sdkAbi' | 'behavior' | 'files' |
-			'contributes' | 'publishesServices' | 'usesServices' | 'requires' | 'optional' | 'dependencies'
+			'contributes' | 'publishesServices' | 'usesServices' | 'usesCommands' | 'requires' | 'optional' | 'dependencies'
 		>> & {
 			requires?: AuthorRequirement[];
 			optional?: AuthorRequirement[];
@@ -151,7 +157,11 @@ export interface ProjectObservation {
 	dispose(): void;
 }
 
-type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
+type ServiceContext<U extends readonly AuthorServiceRequirement[], M extends readonly PackageCommandRequirement[]> = {
+	readonly commands: {
+		/** Dispatch the command and target selected for this service call by the trusted local caller. */
+		invoke(id: M[number]['id'], target: string): Promise<ReadonlyData<GuestCommandReceipt>>;
+	};
 	readonly events: {
 		/** Capture a snapshot and subscribe to committed changes on the approved target. */
 		subscribe(scope: string, target: string, fields: readonly string[]): Promise<ProjectObservation>;
@@ -185,8 +195,12 @@ type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
 type ActivationContext<
 	C extends readonly AuthorContribution[],
 	S extends readonly ReadonlyData<ServiceDescriptor>[],
-	U extends readonly AuthorServiceRequirement[]
+	U extends readonly AuthorServiceRequirement[],
+	M extends readonly PackageCommandRequirement[]
 > = {
+	readonly commands: {
+		onAvailability(callback: (entries: readonly ReadonlyData<CommandAvailability>[]) => void): void;
+	};
 	readonly features: {
 		bind<N extends FeatureHandlers<C>['handler']>(
 			handler: N,
@@ -200,7 +214,7 @@ type ActivationContext<
 			handler: N,
 			implementation: (
 				input: In<RegisteredSignature<Extract<HandlerRegistration<S>, { handler: N }>>>,
-				context: ServiceContext<U>
+				context: ServiceContext<U, M>
 			) => Out<RegisteredSignature<Extract<HandlerRegistration<S>, { handler: N }>>> |
 				Promise<Out<RegisteredSignature<Extract<HandlerRegistration<S>, { handler: N }>>>>
 		): void;
@@ -211,7 +225,8 @@ type ActivationContext<
 type Definition<
 	C extends readonly AuthorContribution[],
 	S extends readonly ReadonlyData<ServiceDescriptor>[],
-	U extends readonly AuthorServiceRequirement[]
+	U extends readonly AuthorServiceRequirement[],
+	M extends readonly PackageCommandRequirement[]
 > = Metadata & {
 	/** Relative paths of assets to include verbatim. */
 	readonly assets?: readonly string[];
@@ -220,12 +235,14 @@ type Definition<
 	readonly contributes?: C;
 	readonly publishesServices?: S;
 	readonly usesServices?: U;
-	activate?(context: ActivationContext<C, S, U>): void | Promise<void>;
+	readonly usesCommands?: M;
+	activate?(context: ActivationContext<C, S, U, M>): void | Promise<void>;
 };
 
 /** Declares an extension whose metadata is read statically by Golden's compiler. */
 export function defineExtension<
 	const C extends readonly AuthorContribution[] = [],
 	const S extends readonly ReadonlyData<ServiceDescriptor>[] = [],
-	const U extends readonly AuthorServiceRequirement[] = []
->(definition: Definition<C, S, U>): Definition<C, S, U>;
+	const U extends readonly AuthorServiceRequirement[] = [],
+	const M extends readonly PackageCommandRequirement[] = []
+>(definition: Definition<C, S, U, M>): Definition<C, S, U, M>;

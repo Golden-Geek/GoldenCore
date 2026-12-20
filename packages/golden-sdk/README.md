@@ -131,6 +131,23 @@ before accepting its history step. For observations on an owned authored
 item, approve `projectRead` and `projectObserve` at the local authored
 type ID and pass that ID as the subscription scope.
 
+Use `usesCommands` to name a qualified command and the local `command`
+permission that grants access to it. Declare the publishing package as a
+dependency for a foreign command. An optional dependency produces an
+unavailable route while its publisher is absent. Register
+`ctx.commands.onAvailability` during activation to receive the status
+of each declared route and changes to its publishing generation.
+
+An effectful service declares `effect: 'projectCommand'`. A trusted local
+host starts it with `start_published_service_with_project_command` and
+selects one command and target UUID. Inside that call,
+`await commands.invoke(id, targetUuid)` dispatches the selection through
+Golden’s project command transaction. The receipt contains the command,
+originating package, project generation, implementation, and typed output.
+The host rejects calls outside the selection, calls that reenter an active
+worker, and a second invocation in the same service turn. Cancellation
+before commit drops the proposal.
+
 The `golden_extension` tool uses the host's archive parser. Its
 `publisher-sdk ARCHIVE OUTPUT-DIRECTORY` command exports feature and service
 signatures. Supply `--host host-sdk/sdk.json` and repeat `--dependency ARCHIVE`
