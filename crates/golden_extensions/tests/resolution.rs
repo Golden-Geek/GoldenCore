@@ -319,7 +319,7 @@ fn optional_cycles_and_tied_prepare_order_have_identical_permuted_results() {
         package("test.extra", "1.0.0", json!({})),
         package("test.alpha", "1.0.0", json!({})),
     ];
-    let mut choices = enabled(&artifacts[..3]);
+    let choices = enabled(&artifacts[..3]);
     let baseline = resolve(&host(), &artifacts, &choices, &GrantSet::default());
     let canonical = serde_json::to_value(&baseline).unwrap();
     assert_eq!(
@@ -349,14 +349,27 @@ fn optional_cycles_and_tied_prepare_order_have_identical_permuted_results() {
         baseline.active[&id("test.alpha")].selection.digest,
         artifacts[0].digest()
     );
-    let mut shuffled = artifacts.clone();
-    for step in 0..10 {
-        shuffled.rotate_left(step % 4);
-        choices.reverse();
-        assert_eq!(
-            serde_json::to_value(resolve(&host(), &shuffled, &choices, &GrantSet::default())).unwrap(),
-            canonical
-        );
+    for installed in [
+        [3, 1, 0, 2],
+        [0, 3, 1, 2],
+        [1, 0, 2, 3],
+        [3, 2, 0, 1],
+        [1, 3, 0, 2],
+        [2, 3, 1, 0],
+        [1, 2, 3, 0],
+        [2, 0, 3, 1],
+        [3, 0, 2, 1],
+        [0, 2, 1, 3],
+    ] {
+        let shuffled = installed.map(|index| artifacts[index].clone());
+        for enabled in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let selections = enabled.map(|index| choices[index].clone());
+            assert_eq!(
+                serde_json::to_value(resolve(&host(), &shuffled, &selections, &GrantSet::default())).unwrap(),
+                canonical,
+                "installed {installed:?}, enabled {enabled:?}",
+            );
+        }
     }
     let mut reordered_manifest = serde_json::to_value(artifacts[0].manifest()).unwrap();
     reordered_manifest["dependencies"].as_array_mut().unwrap().reverse();
@@ -366,7 +379,7 @@ fn optional_cycles_and_tied_prepare_order_have_identical_permuted_results() {
         ArchiveLimits::default(),
     )
     .unwrap();
-    shuffled = vec![reordered, artifacts[1].clone(), artifacts[2].clone()];
+    let shuffled = vec![reordered, artifacts[1].clone(), artifacts[2].clone()];
     let reordered_plan = resolve(&host(), &shuffled, &enabled(&shuffled), &GrantSet::default());
     assert_eq!(reordered_plan.prepare_order, baseline.prepare_order);
     assert_eq!(reordered_plan.diagnostics, baseline.diagnostics);

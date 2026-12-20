@@ -1,0 +1,298 @@
+#[path = "fixtures/extension_behavior_app.rs"]
+#[allow(dead_code)]
+mod fixture;
+
+use std::{
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
+
+use fixture::{BehaviorNode, level};
+use golden_core::{
+    app::{create_new_project_engine, prepare_engine_for_runtime},
+    application::ProductionRuntime,
+    extensions::{
+        ArchiveLimits, ChoiceRequest, ExtensionChange, PackageStore, PermissionKind, PermissionScope, SdkExport,
+        describe_host,
+    },
+    node::DeclId,
+    parameter::{ParamValue, ParameterEventBehaviour},
+    ui_sync::{UiEditIntent, UiProjectFileSpec},
+};
+use serde_json::{Value, json};
+
+fn evidence() -> PathBuf {
+    std::env::var_os("GOLDEN_EXTERNAL_WORKFLOW")
+        .expect("supply the external evidence directory")
+        .into()
+}
+
+#[test]
+#[ignore = "requires an external author workspace"]
+fn export_level_sdk() {
+    let host = describe_host::<BehaviorNode>().unwrap();
+    SdkExport::host(&host)
+        .unwrap()
+        .write_to(&evidence().join("level-sdk"))
+        .unwrap();
+}
+
+#[test]
+#[ignore = "requires the externally authored cue archives"]
+fn independently_packed_workflow() {
+    let root = evidence();
+    let traces = [exercise(&root), exercise(&root)];
+    assert_eq!(
+        traces[0], traces[1],
+        "same operations on fresh profiles must have the same normalized trace"
+    );
+    std::fs::write(root.join("workflow.json"), serde_json::to_vec_pretty(&traces).unwrap()).unwrap();
+}
+
+fn exercise(root: &std::path::Path) -> Vec<Value> {
+    let directory = tempfile::tempdir().unwrap();
+    let mut engine = create_new_project_engine::<BehaviorNode>().unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        engine,
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let consumer = manager.stage_file(&root.join("set-117.golden-extension")).unwrap();
+    let publisher = manager.stage_file(&root.join("set-041.golden-extension")).unwrap();
+    let enable = |selection| manager.apply(ExtensionChange::Enable { selection }).unwrap();
+    manager
+        .approve_activation(
+            &consumer,
+            manager.status().epoch,
+            &[
+                PermissionScope {
+                    kind: PermissionKind::Service,
+                    scope: "cue-read".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::Service,
+                    scope: "controller-read".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::ProjectRead,
+                    scope: "levels".parse().unwrap(),
+                },
+                PermissionScope {
+                    kind: PermissionKind::ProjectObserve,
+                    scope: "levels".parse().unwrap(),
+                },
+            ]
+            .into(),
+        )
+        .unwrap();
+    enable(consumer.clone());
+
+    let (target, choice, value) = runtime
+        .capture_app(|engine| {
+            let target = engine
+                .nodes
+                .iter()
+                .find_map(|(id, node)| matches!(node, BehaviorNode::Level(_)).then_some(id))
+                .unwrap();
+            (
+                fixture::uuid(engine, target),
+                level::choice_id(engine),
+                fixture::level_param(engine, target).unwrap(),
+            )
+        })
+        .unwrap();
+    let ack = runtime
+        .apply_ui_transaction(
+            UiEditIntent::SetParam {
+                node: choice,
+                value: ParamValue::Enum(format!("{}:cue-level", consumer.package)),
+                behaviour: ParameterEventBehaviour::Append,
+            },
+            None,
+        )
+        .unwrap()
+        .acknowledgement;
+    assert!(ack.success, "{ack:?}");
+
+    let owner = || runtime.extension_registry().lease(&consumer.package).unwrap();
+    let custom_point = "studio.cue-bank.accent@1".parse().unwrap();
+    let state_service = "studio.cue-controller.state@1".parse().unwrap();
+    let check = "check".parse().unwrap();
+    let read_status = || {
+        let handle = runtime
+            .resolve_published_service_method(&owner(), &state_service, &check)
+            .unwrap()
+            .unwrap();
+        runtime
+            .invoke_published_service_method(&handle, br#""opening""#)
+            .unwrap()
+    };
+    let wait_status = |available| {
+        let expected = json!({"observed": available, "found": available});
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let actual = read_status();
+            if actual == expected {
+                return actual;
+            }
+            assert!(Instant::now() < deadline, "expected {expected}, got {actual}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let command = runtime.extension_registry().item_commands().next().unwrap().id.clone();
+    let dispatch = || {
+        runtime
+            .apply_ui_transaction(
+                UiEditIntent::InvokeAppOperation {
+                    namespace: "golden.extension-command".into(),
+                    operation: "invoke".into(),
+                    payload: json!({"id": command, "target": target}),
+                },
+                None,
+            )
+            .unwrap()
+            .acknowledgement
+    };
+    let observe = || {
+        runtime
+            .open_extension_observation(
+                &owner(),
+                "levels".parse().unwrap(),
+                target,
+                vec![DeclId("value".into())],
+            )
+            .unwrap()
+    };
+    let apply = |expected| {
+        let (mut observation, snapshot) = observe();
+        assert_eq!(snapshot.values[&DeclId("value".into())], ParamValue::Float(3.0));
+        let before = runtime.read_model().current_snapshot().history.undo_len;
+        let reply = dispatch();
+        assert!(reply.success, "{reply:?}");
+        assert_eq!(reply.history.undo_len, before + 1);
+        let reply = reply.result.unwrap().value;
+        assert_eq!(reply["implementation"], format!("{}:cue-level", consumer.package));
+        assert_eq!(reply["output"], json!({"value": expected}));
+
+        let event = |observation: &mut _| {
+            let page = runtime.poll_extension_observation(observation).unwrap();
+            assert!(!page.has_more);
+            let [change] = page.changes.as_slice() else {
+                panic!("expected one committed value event");
+            };
+            assert_eq!(change.field, DeclId("value".into()));
+            json!([change.old_value, change.new_value])
+        };
+        let commit = event(&mut observation);
+        assert_eq!(commit, json!([{"Float": 3.0}, {"Float": expected}]));
+        let undo = runtime
+            .apply_ui_transaction(UiEditIntent::Undo, None)
+            .unwrap()
+            .acknowledgement;
+        assert!(undo.success, "{undo:?}");
+        assert_eq!(undo.history.undo_len, before);
+        let undone = event(&mut observation);
+        assert_eq!(undone, json!([{"Float": expected}, {"Float": 3.0}]));
+        json!({"command": command, "target": "Level.value", "decision": reply, "events": [commit, undone], "undoDelta": 1})
+    };
+
+    let mut trace = vec![wait_status(false)];
+    assert!(
+        runtime
+            .resolve_published_decision(&owner(), &custom_point)
+            .unwrap()
+            .is_none()
+    );
+    trace.push(apply(4.0));
+
+    enable(publisher.clone());
+    trace.push(wait_status(true));
+    let handle = runtime
+        .resolve_published_decision(&owner(), &custom_point)
+        .unwrap()
+        .unwrap();
+    let selected = format!("{}:emphasis", consumer.package).parse().unwrap();
+    let choice = runtime.inspect_published_decision(&handle).unwrap();
+    assert!(choice.candidates.contains(&selected));
+    let invoke = |choice| {
+        runtime
+            .invoke_published_decision(&handle, choice, br#"{"level":3}"#)
+            .unwrap()
+    };
+    let default = invoke(ChoiceRequest::Selected(None));
+    let override_ = invoke(ChoiceRequest::Keyed(&selected));
+    assert_eq!(default.output, json!({"level": 3}));
+    assert_eq!(override_.output, json!({"level": 6}));
+    trace.push(json!({"point": custom_point, "default": default.output, "selected": override_.output}));
+    trace.push(apply(7.0));
+
+    let ack = runtime
+        .apply_ui_transaction(
+            UiEditIntent::SetParam {
+                node: value,
+                value: ParamValue::Float(4.0),
+                behaviour: ParameterEventBehaviour::Append,
+            },
+            None,
+        )
+        .unwrap()
+        .acknowledgement;
+    assert!(ack.success, "{ack:?}");
+    let (mut observation, _) = observe();
+    let rejected = dispatch();
+    assert!(!rejected.success, "{rejected:?}");
+    assert!(
+        rejected
+            .error_message
+            .as_deref()
+            .unwrap()
+            .contains("fixture app policy rejects 8")
+    );
+    assert_eq!(rejected.history, ack.history);
+    assert!(
+        runtime
+            .poll_extension_observation(&mut observation)
+            .unwrap()
+            .changes
+            .is_empty()
+    );
+    assert_eq!(
+        runtime.capture_app(move |engine| level::value(engine, value)).unwrap(),
+        ParamValue::Float(4.0)
+    );
+    assert!(
+        runtime
+            .apply_ui_transaction(UiEditIntent::Undo, None)
+            .unwrap()
+            .acknowledgement
+            .success
+    );
+    trace.push(json!({"rejected": rejected.error_code, "value": 4, "events": 0, "undoDelta": 0}));
+
+    let before = runtime.read_model().current_snapshot().history.clone();
+    manager
+        .apply(ExtensionChange::Disable {
+            package: publisher.package.clone(),
+        })
+        .unwrap();
+    assert_eq!(runtime.read_model().current_snapshot().history, before);
+    assert!(runtime.inspect_published_decision(&handle).is_err());
+    assert!(
+        runtime
+            .resolve_published_decision(&owner(), &custom_point)
+            .unwrap()
+            .is_none()
+    );
+    trace.push(wait_status(false));
+    trace.push(apply(4.0));
+
+    enable(publisher);
+    trace.push(wait_status(true));
+    trace.push(apply(7.0));
+    trace
+}

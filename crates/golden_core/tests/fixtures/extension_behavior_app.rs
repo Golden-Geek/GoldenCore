@@ -6,14 +6,14 @@ use golden_core::{
     app::{PROJECT_SETTINGS_DECL_ID, ProjectLifecycle},
     application::{
         ApplicationError, ExtensionAppOperation, ExtensionDecisionCommand, ExtensionDecisionReceipt,
-        ExtensionParameterWrite, ProductionRuntime,
+        ExtensionObservationScope, ExtensionObservationTarget, ExtensionParameterWrite, ProductionRuntime,
     },
     edit::NodeTree,
     engine::Engine,
     extensions::{
         AUTHORED_ITEM_KIND, CommandPlacement, CommandShortcut, ContractResult, Diagnostic, DiagnosticCode,
-        DiagnosticPhase, ExtensionBuilder, ExtensionItemCommand, ModifierScope, ModifierSelection, ModifierStage,
-        QualifiedId,
+        DiagnosticPhase, ExtensionBuilder, ExtensionItemCommand, LocalId, ModifierScope, ModifierSelection,
+        ModifierStage, QualifiedId,
     },
     node::{DeclId, Folder, Node, NodeId, NodeUuid, UserContainerRules},
     parameter::{ParamValue, Parameter, ParameterChangeCheck},
@@ -91,6 +91,14 @@ impl ProjectLifecycle for BehaviorNode {
                     &["subtract-one"],
                 )),
         )
+    }
+
+    fn extension_observation_scope(scope: &LocalId) -> Option<ExtensionObservationScope> {
+        (scope.as_str() == "levels").then(|| ExtensionObservationScope {
+            feature: level::key(),
+            target_type: ExtensionObservationTarget::Native("level".into()),
+            fields: [DeclId("value".into())].into(),
+        })
     }
 
     fn extension_modifier_selections(engine: &Engine<Self>) -> ContractResult<Vec<ModifierSelection>> {
