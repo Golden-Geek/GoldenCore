@@ -17,7 +17,7 @@ use golden_core::{
     node::{Node, NodeUuid},
     parameter::{ParamValue, ParameterEventBehaviour},
     transport::{UiServerConfig, UiServerShutdown, run_with_ui_server_config_and_ready},
-    ui_sync::{UiEditIntent, UiEventKind, UiProjectFileSpec},
+    ui_sync::{UiEditIntent, UiEventKind, UiProjectFileSpec, UiSubscriptionScope},
 };
 use level::{IDENTITY, LevelInput, LevelOutput};
 use serde_json::{Value, json};
@@ -63,6 +63,76 @@ fn automation_apply(target: NodeUuid) -> UiEditIntent {
         namespace: "golden.extension-command".into(),
         operation: "invoke".into(),
         payload: serde_json::json!({ "id": "fixture.core:apply-level", "target": target }),
+    }
+}
+
+#[test]
+fn replay_preserves_each_command_and_history_transition_between_coalesced_edits() {
+    let profile = tempfile::tempdir().unwrap();
+    let runtime = start_fixture_runtime(profile.path());
+    let selection = stage_level(
+        &runtime,
+        "1.0.0",
+        include_bytes!("../../golden_extensions/tests/fixtures/level-package/behavior.js"),
+    );
+    runtime
+        .extensions()
+        .apply(ExtensionChange::Enable { selection })
+        .unwrap();
+    let (target, value, choice) = runtime
+        .capture_app(|engine| {
+            engine
+                .nodes
+                .iter()
+                .find_map(|(id, node)| match node {
+                    BehaviorNode::Level(level) => Some((uuid(engine, id), level.value_id(), level::choice_id(engine))),
+                    _ => None,
+                })
+                .unwrap()
+        })
+        .unwrap();
+    let edit = |intent| {
+        let ack = runtime.apply_ui_transaction(intent, None).unwrap().acknowledgement;
+        assert!(ack.success, "{ack:?}");
+    };
+    let set = |node, value| UiEditIntent::SetParam {
+        node,
+        value,
+        behaviour: ParameterEventBehaviour::Coalesce,
+    };
+    edit(set(choice, ParamValue::Enum(DOUBLE.into())));
+    let model = runtime.read_model();
+    let start = model.current_snapshot().at;
+    let replay = |cursor| {
+        model
+            .replay(Some(cursor), UiSubscriptionScope::WholeGraph)
+            .events
+            .into_iter()
+            .filter_map(|event| match event.kind {
+                UiEventKind::ParamChanged {
+                    param,
+                    old_value: ParamValue::Float(old),
+                    new_value: ParamValue::Float(new),
+                } if param == value => Some((old, new)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut expected = Vec::new();
+    for (intent, transition) in [
+        (set(value, ParamValue::Float(2.0)), (3.0, 2.0)),
+        (automation_apply(target), (2.0, 4.0)),
+        (UiEditIntent::Undo, (4.0, 2.0)),
+        (UiEditIntent::Redo, (2.0, 4.0)),
+        (UiEditIntent::Undo, (4.0, 2.0)),
+        (UiEditIntent::Redo, (2.0, 4.0)),
+        (set(value, ParamValue::Float(5.0)), (4.0, 5.0)),
+    ] {
+        let cursor = model.current_snapshot().at;
+        edit(intent);
+        assert_eq!(replay(cursor), [transition]);
+        expected.push(transition);
+        assert_eq!(replay(start), expected);
     }
 }
 

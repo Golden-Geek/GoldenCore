@@ -68,12 +68,20 @@ pub struct UiEventCapture {
     custom_payload_weights: HashMap<EngineTime, usize>,
     custom_byte_capacity: usize,
     tick_value_count: usize,
+    isolate_parameter_changes: bool,
 }
 
 impl UiEventCapture {
     /// Returns the event batch without consuming the capture.
     pub fn batch(&self) -> &UiEventBatch {
         &self.batch
+    }
+
+    /// Keep a discrete command or history operation separate from adjacent value
+    /// runs. A replay cursor on either side must see the actual previous values.
+    pub(crate) fn isolate_parameter_changes(mut self) -> Self {
+        self.isolate_parameter_changes = !self.batch.events.is_empty();
+        self
     }
 }
 
@@ -529,6 +537,7 @@ impl UiReadModel {
                 .collect(),
             custom_byte_capacity: engine.ui_event_log_custom_byte_capacity(),
             tick_value_count: 0,
+            isolate_parameter_changes: false,
         };
         engine.finish_ui_event_capture();
         capture
@@ -569,6 +578,7 @@ impl UiReadModel {
             custom_payload_weights,
             custom_byte_capacity,
             tick_value_count,
+            isolate_parameter_changes,
         } = capture;
         batch.runtime = self.runtime_stats();
         let batch_time = batch.events.iter().map(|event| event.time).max();
@@ -606,6 +616,7 @@ impl UiReadModel {
             &custom_payload_weights,
             custom_byte_capacity,
             self.event_capacity.max(tick_value_count),
+            isolate_parameter_changes,
         );
 
         if let Some(t) = batch_time {
@@ -753,16 +764,23 @@ impl UiReadModel {
         weights: &HashMap<EngineTime, usize>,
         byte_capacity: usize,
         event_capacity: usize,
+        isolate_parameter_changes: bool,
     ) {
         let mut evicted_through: Option<EngineTime> = None;
         let nodes = self.projection.read().expect("ui read model poisoned").nodes.clone();
         {
             let mut guard = self.events.lock().expect("ui read model event log poisoned");
+            if isolate_parameter_changes {
+                guard.end_value_run();
+            }
             for event in events {
                 let weight = weights.get(&event.time).copied().unwrap_or(0);
                 if let Some(evicted) = guard.append(&nodes, event, event_capacity, byte_capacity, weight) {
                     evicted_through = Some(evicted_through.map_or(evicted, |time| time.max(evicted)));
                 }
+            }
+            if isolate_parameter_changes {
+                guard.end_value_run();
             }
             if let Some(evicted) = guard.trim_to(event_capacity, byte_capacity) {
                 evicted_through = Some(evicted_through.map_or(evicted, |time| time.max(evicted)));

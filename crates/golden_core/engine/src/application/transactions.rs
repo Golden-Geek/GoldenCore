@@ -343,6 +343,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                         state.finish_extension_ui_session();
                     }
                     let is_app_operation = matches!(&intent, UiEditIntent::InvokeAppOperation { .. });
+                    let is_history_replay = matches!(&intent, UiEditIntent::Undo | UiEditIntent::Redo);
                     let apply_started = Instant::now();
                     let mut acknowledgement = if viewport_lane {
                         extension_viewport_gesture::apply(state, client.as_ref(), intent)
@@ -367,7 +368,10 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     }
                     let apply = apply_started.elapsed();
                     let event_collect_started = Instant::now();
-                    let capture = read_model.collect_event_batch(&mut state.engine, before_event_time);
+                    let mut capture = read_model.collect_event_batch(&mut state.engine, before_event_time);
+                    if is_history_replay {
+                        capture = capture.isolate_parameter_changes();
+                    }
                     let preferences_changed = if event_batch_has_structural_graph_changes(capture.batch()) {
                         #[cfg(test)]
                         preferences_subtree_collection_count.fetch_add(1, Ordering::Relaxed);

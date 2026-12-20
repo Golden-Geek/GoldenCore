@@ -54,6 +54,10 @@ pub(super) struct RetainedEventLog {
 }
 
 impl RetainedEventLog {
+    pub(super) fn end_value_run(&mut self) {
+        self.pending_params.clear();
+    }
+
     pub(super) fn first_event_time(&self) -> Option<EngineTime> {
         self.slots.front().map(|slot| slot.time)
     }

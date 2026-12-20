@@ -414,7 +414,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 })();
                 let engine = &mut state.engine;
                 let acknowledgement = applied_ack_since(engine, before);
-                let capture = read_model.collect_event_batch(engine, before);
+                let capture = read_model
+                    .collect_event_batch(engine, before)
+                    .isolate_parameter_changes();
                 let preferences_changed = operation.is_some()
                     && event_batch_changes_preferences(capture.batch(), &preferences_subtree_node_ids(engine));
                 let events = publish_event_capture(&project_document, &read_model, &publication_hook, engine, capture);
