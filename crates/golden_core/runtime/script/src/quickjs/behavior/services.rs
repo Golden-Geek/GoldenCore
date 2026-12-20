@@ -56,6 +56,26 @@ const DEVICE_API: &str = r#"
     }
 "#;
 
+const OBSERVATION_API: &str = r#"
+    (create) => ({
+        async subscribe(scope, target, fields) {
+            const port = create(scope, target, fields);
+            try {
+                const snapshot = await port.read(true);
+                return {
+                    snapshot,
+                    poll: async () => port.read(false),
+                    resnapshot: async () => port.read(true),
+                    dispose: () => port.dispose()
+                };
+            } catch (error) {
+                port.dispose();
+                throw error;
+            }
+        }
+    })
+"#;
+
 /// A host token exposed to the guest as a callable proxy.
 pub type BehaviorServiceHandle = Box<dyn Any + Send + Sync>;
 /// A checked JSON reply or a host diagnostic encoded as JSON.
@@ -73,6 +93,29 @@ pub trait BehaviorServiceHost: Send + Sync {
         _input: Vec<u8>,
     ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
         Err(br#"{"code":"unsupported","phase":"invoke","message":"this host does not provide published decision calls"}"#.to_vec())
+    }
+    /// Creates an opaque subscription for the current package. The first read admits its filter.
+    fn create_observation(
+        &self,
+        _scope: String,
+        _target: String,
+        _fields: Vec<String>,
+    ) -> Result<BehaviorServiceHandle, Vec<u8>> {
+        Err(
+            br#"{"code":"unsupported","phase":"invoke","message":"this host does not provide project observations"}"#
+                .to_vec(),
+        )
+    }
+    /// Admits a snapshot or page on a subscription belonging to the current package.
+    fn start_observation(
+        &self,
+        _subscription: &BehaviorServiceHandle,
+        _snapshot: bool,
+    ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        Err(
+            br#"{"code":"unsupported","phase":"invoke","message":"this host does not provide project observations"}"#
+                .to_vec(),
+        )
     }
     /// Resolves a declared method, or reports an absent optional binding.
     fn resolve(&self, key: &str, method: &str) -> Result<Option<BehaviorServiceHandle>, Vec<u8>>;
@@ -278,6 +321,7 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
         .call::<_, QuickJsFunction>((device_request, encode_device, decode))?;
     resources.set("openDevice", open_device)?;
     api.set("resources", resources)?;
+    api.set("events", observation_api(ctx, slot.clone())?)?;
     let features = QuickJsObject::new(ctx.clone())?;
     let decision_slot = slot.clone();
     features.set(
@@ -304,6 +348,41 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
     )?;
     api.set("features", features)?;
     Ok(api)
+}
+
+fn observation_api<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<QuickJsObject<'js>, QuickJsError> {
+    let create = QuickJsFunction::new(
+        ctx.clone(),
+        move |ctx: QuickJsCtx<'js>, scope: String, target: String, fields: Vec<String>| {
+            let subscription = current_host(&ctx, &slot)?
+                .create_observation(scope, target, fields)
+                .map_err(|error| throw_diagnostic(&ctx, error))?;
+            let subscription = Rc::new(RefCell::new(Some(subscription)));
+            let port = QuickJsObject::new(ctx.clone())?;
+            let active = subscription.clone();
+            let observation_slot = slot.clone();
+            port.set(
+                "read",
+                QuickJsFunction::new(ctx.clone(), move |ctx: QuickJsCtx<'js>, snapshot: bool| {
+                    let active = active.borrow();
+                    let handle = active
+                        .as_ref()
+                        .ok_or_else(|| Exception::throw_type(&ctx, "project observation is disposed"))?;
+                    start_call(QuickJsValue::new_null(ctx), &observation_slot, |host, _| {
+                        host.start_observation(handle, snapshot)
+                    })
+                })?,
+            )?;
+            port.set(
+                "dispose",
+                QuickJsFunction::new(ctx.clone(), move || {
+                    subscription.borrow_mut().take();
+                })?,
+            )?;
+            Ok::<_, QuickJsError>(port)
+        },
+    )?;
+    ctx.eval::<QuickJsFunction, _>(OBSERVATION_API)?.call((create,))
 }
 
 fn current_host(ctx: &QuickJsCtx<'_>, slot: &ServiceSlot) -> Result<Arc<dyn BehaviorServiceHost>, QuickJsError> {

@@ -13,6 +13,9 @@ use crate::extensions::{
 use crate::node::{DeclId, Node, NodeId, NodeUuid};
 use crate::parameter::ParamValue;
 
+mod guest;
+pub(crate) use guest::{GuestObservation, ProjectObservations};
+
 const MAX_FIELDS: usize = 32;
 const MAX_CHILDREN_SCANNED: usize = 4_096;
 const MAX_EVENTS_SCANNED: usize = 8_192;
@@ -192,6 +195,7 @@ pub struct ExtensionObservationBatch {
 }
 
 /// A native host-owned subscription. The package and attachment are fixed at admission.
+#[derive(Clone)]
 pub struct ExtensionObservation {
     binding: Arc<ProjectScopeBinding>,
     watermark: Option<EngineTime>,

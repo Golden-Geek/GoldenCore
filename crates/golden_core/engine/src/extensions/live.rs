@@ -10,6 +10,7 @@ struct LiveLease {
     lifetime: RevisionSource,
     guard: RevisionGuard,
     requests: Arc<RequestQuota>,
+    observations: Arc<RequestQuota>,
 }
 
 /// An owned generation token. Keeping it alive does not keep admission open.
@@ -25,11 +26,16 @@ impl ExtensionLease {
             lifetime,
             guard,
             requests,
+            observations: Arc::new(RequestQuota::new(16, 0)),
         }))
     }
 
     pub(crate) fn reserve_request(&self, bytes: usize) -> ContractResult<QuotaPermit> {
         self.0.requests.reserve(bytes)
+    }
+
+    pub(crate) fn reserve_observation(&self) -> ContractResult<QuotaPermit> {
+        self.0.observations.reserve(0)
     }
 
     /// Returns the identity of the generation that issued this lease.

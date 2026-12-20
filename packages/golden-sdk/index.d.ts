@@ -6,6 +6,8 @@ import type {
 	PackageDependency,
 	PackageManifest,
 	ParamValue,
+	ProjectObservationPage,
+	ProjectObservationSnapshot,
 	ServiceAvailability,
 	ServiceDescriptor,
 	ServiceRequirement
@@ -33,6 +35,8 @@ export type {
 	NativeVersion,
 	NativeVersionRange,
 	PackageManifest,
+	ProjectObservationPage,
+	ProjectObservationSnapshot,
 	PublisherDescription,
 	SchemaDocument,
 	ServiceDescriptor
@@ -137,7 +141,21 @@ export interface DeviceResource {
 	close(): Promise<void>;
 }
 
+/** A bounded replay cursor for one target and its explicitly granted fields. */
+export interface ProjectObservation {
+	readonly snapshot: ReadonlyData<ProjectObservationSnapshot>;
+	/** Read one page. Another poll is available when hasMore is true. */
+	poll(): Promise<ReadonlyData<ProjectObservationPage>>;
+	/** Recover a replay gap on the same live target. */
+	resnapshot(): Promise<ReadonlyData<ProjectObservationSnapshot>>;
+	dispose(): void;
+}
+
 type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
+	readonly events: {
+		/** Capture a snapshot and subscribe to committed changes on the approved target. */
+		subscribe(scope: string, target: string, fields: readonly string[]): Promise<ProjectObservation>;
+	};
 	readonly features: {
 		candidates(contract: keyof FeatureContracts & string): readonly string[];
 		/** Call a declared package decision with data only. An explicit provider is exact. */

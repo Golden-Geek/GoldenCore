@@ -243,6 +243,75 @@ scope: LocalId, required: boolean, };
 export type PermissionScope = { kind: PermissionKind, scope: LocalId, };
 export type PlatformVariant = { id: LocalId, os: LocalId, arch: LocalId, execution: ExecutionClass, path: PackagePath, dependencies?: Array<PackagePath>, };
 export type PreparationPolicy = "direct" | "prepare";
+export type ProjectFieldChange = {
+/**
+ * Order of the change in the project.
+ */
+at: ProjectObservationTime,
+/**
+ * Stable declaration ID of the changed field.
+ */
+field: string,
+/**
+ * Direct source within the granted scope.
+ */
+source: ProjectObservationSource,
+/**
+ * Previously committed value.
+ */
+oldValue: ParamValue,
+/**
+ * Newly committed value.
+ */
+newValue: ParamValue, };
+export type ProjectObservationPage = {
+/**
+ * Last scanned event, including events outside the filter.
+ */
+watermark: ProjectObservationTime | null,
+/**
+ * Another page was available at capture.
+ */
+hasMore: boolean,
+/**
+ * Matching changes in commit order.
+ */
+changes: Array<ProjectFieldChange>, };
+export type ProjectObservationSnapshot = {
+/**
+ * Project lifetime containing the observed target.
+ */
+projectGeneration: WireCounter,
+/**
+ * Document history state represented by these values.
+ */
+documentRevision: WireCounter,
+/**
+ * Last event included in the capture.
+ */
+watermark: ProjectObservationTime | null,
+/**
+ * Exact typed values by declaration ID.
+ */
+values: { [key in string]: ParamValue }, };
+export type ProjectObservationSource = { "kind": "unattributed" } | { "kind": "target" } | { "kind": "field",
+/**
+ * Declaration ID of the visible field.
+ */
+field: string, } | { "kind": "otherNode" };
+export type ProjectObservationTime = {
+/**
+ * Full-width engine tick.
+ */
+tick: WireCounter,
+/**
+ * Stabilization pass within the tick.
+ */
+micro: number,
+/**
+ * Order within the pass.
+ */
+seq: number, };
 export type PublisherDescription = { sdkAbi: number, package: PackageId, name: string, version: PackageVersion, digest: ContentDigest, contracts: Array<ContractDescriptor>, services: Array<ServiceDescriptor>, };
 export type QualifiedId = string;
 export type RangeConstraint = { "kind": "uniform",

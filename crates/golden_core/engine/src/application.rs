@@ -20,6 +20,7 @@ pub use extension_manager::NativeD3d11Subscription;
 pub use extension_manager::{NativeEventSubscription, NativeStreamSample, NativeStreamSubscription};
 pub(crate) use extension_manager::{NativeWorker, PendingNativeCall, supports_native_helpers};
 mod extension_observation;
+pub(crate) use extension_observation::{GuestObservation, ProjectObservations};
 mod extension_view;
 mod extension_viewport_gesture;
 mod project_document;

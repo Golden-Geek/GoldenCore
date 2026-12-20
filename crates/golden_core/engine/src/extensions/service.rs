@@ -14,7 +14,8 @@ use super::file_broker::FileTurn;
 use super::network_broker::HttpTurn;
 use super::*;
 use crate::application::{
-    NativeEventSubscription, NativeStreamSubscription, NativeWorker, PendingNativeCall, ProductionRuntime,
+    GuestObservation, NativeEventSubscription, NativeStreamSubscription, NativeWorker, PendingNativeCall,
+    ProductionRuntime, ProjectObservations,
 };
 use crate::extensions::native_helper::{NativeDirection, NativeRouteKey, NativeRouteKind, NativeStreamLayout};
 
@@ -282,7 +283,15 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         handle: &PublishedServiceMethod,
         input: &[u8],
     ) -> ContractResult<PublishedServiceCall> {
-        start_service(self.extension_registry_ref(), handle, Cow::Borrowed(input), None, None).map(PublishedServiceCall)
+        start_service(
+            self.extension_registry_ref(),
+            handle,
+            Cow::Borrowed(input),
+            None,
+            None,
+            self.project_observations(),
+        )
+        .map(PublishedServiceCall)
     }
 
     /// Allow a trusted local action to expose specific approved file scopes to one
@@ -375,6 +384,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             Cow::Borrowed(input),
             None,
             Some(turns),
+            self.project_observations(),
         )
         .map(PublishedServiceCall)
     }
@@ -387,6 +397,7 @@ struct ServiceFrame {
     depth: usize,
     deadline: Instant,
     cancelled: AtomicBool,
+    observations: ProjectObservations,
 }
 
 impl ServiceFrame {
@@ -468,6 +479,46 @@ impl Drop for GuestServiceHost {
 }
 
 impl BehaviorServiceHost for GuestServiceHost {
+    fn create_observation(
+        &self,
+        scope: String,
+        target: String,
+        fields: Vec<String>,
+    ) -> Result<BehaviorServiceHandle, Vec<u8>> {
+        self.0.check().map_err(wire_error)?;
+        GuestObservation::new(
+            &self.0.observations,
+            self.0.handle.publisher.clone(),
+            scope,
+            target,
+            fields,
+        )
+        .map(|subscription| Box::new(subscription) as BehaviorServiceHandle)
+        .map_err(wire_error)
+    }
+
+    fn start_observation(
+        &self,
+        subscription: &BehaviorServiceHandle,
+        snapshot: bool,
+    ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        let frame = &self.0;
+        let subscription = subscription.downcast_ref::<GuestObservation>().ok_or_else(|| {
+            wire_error(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::InvalidPayload,
+                &frame.handle.key,
+                "invalid project observation handle",
+            ))
+        })?;
+        let check = frame.clone();
+        subscription
+            .start(&frame.observations, &frame.handle.publisher, snapshot, move || {
+                check.check()
+            })
+            .map_err(wire_error)
+    }
+
     fn start_decision(
         &self,
         key: &str,
@@ -527,6 +578,7 @@ impl BehaviorServiceHost for GuestServiceHost {
             Cow::Owned(input),
             Some(frame.clone()),
             None,
+            frame.observations.clone(),
         )
         .map(|call| Box::new(call) as Box<dyn PendingBehaviorService>)
         .map_err(wire_error)
@@ -598,6 +650,7 @@ fn start_service(
     input: Cow<'_, [u8]>,
     parent: Option<Arc<ServiceFrame>>,
     resources: Option<ResourceTurns>,
+    observations: ProjectObservations,
 ) -> ContractResult<PendingServiceCall> {
     let started = Instant::now();
     if let Some(parent) = &parent {
@@ -634,6 +687,7 @@ fn start_service(
         parent,
         deadline,
         cancelled: AtomicBool::new(false),
+        observations,
     });
     // The worker accounts for the provider and host. Charge the distinct caller too.
     let caller = if handle.consumer.same(&handle.publisher) {

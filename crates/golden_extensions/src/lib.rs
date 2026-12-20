@@ -10,6 +10,7 @@ mod diagnostic;
 mod identity;
 mod management;
 pub mod native_helper;
+mod observation;
 mod package;
 mod packed;
 mod payload;
@@ -29,6 +30,10 @@ pub use descriptor::*;
 pub use diagnostic::*;
 pub use identity::*;
 pub use management::*;
+pub use observation::{
+    ProjectFieldChange, ProjectObservationPage, ProjectObservationSnapshot, ProjectObservationSource,
+    ProjectObservationTime,
+};
 pub use package::*;
 pub use packed::{MAX_PACKED_BYTES, PackedScalar};
 pub use presentation::*;

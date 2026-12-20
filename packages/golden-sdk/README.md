@@ -101,6 +101,21 @@ The service deadline also bounds the call. Decisions with project modifiers
 require a project-scoped caller. The isolated author runner exercises individual
 handlers. Use a host that supports published decision calls to test composition.
 
+Use `events.subscribe(scope, targetUuid, ['value'])` inside a service method
+to observe committed project changes. Request the host's scope with
+`projectRead` and `projectObserve` permissions in the package. The scope
+defines the available target type and fields. The host checks approval and
+the current target before capturing its typed values in `subscription.snapshot`.
+
+Keep the subscription in the worker and call `await subscription.poll()`
+from a later service method. Continue polling while the reply's `hasMore`
+is true. If a poll rejects with `revision_conflict`, call
+`await subscription.resnapshot()` before polling again. It recaptures the
+same target and fields with a fresh replay boundary. Reopen after a target
+is reattached or a project is replaced. Call `subscription.dispose()` to
+release the cursor. A package can retain up to 16 subscriptions per
+generation and each cursor allows one read at a time.
+
 The `golden_extension` tool uses the host's archive parser. Its
 `publisher-sdk ARCHIVE OUTPUT-DIRECTORY` command exports feature and service
 signatures. Supply `--host host-sdk/sdk.json` and repeat `--dependency ARCHIVE`

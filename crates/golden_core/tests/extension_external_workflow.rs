@@ -11,12 +11,12 @@ use std::{
 use fixture::{BehaviorNode, level};
 use golden_core::{
     app::{create_new_project_engine, prepare_engine_for_runtime},
-    application::ProductionRuntime,
+    application::{ProductionRuntime, ProjectReplacement},
     extensions::{
         ArchiveLimits, ChoiceRequest, ExtensionChange, PackageStore, PermissionKind, PermissionScope, SdkExport,
         describe_host,
     },
-    node::DeclId,
+    node::{DeclId, NodeUuid},
     parameter::{ParamValue, ParameterEventBehaviour},
     ui_sync::{UiEditIntent, UiProjectFileSpec},
 };
@@ -54,6 +54,7 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
     let directory = tempfile::tempdir().unwrap();
     let mut engine = create_new_project_engine::<BehaviorNode>().unwrap();
     prepare_engine_for_runtime(&mut engine).unwrap();
+    engine.set_ui_event_log_capacity(16);
     let runtime = ProductionRuntime::with_extension_store(
         engine,
         UiProjectFileSpec::default(),
@@ -91,7 +92,7 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
         .unwrap();
     enable(consumer.clone());
 
-    let (target, choice, value) = runtime
+    let (target_node, target, choice, value) = runtime
         .capture_app(|engine| {
             let target = engine
                 .nodes
@@ -99,6 +100,7 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
                 .find_map(|(id, node)| matches!(node, BehaviorNode::Level(_)).then_some(id))
                 .unwrap();
             (
+                target,
                 fixture::uuid(engine, target),
                 level::choice_id(engine),
                 fixture::level_param(engine, target).unwrap(),
@@ -232,8 +234,8 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
         .unwrap()
         .unwrap();
     let selected = format!("{}:emphasis", consumer.package).parse().unwrap();
-    let choice = runtime.inspect_published_decision(&handle).unwrap();
-    assert!(choice.candidates.contains(&selected));
+    let point_description = runtime.inspect_published_decision(&handle).unwrap();
+    assert!(point_description.candidates.contains(&selected));
     let invoke = |choice| {
         runtime
             .invoke_published_decision(&handle, choice, br#"{"level":3}"#)
@@ -310,5 +312,133 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
     enable(publisher);
     trace.push(wait_status(true));
     trace.push(apply(7.0));
+
+    let observe_method = "observe".parse().unwrap();
+    let guest_observation = |op, target: NodeUuid, field| {
+        let method = runtime
+            .resolve_published_service_method(&owner(), &state_service, &observe_method)
+            .unwrap()
+            .unwrap();
+        let input = serde_json::to_vec(&json!({"op": op, "target": target, "field": field})).unwrap();
+        runtime.invoke_published_service_method(&method, &input).unwrap()
+    };
+    let guest = |op| guest_observation(op, target, "value");
+    let wrong_target = runtime
+        .capture_app(move |engine| fixture::uuid(engine, choice))
+        .unwrap();
+    for (field, item) in [("private", target), ("value", wrong_target)] {
+        assert_eq!(
+            guest_observation("open", item, field)["diagnostic"],
+            "permission_denied"
+        );
+    }
+    let first = guest("open");
+    assert_eq!(first, json!({"value": 3, "changes": [], "diagnostic": ""}));
+    let set = |node, value| {
+        let acknowledgement = runtime
+            .apply_ui_transaction(
+                UiEditIntent::SetParam {
+                    node,
+                    value,
+                    behaviour: ParameterEventBehaviour::Append,
+                },
+                None,
+            )
+            .unwrap()
+            .acknowledgement;
+        assert!(acknowledgement.success, "{acknowledgement:?}");
+    };
+    let undo = || {
+        let acknowledgement = runtime
+            .apply_ui_transaction(UiEditIntent::Undo, None)
+            .unwrap()
+            .acknowledgement;
+        assert!(acknowledgement.success, "{acknowledgement:?}");
+    };
+    set(choice, ParamValue::Enum(level::DOUBLE.into()));
+    assert_eq!(guest("poll")["changes"], json!([]));
+    undo();
+    let reply = dispatch();
+    assert!(reply.success, "{reply:?}");
+    assert_eq!(guest("abandon")["diagnostic"], "");
+    let committed = guest("poll");
+    assert_eq!(committed["changes"], json!([{"field": "value", "from": 3, "to": 7}]));
+    undo();
+    let undone = guest("poll");
+    assert_eq!(undone["changes"], json!([{"field": "value", "from": 7, "to": 3}]));
+    assert_eq!(guest("concurrent")["diagnostic"], "busy");
+    set(value, ParamValue::Float(4.0));
+    assert_eq!(
+        guest("poll")["changes"],
+        json!([{"field": "value", "from": 3, "to": 4}])
+    );
+    let failed = dispatch();
+    assert!(!failed.success, "{failed:?}");
+    let rejected = guest("poll");
+    assert_eq!(rejected["changes"], json!([]));
+    undo();
+    assert_eq!(
+        guest("poll")["changes"],
+        json!([{"field": "value", "from": 4, "to": 3}])
+    );
+    for edit in 0..24 {
+        set(value, ParamValue::Float(if edit % 2 == 0 { 5.0 } else { 6.0 }));
+    }
+    let gap = guest("poll");
+    assert_eq!(gap["diagnostic"], "revision_conflict");
+    let resnapshot = guest("resnapshot");
+    assert_eq!(resnapshot["value"], 6);
+    set(value, ParamValue::Float(5.0));
+    let recovered = guest("poll");
+    assert_eq!(recovered["changes"], json!([{"field": "value", "from": 6, "to": 5}]));
+    assert_eq!(guest("dispose")["diagnostic"], "");
+    assert_eq!(guest("poll")["diagnostic"], "disposed");
+
+    assert_eq!(guest("open")["value"], 5);
+    let remove = runtime
+        .apply_ui_transaction(UiEditIntent::RemoveNode { node: target_node }, None)
+        .unwrap();
+    assert!(remove.acknowledgement.success, "{:?}", remove.acknowledgement);
+    undo();
+    let detached = guest("resnapshot");
+    assert_eq!(detached["diagnostic"], "stale_target");
+    assert_eq!(guest("open")["value"], 5);
+    runtime
+        .replace_project(ProjectReplacement {
+            engine: create_new_project_engine::<BehaviorNode>().unwrap(),
+            project_file: UiProjectFileSpec::default(),
+            reason: "external workflow observation".into(),
+            recover: false,
+        })
+        .unwrap();
+    let replaced = guest("poll");
+    assert_eq!(replaced["diagnostic"], "stale_project");
+    let new_target = runtime
+        .capture_app(|engine| {
+            engine
+                .nodes
+                .iter()
+                .find_map(|(id, node)| matches!(node, BehaviorNode::Level(_)).then(|| fixture::uuid(engine, id)))
+                .unwrap()
+        })
+        .unwrap();
+    assert_eq!(guest_observation("open", new_target, "value")["value"], 3);
+    manager
+        .revoke_grant(
+            &consumer,
+            &PermissionScope {
+                kind: PermissionKind::ProjectObserve,
+                scope: "levels".parse().unwrap(),
+            },
+        )
+        .unwrap();
+    let revoked = guest_observation("open", new_target, "value");
+    assert_eq!(revoked["diagnostic"], "permission_denied");
+    trace.push(json!({
+        "guestObservation": "Level.value",
+        "snapshot": first, "commit": committed, "undo": undone, "gap": gap,
+        "resnapshot": resnapshot, "recovery": recovered, "detach": detached, "replacement": replaced,
+        "rejected": rejected, "revoked": revoked,
+    }));
     trace
 }
