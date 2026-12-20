@@ -140,6 +140,10 @@ export interface DeviceResource {
 type ServiceContext<U extends readonly AuthorServiceRequirement[]> = {
 	readonly features: {
 		candidates(contract: keyof FeatureContracts & string): readonly string[];
+		/** Call a declared package decision with data only. An explicit provider is exact. */
+		invoke<K extends keyof FeatureContracts & string>(
+			contract: K, input: In<FeatureContracts[K]>, implementation?: string
+		): Promise<Out<FeatureContracts[K]>>;
 	};
 	readonly resources: {
 		/** Open a relative path under a local scope approved for this call. Unclosed files are discarded when the call ends. */

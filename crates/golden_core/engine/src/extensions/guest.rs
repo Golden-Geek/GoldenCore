@@ -157,9 +157,12 @@ struct Invocation {
     maximum_output: usize,
     deadline: Instant,
     service: Option<Arc<dyn BehaviorServiceHost>>,
+    admission: Option<AdmissionCheck>,
     reply: SyncSender<Reply>,
     permits: [QuotaPermit; 2],
 }
+
+type AdmissionCheck = Arc<dyn Fn() -> ContractResult<()> + Send + Sync>;
 
 pub(crate) struct PendingGuestCall {
     result: Receiver<Reply>,
@@ -307,6 +310,7 @@ impl GuestWorker {
                         input,
                         maximum_output,
                         service,
+                        admission,
                         deadline,
                         reply,
                         permits,
@@ -320,6 +324,12 @@ impl GuestWorker {
                             )),
                             permits,
                         ));
+                        continue;
+                    }
+                    if let Some(check) = admission
+                        && let Err(error) = check()
+                    {
+                        let _ = reply.send((Err(error), permits));
                         continue;
                     }
                     let handler = match handler {
@@ -467,6 +477,22 @@ impl GuestWorker {
         budget: FeatureBudget,
         deadline: Instant,
     ) -> ContractResult<Vec<u8>> {
+        let call = self.start_decision(binding, input, budget, deadline, None)?;
+        loop {
+            if let Some(result) = call.receive(deadline.saturating_duration_since(Instant::now())) {
+                return result;
+            }
+        }
+    }
+
+    pub(super) fn start_decision(
+        &self,
+        binding: &Contribution,
+        input: Vec<u8>,
+        budget: FeatureBudget,
+        deadline: Instant,
+        admission: Option<AdmissionCheck>,
+    ) -> ContractResult<PendingGuestCall> {
         let handler = match binding.execution_class() {
             #[cfg(feature = "wasm-extensions")]
             Some(ExecutionClass::Wasm) => GuestHandler::Wasm(binding.id.clone()),
@@ -480,12 +506,7 @@ impl GuestWorker {
                 ));
             }
         };
-        let call = self.start(handler, input, budget, deadline, None)?;
-        loop {
-            if let Some(result) = call.receive(deadline.saturating_duration_since(Instant::now())) {
-                return result;
-            }
-        }
+        self.start(handler, input, budget, deadline, None, admission)
     }
 
     pub(crate) fn start_service(
@@ -502,6 +523,7 @@ impl GuestWorker {
             budget,
             deadline,
             Some(service),
+            None,
         )
     }
 
@@ -512,6 +534,7 @@ impl GuestWorker {
         budget: FeatureBudget,
         deadline: Instant,
         service: Option<Arc<dyn BehaviorServiceHost>>,
+        admission: Option<AdmissionCheck>,
     ) -> ContractResult<PendingGuestCall> {
         let maximum_output = budget.max_output_bytes as usize;
         let weight = input.len() + maximum_output;
@@ -525,6 +548,7 @@ impl GuestWorker {
                     maximum_output,
                     deadline,
                     service,
+                    admission,
                     reply,
                     permits,
                 },

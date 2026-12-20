@@ -5,12 +5,12 @@ pub(crate) type PublishedDecisions = BTreeMap<ContractKey, Arc<PublishedSchema>>
 
 pub(crate) struct PublishedSchema {
     publisher: PackageSelection,
-    wire: GuestWire,
+    pub(super) wire: GuestWire,
 }
 
 /// An admitted lookup of a package-owned decision, bound to its consumer and publisher generations.
 pub struct PublishedDecision {
-    key: ContractKey,
+    pub(super) key: ContractKey,
     consumer: ExtensionLease,
     publisher: ExtensionLease,
 }
@@ -268,7 +268,10 @@ impl RegistrySnapshot {
         Ok(&self.plan().expect("active extension has a resolution plan").active[package])
     }
 
-    fn published_entry(&self, handle: &PublishedDecision) -> ContractResult<(&ContractDescriptor, &PublishedSchema)> {
+    pub(super) fn published_entry(
+        &self,
+        handle: &PublishedDecision,
+    ) -> ContractResult<(&ContractDescriptor, &PublishedSchema)> {
         let consumer = self.current_published_package(&handle.consumer, &handle.key)?;
         self.current_published_package(&handle.publisher, &handle.key)?;
         let descriptor = &self
@@ -316,24 +319,28 @@ impl RegistrySnapshot {
         Ok((descriptor, schema))
     }
 
-    fn published_choice(&self, descriptor: &ContractDescriptor, request: ChoiceRequest<'_>) -> DecisionChoice {
+    pub(super) fn published_choice(
+        &self,
+        descriptor: &ContractDescriptor,
+        request: ChoiceRequest<'_>,
+    ) -> DecisionChoice {
         resolve_implementation(descriptor, request, |implementation| {
             self.guest_binding(&descriptor.key, implementation).map(|_| false)
         })
     }
 }
 
-fn encode_data(key: &ContractKey, value: &serde_json::Value) -> ContractResult<Vec<u8>> {
+pub(super) fn encode_data(key: &ContractKey, value: &serde_json::Value) -> ContractResult<Vec<u8>> {
     serde_json::to_vec(value)
         .map_err(|_| published_error(key, DiagnosticCode::InvalidPayload, "proposal could not be encoded"))
 }
 
-fn decode_data(schema: &CompiledSchema, bytes: &[u8]) -> ContractResult<serde_json::Value> {
+pub(super) fn decode_data(schema: &CompiledSchema, bytes: &[u8]) -> ContractResult<serde_json::Value> {
     schema.decode_scoped(bytes, |_| {
         Err("published data-only decisions do not accept project or resource handles".into())
     })
 }
 
-fn published_error(key: &ContractKey, code: DiagnosticCode, message: &str) -> Box<Diagnostic> {
+pub(super) fn published_error(key: &ContractKey, code: DiagnosticCode, message: &str) -> Box<Diagnostic> {
     diagnostic(DiagnosticPhase::Invoke, code, key, message)
 }

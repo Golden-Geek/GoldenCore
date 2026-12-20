@@ -18,6 +18,8 @@ use crate::application::{
 };
 use crate::extensions::native_helper::{NativeDirection, NativeRouteKey, NativeRouteKind, NativeStreamLayout};
 
+mod decision;
+
 const MAX_NESTED_CALLS: usize = 8;
 const SERVICE_REPLY_POLL: Duration = Duration::from_millis(2);
 
@@ -413,26 +415,26 @@ impl ServiceFrame {
         Ok(())
     }
 
-    fn service_cycle(&self, handle: &PublishedServiceMethod) -> ContractResult<()> {
+    fn check_nested_route(&self, key: &ContractKey, publisher: &ExtensionLease) -> ContractResult<()> {
         let mut current = Some(self);
         let mut path = Vec::new();
         let mut repeated = false;
         while let Some(frame) = current {
-            repeated |= frame.handle.publisher.same(&handle.publisher);
+            repeated |= frame.handle.publisher.same(publisher);
             path.push(frame.handle.publisher.identity().selection.package.clone());
             current = frame.parent.as_deref();
         }
         if repeated || self.depth >= MAX_NESTED_CALLS {
             path.reverse();
-            path.push(handle.publisher.identity().selection.package.clone());
+            path.push(publisher.identity().selection.package.clone());
             let mut error = diagnostic(
                 DiagnosticPhase::Invoke,
                 DiagnosticCode::Cycle,
-                &handle.key,
+                key,
                 if repeated {
-                    "service call would reenter an active generation"
+                    "nested call would reenter an active generation"
                 } else {
-                    "nested service call limit reached"
+                    "nested call limit reached"
                 },
             );
             error.details.dependency_chain = path;
@@ -466,6 +468,17 @@ impl Drop for GuestServiceHost {
 }
 
 impl BehaviorServiceHost for GuestServiceHost {
+    fn start_decision(
+        &self,
+        key: &str,
+        implementation: Option<&str>,
+        input: Vec<u8>,
+    ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        decision::start(&self.0, key, implementation, input)
+            .map(|call| Box::new(call) as Box<dyn PendingBehaviorService>)
+            .map_err(wire_error)
+    }
+
     fn feature_candidates(&self, key: &str) -> BehaviorServiceReply {
         let frame = &self.0;
         frame.check().map_err(wire_error)?;
@@ -589,7 +602,7 @@ fn start_service(
     let started = Instant::now();
     if let Some(parent) = &parent {
         parent.check()?;
-        parent.service_cycle(handle)?;
+        parent.check_nested_route(&handle.key, &handle.publisher)?;
     }
     let live = live_registry(&registry, &handle.key)?;
     let (service, method, wire, worker) = live.service_method(handle)?;

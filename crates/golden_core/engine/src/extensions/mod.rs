@@ -48,6 +48,78 @@ type Signature<I, O> = (NativeSchema<I>, NativeSchema<O>);
 type NativeHandler<I, O> = Box<dyn Fn(I) -> Result<O, String> + Send + Sync>;
 type GuestWire = (CompiledSchema, CompiledSchema);
 
+fn annotate_guest_error(binding: &ResolvedContribution, mut error: Box<Diagnostic>) -> Box<Diagnostic> {
+    error.package = Some(binding.package.package.clone());
+    error.declaration = Some(binding.key.implementation.to_string());
+    error
+}
+
+fn prepare_guest_input(
+    binding: &ResolvedContribution,
+    schema: &CompiledSchema,
+    input: Cow<'_, [u8]>,
+    decode: impl Fn(&CompiledSchema, &[u8]) -> ContractResult<serde_json::Value>,
+    budget: FeatureBudget,
+) -> ContractResult<Vec<u8>> {
+    if input.len() > budget.max_input_bytes as usize {
+        return Err(diagnostic(
+            DiagnosticPhase::Invoke,
+            DiagnosticCode::InvalidPayload,
+            &binding.key.contract,
+            "extension input exceeds the feature budget",
+        ));
+    }
+    let annotate = |error| annotate_guest_error(binding, error);
+    if schema.is_packed() {
+        schema
+            .check_packed_bytes(&input, budget.max_input_bytes)
+            .map_err(annotate)?;
+    } else {
+        let value = decode(schema, &input).map_err(annotate)?;
+        if binding.declaration.execution_class() == Some(ExecutionClass::Wasm) {
+            return canonical_bytes(&value).map_err(annotate);
+        }
+    }
+    Ok(input.into_owned())
+}
+
+fn decode_guest_output(
+    binding: &ResolvedContribution,
+    schema: &CompiledSchema,
+    output: &[u8],
+    decode: impl Fn(&CompiledSchema, &[u8]) -> ContractResult<serde_json::Value>,
+    budget: FeatureBudget,
+    deadline: std::time::Instant,
+) -> ContractResult<serde_json::Value> {
+    let annotate = |error| annotate_guest_error(binding, error);
+    let wasm = binding.declaration.execution_class() == Some(ExecutionClass::Wasm);
+    let value = if schema.is_packed() {
+        schema
+            .decode_packed(output, budget.max_output_bytes)
+            .map_err(annotate)?
+    } else {
+        let value = decode(schema, output).map_err(annotate)?;
+        if wasm && canonical_bytes(&value).map_err(annotate)? != output {
+            return Err(annotate(diagnostic(
+                DiagnosticPhase::Invoke,
+                DiagnosticCode::InvalidPayload,
+                &binding.key.contract,
+                "Wasm output is not canonical JSON",
+            )));
+        }
+        value
+    };
+    if wasm && std::time::Instant::now() >= deadline {
+        return Err(annotate(diagnostic(
+            DiagnosticPhase::Invoke,
+            DiagnosticCode::Timeout,
+            &binding.key.contract,
+            "Wasm output did not finish validation before the deadline",
+        )));
+    }
+    Ok(value)
+}
+
 /// Checked declarations and bindings available to one package's catalog contribution.
 pub struct ExtensionCatalogContext<'a> {
     pub(crate) package: &'a PackageId,
@@ -338,65 +410,23 @@ impl RegistrySnapshot {
         budget: FeatureBudget,
         deadline: std::time::Instant,
     ) -> ContractResult<serde_json::Value> {
-        let annotate_binding = |mut error: Box<Diagnostic>| {
-            error.package = Some(binding.package.package.clone());
-            error.declaration = Some(binding.key.implementation.to_string());
-            error
-        };
+        let annotate = |error| annotate_guest_error(binding, error);
         let lease = self
             .lease(&binding.package.package)
             .expect("prepared guest has a lease");
-        lease.check().map_err(annotate_binding)?;
-        if input.len() > budget.max_input_bytes as usize {
-            return Err(diagnostic(
-                DiagnosticPhase::Invoke,
-                DiagnosticCode::InvalidPayload,
-                &binding.key.contract,
-                "extension input exceeds the feature budget",
-            ));
-        }
-        let wasm = binding.declaration.execution_class() == Some(ExecutionClass::Wasm);
-        let payload = if input_schema.is_packed() {
-            input_schema
-                .check_packed_bytes(&input, budget.max_input_bytes)
-                .map_err(annotate_binding)?;
-            input.into_owned()
-        } else {
-            let value = decode(input_schema, &input).map_err(annotate_binding)?;
-            if wasm {
-                canonical_bytes(&value).map_err(annotate_binding)?
-            } else {
-                input.into_owned()
-            }
-        };
+        lease.check().map_err(annotate)?;
+        let payload = prepare_guest_input(binding, input_schema, input, &decode, budget)?;
         let output = worker.invoke_before(&binding.declaration, payload, budget, deadline);
-        lease.check().map_err(annotate_binding)?;
-        let output = output.map_err(annotate_binding)?;
-        let value = if output_schema.is_packed() {
-            output_schema
-                .decode_packed(&output, budget.max_output_bytes)
-                .map_err(annotate_binding)?
-        } else {
-            let value = decode(output_schema, &output).map_err(annotate_binding)?;
-            if wasm && canonical_bytes(&value).map_err(annotate_binding)? != output {
-                return Err(annotate_binding(diagnostic(
-                    DiagnosticPhase::Invoke,
-                    DiagnosticCode::InvalidPayload,
-                    &binding.key.contract,
-                    "Wasm output is not canonical JSON",
-                )));
-            }
-            value
-        };
-        if wasm && std::time::Instant::now() >= deadline {
-            return Err(annotate_binding(diagnostic(
-                DiagnosticPhase::Invoke,
-                DiagnosticCode::Timeout,
-                &binding.key.contract,
-                "Wasm output did not finish validation before the deadline",
-            )));
-        }
-        lease.check().map_err(annotate_binding)?;
+        lease.check().map_err(annotate)?;
+        let value = decode_guest_output(
+            binding,
+            output_schema,
+            &output.map_err(annotate)?,
+            decode,
+            budget,
+            deadline,
+        )?;
+        lease.check().map_err(annotate)?;
         Ok(value)
     }
 

@@ -122,20 +122,20 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
     let custom_point = "studio.cue-bank.accent@1".parse().unwrap();
     let state_service = "studio.cue-controller.state@1".parse().unwrap();
     let check = "check".parse().unwrap();
-    let read_status = || {
+    let read_status = |name: &str| {
         let handle = runtime
             .resolve_published_service_method(&owner(), &state_service, &check)
             .unwrap()
             .unwrap();
         runtime
-            .invoke_published_service_method(&handle, br#""opening""#)
+            .invoke_published_service_method(&handle, &serde_json::to_vec(name).unwrap())
             .unwrap()
     };
     let wait_status = |available| {
-        let expected = json!({"observed": available, "found": available});
+        let expected = json!({"observed": available, "found": available, "accent": if available { 3 } else { 0 }, "diagnostic": ""});
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let actual = read_status();
+            let actual = read_status("opening");
             if actual == expected {
                 return actual;
             }
@@ -202,6 +202,12 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
     };
 
     let mut trace = vec![wait_status(false)];
+    let check_error = |name, expected| {
+        let status = read_status(name);
+        assert_eq!(status["diagnostic"], expected);
+        json!({"guestCall": name, "status": status})
+    };
+    trace.push(check_error("missing", "unavailable"));
     assert!(
         runtime
             .resolve_published_decision(&owner(), &custom_point)
@@ -212,6 +218,15 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
 
     enable(publisher.clone());
     trace.push(wait_status(true));
+    trace.push(check_error("cycle", "cycle"));
+    trace.push(check_error("unknown", "unavailable"));
+    trace.push(check_error("invalid", "invalid_payload"));
+    let exact = read_status("exact");
+    assert_eq!(
+        exact,
+        json!({"observed": true, "found": true, "accent": 4, "diagnostic": ""})
+    );
+    trace.push(json!({"guestCall": "exact", "status": exact}));
     let handle = runtime
         .resolve_published_decision(&owner(), &custom_point)
         .unwrap()
@@ -289,6 +304,7 @@ fn exercise(root: &std::path::Path) -> Vec<Value> {
             .is_none()
     );
     trace.push(wait_status(false));
+    trace.push(check_error("missing", "unavailable"));
     trace.push(apply(4.0));
 
     enable(publisher);

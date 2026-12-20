@@ -91,6 +91,16 @@ Use `schema` constructors when publishing a feature or service. For example,
 `schema.document(schema.record([schema.field("value", schema.number())]))`
 declares a record with one required numeric field.
 
+Inside a service method, await `features.invoke(key, input)` to call the
+default implementation of an owned or declared package decision. Include the
+publisher's exported TypeScript declarations to type the input and result.
+Pass a qualified implementation ID as the third argument to call that exact
+route. The promise rejects with a diagnostic when the route is unavailable,
+the data fails validation, or the call would reenter one of its active workers.
+The service deadline also bounds the call. Decisions with project modifiers
+require a project-scoped caller. The isolated author runner exercises individual
+handlers. Use a host that supports published decision calls to test composition.
+
 The `golden_extension` tool uses the host's archive parser. Its
 `publisher-sdk ARCHIVE OUTPUT-DIRECTORY` command exports feature and service
 signatures. Supply `--host host-sdk/sdk.json` and repeat `--dependency ARCHIVE`

@@ -1,7 +1,7 @@
 use std::any::Any;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use rquickjs::{Promise, TypedArray};
+use rquickjs::{Promise, TypedArray, function::Opt};
 
 use super::*;
 
@@ -65,6 +65,15 @@ pub type BehaviorServiceReply = Result<Vec<u8>, Vec<u8>>;
 pub trait BehaviorServiceHost: Send + Sync {
     /// Returns the implementation keys of a published decision bound to the caller.
     fn feature_candidates(&self, key: &str) -> BehaviorServiceReply;
+    /// Admits a call to a pure package decision bound to the current guest.
+    fn start_decision(
+        &self,
+        _key: &str,
+        _implementation: Option<&str>,
+        _input: Vec<u8>,
+    ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        Err(br#"{"code":"unsupported","phase":"invoke","message":"this host does not provide published decision calls"}"#.to_vec())
+    }
     /// Resolves a declared method, or reports an absent optional binding.
     fn resolve(&self, key: &str, method: &str) -> Result<Option<BehaviorServiceHandle>, Vec<u8>>;
     /// Validates and admits an invocation to the provider worker.
@@ -270,6 +279,19 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
     resources.set("openDevice", open_device)?;
     api.set("resources", resources)?;
     let features = QuickJsObject::new(ctx.clone())?;
+    let decision_slot = slot.clone();
+    features.set(
+        "invoke",
+        QuickJsFunction::new(
+            ctx.clone(),
+            move |key: String, input: QuickJsValue<'js>, Opt(implementation): Opt<Option<String>>| {
+                let implementation = implementation.flatten();
+                start_call(input, &decision_slot, |host, bytes| {
+                    host.start_decision(&key, implementation.as_deref(), bytes)
+                })
+            },
+        )?,
+    )?;
     features.set(
         "candidates",
         QuickJsFunction::new(ctx.clone(), move |ctx: QuickJsCtx<'js>, key: String| {
