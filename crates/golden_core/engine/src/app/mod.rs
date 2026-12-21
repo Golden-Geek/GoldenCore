@@ -32,6 +32,8 @@ pub const PREFERENCES_SAVE_AND_LOAD_DECL_ID: &str = "save_and_load";
 pub const PREFERENCES_ENGINE_DECL_ID: &str = "engine";
 /// Declaration id of the Interface preferences category.
 pub const PREFERENCES_INTERFACE_DECL_ID: &str = "interface";
+/// App-local connection choices. Credentials are held separately by the desktop host.
+pub const PREFERENCES_AI_DECL_ID: &str = "ai_providers";
 /// Declaration id of the app data folder file parameter.
 pub const PREFERENCES_DATA_FOLDER_DECL_ID: &str = "data_folder";
 /// Declaration id of the runtime loop max frequency preference.
@@ -139,6 +141,8 @@ fn preferences_engine_folder_tree() -> NodeTree {
     engine
 }
 
+mod ai_preferences;
+
 /// Builds the default app-wide Preferences tree.
 ///
 /// Preferences are regular folder/parameter nodes so existing inspectors can edit them, but
@@ -169,6 +173,7 @@ pub fn default_preferences_tree(default_data_folder: impl Into<String>) -> NodeT
     osc_address_help.control_modes_enabled = false;
     interface.push_child(NodeTree::new(osc_address_help));
     preferences.push_child(interface);
+    preferences.push_child(ai_preferences::tree());
     preferences
 }
 

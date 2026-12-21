@@ -10,6 +10,7 @@ export { registerCommandHandler } from './store/commands.svelte';
 export type { CommandId, CommandExecuteContext } from './store/commands.svelte';
 export { provideExtensionViewportBackground } from './components/panels/extensions/viewport-background';
 export { extensionViews, openExtensionView } from './store/extension-views.svelte';
+export { generateFromExtension, type GenerationAction } from './store/ai-generation';
 export {
 	clearPerformanceSamples,
 	performanceProfilerState,

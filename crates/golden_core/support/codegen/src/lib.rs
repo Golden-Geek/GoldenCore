@@ -277,6 +277,11 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<ExtensionViewportInput>(&config, "ExtensionViewportInput");
     export_binding::<ExtensionManagerRequest>(&config, "ExtensionManagerRequest");
     export_binding::<ExtensionManagerReply>(&config, "ExtensionManagerReply");
+    export_binding::<golden_extensions::AiGenerationRequest>(&config, "AiGenerationRequest");
+    export_binding::<golden_extensions::AiGenerationReply>(&config, "AiGenerationReply");
+    export_binding::<golden_extensions::LocalAiModel>(&config, "LocalAiModel");
+    export_binding::<golden_extensions::ChatGptAction>(&config, "ChatGptAction");
+    export_binding::<golden_extensions::ChatGptStatus>(&config, "ChatGptStatus");
     export_binding::<RevokedGrant>(&config, "RevokedGrant");
     export_binding::<ModifierSelection>(&config, "ModifierSelection");
     export_binding::<DecisionChoice>(&config, "DecisionChoice");

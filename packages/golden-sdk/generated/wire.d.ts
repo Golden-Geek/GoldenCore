@@ -283,7 +283,7 @@ tags?: Array<string>,
  */
 ordering?: number | null, };
 export type Participation = "contribute" | "observe" | "modify" | "provide" | "replace" | "publish";
-export type PermissionKind = "projectRead" | "projectObserve" | "projectWrite" | "nodeAttach" | "command" | "service" | "event" | "autonomousBehavior" | "file" | "network" | "device" | "gpu" | "sharedStream" | "externalHandle" | "nativeHelper";
+export type PermissionKind = "projectRead" | "projectObserve" | "projectWrite" | "nodeAttach" | "command" | "service" | "event" | "autonomousBehavior" | "file" | "network" | "aiGeneration" | "device" | "gpu" | "sharedStream" | "externalHandle" | "nativeHelper";
 export type PermissionNeed = { kind: PermissionKind,
 /**
  * Scope declared by the feature owner. Local grants are absent from this descriptor.

@@ -93,6 +93,52 @@ from a Float, Int or Boolean, an `rgba` takes four lanes from a Color, a `choice
 uses the package's Enum mapping, and a `constant` writes one literal lane.
 The host validates resource sizes and reserves the declared extent uniform.
 
+### Host-mediated AI generation
+
+On a host offering structured generation, publish a read-only QuickJS service
+and declare it in `usesServices` with methods `prepare` and `finish`. Give both
+methods the same local scope. Request `service` and `aiGeneration` permissions
+on that scope. Make the latter optional if local edits can work offline.
+
+1. A local action calls the host's `generate_structured` with the active
+   package lease, service key, typed input and a host-owned connection.
+2. The package's `prepare` handler returns a record containing two strings,
+   `instructions` and `input`. Include only the context the user intends to send.
+3. Golden derives the model's output schema from the input of `finish`.
+   Use a record with required fields, nested records, lists, tagged unions,
+   named definitions, enums, strings, UUIDs, numbers, integers and Booleans.
+   The host enforces Golden's numeric ranges and collection limits locally.
+4. The provider call runs outside the guest worker. The package receives no
+   credentials. Golden validates the result before invoking `finish`, which
+   can convert the model's response to a different typed output. The host
+   receives that result and token counts. Apply project edits separately.
+
+Dropping the host future cancels the request. Revoking approval or replacing
+the project invalidates pending work. A declined or truncated response never
+reaches `finish`.
+
+The desktop workbench entry point is `generateFromExtension(session, action, signal)`
+from `golden_ui`. Supply the active extension as `owner`, its own service key as
+`service`, and the selected `input`. Invoke it from a user action. The service
+has no ambient ability to start requests. For optional visual review, tell the
+user which frames will be shared and supply only approved host-rendered frames
+in `reviewImages`. Each entry is raw base64 JPEG data, at most 512 KiB decoded
+and 1024 pixels per side. Omit the field for text-only generation. An action
+can include at most eight frames and must never capture the workbench itself.
+
+On Windows, choose a provider under **Preferences → AI Providers**. LM Studio
+uses the local server on port 1234 by default. Refresh the list after installing
+a model. Only language models appear, and the picker indicates vision support
+and load state. No cloud provider is used as a fallback. For ChatGPT, expand
+the account folder, choose **Continue with ChatGPT**, finish in the system
+browser, and select an available model. Use **Manage usage** to review plan
+limits. The optional OpenAI API and Claude API connections use separate keys.
+Account tokens and API keys stay outside projects and preferences files.
+Applications using the desktop host must allow `lm_studio_models`, `ai_credentials`,
+`chatgpt_account`, `generate_ai` and `cancel_ai` for their trusted main window.
+
+### Publishing and using services
+
 Use `schema` constructors when publishing a feature or service. For example,
 `schema.document(schema.record([schema.field("value", schema.number())]))`
 declares a record with one required numeric field.

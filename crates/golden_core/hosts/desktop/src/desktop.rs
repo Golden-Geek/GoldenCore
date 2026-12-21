@@ -723,6 +723,7 @@ where
     if let Some(listener) = &development {
         listener.print_address()?;
     }
+    let ai = crate::ai::GenerationHost::new(runtime.clone());
     let extension_manager = crate::extension_manager::LocalExtensionManager::new(runtime.clone(), development);
     let background = background.map(|factory| factory(runtime.clone())).transpose()?;
     let presentation = presentation.map(|factory| factory(runtime)).transpose()?;
@@ -751,6 +752,7 @@ where
             webview_debug_port: args.automation_webview_debug_port,
         },
         WindowServices {
+            ai,
             extension_host,
             extension_manager,
             native_presentation: presentation,

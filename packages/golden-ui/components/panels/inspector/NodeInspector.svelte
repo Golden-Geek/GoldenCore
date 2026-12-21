@@ -6,6 +6,8 @@
 	import { appState } from '../../../store/workbench.svelte';
 	import { sendPatchMetaIntent } from '../../../store/ui-intents';
 	import ParameterInspector from './ParameterInspector.svelte';
+	import AiProviderInspector from './nodes/AiProviderInspector.svelte';
+	import { workbenchSettingsNode } from '../../../store/session/runtime-settings';
 	import { getContainerColorForNode, getIconURLForNode } from '../../../store/node-types';
 	import EnableButton from '../../common/EnableButton.svelte';
 	import NodeWarningBadge from '../../common/NodeWarningBadge.svelte';
@@ -121,7 +123,25 @@
 	let isNameChangeable = $derived(node?.meta?.user_permissions.can_edit_name ?? false);
 	let iconURL = $derived(getIconURLForNode(node));
 	let warnings = $derived(node ? session?.getNodeVisibleWarnings(node.node_id) : null);
-	let customInspectorEntry = $derived(node && showAsContainer ? resolveNodeInspector(node) : null);
+	let customInspectorEntry = $derived.by(() => {
+		if (!node || !showAsContainer) return null;
+		if (
+			session &&
+			node.node_type === 'folder' &&
+			layoutMode === 'default' &&
+			['lm_studio', 'chatgpt', 'anthropic', 'openai'].includes(node.decl_id)
+		) {
+			const parentId = session.graph.state.parentById.get(node.node_id);
+			const preferences = workbenchSettingsNode(session.graph, 'preferences');
+			if (
+				parentId !== undefined &&
+				preferences?.children.includes(parentId) &&
+				session.getNodeData(parentId)?.decl_id === 'ai_providers'
+			)
+				return { component: AiProviderInspector, collapsedByDefault: node.decl_id === 'chatgpt' };
+		}
+		return resolveNodeInspector(node);
+	});
 	let CustomInspectorComponent = $derived(customInspectorEntry?.component ?? null);
 
 	let defaultCollapsed = $derived(

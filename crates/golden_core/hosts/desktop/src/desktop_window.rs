@@ -26,6 +26,7 @@ pub(super) struct WindowAutomation {
 }
 
 pub(super) struct WindowServices<R: Runtime> {
+    pub ai: crate::ai::GenerationHost,
     pub extension_host: Arc<golden_engine::extensions::HostDescription>,
     pub extension_manager: LocalExtensionManager,
     pub native_presentation: Option<NativePresentation<R>>,
@@ -40,6 +41,7 @@ pub(super) fn run_tauri<R: Runtime>(
     window_state_path: PathBuf,
     automation: WindowAutomation,
     WindowServices {
+        ai,
         extension_host,
         extension_manager,
         native_presentation,
@@ -84,6 +86,7 @@ pub(super) fn run_tauri<R: Runtime>(
     let mut builder = tauri::Builder::<R>::new()
         .manage(window_state.clone())
         .manage(ExtensionAuthoring::new(extension_host, external_url.clone()))
+        .manage(ai)
         .manage(ExtensionManagerWindow {
             manager: extension_manager,
             workbench: external_url.clone(),
@@ -146,6 +149,11 @@ pub(super) fn run_tauri<R: Runtime>(
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            crate::ai::ai_credentials,
+            crate::ai::chatgpt::chatgpt_account,
+            crate::ai::lm_studio_models,
+            crate::ai::generation::generate_ai,
+            crate::ai::generation::cancel_ai,
             crate::desktop_commands::native_presentation_control,
             crate::desktop_commands::window_minimize,
             crate::desktop_commands::window_toggle_maximize,

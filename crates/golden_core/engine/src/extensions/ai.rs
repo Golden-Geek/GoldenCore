@@ -1,0 +1,210 @@
+//! A trusted caller starts one generation. No model or credential is selected by guest code.
+//! The two short guest invocations release the package worker during the network round trip.
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    ContractKey, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease, Field, PermissionKind,
+    Schema, SchemaDocument, ServiceEffect, ServiceExecution,
+};
+use crate::{app::ProjectLifecycle, application::ProductionRuntime};
+
+mod provider;
+pub use provider::{Connection, Provider};
+
+pub use super::{AiGenerationReply as Generation, AiUsage as Usage};
+
+/// The two strings returned by a package's prepare method.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prompt {
+    /// Package-supplied instructions.
+    pub instructions: String,
+    /// User-selected context for this action.
+    pub input: String,
+}
+
+/// Data a local host can pass to its provider after generation permission is checked.
+pub struct Request {
+    /// Text prepared by the admitted package.
+    pub prompt: Prompt,
+    /// A strict JSON schema derived from the finish method input.
+    pub schema: Value,
+}
+
+fn error(code: DiagnosticCode, message: &'static str) -> Box<Diagnostic> {
+    Box::new(Diagnostic::new(DiagnosticPhase::Invoke, code, message))
+}
+
+fn unsupported() -> Box<Diagnostic> {
+    error(
+        DiagnosticCode::InvalidContract,
+        "Expected a package-owned read-only AI service with prepare and finish methods.",
+    )
+}
+
+impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Run one explicitly requested generation through the selected package's prepare/finish pair.
+    /// Drop the future to cancel. The trusted caller supplies the host connection and limits concurrency.
+    pub async fn generate_structured(
+        &self,
+        lease: &ExtensionLease,
+        key: &ContractKey,
+        input: &[u8],
+        connection: &Connection,
+    ) -> ContractResult<Generation> {
+        self.generate_with(lease, key, input, |request| connection.send(request, &[]))
+            .await
+    }
+
+    /// Use a trusted host adapter, for example a loopback model server. The adapter receives
+    /// no host privileges from the package and must return the model JSON and token counts.
+    pub async fn generate_with<F, R>(
+        &self,
+        lease: &ExtensionLease,
+        key: &ContractKey,
+        input: &[u8],
+        send: F,
+    ) -> ContractResult<Generation>
+    where
+        F: FnOnce(Request) -> R,
+        R: Future<Output = ContractResult<(String, Usage)>>,
+    {
+        let project = self.current_project_generation();
+        let registry = self.extension_registry();
+        let package = registry.current_published_package(lease, key)?;
+        let service = registry
+            .plan()
+            .and_then(|p| p.service(key))
+            .filter(|service| {
+                service.publisher == package.selection
+                    && service.descriptor.execution == ServiceExecution::QuickJs
+                    && service.descriptor.effect == ServiceEffect::ReadOnly
+            })
+            .ok_or_else(unsupported)?;
+        let method = |id: &str| {
+            service
+                .descriptor
+                .methods
+                .iter()
+                .find(|method| method.id.as_str() == id)
+                .ok_or_else(unsupported)
+        };
+        let prepare = method("prepare")?;
+        let finish = method("finish")?;
+        if prepare.scope != finish.scope
+            || !package
+                .grants
+                .iter()
+                .any(|grant| grant.kind == PermissionKind::AiGeneration && grant.scope == prepare.scope)
+        {
+            return Err(error(
+                DiagnosticCode::PermissionDenied,
+                "The AI generation scope has not been approved.",
+            ));
+        }
+        let resolve = |method| {
+            self.resolve_published_service_method(lease, key, method)?
+                .ok_or_else(unsupported)
+        };
+        let start = resolve(&prepare.id)?;
+        let end = resolve(&finish.id)?;
+        let schema = provider_schema(&finish.input)?;
+        let check = || {
+            lease.check()?;
+            if self.current_project_generation() != project {
+                return Err(error(
+                    DiagnosticCode::StaleProject,
+                    "The project changed during generation.",
+                ));
+            }
+            Ok(())
+        };
+        let prepared = self.start_published_service_method(&start, input)?.receive().await?;
+        let prompt: Prompt = serde_json::from_value(prepared).map_err(|_| {
+            error(
+                DiagnosticCode::InvalidPayload,
+                "Expected instructions and input strings.",
+            )
+        })?;
+        if prompt.input.trim().is_empty() {
+            return Err(error(
+                DiagnosticCode::InvalidPayload,
+                "Enter a prompt before generating.",
+            ));
+        }
+        check()?;
+        let pending = send(Request { prompt, schema });
+        tokio::pin!(pending);
+        let (text, usage) = loop {
+            tokio::select! {
+                result = &mut pending => break result?,
+                _ = tokio::time::sleep(Duration::from_millis(50)) => check()?,
+            }
+        };
+        check()?;
+        // The standard guest wire decoder enforces the full Golden schema (including all limits)
+        // before any model output can enter a package worker.
+        let output = self
+            .start_published_service_method(&end, text.as_bytes())?
+            .receive()
+            .await?;
+        check()?;
+        Ok(Generation { output, usage })
+    }
+}
+
+// Use the common strict JSON schema subset. Keep Golden's byte, count and numeric bounds
+// authoritative locally. No capability-bearing input can be synthesized by a provider.
+fn provider_schema(document: &SchemaDocument) -> ContractResult<Value> {
+    fn invalid() -> Box<Diagnostic> {
+        error(
+            DiagnosticCode::InvalidContract,
+            "AI results require a record with required, data-only fields.",
+        )
+    }
+    fn record(fields: &[Field], tag: Option<(&str, &str)>) -> ContractResult<Value> {
+        let mut properties = serde_json::Map::new();
+        if let Some((name, value)) = tag {
+            properties.insert(name.to_owned(), json!({"type":"string","enum":[value]}));
+        }
+        for field in fields {
+            if !field.required {
+                return Err(invalid());
+            }
+            properties.insert(field.name.clone(), encode(&field.schema)?);
+        }
+        let required = properties.keys().collect::<Vec<_>>();
+        Ok(json!({"type":"object", "properties":properties,"required":required,"additionalProperties":false}))
+    }
+    fn encode(schema: &Schema) -> ContractResult<Value> {
+        Ok(match schema {
+            Schema::Boolean => json!({"type":"boolean"}),
+            Schema::Integer { .. } => json!({"type":"integer"}),
+            Schema::Number { .. } => json!({"type":"number"}),
+            Schema::String { .. } | Schema::Uuid => json!({"type":"string"}),
+            Schema::Enum { keys } => json!({"type":"string","enum":keys}),
+            Schema::Record { fields } => record(fields, None)?,
+            Schema::List { item, .. } => json!({"type":"array","items":encode(item)?}),
+            Schema::TaggedUnion { tag, variants } => {
+                let choices = variants
+                    .iter()
+                    .map(|v| record(&v.fields, Some((tag, v.id.as_str()))))
+                    .collect::<ContractResult<Vec<_>>>()?;
+                json!({"anyOf":choices})
+            }
+            Schema::Named { id } => json!({"$ref":format!("#/$defs/{id}")}),
+            _ => return Err(invalid()),
+        })
+    }
+    if !matches!(document.root, Schema::Record { .. }) {
+        return Err(invalid());
+    }
+    let mut schema = encode(&document.root)?;
+    for item in &document.definitions {
+        schema["$defs"][item.id.as_str()] = encode(&item.schema)?;
+    }
+    Ok(schema)
+}

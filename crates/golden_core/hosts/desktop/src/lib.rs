@@ -2,6 +2,7 @@
 
 #![warn(missing_docs)]
 
+mod ai;
 mod desktop;
 mod desktop_commands;
 mod desktop_update;

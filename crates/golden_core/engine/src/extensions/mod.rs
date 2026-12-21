@@ -8,6 +8,9 @@ use std::{
 
 pub use golden_extensions::*;
 
+/// Host-mediated structured generation for package-owned services.
+pub mod ai;
+
 use crate::{app::ProjectLifecycle, engine::Engine, node::Node};
 use serde::{Serialize, de::DeserializeOwned};
 

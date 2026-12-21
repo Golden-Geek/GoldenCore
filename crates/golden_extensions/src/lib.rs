@@ -1,5 +1,6 @@
 //! Portable contracts for Golden Extensions.
 
+mod ai;
 mod archive;
 mod authored;
 mod canonical;
@@ -22,6 +23,7 @@ mod service;
 mod store;
 mod view;
 
+pub use ai::*;
 pub use archive::{ArchiveLimits, PackagePath};
 pub use authored::*;
 pub use canonical::{ContentDigest, canonical_bytes};

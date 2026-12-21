@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Account settings test</title>
+	</head>
+	<body>
+		<main style="width: 235px; display: grid; grid-template-columns: minmax(0, 1fr)"></main>
+		<output></output>
+		<script type="module">
+			import { mount } from 'svelte';
+			import { mockIPC } from '@tauri-apps/api/mocks';
+			import Inspector from '../../../components/panels/inspector/nodes/ChatGptInspector.svelte';
+
+			let active = null;
+			let attempts = 0;
+			let cancel;
+			const accounts = [];
+			window.calls = [];
+			mockIPC(async (command, { request }) => {
+				if (command !== 'chatgpt_account') throw new Error('Unexpected request');
+				window.calls.push(request);
+				let welcome = false;
+				let models = [];
+				switch (request.action) {
+					case 'signIn':
+						if (++attempts === 1) return new Promise((_, reject) => (cancel = reject));
+						if (request.account) {
+							active = request.account;
+							accounts.find((entry) => entry.id === active).connected = true;
+						} else {
+							welcome = accounts.length === 0;
+							active = welcome ? 'one' : 'two';
+							accounts.push({ id: active, label: 'Account ' + active, connected: true });
+						}
+						break;
+					case 'cancel':
+						cancel('Cancelled');
+						break;
+					case 'select':
+						active = request.account;
+						break;
+					case 'models':
+						models = [{ slug: active + '-model', name: 'Model for ' + active }];
+						break;
+					case 'signOut':
+						accounts.find((entry) => entry.id === active).connected = false;
+						active = null;
+						break;
+				}
+				return structuredClone({ active, accounts, models, welcome, warning: null });
+			});
+			mount(Inspector, {
+				target: document.querySelector('main'),
+				props: {
+					selected: '',
+					choose: async (key) => (document.querySelector('output').value = key)
+				}
+			});
+		</script>
+	</body>
+</html>

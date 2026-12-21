@@ -12,6 +12,7 @@ use crate::extensions::{
 };
 use serde_json::json;
 
+mod ai;
 mod churn;
 
 crate::define_node_enum!(

@@ -69,7 +69,9 @@
 		invoke<ExtensionManagerReply>('manage_extensions', { request });
 	const scopeKey = ({ kind, scope }: PermissionScope) => kind + ':' + scope;
 	const permissionLabel = ({ kind, scope }: PermissionScope) =>
-		kind.replace(/[A-Z]/g, (letter) => ' ' + letter.toLowerCase()) + ' · ' + scope;
+		kind === 'aiGeneration'
+			? 'Send prompts to your AI provider · ' + scope
+			: kind.replace(/[A-Z]/g, (letter) => ' ' + letter.toLowerCase()) + ' · ' + scope;
 
 	const duration = $derived(prefersReducedMotion.current ? 0 : 185);
 	const packages = $derived.by(() => {
@@ -699,6 +701,11 @@
 		</div>
 		<div class="activation">
 			<h4>Requested permissions</h4>
+			{#if proposedPermissions.some((permission) => permission.kind === 'aiGeneration')}
+				<p>
+					Generating sends the package’s prompt to your selected provider and may incur API charges.
+				</p>
+			{/if}
 			{#each proposedPermissions as permission (scopeKey(permission))}
 				{@const previous = previousPermissions.find(
 					(item) => scopeKey(item) === scopeKey(permission)
@@ -707,7 +714,9 @@
 					<span class="permission-description">
 						{permissionLabel(permission)}
 						<small
-							>{approved.has(scopeKey(permission)) ? 'Approved' : 'Unapproved'} · {permission.required ? 'Required' : 'Optional'}{review.current && !previous
+							>{approved.has(scopeKey(permission)) ? 'Approved' : 'Unapproved'} · {permission.required
+								? 'Required'
+								: 'Optional'}{review.current && !previous
 								? ' · Added'
 								: previous?.required !== permission.required && previous
 									? ' · Changed'
@@ -734,10 +743,7 @@
 					<button type="button" disabled={busy} onclick={() => selection && inspect(selection)}
 						>Review Again</button>
 				{:else if active?.selection.digest !== selection.digest}
-					<button
-						type="button"
-						disabled={busy}
-						onclick={() => activate(selection)}>
+					<button type="button" disabled={busy} onclick={() => activate(selection)}>
 						{enabled && enabled !== selection.digest ? 'Update' : 'Enable'}
 					</button>
 				{/if}

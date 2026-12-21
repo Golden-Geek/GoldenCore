@@ -116,6 +116,8 @@ pub enum PermissionKind {
     AutonomousBehavior,
     File,
     Network,
+    /// Send prompts to the host's configured provider on an explicit local action.
+    AiGeneration,
     Device,
     Gpu,
     SharedStream,

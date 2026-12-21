@@ -108,6 +108,15 @@ pub struct PublishedServiceMethod {
 pub struct PublishedServiceCall(PendingServiceCall);
 
 impl PublishedServiceCall {
+    pub(super) async fn receive(self) -> ContractResult<serde_json::Value> {
+        loop {
+            if let Some(reply) = self.0.receive_checked(Duration::ZERO) {
+                return reply.map(|bytes| serde_json::from_slice(&bytes).expect("validated service reply"));
+            }
+            tokio::time::sleep(SERVICE_REPLY_POLL).await;
+        }
+    }
+
     /// Waits off the actor for the checked reply or a lifecycle error.
     pub fn wait(self) -> ContractResult<serde_json::Value> {
         loop {
