@@ -299,6 +299,7 @@ pub(in crate::native) struct ProcedureView<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct StorageKey {
+    owner: Option<(usize, u64)>,
     project: ProjectEpoch,
     pass: PassId,
     elements: u32,
@@ -396,6 +397,7 @@ impl ProcedureCache {
         let constant_bytes = procedure.constant_bytes();
         let raw_pool = stages.wgsl_textures.is_some();
         let key = StorageKey {
+            owner: procedure.storage_owner(),
             project,
             pass,
             elements: layout.elements,
@@ -529,6 +531,13 @@ impl Pipeline {
         let mut clock = storage.clock.get();
         let initialize_raw = !clock.ready() && draw.stages.wgsl_textures.is_some();
         let batch = view.as_ref().and_then(|view| view.batch);
+        if !procedure.current() {
+            // Batches clear once, before visiting their individual sources.
+            if batch.is_none() {
+                self.clear(context, output, crate::LinearColor::TRANSPARENT);
+            }
+            return;
+        }
         let phase = view.as_ref().map_or(RasterPhase::Direct, |v| v.phase);
         let lighting = phase == RasterPhase::Lighting;
         let instances = if lighting || phase == RasterPhase::Fullscreen {

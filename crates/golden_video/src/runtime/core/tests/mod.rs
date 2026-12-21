@@ -7,6 +7,11 @@ mod native_extension;
 ))]
 mod package_recovery;
 mod presentation;
+#[cfg(all(
+    feature = "extensions",
+    any(all(windows, feature = "d3d11"), feature = "wgpu-backend")
+))]
+mod triangles;
 mod unwind;
 
 use super::*;

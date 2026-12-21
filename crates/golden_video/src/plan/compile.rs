@@ -223,6 +223,20 @@ pub(super) fn compile(
                     Writer::Pass(index) => Some(&plan.passes[index].operation),
                     Writer::External => None,
                 });
+                // A view constructed independently of the package must obey the same
+                // admitted vertex budget and single-target fragment contract.
+                #[cfg(feature = "extensions")]
+                if let Some(RenderOperation::Procedure(procedure)) = owner
+                    && let Some(package) = &procedure.owner
+                    && !matches!(&pass.operation, RenderOperation::ProcedureRaster(draw)
+                        if draw.mode == super::ProcedureRasterMode::DepthTriangles
+                            && !draw.fullscreen && !draw.deferred && draw.vertices == package.vertices)
+                {
+                    return Err(PlanError::InvalidProcedureView {
+                        pass: pass.id,
+                        source: *source,
+                    });
+                }
                 if !matches!(owner, Some(RenderOperation::Procedure(procedure))
                     if prefix_len <= procedure.parameter_count()
                         && (!deferred || (procedure.has_surface_inputs()

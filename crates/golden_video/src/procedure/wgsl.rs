@@ -46,6 +46,13 @@ impl ProcedureProgram {
     /// Bindings 19 through 34 independently declare raster `texture_2d<f32>` loads. The caller
     /// owns padded-lane bounds, initial state on reset, and premultiplied RGBA output.
     pub fn compile_wgsl(source: &str) -> Result<Self, String> {
+        Self::compile_checked(source, |_, _, _, _, _| Ok(()))
+    }
+
+    pub(crate) fn compile_checked(
+        source: &str,
+        check: impl FnOnce(&naga::Module, u32, usize, u16, u16) -> Result<(), String>,
+    ) -> Result<Self, String> {
         if source.trim().is_empty() || source.len() > crate::shader::MAX_SOURCE_BYTES {
             return Err("GPU procedure source is empty or too large".into());
         }
@@ -180,6 +187,7 @@ impl ProcedureProgram {
         if read != stride || !(4..=256).contains(&stride) || !stride.is_multiple_of(4) {
             return Err("GPU procedure pool aliases must share one bounded element stride".into());
         }
+        check(&module, stride, parameters, textures, raster_textures)?;
         Ok(Self(Arc::new(Code::Wgsl(Wgsl {
             #[cfg(feature = "wgpu-backend")]
             text: source.into(),

@@ -210,9 +210,11 @@ impl PreparedVideoProgram {
     }
 }
 
-impl VideoProgram {
-    /// Reads the declared program and checks the relationship between its bindings and resource layout.
-    pub fn read(artifact: &PackageArtifact, data: Option<&serde_json::Value>) -> Result<Self, VideoProgramError> {
+impl VideoContribution {
+    pub(super) fn read_program<T: serde::de::DeserializeOwned>(
+        artifact: &PackageArtifact,
+        data: Option<&serde_json::Value>,
+    ) -> Result<T, VideoProgramError> {
         let invalid = |message: &str| VideoProgramError::Declaration(message.into());
         let binding = data.ok_or_else(|| invalid("Missing video contribution data"))?;
         let binding = VideoContribution::deserialize(binding)
@@ -220,9 +222,16 @@ impl VideoProgram {
         if !binding.program.as_str().ends_with(".json") {
             return Err(invalid("Video program requires a declared JSON file"));
         }
-        let program: Self = artifact
+        artifact
             .json_file(&binding.program, MAX_DECLARATION_BYTES)
-            .map_err(|error| invalid(&format!("{}: {}", error.details.path, error.message)))?;
+            .map_err(|error| invalid(&format!("{}: {}", error.details.path, error.message)))
+    }
+}
+
+impl VideoProgram {
+    /// Reads the declared program and checks the relationship between its bindings and resource layout.
+    pub fn read(artifact: &PackageArtifact, data: Option<&serde_json::Value>) -> Result<Self, VideoProgramError> {
+        let program: Self = VideoContribution::read_program(artifact, data)?;
         if let Some(bindings) = &program.bindings {
             bindings.validate(&program).map_err(VideoProgramError::Declaration)?;
         }

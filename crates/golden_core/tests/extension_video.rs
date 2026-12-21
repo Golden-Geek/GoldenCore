@@ -45,6 +45,8 @@ golden_core::define_node_enum!(
 impl ProjectLifecycle for CoreOnly {}
 
 const WGSL: &str = include_str!("../../golden_video/tests/fixtures/extension_counter.wgsl");
+#[path = "../../golden_video/tests/fixtures/triangles/mod.rs"]
+mod triangles;
 const WAIT: Duration = Duration::from_secs(8);
 
 fn key() -> ImplementationKey {
@@ -213,6 +215,50 @@ fn video_is_explicit_and_registry_preparation_is_atomic() {
             .prepared_contribution::<PreparedVideoProgram>(&key())
             .is_err()
     );
+}
+
+#[test]
+fn independent_triangle_archives_require_distinct_approvals_and_keep_separate_leases() {
+    use golden_video::extension::PreparedTriangleProgram;
+    let (_profile, runtime) = host();
+    let manager = runtime.extensions();
+    let gpu = PermissionScope {
+        kind: PermissionKind::Gpu,
+        scope: "triangles".parse().unwrap(),
+    };
+    let mut live = Vec::new();
+    for (id, description, shader) in [
+        ("studio.planes", triangles::planes(), triangles::PLANES),
+        ("studio.tiles", triangles::tiles(), triangles::TILES),
+    ] {
+        let selection = stage(&runtime, triangles::archive(id, description, shader));
+        let denied = manager
+            .apply(ExtensionChange::Enable {
+                selection: selection.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(denied.code, DiagnosticCode::PermissionDenied);
+        let review = manager.review_activation(&selection).unwrap();
+        manager
+            .approve_activation(&selection, review.epoch, &[gpu.clone()].into())
+            .unwrap();
+        manager.apply_reviewed(&selection, review.epoch).unwrap();
+        let key = ImplementationKey {
+            contract: "golden.video.triangles@1".parse().unwrap(),
+            implementation: format!("{id}:program").parse().unwrap(),
+        };
+        let prepared = runtime
+            .extension_registry()
+            .prepared_contribution::<PreparedTriangleProgram>(&key)
+            .unwrap();
+        assert_eq!(prepared.lease().identity().selection, selection);
+        live.push((selection, prepared));
+    }
+    assert_eq!(live[0].1.value().unwrap().definition().stride, 16);
+    assert_eq!(live[1].1.value().unwrap().definition().stride, 32);
+    manager.revoke_grant(&live[0].0, &gpu).unwrap();
+    assert!(live[0].1.value().is_err());
+    assert!(live[1].1.value().is_ok());
 }
 
 fn render_config() -> RuntimeConfig {

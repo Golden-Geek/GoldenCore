@@ -14,7 +14,7 @@ use crate::runtime::{ProjectEpoch, backend::BackendError};
 use crate::{Extent2D, PassId, TextureId};
 mod weighted;
 
-type StorageKey = (ProjectEpoch, PassId, u32, u32, u32);
+type StorageKey = (ProjectEpoch, PassId, u32, u32, u32, Option<(usize, u64)>);
 type StageKey = (
     usize,
     wgpu::TextureFormat,
@@ -109,6 +109,7 @@ impl Cache {
             layout.elements,
             layout.stride,
             invocation.constant_bytes(),
+            invocation.storage_owner(),
         );
         let storage = self.storage.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| {
             let storage = Rc::new(Storage {
@@ -553,8 +554,16 @@ impl Stages {
 }
 
 impl Draw {
+    fn ready(&self) -> bool {
+        self.owner.invocation.current() && self.owner.storage.clock.get().ready()
+    }
+
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, time: TimeSnapshot) {
         let invocation = &self.owner.invocation;
+        if !invocation.current() {
+            super::pipeline::clear(encoder, &self.target, wgpu::Color::TRANSPARENT);
+            return;
+        }
         let mut clock = self.owner.storage.clock.get();
         let work = if self.compute.is_some() {
             let work = clock.sample(time, invocation.paused, invocation.reset_revision);
@@ -709,7 +718,7 @@ impl Batch {
     }
 
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, time: TimeSnapshot) {
-        let ready = self.draws.iter().filter(|draw| draw.owner.storage.clock.get().ready());
+        let ready = self.draws.iter().filter(|draw| draw.ready());
         for draw in ready.clone() {
             draw.write_uniforms(
                 queue,
@@ -740,7 +749,7 @@ impl Batch {
             // for lighting so the next transparent pass sees the opaque samples.
             let mut pass = raster_pass(encoder, &self.target, None, self.depth.as_deref(), self.clear, None);
             let draw = &self.draws[0];
-            if draw.owner.storage.clock.get().ready() {
+            if draw.ready() {
                 let (_, bindings) = draw.lighting.as_ref().expect("deferred inputs on the first source");
                 pass.set_pipeline(draw.stages.lighting.as_ref().expect("deferred lighting pipeline"));
                 pass.set_bind_group(0, bindings, &[]);

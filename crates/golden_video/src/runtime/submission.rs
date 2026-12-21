@@ -55,6 +55,7 @@ impl PlanSubmission {
         ))]
         let images = images.chain(self.plan.passes.iter().filter_map(|pass| match &pass.operation {
             crate::plan::RenderOperation::Compute(invocation) => invocation.owner_guard(),
+            crate::plan::RenderOperation::Procedure(procedure) => procedure.owner.as_ref().map(|owner| &owner.guard),
             _ => None,
         }));
         let count = self.guards.len().checked_add(images.clone().count())?;

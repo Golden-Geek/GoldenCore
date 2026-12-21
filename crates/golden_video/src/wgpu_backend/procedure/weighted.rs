@@ -98,7 +98,7 @@ impl Weighted {
                 }),
                 ..Default::default()
             });
-            for draw in batch.draws.iter().filter(|draw| draw.owner.storage.clock.get().ready()) {
+            for draw in batch.draws.iter().filter(|draw| draw.ready()) {
                 let (_, bindings) = draw.transparent.as_ref().expect("transparent bindings");
                 pass.set_pipeline(draw.stages.transparent.as_ref().expect("transparent pipeline"));
                 pass.set_bind_group(0, bindings, &[]);

@@ -57,6 +57,8 @@ The implemented foundations are:
   fragment stages can read. A `RenderOperation::ProcedureView` shares that pool and
   supplies its own raster parameters. The `wgsl_instances` fixture checks two instances,
   a render-plan texture read, and a view with independent uniforms on both backends.
+- [Package triangle programs](triangles.md) use `golden.video.triangles@1` for
+  approved WGSL geometry and several depth-tested views of the same instance pool.
 - `plan::CanvasPattern` supplies ordered, bounded display lists to existing composite layers.
   Native D3D11 and wgpu draw geometry, brush dabs, bitmaps, and literal or tiled text in
   linear premultiplied color. Hardness controls a dab's edge, and its bounds and paint

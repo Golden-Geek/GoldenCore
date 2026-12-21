@@ -109,9 +109,19 @@ pub enum ProcedureBlend {
     Screen,
 }
 
+#[cfg(feature = "extensions")]
+#[derive(Clone)]
+pub(crate) struct PackageOwner {
+    pub generation: golden_extensions::WireCounter,
+    pub guard: golden_io::RevisionGuard,
+    pub vertices: u32,
+}
+
 /// Render-plan invocation. Buffer ownership is scoped to the current project, pass and device.
 #[derive(Clone)]
 pub struct Procedure {
+    #[cfg(feature = "extensions")]
+    pub(crate) owner: Option<PackageOwner>,
     pub(crate) program: ProcedureProgram,
     pub(crate) layout: ProcedureLayout,
     pub(crate) parameters: Arc<[[f32; 4]]>,
@@ -148,6 +158,8 @@ impl Procedure {
                 Code::Wgsl(code) => code.stride == layout.stride && code.parameters == parameters.len(),
             })
         .then_some(Self {
+            #[cfg(feature = "extensions")]
+            owner: None,
             program,
             layout,
             parameters,
@@ -210,6 +222,23 @@ impl Procedure {
 
     pub(crate) fn program_identity(&self) -> usize {
         Arc::as_ptr(&self.program.0) as usize
+    }
+
+    // A package must never inherit another program's pool when a pass ID is reused.
+    pub(crate) fn storage_owner(&self) -> Option<(usize, u64)> {
+        #[cfg(feature = "extensions")]
+        if let Some(owner) = &self.owner {
+            return Some((self.program_identity(), owner.generation.get()));
+        }
+        None
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        #[cfg(feature = "extensions")]
+        if let Some(owner) = &self.owner {
+            return owner.guard.is_current();
+        }
+        true
     }
 
     pub(crate) fn has_surface_inputs(&self) -> bool {

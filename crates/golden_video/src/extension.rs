@@ -13,6 +13,10 @@ pub use bindings::{VideoBindings, VideoPointerBinding, VideoUniformBinding, Vide
 mod prepared;
 #[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
 pub use prepared::{PreparedVideoProgram, VideoProgramError};
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+mod triangles;
+#[cfg(any(all(windows, feature = "d3d11"), feature = "wgpu-backend"))]
+pub use triangles::PreparedTriangleProgram;
 
 /// Data on a package's video contribution. References are package-relative.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -21,6 +25,27 @@ pub struct VideoContribution {
     /// Path to a checked video program description in the package.
     #[ts(type = "string")]
     pub program: PackagePath,
+}
+
+/// One bounded WGSL geometry producer shared by depth-tested views.
+/// The application supplies the number of active instances and the extent of each view.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TriangleProgram {
+    /// Path to the WGSL module in this archive.
+    #[ts(type = "string")]
+    pub shader: PackagePath,
+    /// Maximum number of elements dispatched and instances drawn.
+    pub capacity: u32,
+    /// Bytes per element, identical for the compute and raster aliases.
+    pub stride: u32,
+    /// Triangle-list vertex count per instance.
+    pub vertices: u32,
+    /// Number of vec4f uniforms following the two host registers.
+    pub parameters: u32,
+    /// Dense compute texture inputs beginning at binding 3.
+    #[serde(default)]
+    pub inputs: u32,
 }
 
 /// Ordered persistent compute program. The published texture must use linear,
@@ -67,5 +92,6 @@ pub struct VideoResolution {
 
 pub(crate) fn export_typescript(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     VideoContribution::export_all(config)?;
+    TriangleProgram::export_all(config)?;
     VideoProgram::export_all(config)
 }
