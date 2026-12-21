@@ -43,7 +43,7 @@ impl TimelineDefinition {
     pub fn prepare(&self, context: &ExtensionCatalogContext<'_>) -> Result<TimelineBinding, String> {
         let resolve = |id: &QualifiedId| {
             context
-                .embedded_authored_type(id)
+                .authored_type(id)
                 .ok_or_else(|| format!("Timeline type {id} must be declared in this package"))
         };
         let cue = resolve(&self.cue)?;
