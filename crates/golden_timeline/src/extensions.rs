@@ -1,8 +1,10 @@
 //! Opt-in package-defined fields, clip tracks and fade sampling.
 
 mod binding;
+mod replacement;
 pub(crate) use binding::create_item;
 pub use binding::{TIMELINE_FIELDS, TimelineBinding, TimelineDefinition};
+pub use replacement::{ClipDraft, LayerDraft, prepare_layer_replacement};
 
 use golden_core::{
     engine::Engine,

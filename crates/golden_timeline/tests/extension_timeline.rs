@@ -41,6 +41,61 @@ golden_core::define_node_enum!(
 );
 
 impl ProjectLifecycle for App {
+    fn apply_app_operation(
+        engine: &mut golden_core::engine::Engine<Self>,
+        _: &str,
+        op: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use golden_core::extensions::{AuthoredFieldValue as Field, AuthoredRowValues};
+        use golden_timeline::extensions::{ClipDraft, LayerDraft, prepare_layer_replacement};
+        let (sequence, cue): (NodeId, NodeId) = serde_json::from_value(payload).unwrap();
+        let binding = engine
+            .nodes
+            .get(sequence)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<SequenceNode>()
+            .unwrap()
+            .timeline_binding()
+            .unwrap();
+        let settings = binding.fields(engine, cue)?;
+        let rows = (0..2)
+            .map(|i| AuthoredRowValues::from([("index".parse().unwrap(), Field::Parameter(ParamValue::Int(i + 3)))]))
+            .collect();
+        let patch = AuthoredRowValues::from([("notes".parse().unwrap(), Field::Collection(rows))]);
+        let mut edits = engine.prepare_authored_patch(settings, patch)?;
+        let clips = (0..2)
+            .map(|index| ClipDraft {
+                label: format!("Phrase {index}"),
+                start_frame: 30 + 60 * index,
+                end_frame: if op == "range" && index == 1 {
+                    90
+                } else {
+                    90 + 60 * index
+                },
+                fields: AuthoredRowValues::from([(
+                    "paths".parse().unwrap(),
+                    Field::Collection(
+                        (0..if op == "invalid" && index == 1 { 4 } else { 2 })
+                            .map(|_| AuthoredRowValues::new())
+                            .collect(),
+                    ),
+                )]),
+            })
+            .collect();
+        let layer = LayerDraft {
+            label: "New layer".into(),
+            fields: AuthoredRowValues::from([("level".parse().unwrap(), Field::Parameter(ParamValue::Float(0.75)))]),
+            clips,
+        };
+        edits.extend(prepare_layer_replacement(engine, sequence, vec![layer])?);
+        for edit in edits {
+            engine.edits.push(edit);
+        }
+        Ok(json!({}))
+    }
+
     fn application_id() -> &'static str {
         "score"
     }
@@ -113,7 +168,10 @@ fn package(owner: &str, cue: &str, tracks: &str, default: ParamValue) -> Vec<u8>
             "data":{"cue":cue,"layer":layer,"clip":clip,"tracks":tracks}}],
         "authoredTypes":[
             {"id":format!("{owner}:cue"), "schema":1,"label":"Direction","fields":[
-                {"id":"instruction","label":"Instruction","definition":{"kind":"parameter","default":default}}
+                {"id":"instruction","label":"Instruction","definition":{"kind":"parameter","default":default}},
+                {"id":"notes","label":"Notes","definition":{"kind":"collection","minRows":1,"maxRows":2,"fields":[
+                    {"id":"index","label":"Index","definition":{"kind":"parameter","default":{"Int":1}}}
+                ]}}
             ]},
             {"id":layer, "schema":1,"label":owner,"fields":[
                 {"id":"level","label":"Level","definition":{"kind":"parameter","default":{"Float":0.5}}}
@@ -276,6 +334,114 @@ fn two_schemas_create_typed_items_and_survive_offline_reopen() {
             ),
             default
         );
+    }
+}
+
+#[test]
+fn staged_rows_and_layers_replace_in_one_history_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = runtime(dir.path());
+    let root = runtime.capture_app(|engine| engine.root).unwrap();
+    let manager = runtime.extensions();
+    for (owner, default) in [
+        ("studio.notes", ParamValue::Int(7)),
+        ("studio.lights", ParamValue::Bool(true)),
+    ] {
+        let selection = manager
+            .stage(package(owner, &format!("{owner}:cue"), "paths", default.clone()))
+            .unwrap();
+        manager.apply(ExtensionChange::Enable { selection }).unwrap();
+        let seq = add(&runtime, root, &format!("blueprint::extensions::{owner}:score"));
+        let cue = add(&runtime, child(&runtime, seq, "cues"), "golden.timeline.cue");
+        let settings = child(&runtime, cue, TIMELINE_FIELDS);
+        let notes = child(&runtime, settings, "notes");
+        let old = add(&runtime, seq, CLIP_LAYER.node_type);
+        let graph = runtime.read_model().current_snapshot();
+        let old_uuid = graph.nodes.iter().find(|n| n.node_id == old).unwrap().uuid;
+        let run = |intent| runtime.apply_ui_transaction(intent, None).unwrap().acknowledgement;
+        let replace = |op: &str| {
+            run(UiEditIntent::InvokeAppOperation {
+                namespace: "score".into(),
+                operation: op.into(),
+                payload: json!([seq, cue]),
+            })
+        };
+        let children = |id| {
+            let graph = runtime.read_model().current_snapshot();
+            graph.nodes.iter().find(|n| n.node_id == id).unwrap().children.clone()
+        };
+        let old_exists = || {
+            runtime
+                .read_model()
+                .current_snapshot()
+                .nodes
+                .iter()
+                .any(|n| n.uuid == old_uuid)
+        };
+        for invalid in ["invalid", "range"] {
+            assert!(!replace(invalid).success);
+            assert!(old_exists());
+            assert_eq!(children(notes).len(), 1);
+        }
+        for _ in 0..2 {
+            let result = replace("replace");
+            assert!(result.success, "{result:?}");
+            assert!(!old_exists());
+            assert_eq!(value(&runtime, child(&runtime, settings, "instruction")), default);
+            let rows = children(notes);
+            assert_eq!(rows.len(), 2);
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(
+                    value(&runtime, child(&runtime, *row, "index")),
+                    ParamValue::Int(3 + i as i32)
+                );
+            }
+            let graph = runtime.read_model().current_snapshot();
+            let layer = children(seq)
+                .into_iter()
+                .find(|id| {
+                    graph
+                        .nodes
+                        .iter()
+                        .any(|n| n.node_id == *id && n.node_type == CLIP_LAYER.node_type)
+                })
+                .unwrap();
+            assert_eq!(
+                value(
+                    &runtime,
+                    child(&runtime, child(&runtime, layer, TIMELINE_FIELDS), "level")
+                ),
+                ParamValue::Float(0.75)
+            );
+            let clips = children(layer)
+                .into_iter()
+                .filter(|id| graph.nodes.iter().any(|n| n.node_id == *id && n.node_type == CLIP))
+                .collect::<Vec<_>>();
+            assert_eq!(clips.len(), 2);
+            for (i, id) in clips.into_iter().enumerate() {
+                let timing = child(&runtime, id, "timing");
+                assert_eq!(
+                    value(&runtime, child(&runtime, timing, "start_ms")),
+                    ParamValue::Float(500. + 1000. * i as f64)
+                );
+                assert_eq!(
+                    value(&runtime, child(&runtime, timing, "length_ms")),
+                    ParamValue::Float(1000.)
+                );
+                assert_eq!(
+                    children(child(&runtime, child(&runtime, id, TIMELINE_FIELDS), "paths")).len(),
+                    2
+                );
+            }
+        }
+        assert!(run(UiEditIntent::Undo).success);
+        assert!(!old_exists());
+        assert!(run(UiEditIntent::Undo).success);
+        assert!(old_exists());
+        assert_eq!(children(notes).len(), 1);
+        assert!(run(UiEditIntent::Redo).success);
+        assert_eq!(children(notes).len(), 2);
+        assert!(!old_exists());
     }
 }
 

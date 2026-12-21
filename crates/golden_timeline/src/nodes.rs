@@ -715,6 +715,17 @@ impl Node for ClipNode {
 }
 
 impl ClipNode {
+    /// Preseed the standard timing slot before the subtree is attached.
+    pub(crate) fn timed_tree(start_ms: f64, length_ms: f64) -> NodeTree {
+        let mut timing = clip_timing();
+        timing.node_data_mut().meta.decl_id = golden_core::node::DeclId("timing".into());
+        timing.start_ms.apply_runtime_value(&ParamValue::Float(start_ms));
+        timing.length_ms.apply_runtime_value(&ParamValue::Float(length_ms));
+        NodeTree::new(Self::new())
+            .with_child(NodeTree::new(timing))
+            .as_user_item()
+    }
+
     pub fn timing_id(&self) -> Option<NodeId> {
         self.timing.current_id()
     }
