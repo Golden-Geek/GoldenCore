@@ -136,6 +136,8 @@
 
 	.gc-confirmation-dialog {
 		inline-size: min(30rem, calc(100vw - 2.5rem));
+		max-block-size: calc(100vh - 2.5rem);
+		overflow: auto;
 		display: grid;
 		gap: 1.25rem;
 		padding: 1.3rem;

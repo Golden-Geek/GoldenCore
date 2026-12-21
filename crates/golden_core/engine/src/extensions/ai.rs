@@ -1,5 +1,5 @@
 //! A trusted caller starts one generation. No model or credential is selected by guest code.
-//! The two short guest invocations release the package worker during the network round trip.
+//! The short guest invocations release the package worker during the network round trip.
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -111,6 +111,20 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         };
         let start = resolve(&prepare.id)?;
         let end = resolve(&finish.id)?;
+        // Optional local post-processing has the same scope as the planner.
+        // Only the validated finish result is paired with the original input.
+        let compose = service
+            .descriptor
+            .methods
+            .iter()
+            .find(|method| method.id.as_str() == "compose-generation")
+            .map(|method| {
+                if method.scope != prepare.scope {
+                    return Err(unsupported());
+                }
+                resolve(&method.id)
+            })
+            .transpose()?;
         let schema = provider_schema(&finish.input)?;
         let check = || {
             lease.check()?;
@@ -152,6 +166,20 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .receive()
             .await?;
         check()?;
+        let output = if let Some(compose) = compose {
+            let request: Value = serde_json::from_slice(input)
+                .map_err(|_| error(DiagnosticCode::InvalidPayload, "Invalid generation request."))?;
+            let payload = serde_json::to_vec(&json!({"request":request,"result":output}))
+                .map_err(|_| error(DiagnosticCode::InvalidPayload, "Invalid composition input."))?;
+            let composed = self
+                .start_published_service_method(&compose, &payload)?
+                .receive()
+                .await?;
+            check()?;
+            composed
+        } else {
+            output
+        };
         Ok(Generation { output, usage })
     }
 }

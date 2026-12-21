@@ -250,7 +250,7 @@ function checkBundle(root, entry, source) {
 function typecheck(inputs, entries, browser, scratch, view = false) {
 	const options = {
 		strict: true, noEmit: true, target: browser ? ts.ScriptTarget.ES2022 : ts.ScriptTarget.ES2020,
-		module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+		module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, allowImportingTsExtensions: true,
 		lib: view ? ['lib.es2022.d.ts', 'lib.webworker.d.ts']
 			: browser ? ['lib.es2022.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'] : ['lib.es2020.d.ts'],
 		allowJs: true, checkJs: true, noUncheckedSideEffectImports: true, types: [],

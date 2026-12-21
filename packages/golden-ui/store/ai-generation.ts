@@ -9,6 +9,8 @@ export interface GenerationAction {
 	owner: ActiveExtension;
 	service: string;
 	input: unknown;
+	/** Reject changed Preferences when the user has reviewed a specific destination. */
+	expected?: [provider: string, model: string];
 	/** Explicitly approved JPEG data from the media renderer, with no URL prefix. */
 	reviewImages?: string[];
 }
@@ -47,7 +49,10 @@ export async function generateFromExtension(
 	};
 	signal?.addEventListener('abort', cancel, { once: true });
 	try {
-		const reply = await invoke<AiGenerationReply>('generate_ai', { request });
+		const reply = await invoke<AiGenerationReply>('generate_ai', {
+			request,
+			expected: action.expected ?? null
+		});
 		check();
 		return reply;
 	} finally {

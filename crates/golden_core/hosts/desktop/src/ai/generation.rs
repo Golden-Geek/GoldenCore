@@ -26,7 +26,7 @@ mod tests;
 type ResultFuture = Pin<Box<dyn Future<Output = Result<AiGenerationReply, String>> + Send>>;
 pub(crate) struct GenerationHost {
     pub(super) accounts: super::chatgpt::AccountHost,
-    run: Box<dyn Fn(String, AiGenerationRequest) -> ResultFuture + Send + Sync>,
+    run: Box<dyn Fn(String, AiGenerationRequest, Option<[String; 2]>) -> ResultFuture + Send + Sync>,
     active: Mutex<Option<(Uuid, oneshot::Sender<()>)>>,
 }
 
@@ -36,12 +36,19 @@ impl GenerationHost {
         let changes = accounts.changed.clone();
         Self {
             accounts,
-            run: Box::new(move |app, request| Box::pin(run(runtime.clone(), app, request, changes.subscribe()))),
+            run: Box::new(move |app, request, expected| {
+                Box::pin(run(runtime.clone(), app, request, changes.subscribe(), expected))
+            }),
             active: Mutex::new(None),
         }
     }
 
-    async fn start(&self, app: String, request: AiGenerationRequest) -> Result<AiGenerationReply, String> {
+    async fn start(
+        &self,
+        app: String,
+        request: AiGenerationRequest,
+        expected: Option<[String; 2]>,
+    ) -> Result<AiGenerationReply, String> {
         let id = Uuid::parse_str(&request.id).map_err(|_| "Invalid generation identity.")?;
         let (stop, cancelled) = oneshot::channel();
         {
@@ -61,7 +68,7 @@ impl GenerationHost {
         tokio::select! {
             biased;
             _ = cancelled => Err("Generation cancelled.".into()),
-            result = (self.run)(app,request) => result
+            result = (self.run)(app,request,expected) => result
         }
     }
 
@@ -82,11 +89,12 @@ impl GenerationHost {
 pub(crate) async fn generate_ai<R: Runtime>(
     window: WebviewWindow<R>,
     request: AiGenerationRequest,
+    expected: Option<[String; 2]>,
 ) -> Result<AiGenerationReply, String> {
     authorize(&window)?;
     window
         .state::<GenerationHost>()
-        .start(window.config().identifier.clone(), request)
+        .start(window.config().identifier.clone(), request, expected)
         .await
 }
 
@@ -201,6 +209,7 @@ async fn run<T: ProjectLifecycle>(
     app: String,
     request: AiGenerationRequest,
     mut changes: tokio::sync::watch::Receiver<u64>,
+    expected: Option<[String; 2]>,
 ) -> Result<AiGenerationReply, String> {
     let lease = runtime
         .extension_registry()
@@ -212,6 +221,9 @@ async fn run<T: ProjectLifecycle>(
     let capture = runtime.clone();
     let (prefs, route, images, input) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
         let prefs = preferences(&capture)?;
+        if expected.is_some_and(|[provider, model]| provider != prefs.provider || model != prefs.model) {
+            return Err("The provider or model changed. Review the new selection before generating.".into());
+        }
         let route = route(&app, &prefs)?;
         let images = images(request.images)?;
         let input = serde_json::to_vec(&request.input).map_err(|_| "Invalid generation input.")?;

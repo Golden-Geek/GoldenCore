@@ -113,6 +113,14 @@ on that scope. Make the latter optional if local edits can work offline.
    can convert the model's response to a different typed output. The host
    receives that result and token counts. Apply project edits separately.
 
+For local conversion that also needs the original input, declare the optional
+method `compose-generation` on the same service and scope. Its input schema
+must accept a record with `request` (the original action input) and `result`
+(the validated output of `finish`). Its typed return value becomes the action
+output. This extra QuickJS invocation stays local and has its own byte and
+time budgets. The model still only receives the prepared prompt and the
+schema for `finish`.
+
 Dropping the host future cancels the request. Revoking approval or replacing
 the project invalidates pending work. A declined or truncated response never
 reaches `finish`.
