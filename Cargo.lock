@@ -2936,6 +2936,7 @@ version = "0.1.0"
 dependencies = [
  "golden_engine",
  "golden_time",
+ "serde",
  "serde_json",
  "tempfile",
  "uuid",

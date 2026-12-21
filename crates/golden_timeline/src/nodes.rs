@@ -2,13 +2,15 @@
 //! and embed the same timing nodes in specialized block types.
 
 use golden_core::{
+    edit::NodeTree,
     node,
-    node::{Node, NodeReference, NodeUserPermissions, UserContainerRules, UserCreatableItem},
+    node::{Node, NodeReference, NodeUserPermissions, UserContainerRules, UserCreatableItem, UserItemCreationContext},
     parameter::{Enum, ParamValue, ParameterEnumOption, ReferenceRoot, ReferenceTargetKind},
 };
 
 use crate::{
     Block, Cue, CueAction, SeekPhase, SeekPolicy, Sequence,
+    extensions::TimelineBinding,
     layers::{Layers, TriggerQueue},
 };
 use golden_core::node::NodeId;
@@ -16,6 +18,9 @@ use golden_core::node::curve::CurveNode;
 use golden_core::process_ctx::{ProcessCtx, ProcessTreeSnapshot};
 use golden_time::{Clock, SystemClock};
 use std::{sync::Arc, time::Instant};
+
+mod retiming;
+pub use retiming::cue_move;
 
 fn editable() -> NodeUserPermissions {
     NodeUserPermissions {
@@ -96,6 +101,8 @@ fn make_layer(catalog: &'static [LayerFactory], kind: &str) -> Option<Box<dyn No
     node cues: CueManagerNode = CueManagerNode::new() (label = "Cues", can_be_disabled = false);
 )]
 pub struct SequenceNode {
+    #[state(default = None::<Box<TimelineBinding>>, persist)]
+    binding: Option<Box<TimelineBinding>>,
     #[state(default = GENERIC_LAYERS)]
     catalog: &'static [LayerFactory],
     #[state(default = SystemClock::new())]
@@ -142,6 +149,17 @@ impl PlaybackCursor {
 }
 
 impl SequenceNode {
+    /// Create a timeline whose cue, layer and clip schemas come from a package.
+    pub fn with_binding(binding: TimelineBinding) -> Self {
+        let mut node = Self::new();
+        node.binding = Some(Box::new(binding));
+        node
+    }
+
+    pub fn timeline_binding(&self) -> Option<&TimelineBinding> {
+        self.binding.as_deref()
+    }
+
     pub fn with_layers(catalog: &'static [LayerFactory]) -> Self {
         let mut node = Self::new();
         node.catalog = catalog;
@@ -407,10 +425,11 @@ impl Node for SequenceNode {
     ) -> Result<Vec<(NodeId, ParamValue)>, String> {
         if change.parameter == self.fps.id()
             && let ParamValue::Int(fps) = *change.value
+            && fps != self.fps.get()
         {
             return Ok(crate::frames::retime(change, self.id(), f64::from(fps)));
         }
-        Ok(Vec::new())
+        retiming::companions(self, change)
     }
     fn project_migrate_children<'a>(
         &self,
@@ -484,13 +503,39 @@ impl Node for SequenceNode {
         }
     }
     fn user_container_rules(&self) -> Option<UserContainerRules> {
+        if self.binding.is_some() {
+            return Some(UserContainerRules::new(&[LAYER_KIND]));
+        }
         Some(UserContainerRules::new(&[GROUP, LAYER_KIND]))
     }
+    fn user_container_accepts_item(&self, item_type: &str, item_kind: &str) -> bool {
+        if self.binding.is_some() {
+            return item_type == CLIP_LAYER.node_type && item_kind == LAYER_KIND;
+        }
+        matches!(item_kind, GROUP | LAYER_KIND)
+    }
     fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
+        if let Some(binding) = self.timeline_binding() {
+            return vec![UserCreatableItem::new(
+                CLIP_LAYER.node_type,
+                LAYER_KIND,
+                binding.layer_label(),
+            )];
+        }
         layer_choices(self.catalog)
     }
     fn create_user_item(&self, kind: &str) -> Option<Box<dyn Node>> {
+        if self.binding.is_some() {
+            return (kind == CLIP_LAYER.node_type).then(CLIP_LAYER.create);
+        }
         make_layer(self.catalog, kind)
+    }
+    fn create_user_item_tree_with_context(
+        &self,
+        kind: &str,
+        context: &UserItemCreationContext<'_>,
+    ) -> Option<NodeTree> {
+        crate::extensions::create_item(self, kind, context)
     }
 }
 
@@ -524,6 +569,13 @@ impl Node for CueManagerNode {
     }
     fn create_user_item(&self, kind: &str) -> Option<Box<dyn Node>> {
         (kind == CUE).then(|| Box::new(CueNode::new()) as Box<dyn Node>)
+    }
+    fn create_user_item_tree_with_context(
+        &self,
+        kind: &str,
+        context: &UserItemCreationContext<'_>,
+    ) -> Option<NodeTree> {
+        crate::extensions::create_item(self, kind, context)
     }
 }
 
@@ -601,6 +653,87 @@ macro_rules! block_layer {
 
 block_layer!(VideoLayerNode, "golden.timeline.video", "Video Layer");
 block_layer!(AudioLayerNode, "golden.timeline.audio", "Audio Layer");
+
+/// Opt in by including this factory and the two clip node variants in the host.
+/// A clip may carry an arbitrary payload alongside its standard block timing.
+pub const CLIP_LAYER: LayerFactory = LayerFactory {
+    node_type: "golden.timeline.clips",
+    label: "Clip Layer",
+    create: || Box::new(ClipLayerNode::new()),
+};
+pub const CLIP: &str = "golden.timeline.clip";
+
+#[node("golden.timeline.clips", label = "Clip Layer", user_permissions = editable(), can_be_disabled = true)]
+pub struct ClipLayerNode {}
+#[node("golden.timeline.clips", from_struct)]
+impl Node for ClipLayerNode {
+    fn user_item_kind(&self) -> &str {
+        LAYER_KIND
+    }
+    fn user_container_rules(&self) -> Option<UserContainerRules> {
+        Some(UserContainerRules::new(&[CLIP]))
+    }
+    fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
+        vec![UserCreatableItem::new(CLIP, CLIP, "Clip")]
+    }
+    fn create_user_item(&self, kind: &str) -> Option<Box<dyn Node>> {
+        (kind == CLIP).then(|| Box::new(ClipNode::new()) as Box<dyn Node>)
+    }
+    fn create_user_item_tree_with_context(
+        &self,
+        kind: &str,
+        context: &UserItemCreationContext<'_>,
+    ) -> Option<NodeTree> {
+        crate::extensions::create_item(self, kind, context)
+    }
+}
+
+fn clip_timing() -> BlockNode {
+    let mut node = BlockNode::new();
+    node.node_data_mut().meta.user_permissions = NodeUserPermissions::none();
+    node
+}
+
+// Keep the rounding error of each endpoint in the document. Repeated live edits
+// and reopening a project must preserve fractions smaller than one display frame.
+#[node("golden.timeline.clip", label = "Clip", user_permissions = editable(), can_be_disabled = true)]
+#[children(
+    follow_cues: bool = true (label = "Follow Cues", description = "Stretch this clip with its surrounding cues. Turn off to keep absolute timing.");
+    node timing: BlockNode = (clip_timing()) (label = "Block Timing", can_be_disabled = false);
+    start_residual_ms: f64 = 0.0 [-500.0..500.0] (show_in_nested_inspector = false, show_in_inspector_content = false, constraint_policy = "reject");
+    end_residual_ms: f64 = 0.0 [-500.0..500.0] (show_in_nested_inspector = false, show_in_inspector_content = false, constraint_policy = "reject");
+)]
+pub struct ClipNode {}
+#[node("golden.timeline.clip", from_struct)]
+impl Node for ClipNode {
+    fn parameter_companion_changes(
+        &self,
+        change: &golden_core::node::ParameterValidationContext<'_>,
+    ) -> Result<Vec<(NodeId, ParamValue)>, String> {
+        Ok(retiming::manual_edit(self, change))
+    }
+}
+
+impl ClipNode {
+    pub fn timing_id(&self) -> Option<NodeId> {
+        self.timing.current_id()
+    }
+
+    pub fn follows_cues(&self) -> bool {
+        self.follow_cues.get()
+    }
+
+    pub(crate) fn reset_precision(&self, start: bool, end: bool) -> Vec<(NodeId, ParamValue)> {
+        let mut edits = Vec::new();
+        if start && self.start_residual_ms.get() != 0. {
+            edits.push((self.start_residual_ms.id(), ParamValue::Float(0.)));
+        }
+        if end && self.end_residual_ms.get() != 0. {
+            edits.push((self.end_residual_ms.id(), ParamValue::Float(0.)));
+        }
+        edits
+    }
+}
 
 #[node("golden.timeline.curve", label = "Curve Layer", user_permissions = editable())]
 #[children(

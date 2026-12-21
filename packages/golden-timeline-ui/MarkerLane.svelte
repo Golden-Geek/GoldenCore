@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import RenameField from './RenameField.svelte';
-	import { frameTime, timeAt, type TimeView } from './navigation';
+	import { frameTime, markerMotion, timeAt, type TimeView } from './navigation';
 	type Marker = {
 		id: string;
 		time: number;
@@ -15,6 +15,7 @@
 		label,
 		markers,
 		flags = false,
+		ripple,
 		selected,
 		view,
 		position,
@@ -30,18 +31,20 @@
 		label: string;
 		markers: readonly Marker[];
 		flags?: boolean;
+		ripple?: boolean;
 		selected?: string;
 		view: TimeView;
 		position: number;
 		fps: number;
 		oncreate?: (time: number, flagY?: number) => void;
 		onselect?: (id: string) => void;
-		onmove?: (id: string, time: number, flagY?: number) => void;
+		onmove?: (id: string, time: number, flagY?: number, ripple?: boolean) => void;
 		onmovegesture?: (
 			id: string,
 			phase: 'drag' | 'commit' | 'cancel',
 			time: number,
-			flagY?: number
+			flagY?: number,
+			ripple?: boolean
 		) => void;
 		onrename?: (id: string, value: string) => void;
 		onremove?: (id: string) => void;
@@ -58,6 +61,7 @@
 		originalY: number;
 		flagY: number;
 		original: number;
+		motion: ReturnType<typeof markerMotion>;
 		time: number;
 		moved: boolean;
 	} | null>(null);
@@ -103,6 +107,16 @@
 				flags ? unit((event.clientY - bounds.top) / bounds.height) : undefined
 			);
 	}
+	function motion(time: number, alt: boolean) {
+		return markerMotion(
+			view,
+			fps,
+			ripple === undefined ? [] : markers.map((m) => m.time),
+			time,
+			ripple,
+			alt
+		);
+	}
 	function start(event: PointerEvent, id: string, time: number, flagY = 0) {
 		if (event.button !== 0 || drag) return;
 		const button = event.currentTarget as HTMLElement;
@@ -118,6 +132,7 @@
 			flagY,
 			travel,
 			original: time,
+			motion: motion(time, event.altKey),
 			time,
 			moved: false
 		};
@@ -132,23 +147,31 @@
 		drag.time =
 			dx === 0
 				? drag.original
-				: clamp(snap(drag.original + (dx * (view.end - view.start)) / lane.clientWidth, drag.id));
-		onmovegesture?.(drag.id, 'drag', drag.time, flags ? drag.flagY : undefined);
+				: drag.motion.clamp(
+						snap(drag.original + (dx * drag.motion.span) / lane.clientWidth, drag.id)
+					);
+		onmovegesture?.(drag.id, 'drag', drag.time, flags ? drag.flagY : undefined, drag.motion.ripple);
 	}
 	function finish(event: PointerEvent) {
 		if (!drag || drag.pointer !== event.pointerId) return;
 		move(event);
 		if (drag.moved) {
 			const flagY = flags ? drag.flagY : undefined;
-			if (onmovegesture) onmovegesture(drag.id, 'commit', drag.time, flagY);
-			else onmove?.(drag.id, drag.time, flagY);
+			if (onmovegesture) onmovegesture(drag.id, 'commit', drag.time, flagY, drag.motion.ripple);
+			else onmove?.(drag.id, drag.time, flagY, drag.motion.ripple);
 		} else onselect?.(drag.id);
 		drag = null;
 	}
 	function cancel(event?: PointerEvent) {
 		if (!drag || (event && drag.pointer !== event.pointerId)) return;
 		if (drag.moved)
-			onmovegesture?.(drag.id, 'cancel', drag.original, flags ? drag.originalY : undefined);
+			onmovegesture?.(
+				drag.id,
+				'cancel',
+				drag.original,
+				flags ? drag.originalY : undefined,
+				drag.motion.ripple
+			);
 		drag = null;
 	}
 	onDestroy(cancel);
@@ -219,9 +242,12 @@
 				}
 				if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
 					e.preventDefault();
+					const step = motion(marker.time, e.altKey);
 					onmove?.(
 						marker.id,
-						clamp(marker.time + ((e.key === 'ArrowRight' ? 1 : -1) * 1000) / fps)
+						step.clamp(marker.time + ((e.key === 'ArrowRight' ? 1 : -1) * 1000) / fps),
+						undefined,
+						step.ripple
 					);
 				}
 			}}>

@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 golden_core = { package = "golden_engine", path = "../golden_core/engine" }
 golden_time.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 

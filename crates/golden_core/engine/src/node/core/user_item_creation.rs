@@ -1,4 +1,5 @@
 use super::{Node, NodeId};
+use crate::extensions::{AuthoredTypeIdentity, RegistrySnapshot};
 
 /// Visits detached batch roots lazily; factories that do not inspect them pay no scan/allocation cost.
 pub type PreparedChildrenReader<'a> = dyn Fn(NodeId, &mut dyn FnMut(&dyn Node)) + 'a;
@@ -10,6 +11,7 @@ pub struct UserItemCreationContext<'a> {
     root: NodeId,
     lookup: &'a dyn Fn(NodeId) -> Option<&'a dyn Node>,
     prepared_children: Option<&'a PreparedChildrenReader<'a>>,
+    registry: Option<&'a RegistrySnapshot>,
 }
 
 impl<'a> UserItemCreationContext<'a> {
@@ -19,7 +21,28 @@ impl<'a> UserItemCreationContext<'a> {
             root,
             lookup,
             prepared_children: None,
+            registry: None,
         }
+    }
+
+    pub(crate) fn with_registry(mut self, registry: Option<&'a RegistrySnapshot>) -> Self {
+        self.registry = registry;
+        self
+    }
+
+    /// Build fresh typed children only when the exact saved schema is active.
+    /// The caller owns the parent contract and decides which identity it accepts.
+    pub fn instantiate_authored(&self, identity: &AuthoredTypeIdentity) -> Option<crate::edit::NodeTree> {
+        let registry = self.registry?;
+        let schema = registry.authored.get(&identity.id)?;
+        if schema.identity != *identity {
+            return None;
+        }
+        registry
+            .lease(&identity.id.owner().as_str().parse().ok()?)?
+            .check()
+            .ok()?;
+        Some(schema.instantiate())
     }
 
     /// Earlier detached roots in the same atomic creation batch. They are read-only

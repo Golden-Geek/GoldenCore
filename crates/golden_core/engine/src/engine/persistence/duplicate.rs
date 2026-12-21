@@ -314,8 +314,9 @@ impl<T: Node> Engine<T> {
             .get(factory_node_id)
             .ok_or(ProjectPersistenceError::MissingNode(factory_node_id))?;
         let lookup = |id| self.nodes.get(id).map(|node| node as &dyn Node);
-        let context =
-            crate::node::UserItemCreationContext::new(self.root, &lookup).with_prepared_children(prepared_children);
+        let context = crate::node::UserItemCreationContext::new(self.root, &lookup)
+            .with_registry(self.extension_registry())
+            .with_prepared_children(prepared_children);
         let tree = factory_node
             .create_user_item_tree_with_context(node_type, &context)
             .ok_or_else(|| {

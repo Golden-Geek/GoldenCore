@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	displayTime,
+	markerMotion,
 	pixelAlignedOffset,
 	pixelAlignedWidth,
 	overviewView,
@@ -9,6 +10,26 @@ import {
 	timeAt,
 	zoomAt
 } from '../navigation';
+
+describe('cue motion', () => {
+	const at = (mode?: boolean, alt = false) =>
+		markerMotion({ start: 0, end: 12000 }, 25, [8000, 4000, 1000], 4000, mode, alt);
+
+	it('bounds stretches by a frame and allows ordinary markers to cross', () => {
+		expect(at(false).clamp(0)).toBe(1040);
+		expect(at(false).clamp(8100)).toBe(7960);
+		expect(at().clamp(9200)).toBe(9200);
+		expect(at(undefined, true).ripple).toBe(false);
+	});
+
+	it('lets ripple pass the old next cue and inverts once at pointer down', () => {
+		expect(at(true).clamp(9000)).toBe(9000);
+		expect(at(true).clamp(500)).toBe(1040);
+		expect(at(true, true).clamp(9000)).toBe(7960);
+		expect(at(false, true).ripple).toBe(true);
+		expect(at(false, true).span).toBe(12000);
+	});
+});
 
 describe('timeline navigation', () => {
 	it('keeps the time under the pointer fixed while zooming', () => {

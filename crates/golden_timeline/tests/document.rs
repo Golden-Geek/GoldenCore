@@ -8,6 +8,9 @@ use golden_core::{
 };
 use golden_timeline::nodes::*;
 
+#[path = "support/retiming.rs"]
+mod retiming;
+
 golden_core::define_node_enum!(
     enum TestNode {
         Sequence(SequenceNode),
@@ -18,6 +21,8 @@ golden_core::define_node_enum!(
         Triggers(TriggerLayerNode),
         TimedTrigger(TimedTriggerNode),
         Block(BlockNode),
+        Clips(ClipLayerNode),
+        Clip(ClipNode),
         CueManager(CueManagerNode),
         Cue(CueNode),
     }

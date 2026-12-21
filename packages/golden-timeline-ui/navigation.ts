@@ -10,6 +10,33 @@ export function timeAt(view: TimeView, fraction: number) {
 	return view.start + fraction * (view.end - view.start);
 }
 
+/** Freeze the drag scale and neighbors before any ripple edits change the viewport. */
+export function markerMotion(
+	view: TimeView,
+	fps: number,
+	times: readonly number[],
+	original: number,
+	rippleMode: boolean | undefined,
+	alt: boolean
+) {
+	const ripple = rippleMode !== undefined && rippleMode !== alt;
+	const span = view.end - view.start;
+	let lower = view.start;
+	let upper = view.end;
+	// Undefined keeps ordinary marker lanes free to cross and coincide.
+	if (rippleMode !== undefined) {
+		for (const time of times) {
+			if (time < original) lower = Math.max(lower, time + 1000 / fps);
+			if (time > original && !ripple) upper = Math.min(upper, time - 1000 / fps);
+		}
+	}
+	return {
+		ripple,
+		span,
+		clamp: (time: number) => frameTime(Math.min(upper, Math.max(lower, time)), fps)
+	};
+}
+
 export function zoomAt(
 	view: TimeView,
 	fraction: number,

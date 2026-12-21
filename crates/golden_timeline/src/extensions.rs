@@ -1,4 +1,8 @@
-//! Opt-in package-defined fade sampling over Golden Timeline blocks.
+//! Opt-in package-defined fields, clip tracks and fade sampling.
+
+mod binding;
+pub(crate) use binding::create_item;
+pub use binding::{TIMELINE_FIELDS, TimelineBinding, TimelineDefinition};
 
 use golden_core::{
     engine::Engine,

@@ -68,6 +68,10 @@ pub(super) fn retime(change: &ParameterValidationContext<'_>, owner: NodeId, fps
         if node.get_type() == SEQUENCE {
             continue;
         }
+        // A new frame grid makes the previous grid's subframe offsets obsolete.
+        if let Some(clip) = node.as_any().downcast_ref::<crate::nodes::ClipNode>() {
+            edits.extend(clip.reset_precision(true, true));
+        }
         if let Some(field) = owned_field(change, owner, id) {
             if !change.is_proposed(id)
                 && !matches!(

@@ -111,6 +111,11 @@ impl PreparedAuthoredType {
         &self.definition
     }
 
+    /// The verified declaration identity used for creating further instances.
+    pub fn identity(&self) -> &AuthoredTypeIdentity {
+        &self.identity
+    }
+
     /// Builds this schema as fresh, ordinary Golden Folder and Parameter nodes.
     pub fn instantiate(&self) -> NodeTree {
         self.folder_tree(self.root(), &self.definition.fields, &mut Vec::new())

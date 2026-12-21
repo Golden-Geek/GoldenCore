@@ -18,6 +18,7 @@
 		fps,
 		position,
 		cues = [],
+		ripple,
 		onview,
 		onseek,
 		oncue,
@@ -32,6 +33,7 @@
 		duration: number;
 		fps: number;
 		position: number;
+		ripple?: boolean;
 		cues?: readonly {
 			id: string;
 			time: number;
@@ -44,8 +46,14 @@
 		onseek: (time: number, phase: 'drag' | 'commit' | 'cancel') => void;
 		oncue?: (id: string) => void;
 		oncreatecue?: (time: number) => void;
-		onmovecue?: (id: string, time: number) => void;
-		onmovecuegesture?: (id: string, phase: 'drag' | 'commit' | 'cancel', time: number) => void;
+		onmovecue?: (id: string, time: number, flagY?: number, ripple?: boolean) => void;
+		onmovecuegesture?: (
+			id: string,
+			phase: 'drag' | 'commit' | 'cancel',
+			time: number,
+			flagY?: number,
+			ripple?: boolean
+		) => void;
 		onrenamecue?: (id: string, value: string) => void;
 		onremovecue?: (id: string) => void;
 		snap?: (time: number, id: string) => number;
@@ -319,6 +327,7 @@
 	</div>
 	<MarkerLane
 		label="Cue bar"
+		{ripple}
 		markers={cues}
 		{view}
 		{position}

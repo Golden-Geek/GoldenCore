@@ -8,6 +8,8 @@
 		looping,
 		magnet,
 		magnetIcon,
+		ripple = false,
+		onripple,
 		onseek,
 		onduration,
 		ondurationedit,
@@ -20,6 +22,8 @@
 		looping: boolean;
 		magnet: boolean;
 		magnetIcon?: string;
+		ripple?: boolean;
+		onripple?: (enabled: boolean) => void;
 		onseek: (value: number, phase: 'drag' | 'commit' | 'cancel') => void;
 		onduration?: (value: number) => void;
 		ondurationedit?: (value: number, phase: 'drag' | 'commit' | 'cancel') => void;
@@ -87,6 +91,17 @@
 				{:else}<svg viewBox="0 0 24 24" aria-hidden="true"><path d={control.path} /></svg>{/if}
 			</button>
 		{/each}
+		{#if onripple}
+			<button
+				aria-label="Ripple cues"
+				aria-pressed={ripple}
+				title="Ripple cues and sequence end. Hold Alt when starting a drag to invert."
+				onclick={() => onripple?.(!ripple)}>
+				<svg viewBox="0 0 24 24" aria-hidden="true">
+					<path d="M2 3h3v18H2zM7 10h8V5l8 7-8 7v-5H7z" />
+				</svg>
+			</button>
+		{/if}
 	</div>
 </div>
 
@@ -122,6 +137,7 @@
 		gap: 1px;
 	}
 	button {
+		min-width: 0;
 		display: grid;
 		place-items: center;
 		background: transparent;

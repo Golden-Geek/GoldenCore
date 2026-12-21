@@ -212,7 +212,8 @@ impl<T: Node> Engine<T> {
         }
 
         let lookup = |id| self.nodes.get(id).map(|node| node as &dyn Node);
-        let context = crate::node::UserItemCreationContext::new(self.root, &lookup);
+        let context =
+            crate::node::UserItemCreationContext::new(self.root, &lookup).with_registry(self.extension_registry());
         let tree = if node_type == AUTHORED_ROW_TYPE {
             Some(self.create_authored_collection_row(parent, "CreateCatalogItem")?)
         } else {
