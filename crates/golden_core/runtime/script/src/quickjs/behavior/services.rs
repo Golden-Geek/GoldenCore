@@ -166,6 +166,7 @@ pub(super) type ServiceSlot = Rc<RefCell<Option<ServiceTurn>>>;
 
 pub(super) struct ServiceTurn {
     host: Arc<dyn BehaviorServiceHost>,
+    pub(super) bake: bake::Queue,
     started: usize,
     pending: Vec<PendingPromise>,
 }
@@ -189,6 +190,7 @@ impl QuickJsBehavior {
         self.context.with(|ctx| {
             *self.service_turn.borrow_mut() = Some(ServiceTurn {
                 host: host.clone(),
+                bake: bake::Queue::default(),
                 started: 0,
                 pending: Vec::new(),
             });
@@ -196,6 +198,7 @@ impl QuickJsBehavior {
                 let mut jobs = MAX_PROMISE_JOBS;
                 let mut handler_result = None;
                 let mut replies = Vec::new();
+                let mut baked: Option<(Handler, Vec<u8>)> = None;
                 loop {
                     if self.cancellation.is_cancelled() {
                         return Err(BehaviorError::Cancelled);
@@ -214,6 +217,9 @@ impl QuickJsBehavior {
                                 let context = service_context(&ctx, self.service_turn.clone())?;
                                 handler_result =
                                     Some(handler.call::<_, MaybePromise>((ctx.json_parse(input)?, context))?);
+                            }
+                            if let Some((callback, bytes)) = baked.take() {
+                                callback.restore(&ctx)?.call::<_, ()>((ctx.json_parse(bytes)?,))?;
                             }
                             for (promise, reply) in replies.drain(..) {
                                 deliver(&ctx, promise, reply)?;
@@ -235,7 +241,14 @@ impl QuickJsBehavior {
                             .ok_or(BehaviorError::InvalidResult);
                     }
                     let mut turn = self.service_turn.borrow_mut();
-                    let pending = &mut turn.as_mut().expect("active service turn").pending;
+                    let active = turn.as_mut().expect("active service turn");
+                    // The package VM is suspended. Generated code receives no
+                    // outer VM objects and uses the remaining service deadline.
+                    if let Some(request) = active.bake.take() {
+                        baked = Some(request.run(deadline, host.clone(), self.cancellation.clone()));
+                        continue;
+                    }
+                    let pending = &mut active.pending;
                     if pending.is_empty() {
                         return Err(BehaviorError::GuestFault);
                     }
@@ -261,6 +274,7 @@ impl QuickJsBehavior {
 
 fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<QuickJsObject<'js>, QuickJsError> {
     let api = QuickJsObject::new(ctx.clone())?;
+    api.set("scripts", bake::api(ctx, slot.clone())?)?;
     let services = QuickJsObject::new(ctx.clone())?;
     let resolve_slot = slot.clone();
     let resolve = QuickJsFunction::new(ctx.clone(), move |ctx: QuickJsCtx<'js>, key: String, method: String| {

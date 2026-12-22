@@ -158,6 +158,10 @@ export interface ProjectObservation {
 }
 
 type ServiceContext<U extends readonly AuthorServiceRequirement[], M extends readonly PackageCommandRequirement[]> = {
+	readonly scripts: {
+		/** Run a synchronous function body twice in fresh isolated runtimes. Validate the returned JSON before use. */
+		bake(source: string, input: unknown): Promise<unknown>;
+	};
 	readonly commands: {
 		/** Dispatch the command and target selected for this service call by the trusted local caller. */
 		invoke(id: M[number]['id'], target: string): Promise<ReadonlyData<GuestCommandReceipt>>;

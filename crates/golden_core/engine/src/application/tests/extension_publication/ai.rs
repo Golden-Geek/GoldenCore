@@ -122,6 +122,60 @@ async fn ai_two_independent_packages_use_one_host() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn ai_bakes_distinct_packages_on_one_service_host_and_recovers() {
+    let profile = ServiceProfile::new();
+    let (path, path_key) = install(
+        &profile,
+        "studio.sampler",
+        true,
+        json!({"kind":"record","fields":[{"name":"body","schema":{"kind":"string","maxBytes":256}}]}),
+        br#"export default {activate(ctx) {
+            ctx.services.bind("prepare", input=>({instructions:"Sample a function",input}));
+            ctx.services.bind("finish", async ({body}, {scripts}) => {
+                try {
+                    const samples = await scripts.bake(body, [0,1,2,3]);
+                    return Array.isArray(samples) && samples.length === 4 && samples.every(Number.isFinite)
+                        ? samples.join(",") : "invalid samples";
+                } catch (issue) { return issue.code; }
+            });
+        }}"#,
+    );
+    let (labels, label_key) = install(
+        &profile,
+        "studio.titles",
+        true,
+        json!({"kind":"record","fields":[{"name":"rule","schema":{"kind":"string","maxBytes":256}}]}),
+        br#"export default {activate(ctx) {
+            ctx.services.bind("prepare", input=>({instructions:"Design a title rule",input}));
+            ctx.services.bind("finish", async ({rule}, {scripts}) => {
+                const title = await scripts.bake(rule, {name:"tide", volume:5});
+                return typeof title === "string" ? title : "invalid title";
+            });
+        }}"#,
+    );
+    let runtime = &profile.runtime;
+    for (body, expected) in [
+        ("while(true){}", "timeout"),
+        ("return { value: 1 }", "invalid samples"),
+        ("globalThis.privateState = 4; return input.map(n=>n*n)", "0,1,4,9"),
+    ] {
+        let response = runtime
+            .generate_with(&path, &path_key, br#""curve""#, |request| async move {
+                assert_eq!(request.prompt.instructions, "Sample a function");
+                Ok((json!({"body":body}).to_string(), Usage::default()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.output, expected);
+    }
+    let response = runtime.generate_with(&labels, &label_key, br#""book""#, |request| async move {
+        assert_eq!(request.prompt.instructions, "Design a title rule");
+        Ok((json!({"rule":"if ('privateState' in globalThis) throw Error(); return input.name.toUpperCase()+' '+input.volume"}).to_string(),Usage::default()))
+    }).await.unwrap();
+    assert_eq!(response.output, "TIDE 5");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn ai_requires_a_live_grant_and_cancels_pending_transport() {
     let denied = ServiceProfile::new();
     let (a, key) = palette(&denied, false);

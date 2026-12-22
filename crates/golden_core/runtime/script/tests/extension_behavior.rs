@@ -18,6 +18,137 @@ use golden_script::{
 const DOUBLE: &[u8] = include_bytes!("../../../../golden_extensions/tests/fixtures/level-package/behavior.js");
 const DEADLINE: Duration = Duration::from_secs(2);
 
+fn bake_fixture() -> (QuickJsBehavior, Arc<AwaitHost>) {
+    let behavior = QuickJsBehavior::activate_with_services(
+        br#"export default {activate(ctx) {
+            globalThis.packageOnly = 71;
+            ctx.services.bind("run", async ({source, input, twice}, {scripts}) => {
+                try {
+                    const data = await scripts.bake(source, input);
+                    if (twice) await scripts.bake("return 2", null);
+                    return {data, input, outer: packageOnly};
+                } catch (error) { return {error}; }
+            });
+        }}"#,
+        BTreeSet::new(),
+        BTreeSet::from(["run".into()]),
+        WorkerCancellation::default(),
+    )
+    .unwrap();
+    let host = Arc::new(AwaitHost {
+        parked: mpsc::channel().0,
+        cancelled: AtomicBool::new(false),
+        ready: Arc::default(),
+        dropped: Arc::default(),
+    });
+    (behavior, host)
+}
+
+#[test]
+fn bake_owns_its_globals_and_returns_detached_data() {
+    let (behavior, host) = bake_fixture();
+    let query = serde_json::json!({"source":"
+        const hidden = ['Date','performance','Atomics','SharedArrayBuffer','WeakRef','fetch','process',
+            'require','ctx','scripts','engine','packageOnly','console','std','os','setTimeout'];
+        if (hidden.some(k => k in globalThis) || 'random' in Math || this !== undefined) throw Error();
+        globalThis.packageOnly = -1;
+        input.x += 2;
+        Object.prototype.toJSON = () => 'polluted';
+        return [null, true, {x:input.x, y:Math.sin(0)}, 'ok'];
+    ", "input":{"x":4}});
+    for _ in 0..3 {
+        let output = behavior
+            .invoke_service(
+                "run",
+                query.to_string().as_bytes(),
+                2048,
+                Instant::now() + DEADLINE,
+                host.clone(),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
+            serde_json::json!({"data":[null,true,{"x":6,"y":0},"ok"],"outer":71,"input":{"x":4}})
+        );
+    }
+}
+
+#[test]
+fn bake_faults_are_bounded_and_do_not_poison_the_package() {
+    let (behavior, host) = bake_fixture();
+    let run = |source: &str, twice: bool| {
+        let query = serde_json::json!({"source":source,"input":null,"twice":twice});
+        let output = behavior
+            .invoke_service(
+                "run",
+                query.to_string().as_bytes(),
+                2048,
+                Instant::now() + DEADLINE,
+                host.clone(),
+            )
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output).unwrap()
+    };
+    for (source, code) in [
+        ("return {broken;", "script"),
+        ("return (function recurse(){ return recurse() })()", "script"),
+        ("return 'x'.repeat(24000000)", "script"),
+        ("while (true) {}", "timeout"),
+        ("return [NaN,Infinity]", "output"),
+        ("return {get value(){while(true){}}}", "output"),
+        ("const a={};a.a=a;return a", "output"),
+        ("return Array(65536)", "output"),
+        ("return Array(16384).fill(0)", "output"),
+        ("return 'x'.repeat(65535)", "output"),
+        ("return Promise.resolve(1)", "output"),
+        ("return {value:()=>1}", "output"),
+        ("return import('fs')", "output"),
+        ("Promise.resolve().then(()=>1);return 1", "output"),
+    ] {
+        let fault = run(source, false);
+        assert_eq!(fault["error"]["code"], code, "{source} => {fault}");
+        assert_eq!(run("return 5", false)["data"], 5);
+    }
+    let thrown = run("const a = 1;\nthrow Error('private source');", false);
+    assert_eq!(thrown["error"]["line"], 2, "{thrown}");
+    assert!(!thrown.to_string().contains("private"));
+    assert_eq!(run(&"x".repeat(16385), false)["error"]["code"], "input");
+    assert_eq!(run("return 1", true)["error"]["code"], "limit");
+}
+
+#[test]
+fn bake_obeys_the_parent_deadline_and_recovers() {
+    let (behavior, host) = bake_fixture();
+    let input = br#"{"source":"for(;;){}","input":0}"#;
+    let invoke = |deadline| behavior.invoke_service("run", input, 2048, deadline, host.clone());
+    assert_eq!(
+        invoke(Instant::now() + Duration::from_millis(8)),
+        Err(BehaviorError::RequestTimeout)
+    );
+    let result = invoke(Instant::now() + DEADLINE).unwrap();
+    assert!(String::from_utf8(result).unwrap().contains("timeout"));
+}
+
+#[test]
+fn bake_cancellation_discards_the_isolated_job_and_keeps_the_service_usable() {
+    let (behavior, host) = bake_fixture();
+    let stop = host.clone();
+    let signal = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(10));
+        stop.cancelled.store(true, Ordering::Release);
+    });
+    let invoke = |input: &[u8]| behavior.invoke_service("run", input, 2048, Instant::now() + DEADLINE, host.clone());
+    let result = invoke(br#"{"source":"while (true) {}","input":0}"#);
+    signal.join().unwrap();
+    assert_eq!(result, Err(BehaviorError::RequestCancelled));
+    host.cancelled.store(false, Ordering::Release);
+    let result = invoke(br#"{"source":"return input*4","input":5}"#).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result).unwrap()["data"],
+        20
+    );
+}
+
 fn activate(source: &[u8]) -> Result<QuickJsBehavior, BehaviorError> {
     QuickJsBehavior::activate(source, BTreeSet::from(["double".into()]), WorkerCancellation::default())
 }

@@ -145,6 +145,51 @@ Account tokens and API keys stay outside projects and preferences files.
 Applications using the desktop host must allow `lm_studio_models`, `ai_credentials`,
 `chatgpt_account`, `generate_ai` and `cancel_ai` for their trusted main window.
 
+### Baking generated JavaScript
+
+Service handlers can use `await context.scripts.bake(source, input)` to turn a
+short JavaScript function body into JSON. Keep the executable text out of the
+package VM. Pass only the data that the function needs. In older hosts, check
+for `context.scripts` before offering the option.
+
+```ts
+ctx.services.bind('sample', async ({ body, times }, { scripts }) => {
+    // Example body for a smooth ramp
+    // return input.map(t => t * t * (3 - 2 * t))
+    const values = await scripts.bake(body, times)
+    if (!Array.isArray(values) || values.length !== times.length ||
+        !values.every(v => Number.isFinite(v) && v >= 0 && v <= 1)) {
+        throw new Error('Expected one normalized sample per time')
+    }
+    return values
+})
+```
+
+The body runs synchronously in strict mode with one argument named `input`.
+Each pass uses a fresh QuickJS runtime without package globals, project
+handles, resource brokers, module loading, a clock or `Math.random`. Include
+a seed in the input if the algorithm needs variation. Golden compares the
+encoded result of two passes byte for byte before returning a detached copy.
+This checks repeatability on the current host. Use a package validator for
+units, bounds, identifiers and relationships before proposing edits.
+
+| Limit | Budget |
+| --- | --- |
+| Calls | One per service invocation |
+| Source | 16 KiB UTF-8 |
+| Input and output | 64 KiB JSON each |
+| Output | 16,384 values, 32 levels below the root |
+| Per pass | 8 MiB QuickJS heap, 512 KiB stack, 50 ms including setup |
+
+The enclosing service deadline and cancellation still apply. The package
+worker waits while each pass runs. Return plain JSON objects, dense arrays
+or finite JSON scalars. The encoder rejects accessors, cycles, promises and
+lossy values such as `NaN`. A rejection provides a `code` and a short
+`message`. Codes are `input`, `limit`, `runtime`, `script`, `timeout`, `output`
+and `unstable`. A script error can include one-based `line` and `column`.
+Return diagnostics through the package's declared result schema when a
+caller needs to offer a repair. Persist validated values for later use.
+
 ### Publishing and using services
 
 Use `schema` constructors when publishing a feature or service. For example,

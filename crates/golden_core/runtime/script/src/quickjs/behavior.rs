@@ -9,6 +9,7 @@ use rquickjs::{Exception, Module, Persistent, promise::MaybePromise};
 
 use super::*;
 
+mod bake;
 mod services;
 pub use services::{
     BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, DEVICE_PACKET_BYTES, PendingBehaviorService,
@@ -448,15 +449,20 @@ fn map_js<'js, T>(
 }
 
 fn behavior_position(stack: &str) -> Option<BehaviorError> {
+    let (line, column) = script_position(stack, BEHAVIOR_MODULE)?;
+    Some(BehaviorError::GuestException { line, column })
+}
+
+fn script_position(stack: &str, file: &str) -> Option<(u32, u32)> {
     stack.lines().find_map(|frame| {
         let location = frame.trim().strip_prefix("at ")?;
         let location = match location.strip_suffix(')') {
             Some(location) => location.rsplit_once(" (")?.1,
             None => location,
         };
-        let coordinates = location.strip_prefix(BEHAVIOR_MODULE)?.strip_prefix(':')?;
+        let coordinates = location.strip_prefix(file)?.strip_prefix(':')?;
         let (line, column) = coordinates.split_once(':')?;
         let (line, column) = (line.parse().ok()?, column.parse().ok()?);
-        (line > 0 && column > 0).then_some(BehaviorError::GuestException { line, column })
+        (line > 0 && column > 0).then_some((line, column))
     })
 }
