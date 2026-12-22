@@ -1053,3 +1053,120 @@ fn reject_without_edit(runtime: &ProductionRuntime<CatalogNode>, intent: UiEditI
     assert_eq!(after.history, before.history);
     assert_eq!(after.nodes, before.nodes);
 }
+
+#[test]
+fn grouped_rows_use_one_collection_scope_through_history_and_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path().join("extensions"), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let mut definition = serde_json::to_value(artifact("1.0.0", 1).manifest()).unwrap();
+    let taps = &mut definition["authoredTypes"][0]["fields"][3]["definition"];
+    taps["minRows"] = json!(0);
+    taps["folderDepth"] = json!(2);
+    taps["initialRows"] = json!(1);
+    taps["rowCanBeDisabled"] = json!(true);
+    let package = PackageArtifact::pack(
+        serde_json::from_value::<PackageManifest>(definition).unwrap(),
+        BTreeMap::new(),
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let selection = manager.stage(package.archive_bytes().to_vec()).unwrap();
+    manager.apply(ExtensionChange::Enable { selection }).unwrap();
+    let root = runtime.capture_app(|engine| engine.root).unwrap();
+    edit(&runtime, create(root, TYPE, "Drawing"));
+    let owner = || named(&runtime, "Drawing");
+    let taps = || child(&runtime, owner().node_id, "taps");
+    let group = |names: &[&str]| {
+        runtime.apply_ui_transaction(UiEditIntent::InvokeAppOperation {
+        namespace:"catalog.authored-rows".into(),operation:"group".into(),
+        payload:json!({"parent":owner().node_id,"samples":names.iter().map(|n|ParamValue::Str(n.to_string())).collect::<Vec<_>>()}),
+    },None).unwrap().acknowledgement
+    };
+    let original = taps().children;
+    for invalid in [&["A/B/C"][..], &["A/ "], &["A", "A", "B", "C"]] {
+        assert!(!group(invalid).success);
+        assert_eq!(taps().children, original);
+    }
+    let ack = group(&["A/B", "C", "A/B"]);
+    assert!(ack.success, "{ack:?}");
+    assert!(availability(&runtime, owner().uuid).is_ok());
+    let a = named(&runtime, "A");
+    let b = named(&runtime, "B");
+    let c = named(&runtime, "C");
+    assert!(!a.meta.can_be_disabled && !b.meta.can_be_disabled);
+    assert_eq!(taps().children, vec![a.node_id, c.node_id]);
+    assert_eq!(a.children, vec![b.node_id]);
+    assert_eq!(b.children.len(), 2);
+    let rows = || {
+        let id = taps().node_id;
+        runtime
+            .capture_app(move |engine| {
+                engine
+                    .authored_collection_rows(id)
+                    .map(|row| row.node_data().meta.uuid)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    let first = rows();
+    assert_eq!(first.len(), 3);
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(taps().children, original);
+    edit(&runtime, UiEditIntent::Redo);
+    assert_eq!(rows(), first);
+    let b = named(&runtime, "B");
+    let c = named(&runtime, "C");
+    let row = b.children[0];
+    reject_without_edit(&runtime, create(b.node_id, ROW, "Over budget"));
+    reject_without_edit(
+        &runtime,
+        UiEditIntent::DuplicateNode {
+            source: row,
+            new_parent: c.node_id,
+            new_prev_sibling: None,
+            initial_params: vec![],
+        },
+    );
+    edit(
+        &runtime,
+        UiEditIntent::MoveNode {
+            node: row,
+            new_parent: c.node_id,
+            new_prev_sibling: None,
+        },
+    );
+    assert_eq!(rows(), vec![first[1], first[0], first[2]]);
+    assert!(availability(&runtime, owner().uuid).is_ok());
+    let path = directory.path().join("folders.json");
+    runtime
+        .save_project(ProjectSaveRequest {
+            path: path.to_string_lossy().into(),
+            ui_state: None,
+        })
+        .unwrap();
+    runtime
+        .replace_project(ProjectReplacement {
+            engine: load_sparse_project_file::<CatalogNode, _>(&path).unwrap(),
+            project_file: UiProjectFileSpec::default(),
+            reason: "grouped collection".into(),
+            recover: false,
+        })
+        .unwrap();
+    assert!(availability(&runtime, owner().uuid).is_ok());
+    assert_eq!(rows(), vec![first[1], first[0], first[2]]);
+    let b = named(&runtime, "B");
+    edit(&runtime, UiEditIntent::RemoveNode { node: b.children[0] });
+    edit(&runtime, create(b.node_id, ROW, "New member"));
+    assert!(availability(&runtime, owner().uuid).is_ok());
+    assert_eq!(rows().len(), 3);
+    assert!(group(&[]).success);
+    assert!(taps().children.is_empty());
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(rows().len(), 3);
+}

@@ -9,7 +9,11 @@ initialRows?: number,
 /**
  * Each item uses the standard enabled state when opted in.
  */
-rowCanBeDisabled?: boolean, fields: Array<AuthoredField>, };
+rowCanBeDisabled?: boolean,
+/**
+ * Allow rows under this many organizational folders, sharing one collection budget.
+ */
+folderDepth?: number, fields: Array<AuthoredField>, };
 export type AuthoredField = { id: LocalId, label: string, help: string, required: boolean, definition: AuthoredDefinition, };
 export type AuthoredType = { id: QualifiedId, schema: number, label: string, help: string, fields: Array<AuthoredField>, };
 export type Cardinality = "single" | "multiple";

@@ -17,6 +17,7 @@ use crate::{
     parameter::{ParamValue, Parameter, ParameterChangeCheck},
 };
 
+mod groups;
 mod rows;
 pub use rows::{AuthoredFieldValue, AuthoredRowValues};
 
@@ -41,20 +42,41 @@ pub(crate) struct CollectionScope {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum AuthoredRows {
-    Collection { scope: CollectionScope, min: u32, max: u32 },
-    Row { scope: CollectionScope },
+    Collection {
+        scope: CollectionScope,
+        min: u32,
+        max: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder_depth: Option<u8>,
+    },
+    Group {
+        scope: CollectionScope,
+    },
+    Row {
+        scope: CollectionScope,
+    },
 }
 
 impl AuthoredRows {
     pub(crate) fn validate(&self) -> Result<(), String> {
         let scope = match self {
-            Self::Collection { scope, min, max } => {
-                if *max == 0 || min > max || *max >= SchemaLimits::MAXIMUM.max_authored_nodes {
+            Self::Collection {
+                scope,
+                min,
+                max,
+                folder_depth,
+            } => {
+                if folder_depth
+                    .is_some_and(|levels| *min != 0 || levels == 0 || levels >= SchemaLimits::MAXIMUM.max_schema_depth)
+                    || *max == 0
+                    || min > max
+                    || *max >= SchemaLimits::MAXIMUM.max_authored_nodes
+                {
                     return Err("invalid authored collection row bounds".into());
                 }
                 scope
             }
-            Self::Row { scope } => scope,
+            Self::Row { scope } | Self::Group { scope } => scope,
         };
         if scope.path.is_empty() || scope.path.len() > usize::from(SchemaLimits::MAXIMUM.max_schema_depth) {
             return Err("invalid authored collection declaration path".into());
@@ -71,6 +93,7 @@ struct LiveCollection<'a> {
     min: u32,
     max: u32,
     row_can_be_disabled: bool,
+    folder_depth: u8,
 }
 
 /// A checked Golden authored schema that can build fresh typed settings nodes.
@@ -157,6 +180,7 @@ impl PreparedAuthoredType {
                 max_rows,
                 initial_rows,
                 row_can_be_disabled,
+                folder_depth,
                 fields,
             } => {
                 let scope = self.scope(path);
@@ -166,6 +190,7 @@ impl PreparedAuthoredType {
                         scope: scope.clone(),
                         min: *min_rows,
                         max: *max_rows,
+                        folder_depth: *folder_depth,
                     },
                 ));
                 collection.children = (1..=initial_rows.unwrap_or(*min_rows))
@@ -303,6 +328,7 @@ fn field_matches<T: Node>(
             min_rows,
             max_rows,
             row_can_be_disabled,
+            folder_depth,
             fields,
             ..
         } => {
@@ -311,12 +337,29 @@ fn field_matches<T: Node>(
             };
             let scope_matches = |scope: &CollectionScope| scope.owner == *owner && scope.path == *path;
             if let Some(role) = folder.authored_rows()
-                && !matches!(role, AuthoredRows::Collection { scope, min, max } if scope_matches(scope) && min == min_rows && max == max_rows)
+                && !matches!(role, AuthoredRows::Collection { scope, min, max, folder_depth: levels } if levels==folder_depth && scope_matches(scope) && min == min_rows && max == max_rows)
             {
                 return false;
             }
             let mut rows = 0;
-            for row in children(engine, data.id) {
+            let mut groups = 0;
+            let levels = folder_depth.unwrap_or_default();
+            for (row, depth) in engine.collection_nodes(data.id) {
+                if let Some(AuthoredRows::Group { scope }) =
+                    engine.authored_folder(row.id()).and_then(Folder::authored_rows)
+                {
+                    groups += 1;
+                    if scope.owner != *owner
+                        || scope.path != *path
+                        || depth >= levels
+                        || groups > usize::from(levels) * (*max_rows as usize)
+                        || ordinary_group(row, false).is_none()
+                        || row.node_data().user_role != UserNodeRole::Regular
+                    {
+                        return false;
+                    }
+                    continue;
+                }
                 if rows == *max_rows {
                     return false;
                 }
@@ -390,15 +433,25 @@ impl<T: Node> Engine<T> {
                     min_rows,
                     max_rows,
                     row_can_be_disabled,
+                    folder_depth,
                     fields: nested,
                     ..
                 } => {
+                    let mut levels = folder_depth.unwrap_or_default();
+                    while let Some(Some(AuthoredRows::Group { scope })) = steps.peek().map(|f| f.authored_rows()) {
+                        if levels == 0 || *scope != definition.scope(&path) {
+                            return None;
+                        }
+                        levels -= 1;
+                        steps.next();
+                    }
                     if steps.peek().is_none() {
                         let scope = definition.scope(&path);
                         let role = AuthoredRows::Collection {
                             scope: scope.clone(),
                             min: *min_rows,
                             max: *max_rows,
+                            folder_depth: *folder_depth,
                         };
                         if folder.authored_rows().is_some_and(|persisted| persisted != &role) {
                             return None;
@@ -410,6 +463,7 @@ impl<T: Node> Engine<T> {
                             fields: nested,
                             min: *min_rows,
                             max: *max_rows,
+                            folder_depth: folder_depth.unwrap_or_default(),
                             row_can_be_disabled: row_can_be_disabled.unwrap_or(false),
                         });
                     }
@@ -463,7 +517,8 @@ impl<T: Node> Engine<T> {
     }
 
     fn authored_collection_policy(&self, parent: NodeId) -> Option<(CollectionScope, u32, u32)> {
-        if let Some(AuthoredRows::Collection { scope, min, max }) = self.authored_folder(parent)?.authored_rows() {
+        let parent = self.authored_collection_owner(parent);
+        if let Some(AuthoredRows::Collection { scope, min, max, .. }) = self.authored_folder(parent)?.authored_rows() {
             return Some((scope.clone(), *min, *max));
         }
         // Early authored objects persisted their initial folders but had no row policy.
@@ -506,6 +561,14 @@ impl<T: Node> Engine<T> {
         adding: usize,
     ) -> Result<(), EngineEditError> {
         let row = child.as_any().downcast_ref::<Folder>().and_then(Folder::authored_rows);
+        if matches!(row, Some(AuthoredRows::Group { .. })) {
+            return Err(collection_error(
+                edit_index,
+                operation,
+                parent,
+                "row folders must remain in their declared collection",
+            ));
+        }
         let is_row = matches!(row, Some(AuthoredRows::Row { .. }));
         let policy = self.authored_collection_policy(parent);
         match (policy, row) {
@@ -532,7 +595,13 @@ impl<T: Node> Engine<T> {
             (None, _) if !is_row => Ok(()),
             (Some((expected, _, max)), Some(AuthoredRows::Row { scope })) if &expected == scope => {
                 let limit = max as usize;
-                if children(self, parent).take(limit).count().saturating_add(adding) > limit {
+                if self
+                    .authored_collection_rows(self.authored_collection_owner(parent))
+                    .take(limit)
+                    .count()
+                    .saturating_add(adding)
+                    > limit
+                {
                     return Err(collection_error(
                         edit_index,
                         operation,
@@ -560,6 +629,9 @@ impl<T: Node> Engine<T> {
         removing: usize,
     ) -> Result<(), EngineEditError> {
         if let Some((_, min, _)) = self.authored_collection_policy(parent) {
+            if min == 0 {
+                return Ok(());
+            }
             let required = (min as usize).saturating_add(removing);
             if children(self, parent).take(required).count() < required {
                 return Err(collection_error(

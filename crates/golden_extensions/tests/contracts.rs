@@ -496,3 +496,25 @@ fn diagnostics_are_sorted_by_stable_structural_fields() {
     assert_eq!(forward, backward);
     assert_eq!(serde_json::to_value(&forward[0]).unwrap()["code"], "invalid_package");
 }
+
+#[test]
+fn folder_depth_is_structural_and_charges_the_worst_case_tree() {
+    let mut schema = json!({
+        "id":"studio.levels:meters", "schema":1,"label":"Meters","fields":[
+            {"id":"banks","label":"Banks","definition":{"kind":"collection","maxRows":3,"fields":[]}}
+        ]
+    });
+    let identity = |v: &serde_json::Value| serde_json::from_value::<AuthoredType>(v.clone()).unwrap().identity();
+    let flat = identity(&schema).unwrap();
+    for depth in [0, 12, 255] {
+        schema["fields"][0]["definition"]["folderDepth"] = json!(depth);
+        assert!(identity(&schema).is_err());
+    }
+    schema["fields"][0]["definition"]["folderDepth"] = json!(2);
+    assert_ne!(flat, identity(&schema).unwrap());
+    schema["fields"][0]["definition"]["minRows"] = json!(1);
+    assert!(identity(&schema).is_err());
+    schema["fields"][0]["definition"]["minRows"] = json!(0);
+    schema["fields"][0]["definition"]["maxRows"] = json!(30000);
+    assert!(identity(&schema).is_err());
+}

@@ -75,6 +75,10 @@ pub enum AuthoredDefinition {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         row_can_be_disabled: Option<bool>,
+        /// Allow rows under this many organizational folders, sharing one collection budget.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        folder_depth: Option<u8>,
         fields: Vec<AuthoredField>,
     },
 }
@@ -123,8 +127,14 @@ fn check_materialized_size(fields: &[AuthoredField], limit: u32) -> ContractResu
             let children = match &field.definition {
                 AuthoredDefinition::Parameter { .. } | AuthoredDefinition::Curve { .. } => 0,
                 AuthoredDefinition::Folder { fields, .. } => size(fields),
-                AuthoredDefinition::Collection { max_rows, fields, .. } => {
-                    u64::from(*max_rows).saturating_mul(1u64.saturating_add(size(fields)))
+                AuthoredDefinition::Collection {
+                    max_rows,
+                    fields,
+                    folder_depth,
+                    ..
+                } => {
+                    let overhead = 1 + u64::from(folder_depth.unwrap_or_default());
+                    u64::from(*max_rows).saturating_mul(overhead.saturating_add(size(fields)))
                 }
             };
             total.saturating_add(1).saturating_add(children)
@@ -166,6 +176,8 @@ enum StructuralDefinition<'a> {
         max_rows: u32,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         row_can_be_disabled: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        folder_depth: Option<u8>,
         fields: Vec<StructuralField<'a>>,
     },
 }
@@ -217,6 +229,7 @@ fn structural_fields<'a>(
                     max_rows,
                     initial_rows,
                     row_can_be_disabled,
+                    folder_depth,
                     fields,
                 } => {
                     if *max_rows == 0 || min_rows > max_rows {
@@ -231,12 +244,27 @@ fn structural_fields<'a>(
                             "initial row count must be within the collection bounds",
                         ));
                     }
+                    if folder_depth.is_some_and(|levels| {
+                        *min_rows != 0 || levels == 0 || depth.saturating_add(levels) >= max_depth
+                    }) {
+                        return Err(invalid_contract(
+                            &path,
+                            "row folders require zero minimum and a positive depth within the schema nesting limit",
+                        ));
+                    }
                     // The initial count affects creation only. Existing projects keep their rows.
                     StructuralDefinition::Collection {
                         min_rows: *min_rows,
                         max_rows: *max_rows,
                         row_can_be_disabled: row_can_be_disabled.unwrap_or(false),
-                        fields: structural_fields(fields, &path, depth + 1, max_depth, remaining)?,
+                        folder_depth: *folder_depth,
+                        fields: structural_fields(
+                            fields,
+                            &path,
+                            depth + 1 + folder_depth.unwrap_or_default(),
+                            max_depth,
+                            remaining,
+                        )?,
                     }
                 }
                 AuthoredDefinition::Parameter { default, constraints } => {

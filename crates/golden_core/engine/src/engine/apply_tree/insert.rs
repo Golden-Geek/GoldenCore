@@ -255,8 +255,8 @@ impl<T: Node> Engine<T> {
         }
 
         self.reserve_lifecycle_trees([&tree])?;
+        self.validate_authored_tree(edit_index, OP, parent, &tree)?;
         let tree = self.coerce_pending_node_tree(edit_index, OP, tree)?;
-        self.validate_authored_child(edit_index, OP, parent, &tree.node, 1)?;
         let mut inserted = Vec::new();
         let root_id = self.insert_pending_node_tree(PendingTreeInsertion {
             edit_index,
@@ -534,7 +534,9 @@ impl<T: Node> Engine<T> {
             )?;
             let mut adding = 1;
             if tree.node.user_item_kind() == crate::extensions::AUTHORED_ROW_KIND {
-                let count = row_additions.entry(item.parent).or_default();
+                let count = row_additions
+                    .entry(self.authored_collection_owner(item.parent))
+                    .or_default();
                 *count += 1;
                 adding = *count;
             }

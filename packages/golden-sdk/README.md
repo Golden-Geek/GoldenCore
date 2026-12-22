@@ -70,6 +70,21 @@ can occupy. `SchemaLimits.maxAuthoredNodes` defaults to 65,536 nodes per
 authored tree, including its root, folders, rows and parameters. Nested
 collections count at their maximum sizes even when they start empty.
 
+Set `folderDepth: 2` on a collection with `minRows: 0` to admit up to two
+levels of organizational Golden folders. Omit it for a flat collection.
+Depth participates in schema identity, nesting checks and the expanded
+node budget. Each path segment is a nonempty label up to 128 UTF-8 bytes.
+Shared prefixes create one branch. Paths are consumed when building the
+tree. Folder nodes remain non-disableable and do not replace item IDs.
+
+A host can initialize `AuthoredFieldValue::Grouped` with folder paths and
+typed rows or call `prepare_authored_grouped_append` to reuse or create a
+path. An empty path keeps a row at the root. All branches share the same
+row maximum. Use `Engine::authored_collection_rows` to read rows in
+depth-first order including disabled rows. Apply effective enablement
+when rendering. In the UI, descend through regular folders and stop at
+item roots. Nested fields inside a row belong to that row.
+
 Use `rowCanBeDisabled: true` when switching off a whole item makes sense.
 Each item gets Golden's native enabled state and the collection folder
 remains organizational. Consumers should check effective enablement.

@@ -16,11 +16,11 @@ pub(super) use expand::{
 };
 
 pub(super) fn is_embedded_authored_folder(node: &dyn Node, role: UserNodeRole) -> bool {
-    role == UserNodeRole::Regular
-        && node
-            .as_any()
-            .downcast_ref::<Folder>()
-            .is_some_and(|folder| folder.authored_type().is_some())
+    // A row folder or a row may be nested below another organizational
+    // folder. A scratch engine cannot reconstruct its collection ancestry.
+    node.as_any().downcast_ref::<Folder>().is_some_and(|folder| {
+        folder.authored_rows().is_some() || (role == UserNodeRole::Regular && folder.authored_type().is_some())
+    })
 }
 
 pub(super) fn embedded_authored_folder_baseline<T: Node>(

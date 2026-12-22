@@ -218,6 +218,25 @@ impl ProjectLifecycle for CatalogNode {
         }
         let request: Request = serde_json::from_value(payload).map_err(|error| error.to_string())?;
         match operation {
+            "group" => {
+                let mut entries = Vec::new();
+                for sample in request.samples {
+                    let ParamValue::Str(path) = sample else {
+                        return Err("expected folder path".into());
+                    };
+                    let names = if path.is_empty() {
+                        Vec::new()
+                    } else {
+                        path.split('/').map(str::to_owned).collect()
+                    };
+                    entries.push((names, AuthoredRowValues::new()));
+                }
+                let fields = AuthoredRowValues::from([("taps".parse().unwrap(), AuthoredFieldValue::Grouped(entries))]);
+                for edit in engine.prepare_authored_patch(request.parent, fields)? {
+                    engine.edits.push(edit);
+                }
+                Ok(json!(null))
+            }
             "append" => {
                 let samples = request
                     .samples

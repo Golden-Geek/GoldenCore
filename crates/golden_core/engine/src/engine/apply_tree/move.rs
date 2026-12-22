@@ -85,7 +85,9 @@ impl<T: Node> Engine<T> {
         let reparenting = old_parent != new_parent;
         self.validate_authored_removal(edit_index, OP, node, old_parent, usize::from(reparenting))?;
         if reparenting {
-            self.validate_authored_child(edit_index, OP, new_parent, item, 1)?;
+            let same_collection =
+                self.authored_collection_owner(old_parent) == self.authored_collection_owner(new_parent);
+            self.validate_authored_child(edit_index, OP, new_parent, item, usize::from(!same_collection))?;
         }
         let detached_parent = self.detach_node(edit_index, OP, node)?;
         if let Some(new_prev_sibling) = new_prev_sibling {

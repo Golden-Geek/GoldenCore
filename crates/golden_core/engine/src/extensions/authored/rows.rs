@@ -20,6 +20,9 @@ pub enum AuthoredFieldValue {
     Folder(AuthoredRowValues),
     /// Initializers for each row in the authored order.
     Collection(Vec<AuthoredRowValues>),
+    /// Assign rows to native folder paths on replacement. Paths are consumed,
+    /// never persisted as a second hierarchy. The empty path denotes a root row.
+    Grouped(Vec<(Vec<String>, AuthoredRowValues)>),
 }
 
 impl<T: Node> Engine<T> {
@@ -100,6 +103,42 @@ impl<T: Node> Engine<T> {
                 {
                     self.plan_fields(child.id(), values, params, edits)?;
                 }
+                AuthoredFieldValue::Grouped(items) => {
+                    let parent = child.id();
+                    let collection = self
+                        .checked_authored_collection(parent, "GroupAuthoredRows")
+                        .map_err(|e| e.to_string())?;
+                    if collection.folder_depth == 0 || items.len() > collection.max as usize {
+                        return Err(format!("Invalid grouped collection '{id}'"));
+                    }
+                    let mut path = collection.scope.path.clone();
+                    let mut branches = Vec::new();
+                    for (i, (names, values)) in items.into_iter().enumerate() {
+                        let mut row = collection.definition.row_tree(
+                            &format!("Row {}", i + 1),
+                            &collection.scope,
+                            collection.fields,
+                            &mut path,
+                            collection.row_can_be_disabled,
+                        );
+                        initialize(collection.definition, &mut row, collection.fields, &mut path, values)?;
+                        insert_row(&mut branches, &collection.scope, collection.folder_depth, names, row)?;
+                    }
+                    edits.extend(children(self, parent).map(|child| Edit::RemoveNode { node: child.id() }));
+                    for tree in branches {
+                        if tree.user_role == UserNodeRole::ItemRoot {
+                            edits.push(Edit::AddUserItemTrees {
+                                items: vec![UserItemTreeInsertion::new(parent, tree)],
+                            });
+                        } else {
+                            edits.push(Edit::AddNodeTree {
+                                parent,
+                                tree,
+                                prev_sibling: None,
+                            });
+                        }
+                    }
+                }
                 AuthoredFieldValue::Collection(values) => {
                     let parent = child.id();
                     let collection = self
@@ -172,7 +211,12 @@ impl<T: Node> Engine<T> {
         operation: &'static str,
     ) -> Result<NodeTree, EngineEditError> {
         let collection = self.checked_authored_collection(parent, operation)?;
-        if children(self, parent).take(collection.max as usize).count() >= collection.max as usize {
+        if self
+            .authored_collection_rows(self.authored_collection_owner(parent))
+            .take(collection.max as usize)
+            .count()
+            >= collection.max as usize
+        {
             return Err(collection_error(
                 0,
                 operation,
@@ -211,6 +255,59 @@ impl<T: Node> Engine<T> {
                 prev_sibling: self.nodes.get(parent).and_then(|node| node.node_data().last_child),
             },
         ))
+    }
+
+    /// Append to a folder path relative to the collection root. Missing folders
+    /// and the new row are inserted together, with one undo record.
+    pub fn prepare_authored_grouped_append(
+        &self,
+        parent: NodeId,
+        names: &[String],
+        label: &str,
+        values: AuthoredRowValues,
+    ) -> Result<(NodeUuid, Edit), String> {
+        let collection = self
+            .checked_authored_collection(parent, "GroupAuthoredRow")
+            .map_err(|e| e.to_string())?;
+        if parent != self.authored_collection_owner(parent) || names.len() > usize::from(collection.folder_depth) {
+            return Err("Invalid collection folder path".into());
+        }
+        let mut target = parent;
+        for (i, name) in names.iter().enumerate() {
+            let existing = children(self, target).find(|n| {
+                n.node_data().meta.label == name.trim()
+                    && self.authored_folder(n.id()).is_some_and(Folder::is_authored_row_folder)
+            });
+            if let Some(folder) = existing {
+                target = folder.id();
+                continue;
+            }
+            let row = self
+                .prepare_authored_row(parent, label, values, "GroupAuthoredRow")
+                .map_err(|e| e.to_string())?;
+            let uuid = row.node.node_data().meta.uuid;
+            let mut forest = Vec::new();
+            insert_row(
+                &mut forest,
+                &collection.scope,
+                collection.folder_depth,
+                names[i..].to_vec(),
+                row,
+            )?;
+            let tree = forest.pop().expect("non-empty path");
+            self.validate_authored_tree(0, "GroupAuthoredRow", target, &tree)
+                .map_err(|e| e.to_string())?;
+            return Ok((
+                uuid,
+                Edit::AddNodeTree {
+                    parent: target,
+                    tree,
+                    prev_sibling: None,
+                },
+            ));
+        }
+        self.prepare_authored_collection_append(target, label, values)
+            .map_err(|e| e.to_string())
     }
 
     /// Prepares all removals for one app-owned clear transaction, preserving schema minimums.
@@ -274,35 +371,69 @@ fn initialize(
                     min_rows,
                     max_rows,
                     row_can_be_disabled,
+                    folder_depth,
                     fields,
                     ..
                 },
-                AuthoredFieldValue::Collection(values),
+                kind @ (AuthoredFieldValue::Collection(_) | AuthoredFieldValue::Grouped(_)),
             ) => {
+                let values = match kind {
+                    AuthoredFieldValue::Collection(items) => {
+                        items.into_iter().map(|row| (Vec::new(), row)).collect::<Vec<_>>()
+                    }
+                    AuthoredFieldValue::Grouped(items) if folder_depth.is_some() => items,
+                    _ => return Err(format!("Collection '{id}' does not allow row folders")),
+                };
                 if !(*min_rows as usize..=*max_rows as usize).contains(&values.len()) {
                     return Err(format!("collection '{id}' requires {min_rows}..={max_rows} rows"));
                 }
                 let scope = definition.scope(path);
-                let rows = values
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, values)| {
-                        let mut row = definition.row_tree(
-                            &format!("Row {}", index + 1),
-                            &scope,
-                            fields,
-                            path,
-                            row_can_be_disabled.unwrap_or(false),
-                        );
-                        initialize(definition, &mut row, fields, path, values)?;
-                        Ok(row)
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
+                let mut rows = Vec::new();
+                for (index, (names, values)) in values.into_iter().enumerate() {
+                    let mut row = definition.row_tree(
+                        &format!("Row {}", index + 1),
+                        &scope,
+                        fields,
+                        path,
+                        row_can_be_disabled.unwrap_or(false),
+                    );
+                    initialize(definition, &mut row, fields, path, values)?;
+                    insert_row(&mut rows, &scope, folder_depth.unwrap_or_default(), names, row)?;
+                }
                 child.children = rows;
             }
             _ => return Err(format!("initializer does not match authored field '{id}'")),
         }
         path.pop();
     }
+    Ok(())
+}
+
+fn insert_row(
+    mut entries: &mut Vec<NodeTree>,
+    scope: &CollectionScope,
+    depth: u8,
+    names: Vec<String>,
+    row: NodeTree,
+) -> Result<(), String> {
+    if names.len() > usize::from(depth) {
+        return Err("Authored folder path is too deep".into());
+    }
+    for name in names {
+        let label = name.trim();
+        if label.is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
+            return Err("Invalid authored folder label".into());
+        }
+        let index = entries
+            .iter()
+            .position(|tree| tree.user_role == UserNodeRole::Regular && tree.node.node_data().meta.label == label)
+            .unwrap_or_else(|| {
+                let group = Folder::new_authored_rows(label, AuthoredRows::Group { scope: scope.clone() });
+                entries.push(NodeTree::new(group));
+                entries.len() - 1
+            });
+        entries = &mut entries[index].children;
+    }
+    entries.push(row);
     Ok(())
 }
