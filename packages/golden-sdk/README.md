@@ -65,6 +65,11 @@ starts with one item and permits removal of the final item. The initial
 count must be within the declared bounds. It only affects creation.
 Explicitly initialized or saved collections keep their own count.
 
+The host checks schema declarations separately from the space their rows
+can occupy. `SchemaLimits.maxAuthoredNodes` defaults to 65,536 nodes per
+authored tree, including its root, folders, rows and parameters. Nested
+collections count at their maximum sizes even when they start empty.
+
 Use `rowCanBeDisabled: true` when switching off a whole item makes sense.
 Each item gets Golden's native enabled state and the collection folder
 remains organizational. Consumers should check effective enablement.

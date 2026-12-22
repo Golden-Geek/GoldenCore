@@ -150,14 +150,13 @@ fn fixture_contract_validates_the_typed_proposal_and_exports_deterministically()
     let bytes = host.canonical_bytes().unwrap();
     let decoded: HostDescription = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(bytes, decoded.canonical_bytes().unwrap());
-    // Exported limits participate in host identity. An explicit old limit
-    // must still reproduce the exact earlier host description.
-    let mut previous = decoded.clone();
-    previous.limits.max_values = 4096;
-    assert_eq!(
-        previous.digest().unwrap().to_string(),
-        "72323f953756531500b04d083ed288f315602eaa9d6c759f157453ad99875776"
-    );
+    // Both independent budgets participate in host identity.
+    let mut tighter = decoded.clone();
+    tighter.limits.max_values /= 2;
+    assert_ne!(tighter.digest().unwrap(), host.digest().unwrap());
+    tighter = decoded.clone();
+    tighter.limits.max_authored_nodes /= 2;
+    assert_ne!(tighter.digest().unwrap(), host.digest().unwrap());
     assert_eq!(
         host.digest().unwrap().to_string(),
         include_str!("fixtures/level-host.sha256").trim()
@@ -458,6 +457,12 @@ fn nested_authored_collections_reserve_space_for_the_declared_maxima() {
         ]
     }))
     .unwrap();
+    // The full tree has 8322 nodes but only three field declarations.
+    assert!(definition.identity().is_ok());
+    let AuthoredDefinition::Collection { max_rows, .. } = &mut definition.fields[0].definition else {
+        unreachable!()
+    };
+    *max_rows = u32::MAX;
     assert!(
         definition
             .identity()

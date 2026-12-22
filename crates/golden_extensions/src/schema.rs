@@ -18,6 +18,8 @@ use crate::{
 pub struct SchemaLimits {
     pub max_schema_depth: u8,
     pub max_schema_fields: u32,
+    /// Root and descendants when all authored collections reach their declared capacity.
+    pub max_authored_nodes: u32,
     pub max_value_depth: u8,
     pub max_values: u32,
     pub max_payload_bytes: u32,
@@ -27,6 +29,7 @@ impl SchemaLimits {
     pub const MAXIMUM: Self = Self {
         max_schema_depth: 12,
         max_schema_fields: 4096,
+        max_authored_nodes: 65_536,
         max_value_depth: 16,
         // Every JSON value takes at least one byte. By default the byte budget
         // alone bounds cardinality. A caller can still opt into a tighter cap.
@@ -43,6 +46,7 @@ impl SchemaLimits {
                 u32::from(max.max_schema_depth),
             ),
             ("maxSchemaFields", self.max_schema_fields, max.max_schema_fields),
+            ("maxAuthoredNodes", self.max_authored_nodes, max.max_authored_nodes),
             (
                 "maxValueDepth",
                 u32::from(self.max_value_depth),

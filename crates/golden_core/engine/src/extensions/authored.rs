@@ -49,7 +49,7 @@ impl AuthoredRows {
     pub(crate) fn validate(&self) -> Result<(), String> {
         let scope = match self {
             Self::Collection { scope, min, max } => {
-                if *max == 0 || min > max || *max >= SchemaLimits::MAXIMUM.max_schema_fields {
+                if *max == 0 || min > max || *max >= SchemaLimits::MAXIMUM.max_authored_nodes {
                     return Err("invalid authored collection row bounds".into());
                 }
                 scope

@@ -432,7 +432,11 @@ export type ReferenceTargetKind = "AnyNode" | "ParameterOnly";
 export type RetirementPolicy = "cancel" | "drainSubmitted";
 export type Schema = { "kind": "boolean" } | { "kind": "integer", min: number, max: number, } | { "kind": "number", min: number | null, max: number | null, } | { "kind": "string", maxBytes: number, } | { "kind": "enum", keys: Array<LocalId>, } | { "kind": "uuid" } | { "kind": "reference", targetType: QualifiedId | null, } | { "kind": "resource", class: LocalId, } | { "kind": "record", fields: Array<Field>, } | { "kind": "taggedUnion", tag: string, variants: Array<TaggedVariant>, } | { "kind": "list", minItems: number, maxItems: number, item: Schema, } | { "kind": "packedArray", element: PackedScalar, minItems: number, maxItems: number, } | { "kind": "named", id: LocalId, };
 export type SchemaDocument = { root: Schema, definitions: Array<NamedSchema>, };
-export type SchemaLimits = { maxSchemaDepth: number, maxSchemaFields: number, maxValueDepth: number, maxValues: number, maxPayloadBytes: number, };
+export type SchemaLimits = { maxSchemaDepth: number, maxSchemaFields: number,
+/**
+ * Root and descendants when all authored collections reach their declared capacity.
+ */
+maxAuthoredNodes: number, maxValueDepth: number, maxValues: number, maxPayloadBytes: number, };
 export type SelectionScope = "none" | "project" | "item" | "editor";
 export type ServiceAvailability = { key: ContractKey, method: LocalId, status: ServiceAvailabilityStatus, };
 export type ServiceAvailabilityStatus = { "kind": "available", generation: WireCounter, } | { "kind": "unavailable" } | { "kind": "permissionDenied" };

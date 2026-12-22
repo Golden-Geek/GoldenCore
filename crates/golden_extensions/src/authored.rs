@@ -105,14 +105,14 @@ impl AuthoredType {
             SchemaLimits::MAXIMUM.max_schema_depth,
             &mut count,
         )?;
-        check_materialized_size(&self.fields, SchemaLimits::MAXIMUM.max_schema_fields)?;
+        check_materialized_size(&self.fields, SchemaLimits::MAXIMUM.max_authored_nodes)?;
         Ok(ContentDigest::hash(&canonical_serialized(&fields)?))
     }
 
     pub(crate) fn checked_fields(&self, limits: SchemaLimits) -> ContractResult<u32> {
         let mut count = limits.max_schema_fields;
         structural_fields(&self.fields, "/fields", 1, limits.max_schema_depth, &mut count)?;
-        check_materialized_size(&self.fields, limits.max_schema_fields)?;
+        check_materialized_size(&self.fields, limits.max_authored_nodes)?;
         Ok(limits.max_schema_fields - count)
     }
 }
@@ -133,7 +133,7 @@ fn check_materialized_size(fields: &[AuthoredField], limit: u32) -> ContractResu
     if size(fields) >= u64::from(limit) {
         return Err(invalid_contract(
             "/fields",
-            "expanded authored tree exceeds the host field limit",
+            "expanded authored tree exceeds the host node budget",
         ));
     }
     Ok(())

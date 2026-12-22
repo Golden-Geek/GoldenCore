@@ -536,6 +536,35 @@ fn offline_report_checks_platform_variants_and_host_archive_limits() {
 }
 
 #[test]
+fn expanded_nodes_have_a_separate_inclusive_budget() {
+    let mut definition = manifest();
+    definition.authored_types.push(
+        serde_json::from_value(json!({
+            "id":"studio.levels:meters", "schema":1, "label":"Meters", "fields":[
+                {"id":"banks", "label":"Banks","definition":{"kind":"collection","maxRows":2500,"fields":[
+                    {"id":"value", "label":"Level","definition":{"kind":"parameter","default":{"Float":3.0}}}
+                ]}}
+            ]
+        }))
+        .unwrap(),
+    );
+    // Root, collection, then 2500 rows with one parameter each.
+    let mut limits = SchemaLimits {
+        max_authored_nodes: 5002,
+        ..SchemaLimits::default()
+    };
+    definition.check(limits).unwrap();
+    limits.max_authored_nodes -= 1;
+    assert!(
+        definition
+            .check(limits)
+            .unwrap_err()
+            .message
+            .contains("expanded authored tree")
+    );
+}
+
+#[test]
 fn published_schema_fields_share_one_package_budget() {
     let mut definition = manifest();
     definition.requires.clear();
