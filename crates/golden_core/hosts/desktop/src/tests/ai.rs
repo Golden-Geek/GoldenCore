@@ -19,16 +19,24 @@ fn ai_local_completion_rejects_truncation_and_unsupported_vision() {
         name: "Text".into(),
         vision: false,
         loaded: true,
+        can_skip_reasoning: false,
     };
-    let text = lm_studio::completion(&model, 128, sample(), &[]).unwrap();
+    let text = lm_studio::completion(&model, 128, true, sample(), &[]).unwrap();
     assert_eq!(text["model"], "studio/text");
     assert_eq!(text["response_format"]["json_schema"]["schema"], sample().schema);
     assert_eq!(text["messages"][1]["content"], "Choose the number 7.");
     assert_eq!(text["max_tokens"], 128);
+    assert!(text.get("reasoning_effort").is_none());
+    model.can_skip_reasoning = true;
+    let default_effort = lm_studio::completion(&model, 128, false, sample(), &[]).unwrap();
+    assert_eq!(text, default_effort);
+    let fast = lm_studio::completion(&model, 128, true, sample(), &[]).unwrap();
+    assert_eq!(fast["reasoning_effort"], "none");
     let images = [vec![255, 216, 255, 1]];
-    assert!(lm_studio::completion(&model, 128, sample(), &images).is_err());
+    assert!(lm_studio::completion(&model, 128, true, sample(), &images).is_err());
     model.vision = true;
-    let image = lm_studio::completion(&model, 128, sample(), &images).unwrap();
+    let image = lm_studio::completion(&model, 128, true, sample(), &images).unwrap();
+    assert_eq!(image["reasoning_effort"], "none");
     assert_eq!(
         image["messages"][1]["content"][0]["image_url"]["url"],
         "data:image/jpeg;base64,/9j/AQ=="
@@ -48,7 +56,7 @@ async fn ai_generate_local_answer() {
     let key = std::env::var("GOLDEN_TEST_LM_MODEL").expect("Select an installed model before running this test");
     let (output, usage) = lm_studio::LocalServer::new(1234)
         .unwrap()
-        .generate(&key, 1024, sample(), &[])
+        .generate(&key, 1024, false, sample(), &[])
         .await
         .unwrap();
     assert_eq!(
@@ -86,11 +94,13 @@ fn ai_lm_studio_distinguishes_loaded_vision_and_embedding_models() {
     let list=lm_studio::parse(br#"{"models":[
         {"type":"embedding","key":"embed"},
         {"type":"llm","key":"publisher/text","loaded_instances":[]},
-        {"type":"llm","key":"publisher/vision","display_name":"Vision","capabilities":{"vision":true},"loaded_instances":[{"id":"vl"}]}
+        {"type":"llm","key":"publisher/vision","display_name":"Vision","capabilities":{"vision":true,"reasoning":{"allowed_options":["off","on"]}},"loaded_instances":[{"id":"vl"}]}
     ]}"#).unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].name, "Vision");
     assert!(list[0].loaded && list[0].vision);
+    assert!(list[0].can_skip_reasoning);
+    assert!(!list[1].can_skip_reasoning);
     assert_eq!(list[1].key, "publisher/text");
     assert!(!list[1].loaded && !list[1].vision);
     assert!(

@@ -43,6 +43,11 @@ pub(super) fn tree() -> NodeTree {
         let mut connection = NodeTree::new(app_data_folder(label, id));
         if id == "lm_studio" {
             connection.push_child(integer("port", "Server Port", 1234, 65535.0));
+            connection.push_child(NodeTree::new(setting(
+                "skip_reasoning",
+                "Skip Reasoning",
+                ParamValue::Bool(false),
+            )));
         }
         connection.push_child(NodeTree::new(setting("model", "Model", ParamValue::Str(String::new()))));
         folder.push_child(connection);

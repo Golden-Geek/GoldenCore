@@ -39,6 +39,7 @@ pub struct LocalAiModel {
     pub name: String,
     pub vision: bool,
     pub loaded: bool,
+    pub can_skip_reasoning: bool,
 }
 
 /// Opaque registration handles and display labels. No tokens or provider identifiers cross IPC.

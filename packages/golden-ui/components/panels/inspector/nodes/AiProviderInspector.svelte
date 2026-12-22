@@ -135,6 +135,12 @@
 			{#if currentModel && !currentModel.vision}
 				<span>Visual review needs a vision model.</span>
 			{/if}
+			{#if currentModel}
+				<span
+					>{currentModel.canSkipReasoning
+						? 'Skip Reasoning can save tokens. Check the result for accuracy.'
+						: 'Skip Reasoning has no effect on this model.'}</span>
+			{/if}
 		{:else}
 			<div class="row">
 				<input

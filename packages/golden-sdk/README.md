@@ -141,7 +141,10 @@ can include at most eight frames and must never capture the workbench itself.
 On Windows, choose a provider under **Preferences → AI Providers**. LM Studio
 uses the local server on port 1234 by default. Refresh the list after installing
 a model. Only language models appear, and the picker indicates vision support
-and load state. No cloud provider is used as a fallback. For ChatGPT, expand
+and load state. **Skip Reasoning** is off by default. Turn it on to request
+shorter responses from local models that support disabling reasoning. This
+can save tokens at the cost of accuracy. Other models keep their own defaults.
+No cloud provider is used as a fallback. For ChatGPT, expand
 the account folder, choose **Continue with ChatGPT**, finish in the system
 browser, and select an available model. Use **Manage usage** to review plan
 limits. The optional OpenAI API and Claude API connections use separate keys.

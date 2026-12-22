@@ -109,6 +109,7 @@ struct Preferences {
     model: String,
     tokens: u32,
     port: Option<u16>,
+    skip_reasoning: bool,
 }
 
 fn preferences<T: ProjectLifecycle>(runtime: &ProductionRuntime<T>) -> Result<Preferences, String> {
@@ -137,6 +138,7 @@ fn preferences<T: ProjectLifecycle>(runtime: &ProductionRuntime<T>) -> Result<Pr
                 model: model.trim().to_owned(),
                 tokens: u32::try_from(*tokens).ok()?,
                 port,
+                skip_reasoning: matches!(value(connection, "skip_reasoning"), Some(ParamValue::Bool(true))),
             })
         })
         .map_err(|_| "Could not read the AI provider settings.")?
@@ -249,7 +251,7 @@ async fn run<T: ProjectLifecycle>(
                     }
                 }
                 Route::Local(local) => local
-                    .generate(&prefs.model, prefs.tokens, request, images)
+                    .generate(&prefs.model, prefs.tokens, prefs.skip_reasoning, request, images)
                     .await
                     .map_err(|message| {
                         Box::new(Diagnostic::new(

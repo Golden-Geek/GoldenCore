@@ -51,6 +51,7 @@ impl LocalServer {
         &self,
         key: &str,
         max_tokens: u32,
+        skip_reasoning: bool,
         request: Request,
         images: &[Vec<u8>],
     ) -> Result<(String, Usage), String> {
@@ -59,7 +60,7 @@ impl LocalServer {
             .iter()
             .find(|item| item.key == key)
             .ok_or("Select an available language model in LM Studio preferences.")?;
-        let payload = completion(model, max_tokens, request, images)?;
+        let payload = completion(model, max_tokens, skip_reasoning, request, images)?;
         let response = self
             .client
             .post(format!("{}/v1/chat/completions", self.origin))
@@ -101,6 +102,7 @@ async fn body(mut response: Response) -> Result<Vec<u8>, String> {
 pub(super) fn completion(
     model: &Model,
     max_tokens: u32,
+    skip_reasoning: bool,
     request: Request,
     images: &[Vec<u8>],
 ) -> Result<Value, String> {
@@ -131,12 +133,16 @@ pub(super) fn completion(
         content.push(json!({"type":"text","text":request.prompt.input}));
         Value::Array(content)
     };
-    Ok(json!({
+    let mut payload = json!({
         "model":model.key,
         "messages":[{"role":"system","content":request.prompt.instructions},{"role":"user","content":input}],
         "max_tokens":max_tokens, "stream":false,
         "response_format":{"type":"json_schema","json_schema":{"name":"result","strict":true,"schema":request.schema}}
-    }))
+    });
+    if skip_reasoning && model.can_skip_reasoning {
+        payload["reasoning_effort"] = json!("none");
+    }
+    Ok(payload)
 }
 
 pub(super) fn result(bytes: &[u8]) -> Result<(String, Usage), String> {
@@ -181,6 +187,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Model>, String> {
                 .unwrap_or(key)
                 .into(),
             vision: row["capabilities"]["vision"].as_bool().unwrap_or(false),
+            can_skip_reasoning: row["capabilities"]["reasoning"]["allowed_options"]
+                .as_array()
+                .is_some_and(|options| options.iter().any(|option| option == "off")),
             loaded: row["loaded_instances"]
                 .as_array()
                 .is_some_and(|instances| !instances.is_empty()),
