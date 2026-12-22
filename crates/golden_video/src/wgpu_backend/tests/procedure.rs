@@ -3,7 +3,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use golden_time::{Clock, MonotonicTime, PlaybackRate, ShowPosition, TimeAuthority, TimeError};
 
 use super::super::*;
-use crate::plan::{PlanError, PlanLimits, PlanOutput, ProcedureRaster, RasterParameters, RenderPass, RenderPlan};
+use crate::image::{ImageData, ImageStream};
+use crate::plan::{
+    ExternalTexture, PlanError, PlanLimits, PlanOutput, ProcedureRaster, RasterParameters, RenderPass, RenderPlan,
+};
 use crate::procedure::{Procedure, ProcedureBlend, ProcedureLayout, ProcedureProgram};
 use crate::readback::readback_channel;
 use crate::runtime::{GenerationId, PlanRevision, ProjectEpoch};
@@ -50,6 +53,15 @@ fn plan_with_texture(
     override_prefix: RasterParameters,
     textured: bool,
 ) -> Result<CompiledPlan, PlanError> {
+    plan_with_inputs(owner, override_prefix, textured, Vec::new())
+}
+
+fn plan_with_inputs(
+    owner: RenderOperation,
+    override_prefix: RasterParameters,
+    textured: bool,
+    external_textures: Vec<ExternalTexture>,
+) -> Result<CompiledPlan, PlanError> {
     let pass = |id, operation| RenderPass {
         id: PassId::new(id).unwrap(),
         output: TextureId::new(id).unwrap(),
@@ -79,6 +91,7 @@ fn plan_with_texture(
                 source: TextureId::new(id).unwrap(),
             })
             .collect(),
+        external_textures,
         ..Default::default()
     };
     if textured {
@@ -377,12 +390,22 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
         };
         let bytes = backend.resource_bytes(plan).unwrap();
         // Two output image textures and their readback staging, one 16-byte pool, two 48-byte uniform blocks.
+        let inputs = plan
+            .external_textures()
+            .iter()
+            .map(|external| {
+                assert_eq!(external.descriptor.format, PixelFormat::Rgba32Float);
+                // The test texture occupies two rows of 256-byte staging per admitted frame.
+                2 * 2 * 256 + 2 * 2 * 16
+            })
+            .sum::<u64>();
         assert_eq!(
             bytes,
             2 * (8 * 8 * 4 + Capture::resource_bytes(extent()))
                 + 16
                 + 2 * 48
                 + (plan.passes().len() as u64 - 2) * 8 * 8 * 4
+                + inputs
         );
         backend
             .prepare(
@@ -474,7 +497,7 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
     let mut inputs = [None; crate::procedure::MAX_PROCEDURE_TEXTURES];
     inputs[15] = TextureId::new(3);
     let operation = RenderOperation::Procedure(invocation(program, true, 2).with_compute_textures(inputs));
-    let textured = plan_with_texture(operation, prefix, true).unwrap();
+    let textured = plan_with_texture(operation, prefix.clone(), true).unwrap();
     let resources = prepare(&mut backend, &textured, project, 6);
     // Both views read the same compute result, including the transparent fallback sample.
     // The source is RGBA8 and round-trips through that format before the compute load.
@@ -485,4 +508,48 @@ fn portable_procedure_shares_one_gpu_pool_and_step_across_two_views() {
         120,
         [96.0 / 255.0, 0.125, 0.5, 0.0],
     );
+
+    // Sample the second row to exercise row padding and preserve components outside
+    // [0, 1], including W. A missing stream sample must clear the previous contents.
+    let descriptor = TextureDescriptor {
+        extent: Extent2D::new(2, 2).unwrap(),
+        format: PixelFormat::Rgba32Float,
+        color_encoding: ColorEncoding::Linear,
+        alpha_mode: AlphaMode::Opaque,
+    };
+    let stream = ImageStream::new(descriptor);
+    let publish = |x: f32, w: f32| {
+        let samples = [[0.; 4], [0.; 4], [0.; 4], [x, 0., 0., w]];
+        let bytes = samples.into_iter().flatten().flat_map(f32::to_le_bytes).collect();
+        stream
+            .publish(Some(ImageData::new(descriptor, bytes).unwrap()))
+            .unwrap();
+    };
+    let program = textured_fixture()
+        .replace(
+            "textureLoad(current, vec2i(0), 0).r",
+            "abs(textureLoad(current, vec2i(1), 0).r) * 0.125 + textureLoad(current, vec2i(1), 0).a * 0.25",
+        )
+        .replace("else { pool[tid.x].x += 0.125; }", "");
+    let program = program.replace("if uniforms[0].w > 0.0 { ", "{ ");
+    let program = ProcedureProgram::compile_wgsl(&program).unwrap();
+    let operation = RenderOperation::Procedure(invocation(program, false, 3).with_compute_textures(inputs));
+    let data = plan_with_inputs(
+        operation,
+        prefix,
+        false,
+        vec![ExternalTexture {
+            id: TextureId::new(3).unwrap(),
+            descriptor,
+            source: Some(ExternalSource::Frames(stream.clone())),
+        }],
+    )
+    .unwrap();
+    publish(-2.0, 0.25);
+    let resources = prepare(&mut backend, &data, project, 7);
+    submit(&mut backend, &data, &resources, 140, [0.3125, 0.125, 0.5, 0.0]);
+    publish(4.0, 0.5);
+    submit(&mut backend, &data, &resources, 160, [0.625, 0.125, 0.5, 0.0]);
+    stream.publish(None).unwrap();
+    submit(&mut backend, &data, &resources, 180, [0.0, 0.125, 0.5, 0.0]);
 }

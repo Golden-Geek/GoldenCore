@@ -19,7 +19,7 @@ pub(super) struct Update {
 
 impl Stream {
     pub fn new(gpu: &wgpu::Device, pipelines: &Pipelines, source: ImageStream) -> Self {
-        let texture = ImageTexture::new(gpu, pipelines, source.descriptor().extent);
+        let texture = ImageTexture::new(gpu, pipelines, source.descriptor());
         Self {
             source,
             texture,

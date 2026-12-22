@@ -39,12 +39,19 @@ impl Capture {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Native-size capture should select the source texel exactly. A linear
+        // sample can mix adjacent texels during the final sRGB conversion.
+        let filter = if source.texture().size() == pipeline::size(extent) {
+            SampleFilter::Nearest
+        } else {
+            SampleFilter::Linear
+        };
         Self {
             extent,
             target,
             view,
             staging,
-            source: pipelines.bind(device, source, SampleFilter::Linear),
+            source: pipelines.bind(device, source, filter),
             idle: Arc::new(AtomicBool::new(true)),
             frames: frames.clone(),
         }
