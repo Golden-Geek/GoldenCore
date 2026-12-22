@@ -34,6 +34,10 @@ pub(super) struct ImageTexture {
 }
 
 impl ImageTexture {
+    pub const DATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+    pub const DATA_USAGES: wgpu::TextureUsages =
+        wgpu::TextureUsages::COPY_DST.union(wgpu::TextureUsages::TEXTURE_BINDING);
+
     pub fn accepts(descriptor: TextureDescriptor) -> bool {
         Self::is_data(descriptor)
             || (descriptor.format == PixelFormat::Rgba8Unorm
@@ -81,12 +85,16 @@ impl ImageTexture {
         let extent = descriptor.extent;
         if Self::is_data(descriptor) {
             // Procedural textures carry four independent floats, including the fourth component.
-            let texture = pipeline::texture(
-                gpu,
-                extent,
-                wgpu::TextureFormat::Rgba32Float,
-                wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            );
+            let texture = gpu.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Golden Video procedural data"),
+                size: pipeline::size(extent),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: Self::DATA_FORMAT,
+                usage: Self::DATA_USAGES,
+                view_formats: &[],
+            });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             return Self {
                 descriptor,
@@ -127,6 +135,19 @@ impl ImageTexture {
 
     pub fn view(&self) -> &wgpu::TextureView {
         &self.view
+    }
+
+    pub fn prepare_clear(&self, gpu: &wgpu::Device) -> Option<wgpu::Buffer> {
+        // Copy zeroes into data textures so they can be sampled on adapters
+        // that cannot use their format as a color attachment.
+        Self::is_data(self.descriptor).then(|| {
+            gpu.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Golden Video procedural data clear"),
+                size: Self::staging_bytes(self.descriptor),
+                usage: wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        })
     }
 
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines, staging: Option<&wgpu::Buffer>) {

@@ -332,14 +332,8 @@ impl Backend for WgpuBackend {
                 return Err(BackendError::UnsupportedPlan);
             }
             if ImageTexture::is_data(external.descriptor) {
-                let features = device
-                    .adapter
-                    .get_texture_format_features(wgpu::TextureFormat::Rgba32Float);
-                if !features.allowed_usages.contains(
-                    wgpu::TextureUsages::COPY_DST
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                ) {
+                let features = device.adapter.get_texture_format_features(ImageTexture::DATA_FORMAT);
+                if !features.allowed_usages.contains(ImageTexture::DATA_USAGES) {
                     return Err(BackendError::UnsupportedPlan);
                 }
                 data_inputs.insert(external.id);

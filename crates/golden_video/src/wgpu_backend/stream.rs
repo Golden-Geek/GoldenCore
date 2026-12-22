@@ -39,11 +39,10 @@ impl Stream {
         else {
             return Ok(None);
         };
-        let staging = sample
-            .image
-            .as_deref()
-            .map(|image| ImageTexture::prepare(gpu, image))
-            .transpose()?;
+        let staging = match sample.image.as_deref() {
+            Some(image) => Some(ImageTexture::prepare(gpu, image)?),
+            None => self.texture.prepare_clear(gpu),
+        };
         Ok(Some(Update {
             sequence: sample.sequence,
             staging,
