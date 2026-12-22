@@ -696,7 +696,7 @@ impl Backend for WgpuBackend {
         let updates = resources
             .streams
             .iter()
-            .map(|stream| stream.prepare(&device.gpu))
+            .map(|stream| stream.prepare(&device.gpu, now))
             .collect::<Result<Vec<_>, _>>()?;
         #[cfg(any(
             all(target_os = "linux", feature = "web-linux-import"),

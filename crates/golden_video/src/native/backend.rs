@@ -821,7 +821,7 @@ impl D3d11Backend {
             resources.content_time.set(Some((time, input_instant)));
             plan.external_textures()
         };
-        let observations = input_observation::capture(sources, input_instant, |id| {
+        let observations = input_observation::capture(sources, time, input_instant, |id| {
             prior_content.map(|(_, at)| (resources.textures[&id].image_visible.get(), at))
         });
         for (external, observed) in sources.iter().zip(observations) {

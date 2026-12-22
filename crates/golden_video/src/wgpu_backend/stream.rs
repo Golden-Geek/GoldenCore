@@ -31,10 +31,10 @@ impl Stream {
         self.texture.view()
     }
 
-    pub fn prepare(&self, gpu: &wgpu::Device) -> Result<Option<Update>, BackendError> {
+    pub fn prepare(&self, gpu: &wgpu::Device, time: golden_time::TimeSnapshot) -> Result<Option<Update>, BackendError> {
         let Some(sample) = self
             .source
-            .sample()
+            .sample_at(time)
             .filter(|sample| Some(sample.sequence) != self.sequence.get())
         else {
             return Ok(None);

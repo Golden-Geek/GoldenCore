@@ -2,6 +2,8 @@
 use super::ImageData;
 use crate::TextureDescriptor;
 use crate::scheduling::FrameWindow;
+use golden_time::TimeSnapshot;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -21,13 +23,31 @@ pub struct FramePublication {
     pub published_at: Instant,
 }
 
-/// A bounded latest-image source shared by decoded-frame producers and render generations.
-/// Pixel storage is admitted by the producer; this slot retains at most one image.
+/// A fixed-layout input evaluated at the same content time as procedure parameters.
+/// Implementations run on the renderer. Use only bounded, nonblocking work on
+/// immutable app data, with no IO or access to the live document.
+pub trait FrameImageSource: Send + Sync {
+    /// A nonzero content key and immutable pixels. Equal keys on one source must
+    /// identify identical bytes, including after seeks. None holds the last upload.
+    fn sample(&self, time: TimeSnapshot) -> Option<(NonZeroU64, Arc<ImageData>)>;
+
+    /// Conservative size of this sampler, including retained allocations.
+    fn retained_bytes(&self) -> usize;
+}
+
+#[derive(Clone)]
+enum Source {
+    Published(Arc<Mutex<State>>),
+    Sampled(Arc<dyn FrameImageSource>),
+}
+
+/// A bounded source shared by render generations. Published streams retain
+/// at most one image. Sampled streams provide immutable per-frame observations.
 #[derive(Clone)]
 pub struct ImageStream {
     id: uuid::Uuid,
     descriptor: TextureDescriptor,
-    state: Arc<Mutex<State>>,
+    source: Source,
 }
 impl std::fmt::Debug for ImageStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -38,7 +58,7 @@ impl std::fmt::Debug for ImageStream {
 }
 /// One coherent observation. None image means withdraw the previous pixels.
 pub struct StreamSample {
-    /// Monotonic publication identity, including withdrawals.
+    /// Monotonic publication identity including withdrawals, or a sampled content key.
     pub sequence: u64,
     /// Immutable tightly packed software image, owned independently of its decoder.
     pub image: Option<Arc<ImageData>>,
@@ -51,7 +71,16 @@ impl ImageStream {
         Self {
             id: uuid::Uuid::new_v4(),
             descriptor,
-            state: Default::default(),
+            source: Source::Published(Default::default()),
+        }
+    }
+
+    /// Create a renderer-sampled stream. Publication is disabled for this lifetime.
+    pub fn sampled(descriptor: TextureDescriptor, source: Arc<dyn FrameImageSource>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            descriptor,
+            source: Source::Sampled(source),
         }
     }
     /// The immutable storage/color contract installed with a render plan.
@@ -88,7 +117,10 @@ impl ImageStream {
         {
             return Err("stream image descriptor changed");
         }
-        let mut state = self.state.lock().map_err(|_| "image stream poisoned")?;
+        let Source::Published(slot) = &self.source else {
+            return Err("cannot publish to a sampled stream");
+        };
+        let mut state = slot.lock().map_err(|_| "image stream poisoned")?;
         let sequence = state.sequence.checked_add(1).ok_or("image stream sequence exhausted")?;
         let frame = window.map(|window| FramePublication {
             window,
@@ -100,16 +132,37 @@ impl ImageStream {
         drop(state);
         Ok(old)
     }
-    /// Render-worker observation. None means contention: retain the last uploaded pixels.
+    /// Observe a published image. None means contention or a source requiring frame time.
     pub fn sample(&self) -> Option<StreamSample> {
-        let state = self.state.try_lock().ok()?;
+        let Source::Published(slot) = &self.source else {
+            return None;
+        };
+        let state = slot.try_lock().ok()?;
         Some(StreamSample {
             sequence: state.sequence,
             image: state.image.clone(),
             frame: state.frame,
         })
     }
+    /// Observe the content frame. An incompatible descriptor cannot be uploaded
+    /// into the admitted texture, so retain the previous image in that case.
+    pub fn sample_at(&self, time: TimeSnapshot) -> Option<StreamSample> {
+        let Source::Sampled(source) = &self.source else {
+            return self.sample();
+        };
+        let (key, image) = source.sample(time)?;
+        (image.descriptor() == self.descriptor).then_some(StreamSample {
+            sequence: key.get(),
+            image: Some(image),
+            frame: None,
+        })
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<State>() + 2 * std::mem::size_of::<usize>()
+        let retained = match &self.source {
+            Source::Published(_) => std::mem::size_of::<Mutex<State>>(),
+            Source::Sampled(source) => source.retained_bytes(),
+        };
+        retained.saturating_add(2 * std::mem::size_of::<usize>())
     }
 }

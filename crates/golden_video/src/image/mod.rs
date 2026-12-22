@@ -17,7 +17,7 @@ pub use crossfade::crossfade_srgba8;
 pub use font::FontAtlas;
 pub(crate) use storage::StorageLease;
 pub use storage::{ImageStorageAllocation, ImageStorageBudget};
-pub use stream::{FramePublication, ImageStream, StreamSample};
+pub use stream::{FrameImageSource, FramePublication, ImageStream, StreamSample};
 #[cfg(all(windows, feature = "d3d11"))]
 pub use subtitle::{SubtitleRasterError, SubtitleRasterizer, SubtitleStyle};
 

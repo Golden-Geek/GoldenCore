@@ -21,6 +21,7 @@ pub(super) enum Observation<'a> {
 
 pub(super) fn capture(
     sources: &[ExternalTexture],
+    time: golden_time::TimeSnapshot,
     instant: Instant,
     last_committed: impl Fn(TextureId) -> Option<(u64, Instant)>,
 ) -> impl ExactSizeIterator<Item = Observation<'_>> {
@@ -36,7 +37,7 @@ pub(super) fn capture(
             },
             Some(ExternalSource::Frames(stream)) => Observation::Image(ImageObservation {
                 stream,
-                sample: stream.sample(),
+                sample: stream.sample_at(time),
             }),
             _ => Observation::Other,
         })

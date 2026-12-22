@@ -4,6 +4,14 @@ use crate::plan::{ExternalSource, ExternalTexture};
 use crate::{AlphaMode, ColorEncoding, Extent2D, PixelFormat, TextureDescriptor, TextureId};
 use std::{sync::Arc, time::Instant};
 
+fn time() -> golden_time::TimeSnapshot {
+    use golden_time::{PlaybackRate, ShowPosition, SystemClock, TimeAuthority};
+    TimeAuthority::new(SystemClock::new(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL)
+        .unwrap()
+        .sample()
+        .unwrap()
+}
+
 fn descriptor() -> TextureDescriptor {
     TextureDescriptor {
         extent: Extent2D::new(2, 1).unwrap(),
@@ -28,7 +36,7 @@ fn cpu_input_observation_retains_immutable_pixels_until_the_frame_consumes_them(
         .unwrap();
     let weak = Arc::downgrade(&stream.sample().unwrap().image.unwrap());
     let external = source(&stream);
-    let mut observed = capture(&external, Instant::now(), |_| None);
+    let mut observed = capture(&external, time(), Instant::now(), |_| None);
     stream
         .publish(Some(ImageData::new(descriptor(), vec![9; 8]).unwrap()))
         .unwrap();
@@ -54,7 +62,7 @@ fn captured_withdrawal_cannot_be_replaced_by_a_later_publication_in_the_same_fra
     let stream = ImageStream::new(descriptor());
     stream.publish(None).unwrap();
     let external = source(&stream);
-    let mut observed = capture(&external, Instant::now(), |_| None);
+    let mut observed = capture(&external, time(), Instant::now(), |_| None);
     stream
         .publish(Some(ImageData::new(descriptor(), vec![9; 8]).unwrap()))
         .unwrap();

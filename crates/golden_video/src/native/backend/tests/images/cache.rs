@@ -4,6 +4,57 @@ use crate::native::{DiagnosticDelivery, DiagnosticEvent, DiagnosticsConfig, Outp
 use crate::plan::{BlitRegion, Layer, OpacityEnvelope, RegionPlacement, UnitRect};
 use std::num::NonZeroUsize;
 
+#[test]
+#[ignore = "requires Windows D3D11 hardware"]
+fn hardware_sampled_frame_input_follows_content_time_on_one_plan() {
+    use std::{num::NonZeroU64, sync::Arc};
+    struct Pair([Arc<ImageData>; 2]);
+    impl crate::image::FrameImageSource for Pair {
+        fn sample(&self, time: TimeSnapshot) -> Option<(NonZeroU64, Arc<ImageData>)> {
+            let index = usize::from(time.show_position().as_nanos() >= 100);
+            Some((NonZeroU64::new(index as u64 + 1)?, self.0[index].clone()))
+        }
+        fn retained_bytes(&self) -> usize {
+            1024
+        }
+    }
+    let desc = descriptor(2, ColorEncoding::Srgb, AlphaMode::Straight);
+    let at = |ns| {
+        TimeAuthority::new(SystemClock::new(), ShowPosition::from_nanos(ns), PlaybackRate::PAUSED)
+            .unwrap()
+            .sample()
+            .unwrap()
+    };
+    let colors = [[255, 0, 0, 255], [0, 255, 0, 255]];
+    let source = Arc::new(Pair(
+        colors.map(|pixel| Arc::new(ImageData::new(desc, pixel.repeat(2)).unwrap())),
+    ));
+    let stream = ImageStream::sampled(desc, source);
+    let gpus = adapters()
+        .unwrap()
+        .into_iter()
+        .filter(|gpu| !gpu.software)
+        .collect::<Vec<_>>();
+    assert!(!gpus.is_empty());
+    for gpu in gpus {
+        let initial = prepared_image(desc, &colors[0].repeat(2));
+        let mut renderer = Renderer::with_diagnostics(
+            gpu.id,
+            &initial,
+            2,
+            Some(DiagnosticsConfig {
+                capacity: NonZeroUsize::new(1024).unwrap(),
+            }),
+        );
+        super::streams::install(&mut renderer, stream.clone());
+        for (ns, index, work) in [(0, 0, (1, 0)), (100, 1, (1, 0)), (150, 1, (0, 1)), (2, 0, (1, 0))] {
+            let (pixels, actual, _) = frame(&mut renderer, at(ns), false);
+            expect(&pixels, &[colors[index]; 2]);
+            assert_eq!(actual, work);
+        }
+    }
+}
+
 fn time() -> TimeSnapshot {
     TimeAuthority::new(SystemClock::new(), ShowPosition::from_nanos(0), PlaybackRate::NORMAL)
         .unwrap()

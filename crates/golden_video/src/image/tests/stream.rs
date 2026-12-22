@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn sampled_frames_use_the_requested_content_time_without_accepting_publication_or_layout_changes() {
+    use golden_time::{PlaybackRate, ShowPosition, SystemClock, TimeAuthority};
+    use std::{num::NonZeroU64, sync::Arc};
+    struct Source;
+    impl FrameImageSource for Source {
+        fn sample(&self, time: golden_time::TimeSnapshot) -> Option<(NonZeroU64, Arc<ImageData>)> {
+            let at = time.show_position().as_nanos();
+            let width = if at < 0 { 1 } else { 2 };
+            let image = ImageData::new(descriptor(width, 1), vec![at as u8; width as usize * 4]).unwrap();
+            Some((NonZeroU64::new(at as u64)?, Arc::new(image)))
+        }
+        fn retained_bytes(&self) -> usize {
+            8192
+        }
+    }
+    let stream = ImageStream::sampled(descriptor(2, 1), Arc::new(Source));
+    let time = |ns| {
+        TimeAuthority::new(SystemClock::new(), ShowPosition::from_nanos(ns), PlaybackRate::PAUSED)
+            .unwrap()
+            .sample()
+            .unwrap()
+    };
+    assert!(stream.sample().is_none());
+    assert!(stream.sample_at(time(-1)).is_none());
+    assert!(stream.sample_at(time(0)).is_none());
+    assert!(stream.publish(None).is_err());
+    assert!(stream.retained_bytes() >= 8192);
+    for ns in [21, 21, 39, 5] {
+        let sample = stream.clone().sample_at(time(ns)).unwrap();
+        assert_eq!(sample.sequence, ns as u64);
+        assert_eq!(sample.image.unwrap().pixels(), &[ns as u8; 8]);
+    }
+    let published = ImageStream::new(descriptor(2, 1));
+    published.publish(None).unwrap();
+    assert_eq!(published.sample_at(time(5)).unwrap().sequence, 1);
+}
+
+#[test]
 fn decoded_publication_metadata_stays_with_its_exact_image_and_is_cleared_on_plain_replacement() {
     use crate::scheduling::FrameWindow;
     use golden_time::{PlaybackRate, ShowPosition, SystemClock, TimeAuthority};
