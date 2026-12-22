@@ -43,11 +43,43 @@ fn ai_local_completion_rejects_truncation_and_unsupported_vision() {
     );
     let mut response = json!({"choices":[{"finish_reason":"stop","message":{"content":"{}"}}],
         "usage":{"prompt_tokens":12,"completion_tokens":2}});
-    let (answer, usage) = lm_studio::result(&serde_json::to_vec(&response).unwrap()).unwrap();
+    let (answer, usage) = lm_studio::result(&response).unwrap();
     assert_eq!(answer, "{}");
     assert_eq!((usage.input_tokens, usage.output_tokens), (12, 2));
     response["choices"][0]["finish_reason"] = json!("length");
-    assert!(lm_studio::result(&serde_json::to_vec(&response).unwrap()).is_err());
+    assert!(lm_studio::result(&response).is_err());
+}
+
+#[test]
+fn ai_local_sampling_and_retry_policy() {
+    let mut options = lm_studio::Options {
+        skip_reasoning: false,
+        retry_invalid: true,
+        timeout_seconds: 300,
+        sampling: None,
+    };
+    let mut payload = json!({});
+    assert_eq!(options.configure(&mut payload).unwrap().as_secs(), 300);
+    assert_eq!(payload, json!({}));
+    options.sampling = Some(lm_studio::Sampling {
+        temperature: 0.2,
+        top_p: 0.91,
+        top_k: 32,
+        seed: -1,
+    });
+    options.configure(&mut payload).unwrap();
+    assert_eq!(payload, json!({"temperature":0.2,"top_p":0.91,"top_k":32}));
+    options.sampling.as_mut().unwrap().temperature = f64::NAN;
+    assert!(options.configure(&mut payload).is_err());
+    options.sampling = None;
+    options.timeout_seconds = 0;
+    assert!(options.configure(&mut payload).is_err());
+    let mut reply = json!({"choices":[{"finish_reason":"length","message":{}}]});
+    assert!(lm_studio::repair_hint(&reply, None).is_some());
+    reply["choices"][0]["message"]["refusal"] = json!("refused");
+    assert!(lm_studio::repair_hint(&reply, None).is_none());
+    reply["choices"][0]["finish_reason"] = json!("stop");
+    assert!(lm_studio::result(&reply).is_err());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -56,7 +88,19 @@ async fn ai_generate_local_answer() {
     let key = std::env::var("GOLDEN_TEST_LM_MODEL").expect("Select an installed model before running this test");
     let (output, usage) = lm_studio::LocalServer::new(1234)
         .unwrap()
-        .generate(&key, 1024, false, sample(), &[])
+        .generate(
+            &key,
+            1024,
+            &lm_studio::Options {
+                skip_reasoning: false,
+                retry_invalid: false,
+                timeout_seconds: 180,
+                sampling: None,
+            },
+            sample(),
+            &[],
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(

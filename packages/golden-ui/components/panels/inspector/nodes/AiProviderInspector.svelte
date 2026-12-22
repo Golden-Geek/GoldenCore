@@ -22,6 +22,13 @@
 		portNode?.data.kind === 'parameter' ? portNode.data.param.value : null
 	);
 	const port = $derived(portValue?.kind === 'int' ? portValue.value : 1234);
+	const sampling = $derived(children.find((child) => child?.decl_id === 'custom_sampling'));
+	const customSampling = $derived(
+		sampling?.data.kind === 'parameter' &&
+			sampling.data.param.value.kind === 'bool' &&
+			sampling.data.param.value.value
+	);
+	const samplingFields = new Set(['temperature', 'top_p', 'top_k', 'seed']);
 	let models = $state<LocalModel[]>([]);
 	const currentModel = $derived(models.find((item) => item.key === selected));
 	let secret = $state('');
@@ -98,7 +105,10 @@
 </script>
 
 {#snippet controls()}
-	{@render defaultChildren?.('', (child) => !(local || chatgpt) || child.decl_id !== 'model')}
+	{@render defaultChildren?.('', (child) => {
+		if ((local || chatgpt) && child.decl_id === 'model') return false;
+		return !local || customSampling || !samplingFields.has(child.decl_id ?? '');
+	})}
 	<div class="connection">
 		{#if !desktop}
 			<span>Manage connections in the desktop app.</span>

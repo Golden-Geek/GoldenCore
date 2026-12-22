@@ -90,6 +90,24 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         F: FnOnce(Request, &'a [Vec<u8>]) -> R,
         R: Future<Output = ContractResult<(String, Usage)>>,
     {
+        self.generate_with_schema(lease, key, input, images, |request, images, _| send(request, images))
+            .await
+    }
+
+    /// Also provide the trusted transport with the original output contract. This
+    /// allows bounded local recovery before an invalid reply reaches a worker.
+    pub async fn generate_with_schema<'a, F, R>(
+        &self,
+        lease: &ExtensionLease,
+        key: &ContractKey,
+        input: &[u8],
+        images: &'a [Vec<u8>],
+        send: F,
+    ) -> ContractResult<Generation>
+    where
+        F: FnOnce(Request, &'a [Vec<u8>], SchemaDocument) -> R,
+        R: Future<Output = ContractResult<(String, Usage)>>,
+    {
         let project = self.current_project_generation();
         let registry = self.extension_registry();
         let package = registry.current_published_package(lease, key)?;
@@ -143,7 +161,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 resolve(&method.id)
             })
             .transpose()?;
-        let schema = provider_schema(&finish.input)?;
+        let schema = provider_schema::<false>(&finish.input)?;
         let check = || {
             lease.check()?;
             if self.current_project_generation() != project {
@@ -176,7 +194,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             ));
         }
         check()?;
-        let pending = send(Request { prompt, schema }, images);
+        let pending = send(Request { prompt, schema }, images, finish.input.clone());
         tokio::pin!(pending);
         let (text, usage) = loop {
             tokio::select! {
@@ -212,14 +230,23 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
 
 // Use the common strict JSON schema subset. Keep Golden's byte, count and numeric bounds
 // authoritative locally. No capability-bearing input can be synthesized by a provider.
-fn provider_schema(document: &SchemaDocument) -> ContractResult<Value> {
+impl Request {
+    /// Add compact fixed-vector bounds for local constrained decoding. Keep the
+    /// common cloud schema independent of backend-specific grammar support.
+    pub fn with_local_bounds(mut self, document: &SchemaDocument) -> ContractResult<Self> {
+        self.schema = provider_schema::<true>(document)?;
+        Ok(self)
+    }
+}
+
+fn provider_schema<const LOCAL: bool>(document: &SchemaDocument) -> ContractResult<Value> {
     fn invalid() -> Box<Diagnostic> {
         error(
             DiagnosticCode::InvalidContract,
             "AI results require a record with required, data-only fields.",
         )
     }
-    fn record(fields: &[Field], tag: Option<(&str, &str)>) -> ContractResult<Value> {
+    fn record<const LOCAL: bool>(fields: &[Field], tag: Option<(&str, &str)>) -> ContractResult<Value> {
         let mut properties = serde_json::Map::new();
         if let Some((name, value)) = tag {
             properties.insert(name.to_owned(), json!({"type":"string","enum":[value]}));
@@ -228,24 +255,35 @@ fn provider_schema(document: &SchemaDocument) -> ContractResult<Value> {
             if !field.required {
                 return Err(invalid());
             }
-            properties.insert(field.name.clone(), encode(&field.schema)?);
+            properties.insert(field.name.clone(), encode::<LOCAL>(&field.schema)?);
         }
         let required = properties.keys().collect::<Vec<_>>();
         Ok(json!({"type":"object", "properties":properties,"required":required,"additionalProperties":false}))
     }
-    fn encode(schema: &Schema) -> ContractResult<Value> {
+    fn encode<const LOCAL: bool>(schema: &Schema) -> ContractResult<Value> {
         Ok(match schema {
             Schema::Boolean => json!({"type":"boolean"}),
             Schema::Integer { .. } => json!({"type":"integer"}),
             Schema::Number { .. } => json!({"type":"number"}),
             Schema::String { .. } | Schema::Uuid => json!({"type":"string"}),
             Schema::Enum { keys } => json!({"type":"string","enum":keys}),
-            Schema::Record { fields } => record(fields, None)?,
-            Schema::List { item, .. } => json!({"type":"array","items":encode(item)?}),
+            Schema::Record { fields } => record::<LOCAL>(fields, None)?,
+            Schema::List {
+                item,
+                min_items,
+                max_items,
+            } => {
+                let mut array = json!({"type":"array","items":encode::<LOCAL>(item)?});
+                if LOCAL && min_items == max_items && (1..=16).contains(min_items) {
+                    array["minItems"] = json!(min_items);
+                    array["maxItems"] = json!(max_items);
+                }
+                array
+            }
             Schema::TaggedUnion { tag, variants } => {
                 let choices = variants
                     .iter()
-                    .map(|v| record(&v.fields, Some((tag, v.id.as_str()))))
+                    .map(|v| record::<LOCAL>(&v.fields, Some((tag, v.id.as_str()))))
                     .collect::<ContractResult<Vec<_>>>()?;
                 json!({"anyOf":choices})
             }
@@ -256,9 +294,9 @@ fn provider_schema(document: &SchemaDocument) -> ContractResult<Value> {
     if !matches!(document.root, Schema::Record { .. }) {
         return Err(invalid());
     }
-    let mut schema = encode(&document.root)?;
+    let mut schema = encode::<LOCAL>(&document.root)?;
     for item in &document.definitions {
-        schema["$defs"][item.id.as_str()] = encode(&item.schema)?;
+        schema["$defs"][item.id.as_str()] = encode::<LOCAL>(&item.schema)?;
     }
     Ok(schema)
 }

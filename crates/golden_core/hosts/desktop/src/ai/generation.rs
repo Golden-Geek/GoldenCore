@@ -109,7 +109,8 @@ struct Preferences {
     model: String,
     tokens: u32,
     port: Option<u16>,
-    skip_reasoning: bool,
+    local: super::lm_studio::Options,
+    reasoning_effort: String,
 }
 
 fn preferences<T: ProjectLifecycle>(runtime: &ProductionRuntime<T>) -> Result<Preferences, String> {
@@ -133,12 +134,40 @@ fn preferences<T: ProjectLifecycle>(runtime: &ProductionRuntime<T>) -> Result<Pr
                 Some(ParamValue::Int(port)) => u16::try_from(*port).ok(),
                 _ => None,
             };
+            let int = |id| match value(connection, id) {
+                Some(ParamValue::Int(n)) => Some(*n),
+                _ => None,
+            };
+            let float = |id| match value(connection, id) {
+                Some(ParamValue::Float(n)) => Some(*n),
+                _ => None,
+            };
+            let enabled = |id| matches!(value(connection, id), Some(ParamValue::Bool(true)));
+            let sampling = if enabled("custom_sampling") {
+                Some(super::lm_studio::Sampling {
+                    temperature: float("temperature")?,
+                    top_p: float("top_p")?,
+                    top_k: int("top_k")?,
+                    seed: int("seed")?,
+                })
+            } else {
+                None
+            };
             Some(Preferences {
                 provider: provider.clone(),
                 model: model.trim().to_owned(),
                 tokens: u32::try_from(*tokens).ok()?,
                 port,
-                skip_reasoning: matches!(value(connection, "skip_reasoning"), Some(ParamValue::Bool(true))),
+                local: super::lm_studio::Options {
+                    skip_reasoning: enabled("skip_reasoning"),
+                    retry_invalid: enabled("retry_invalid"),
+                    timeout_seconds: int("timeout_seconds").unwrap_or(180),
+                    sampling,
+                },
+                reasoning_effort: match value(connection, "reasoning_effort") {
+                    Some(ParamValue::Enum(effort)) => effort.clone(),
+                    _ => "default".into(),
+                },
             })
         })
         .map_err(|_| "Could not read the AI provider settings.")?
@@ -237,7 +266,7 @@ async fn run<T: ProjectLifecycle>(
         return Err("The project changed.".into());
     }
     runtime
-        .generate_with_images(&lease, &request.service, &input, &images, |request, images| async move {
+        .generate_with_schema(&lease, &request.service, &input, &images, |request, images, schema| async move {
             match route {
                 Route::ChatGpt(app)=>{
                     let reject=|message|Box::new(Diagnostic::new(DiagnosticPhase::Invoke,DiagnosticCode::Rejected,message));
@@ -246,12 +275,12 @@ async fn run<T: ProjectLifecycle>(
                         _=changes.changed()=>Err(reject(String::from("ChatGPT account changed. Start generation again."))),
                         result=async {
                             let connection=super::chatgpt::connection(app,prefs.model,prefs.tokens).await.map_err(reject)?;
-                            connection.send(request, images).await
+                            connection.with_chatgpt_reasoning(&prefs.reasoning_effort)?.send(request, images).await
                         }=>result
                     }
                 }
                 Route::Local(local) => local
-                    .generate(&prefs.model, prefs.tokens, prefs.skip_reasoning, request, images)
+                    .generate(&prefs.model, prefs.tokens, &prefs.local, request.with_local_bounds(&schema)?, images, Some(schema.compile()?))
                     .await
                     .map_err(|message| {
                         Box::new(Diagnostic::new(

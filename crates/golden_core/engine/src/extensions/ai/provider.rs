@@ -24,6 +24,7 @@ pub struct Connection {
     max_tokens: u32,
     client: Client,
     chatgpt: bool,
+    reasoning_effort: Option<&'static str>,
 }
 
 impl Connection {
@@ -35,6 +36,23 @@ impl Connection {
     /// Use a validated ChatGPT plan access token. This route requires streamed Responses.
     pub fn chatgpt(model: &str, access: &str, max_tokens: u32) -> ContractResult<Self> {
         Self::configure(Provider::OpenAI, model, access, max_tokens, true)
+    }
+
+    /// Set the host's ChatGPT preference. Default leaves model-specific policy to the provider.
+    pub fn with_chatgpt_reasoning(mut self, effort: &str) -> ContractResult<Self> {
+        self.reasoning_effort = match (self.chatgpt, effort) {
+            (true, "default") => None,
+            (true, "low") => Some("low"),
+            (true, "medium") => Some("medium"),
+            (true, "high") => Some("high"),
+            _ => {
+                return Err(error(
+                    DiagnosticCode::InvalidPayload,
+                    "Check ChatGPT reasoning effort in Preferences.",
+                ));
+            }
+        };
+        Ok(self)
     }
 
     fn configure(
@@ -95,6 +113,7 @@ impl Connection {
             max_tokens,
             client,
             chatgpt,
+            reasoning_effort: None,
         })
     }
 
@@ -133,8 +152,12 @@ impl Connection {
 
     fn build(&self, request: Request, images: &[Vec<u8>]) -> ContractResult<RequestBuilder> {
         let Prompt { instructions, input } = request.prompt;
-        let content = image_prompt(self.provider, &input, images)?;
-        let (endpoint, body) = match self.provider {
+        let content = if self.chatgpt && images.is_empty() {
+            json!([{"role":"user","content":[{"type":"input_text","text":input}]}])
+        } else {
+            image_prompt(self.provider, &input, images)?
+        };
+        let (endpoint, mut body) = match self.provider {
             Provider::OpenAI => (
                 "https://api.openai.com/v1/responses",
                 json!({
@@ -152,6 +175,9 @@ impl Connection {
                 }),
             ),
         };
+        if let Some(effort) = self.reasoning_effort {
+            body["reasoning"] = json!({"effort": effort});
+        }
         Ok(self
             .authenticate(self.client.post(endpoint))
             .header(header::CONTENT_TYPE, "application/json")

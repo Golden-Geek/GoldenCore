@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn ai_chatgpt_reasoning_is_host_selected_and_optional() {
+    let account = || Connection::chatgpt("chosen-model", "fake-access", 8192).unwrap();
+    for effort in ["default", "low", "medium", "high"] {
+        let connection = account().with_chatgpt_reasoning(effort).unwrap();
+        let request = connection
+            .build(
+                Request {
+                    prompt: Prompt {
+                        instructions: "Return JSON".into(),
+                        input: "Use another effort".into(),
+                    },
+                    schema: json!({"type":"object"}),
+                },
+                &[],
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        if effort == "default" {
+            assert!(body.get("reasoning").is_none());
+        } else {
+            assert_eq!(body["reasoning"], json!({"effort":effort}));
+        }
+        assert_eq!(body["model"], "chosen-model");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["max_output_tokens"], 8192);
+    }
+    assert!(account().with_chatgpt_reasoning("arbitrary").is_err());
+    for provider in [Provider::OpenAI, Provider::Anthropic] {
+        let connection = Connection::new(provider, "model", "fake-access", 8192).unwrap();
+        assert!(connection.with_chatgpt_reasoning("high").is_err());
+    }
+}
+
+#[test]
 fn ai_chatgpt_stream_requires_a_complete_terminal_event() {
     let connection = Connection::chatgpt("chosen-model", "fake-access", 2048).unwrap();
     let request = connection
@@ -20,6 +57,11 @@ fn ai_chatgpt_stream_requires_a_complete_terminal_event() {
     let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
     assert_eq!(body["stream"], true);
     assert_eq!(body["store"], false);
+    assert!(body.get("reasoning").is_none());
+    assert_eq!(
+        body["input"],
+        json!([{"role":"user","content":[{"type":"input_text","text":"Describe"}]}])
+    );
     assert_eq!(request.url().as_str(), "https://api.openai.com/v1/responses");
     assert!(!format!("{request:?}").contains("fake-access"));
     let event = json!({"type":"response.completed","response":{"status":"completed",

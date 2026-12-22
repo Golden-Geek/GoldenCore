@@ -1,10 +1,49 @@
 //! Discovery is confined to the user's local LM Studio server. No cloud credentials are used.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use golden_engine::extensions::CompiledSchema;
 pub(crate) use golden_engine::extensions::LocalAiModel as Model;
 use golden_engine::extensions::ai::{Request, Usage};
 use reqwest::{Client, Response, redirect, retry};
 use serde_json::{Value, json};
 use std::time::Duration;
+
+pub(super) struct Sampling {
+    pub temperature: f64,
+    pub top_p: f64,
+    pub top_k: i32,
+    pub seed: i32,
+}
+
+pub(super) struct Options {
+    pub skip_reasoning: bool,
+    pub retry_invalid: bool,
+    pub timeout_seconds: i32,
+    pub sampling: Option<Sampling>,
+}
+
+impl Options {
+    pub(super) fn configure(&self, payload: &mut Value) -> Result<Duration, String> {
+        if !(1..=1800).contains(&self.timeout_seconds) {
+            return Err("Check the LM Studio timeout in Preferences.".into());
+        }
+        if let Some(s) = &self.sampling {
+            if !(0.0..=2.0).contains(&s.temperature)
+                || !(0.01..=1.0).contains(&s.top_p)
+                || !(1..=1000).contains(&s.top_k)
+                || s.seed < -1
+            {
+                return Err("Check the LM Studio sampling settings in Preferences.".into());
+            }
+            payload["temperature"] = json!(s.temperature);
+            payload["top_p"] = json!(s.top_p);
+            payload["top_k"] = json!(s.top_k);
+            if s.seed >= 0 {
+                payload["seed"] = json!(s.seed);
+            }
+        }
+        Ok(Duration::from_secs(self.timeout_seconds as u64))
+    }
+}
 
 pub(super) struct LocalServer {
     client: Client,
@@ -51,20 +90,43 @@ impl LocalServer {
         &self,
         key: &str,
         max_tokens: u32,
-        skip_reasoning: bool,
+        options: &Options,
         request: Request,
         images: &[Vec<u8>],
+        schema: Option<CompiledSchema>,
     ) -> Result<(String, Usage), String> {
         let models = self.list().await?;
         let model = models
             .iter()
             .find(|item| item.key == key)
             .ok_or("Select an available language model in LM Studio preferences.")?;
-        let payload = completion(model, max_tokens, skip_reasoning, request, images)?;
+        let mut payload = completion(model, max_tokens, options.skip_reasoning, request, images)?;
+        let timeout = options.configure(&mut payload)?;
+        let first = self.send(&payload, timeout).await?;
+        // A review authorizes one attachment transport. Never resend images,
+        // retry refusals or change the selected model or sampling settings.
+        if options.retry_invalid
+            && images.is_empty()
+            && let Some(hint) = repair_hint(&first, schema.as_ref())
+        {
+            let instructions = payload["messages"][0]["content"].as_str().unwrap_or_default();
+            payload["messages"][0]["content"] = json!(format!("{instructions}\n{hint}"));
+            let second = self.send(&payload, timeout).await?;
+            let (answer, mut usage) = result(&second)?;
+            let previous = usage_of(&first);
+            usage.input_tokens = usage.input_tokens.saturating_add(previous.input_tokens);
+            usage.output_tokens = usage.output_tokens.saturating_add(previous.output_tokens);
+            return Ok((answer, usage));
+        }
+        result(&first)
+    }
+
+    async fn send(&self, payload: &Value, timeout: Duration) -> Result<Value, String> {
         let response = self
             .client
             .post(format!("{}/v1/chat/completions", self.origin))
-            .json(&payload)
+            .timeout(timeout)
+            .json(payload)
             .send()
             .await
             .map_err(|e| {
@@ -80,7 +142,7 @@ impl LocalServer {
                 response.status().as_u16()
             ));
         }
-        result(&body(response).await?)
+        serde_json::from_slice(&body(response).await?).map_err(|_| "Invalid response from the local model.".into())
     }
 }
 
@@ -145,9 +207,33 @@ pub(super) fn completion(
     Ok(payload)
 }
 
-pub(super) fn result(bytes: &[u8]) -> Result<(String, Usage), String> {
+fn usage_of(result: &Value) -> Usage {
+    Usage {
+        input_tokens: result["usage"]["prompt_tokens"].as_u64().unwrap_or_default(),
+        output_tokens: result["usage"]["completion_tokens"].as_u64().unwrap_or_default(),
+    }
+}
+
+// Reuse the same input without echoing untrusted or truncated output.
+pub(super) fn repair_hint(result: &Value, schema: Option<&CompiledSchema>) -> Option<String> {
+    let choice = &result["choices"][0];
+    if !choice["message"]["refusal"].is_null() {
+        return None;
+    }
+    match choice["finish_reason"].as_str()? {
+        "length" => Some("The previous response was truncated. Start over with a much shorter solution, minimal reasoning and complete JSON. Preserve all requested details.".into()),
+        "stop" => {
+            let text = choice["message"]["content"].as_str().unwrap_or_default();
+            let error = schema?.decode(text.as_bytes()).err()?;
+            let path: String = error.details.path.chars().take(96).filter(|c| c.is_ascii_alphanumeric() || "/_-".contains(*c)).collect();
+            Some(format!("The previous JSON failed validation at {path}. Return a complete corrected result matching the schema. Check field types, required fields and array lengths."))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn result(result: &Value) -> Result<(String, Usage), String> {
     let invalid = "Invalid response from the local model.";
-    let result: Value = serde_json::from_slice(bytes).map_err(|_| invalid)?;
     let choice = &result["choices"][0];
     if choice["finish_reason"] != "stop" || !choice["message"]["refusal"].is_null() {
         return Err("The local generation was incomplete. Check the context and output token limits.".into());
@@ -156,13 +242,7 @@ pub(super) fn result(bytes: &[u8]) -> Result<(String, Usage), String> {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or(invalid)?;
-    Ok((
-        text.to_owned(),
-        Usage {
-            input_tokens: result["usage"]["prompt_tokens"].as_u64().unwrap_or_default(),
-            output_tokens: result["usage"]["completion_tokens"].as_u64().unwrap_or_default(),
-        },
-    ))
+    Ok((text.to_owned(), usage_of(result)))
 }
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Model>, String> {
