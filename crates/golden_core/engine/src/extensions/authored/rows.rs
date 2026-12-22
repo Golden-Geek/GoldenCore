@@ -119,6 +119,7 @@ impl<T: Node> Engine<T> {
                             &collection.scope,
                             collection.fields,
                             &mut path,
+                            collection.row_can_be_disabled,
                         );
                         initialize(collection.definition, &mut row, collection.fields, &mut path, values)?;
                         rows.push(UserItemTreeInsertion::new(parent, row));
@@ -180,9 +181,13 @@ impl<T: Node> Engine<T> {
             ));
         }
         let mut path = collection.scope.path.clone();
-        let mut tree = collection
-            .definition
-            .row_tree(label, &collection.scope, collection.fields, &mut path);
+        let mut tree = collection.definition.row_tree(
+            label,
+            &collection.scope,
+            collection.fields,
+            &mut path,
+            collection.row_can_be_disabled,
+        );
         initialize(collection.definition, &mut tree, collection.fields, &mut path, values)
             .map_err(|message| collection_error(0, operation, parent, &message))?;
         Ok(tree)
@@ -268,7 +273,9 @@ fn initialize(
                 AuthoredDefinition::Collection {
                     min_rows,
                     max_rows,
+                    row_can_be_disabled,
                     fields,
+                    ..
                 },
                 AuthoredFieldValue::Collection(values),
             ) => {
@@ -280,7 +287,13 @@ fn initialize(
                     .into_iter()
                     .enumerate()
                     .map(|(index, values)| {
-                        let mut row = definition.row_tree(&format!("Row {}", index + 1), &scope, fields, path);
+                        let mut row = definition.row_tree(
+                            &format!("Row {}", index + 1),
+                            &scope,
+                            fields,
+                            path,
+                            row_can_be_disabled.unwrap_or(false),
+                        );
                         initialize(definition, &mut row, fields, path, values)?;
                         Ok(row)
                     })

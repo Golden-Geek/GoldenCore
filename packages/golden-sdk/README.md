@@ -59,6 +59,18 @@ a curve that starts active. The Inspector supports adding keys, editing
 easing and adjusting the range. Keys are project data and do not change the
 schema fingerprint. Curves can also be declared inside collection rows.
 
+For a collection, `initialRows` sets the number of starter items. The
+default is `minRows`. For example, `minRows: 0, initialRows: 1, maxRows: 32`
+starts with one item and permits removal of the final item. The initial
+count must be within the declared bounds. It only affects creation.
+Explicitly initialized or saved collections keep their own count.
+
+Use `rowCanBeDisabled: true` when switching off a whole item makes sense.
+Each item gets Golden's native enabled state and the collection folder
+remains organizational. Consumers should check effective enablement.
+This option changes the schema fingerprint. Omitting it leaves item
+enablement off and preserves the existing schema identity.
+
 A viewport can record gestures as ordinary authored collection rows. Declare
 the stroke tool ID and sample limit in `actions`, then match that ID in the
 editor's stroke-delivery tool. Use `append.collection` to name the collection

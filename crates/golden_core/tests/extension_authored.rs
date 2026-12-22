@@ -180,6 +180,48 @@ fn authored_curve_rows_use_native_editable_keys() {
 }
 
 #[test]
+fn starter_rows_allow_empty_collections_and_opt_in_to_enablement() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let mut definition = serde_json::to_value(artifact("1.0.0", 1).manifest()).unwrap();
+    let taps = &mut definition["authoredTypes"][0]["fields"][3]["definition"];
+    taps["minRows"] = json!(0);
+    taps["initialRows"] = json!(1);
+    taps["rowCanBeDisabled"] = json!(true);
+    let package = PackageArtifact::pack(
+        serde_json::from_value::<PackageManifest>(definition).unwrap(),
+        BTreeMap::new(),
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let selection = manager.stage(package.archive_bytes().to_vec()).unwrap();
+    manager.apply(ExtensionChange::Enable { selection }).unwrap();
+    let root = runtime.capture_app(|engine| engine.root).unwrap();
+    edit(&runtime, create(root, TYPE, "Fixture Level"));
+    let owner = named(&runtime, "Fixture Level");
+    let taps = || child(&runtime, owner.node_id, "taps");
+    assert!(!taps().meta.can_be_disabled);
+    assert_eq!(taps().children.len(), 1);
+    let initial = named(&runtime, "Row 1");
+    assert!(initial.meta.can_be_disabled && initial.meta.enabled);
+    edit(&runtime, UiEditIntent::RemoveNode { node: initial.node_id });
+    assert!(taps().children.is_empty());
+    edit(&runtime, create(taps().node_id, ROW, "Replacement"));
+    let replacement = named(&runtime, "Replacement");
+    assert!(replacement.meta.can_be_disabled && replacement.meta.enabled);
+    let spares = child(&runtime, owner.node_id, "spares");
+    edit(&runtime, create(spares.node_id, ROW, "Ordinary"));
+    assert!(!named(&runtime, "Ordinary").meta.can_be_disabled);
+    assert!(availability(&runtime, owner.uuid).is_ok());
+}
+
+#[test]
 fn nested_initializers_and_clear_commit_as_single_ordered_edits() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = ProductionRuntime::with_extension_store(
@@ -192,6 +234,8 @@ fn nested_initializers_and_clear_commit_as_single_ordered_edits() {
     let taps = &mut definition["authoredTypes"][0]["fields"][3]["definition"];
     taps["minRows"] = json!(0);
     taps["maxRows"] = json!(2);
+    taps["rowCanBeDisabled"] = json!(true);
+    taps["fields"][1]["definition"]["rowCanBeDisabled"] = json!(true);
     taps["fields"][1]["definition"]["minRows"] = json!(1);
     taps["fields"][1]["definition"]["fields"][0]["definition"] = json!({
         "kind": "parameter", "default": {"Float": 0.5},
@@ -230,10 +274,14 @@ fn nested_initializers_and_clear_commit_as_single_ordered_edits() {
             .into_iter()
             .map(|id| {
                 let row = lookup(id);
+                assert!(row.meta.can_be_disabled && row.meta.enabled);
                 let points = child(&runtime, id, "points")
                     .children
                     .into_iter()
-                    .map(|point| value(child(&runtime, point, "active")))
+                    .map(|point| {
+                        assert!(lookup(point).meta.can_be_disabled);
+                        value(child(&runtime, point, "active"))
+                    })
                     .collect::<Vec<_>>();
                 assert_eq!(row.user_role, UserNodeRole::ItemRoot);
                 assert_eq!(value(child(&runtime, id, "amount")), ParamValue::Float(0.75));

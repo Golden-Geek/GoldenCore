@@ -67,6 +67,14 @@ pub enum AuthoredDefinition {
         #[serde(default)]
         min_rows: u32,
         max_rows: u32,
+        /// New collections start at this count, independently of the deletion floor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        initial_rows: Option<u32>,
+        /// Each item uses the standard enabled state when opted in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        row_can_be_disabled: Option<bool>,
         fields: Vec<AuthoredField>,
     },
 }
@@ -156,6 +164,8 @@ enum StructuralDefinition<'a> {
     Collection {
         min_rows: u32,
         max_rows: u32,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        row_can_be_disabled: bool,
         fields: Vec<StructuralField<'a>>,
     },
 }
@@ -205,6 +215,8 @@ fn structural_fields<'a>(
                 AuthoredDefinition::Collection {
                     min_rows,
                     max_rows,
+                    initial_rows,
+                    row_can_be_disabled,
                     fields,
                 } => {
                     if *max_rows == 0 || min_rows > max_rows {
@@ -213,9 +225,17 @@ fn structural_fields<'a>(
                             "collection requires ordered row bounds and a positive maximum",
                         ));
                     }
+                    if initial_rows.is_some_and(|count| count < *min_rows || count > *max_rows) {
+                        return Err(invalid_contract(
+                            &path,
+                            "initial row count must be within the collection bounds",
+                        ));
+                    }
+                    // The initial count affects creation only. Existing projects keep their rows.
                     StructuralDefinition::Collection {
                         min_rows: *min_rows,
                         max_rows: *max_rows,
+                        row_can_be_disabled: row_can_be_disabled.unwrap_or(false),
                         fields: structural_fields(fields, &path, depth + 1, max_depth, remaining)?,
                     }
                 }

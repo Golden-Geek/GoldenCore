@@ -171,6 +171,7 @@ impl ExtensionViewportAppend {
             min_rows,
             max_rows,
             fields: sample,
+            ..
         }) = authored_field(row, std::slice::from_ref(&self.samples.collection))
         else {
             return false;

@@ -427,6 +427,26 @@ fn authored_curve_enablement_is_validated_and_part_of_the_schema() {
 }
 
 #[test]
+fn collection_initial_count_is_checked_and_only_enablement_changes_the_shape() {
+    let mut schema = json!({
+        "id":"studio.levels:meters", "schema":1, "label":"Meters", "fields":[
+            {"id":"banks", "label":"Banks","definition":{"kind":"collection","minRows":1,"maxRows":3,"fields":[]}}
+        ]
+    });
+    let identity = |v: &serde_json::Value| serde_json::from_value::<AuthoredType>(v.clone()).unwrap().identity();
+    let original = identity(&schema).unwrap();
+    for count in [0, 4] {
+        schema["fields"][0]["definition"]["initialRows"] = json!(count);
+        assert!(identity(&schema).is_err());
+    }
+    schema["fields"][0]["definition"]["initialRows"] = json!(3);
+    schema["fields"][0]["definition"]["rowCanBeDisabled"] = json!(false);
+    assert_eq!(original, identity(&schema).unwrap());
+    schema["fields"][0]["definition"]["rowCanBeDisabled"] = json!(true);
+    assert_ne!(original, identity(&schema).unwrap());
+}
+
+#[test]
 fn nested_authored_collections_reserve_space_for_the_declared_maxima() {
     let mut definition: AuthoredType = serde_json::from_value(json!({
         "id":"studio.levels:meters", "schema":1, "label":"Meters", "fields":[

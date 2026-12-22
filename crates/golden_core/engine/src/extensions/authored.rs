@@ -70,6 +70,7 @@ struct LiveCollection<'a> {
     fields: &'a [AuthoredField],
     min: u32,
     max: u32,
+    row_can_be_disabled: bool,
 }
 
 /// A checked Golden authored schema that can build fresh typed settings nodes.
@@ -154,6 +155,8 @@ impl PreparedAuthoredType {
             AuthoredDefinition::Collection {
                 min_rows,
                 max_rows,
+                initial_rows,
+                row_can_be_disabled,
                 fields,
             } => {
                 let scope = self.scope(path);
@@ -165,8 +168,16 @@ impl PreparedAuthoredType {
                         max: *max_rows,
                     },
                 ));
-                collection.children = (1..=*min_rows)
-                    .map(|index| self.row_tree(&format!("Row {index}"), &scope, fields, path))
+                collection.children = (1..=initial_rows.unwrap_or(*min_rows))
+                    .map(|index| {
+                        self.row_tree(
+                            &format!("Row {index}"),
+                            &scope,
+                            fields,
+                            path,
+                            row_can_be_disabled.unwrap_or(false),
+                        )
+                    })
                     .collect();
                 collection
             }
@@ -198,13 +209,11 @@ impl PreparedAuthoredType {
         scope: &CollectionScope,
         fields: &[AuthoredField],
         path: &mut Vec<LocalId>,
+        can_be_disabled: bool,
     ) -> NodeTree {
-        self.folder_tree(
-            Folder::new_authored_rows(label, AuthoredRows::Row { scope: scope.clone() }),
-            fields,
-            path,
-        )
-        .as_user_item()
+        let mut row = Folder::new_authored_rows(label, AuthoredRows::Row { scope: scope.clone() });
+        row.node_data_mut().meta.can_be_disabled = can_be_disabled;
+        self.folder_tree(row, fields, path).as_user_item()
     }
 }
 
@@ -293,7 +302,9 @@ fn field_matches<T: Node>(
         AuthoredDefinition::Collection {
             min_rows,
             max_rows,
+            row_can_be_disabled,
             fields,
+            ..
         } => {
             let Some(folder) = ordinary_group(node, false) else {
                 return false;
@@ -309,7 +320,7 @@ fn field_matches<T: Node>(
                 if rows == *max_rows {
                     return false;
                 }
-                let Some(row_folder) = ordinary_group(row, false) else {
+                let Some(row_folder) = ordinary_group(row, row_can_be_disabled.unwrap_or(false)) else {
                     return false;
                 };
                 if let Some(role) = row_folder.authored_rows()
@@ -378,7 +389,9 @@ impl<T: Node> Engine<T> {
                 AuthoredDefinition::Collection {
                     min_rows,
                     max_rows,
+                    row_can_be_disabled,
                     fields: nested,
+                    ..
                 } => {
                     if steps.peek().is_none() {
                         let scope = definition.scope(&path);
@@ -397,6 +410,7 @@ impl<T: Node> Engine<T> {
                             fields: nested,
                             min: *min_rows,
                             max: *max_rows,
+                            row_can_be_disabled: row_can_be_disabled.unwrap_or(false),
                         });
                     }
                     let row = steps.next()?;

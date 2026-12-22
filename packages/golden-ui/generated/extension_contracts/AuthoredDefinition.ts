@@ -3,4 +3,12 @@ import type { AuthoredField } from "./AuthoredField";
 import type { ParamValue } from "./ParamValue";
 import type { ParameterConstraints } from "./ParameterConstraints";
 
-export type AuthoredDefinition = { "kind": "parameter", default: ParamValue, constraints: ParameterConstraints, } | { "kind": "curve", canBeDisabled: boolean, enabled: boolean, } | { "kind": "folder", canBeDisabled: boolean, fields: Array<AuthoredField>, } | { "kind": "collection", minRows: number, maxRows: number, fields: Array<AuthoredField>, };
+export type AuthoredDefinition = { "kind": "parameter", default: ParamValue, constraints: ParameterConstraints, } | { "kind": "curve", canBeDisabled: boolean, enabled: boolean, } | { "kind": "folder", canBeDisabled: boolean, fields: Array<AuthoredField>, } | { "kind": "collection", minRows: number, maxRows: number,
+/**
+ * New collections start at this count, independently of the deletion floor.
+ */
+initialRows?: number,
+/**
+ * Each item uses the standard enabled state when opted in.
+ */
+rowCanBeDisabled?: boolean, fields: Array<AuthoredField>, };
