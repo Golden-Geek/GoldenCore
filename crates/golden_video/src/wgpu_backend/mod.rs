@@ -211,7 +211,7 @@ impl Backend for WgpuBackend {
             .windows
             .as_ref()
             .map_or_else(wgpu::Instance::default, WindowOutputs::instance);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let mut adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
         }))
@@ -219,6 +219,20 @@ impl Backend for WgpuBackend {
             eprintln!("[golden-video] wgpu adapter: {error}");
             BackendError::UnsupportedInitialization
         })?;
+        if cfg!(all(target_os = "linux", target_arch = "arm")) {
+            let info = adapter.get_info();
+            // Mesa software Vulkan can abort during ordinary draws on 32-bit ARM.
+            if info.backend == wgpu::Backend::Vulkan
+                && info.device_type == wgpu::DeviceType::Cpu
+                && info.driver == "llvmpipe"
+                && let Some(gl) = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::GL))
+                    .into_iter()
+                    .find(|gl| self.windows.as_ref().is_none_or(|windows| windows.supports_adapter(gl)))
+            {
+                eprintln!("[golden-video] using OpenGL in place of Mesa software Vulkan on 32-bit ARM");
+                adapter = gl;
+            }
+        }
         let descriptor = wgpu::DeviceDescriptor {
             label: Some("Golden Video"),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),

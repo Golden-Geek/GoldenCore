@@ -122,6 +122,15 @@ impl WindowOutputs {
     pub(super) fn instance(&self) -> wgpu::Instance {
         self.inner.instance.clone()
     }
+
+    pub(super) fn supports_adapter(&self, adapter: &wgpu::Adapter) -> bool {
+        self.inner
+            .outputs
+            .lock()
+            .expect("Golden Video window outputs poisoned")
+            .values()
+            .all(|endpoint| adapter.is_surface_supported(&endpoint.surface))
+    }
 }
 
 impl Endpoint {
