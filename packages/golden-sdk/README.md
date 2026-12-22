@@ -146,26 +146,43 @@ on that scope. Make the latter optional if local edits can work offline.
    checks the exact number of host-approved attachments before calling the
    provider. Return zero for text-only requests. Omitting the field leaves the
    choice to the trusted caller. This count stays local.
-3. Golden derives the model's output schema from the input of `finish`.
+3. Golden derives the model's output schema from the input of the selected
+   finish method. By default this is `finish`.
    Use a record with required fields, nested records, lists, tagged unions,
    named definitions, enums, strings, UUIDs, numbers, integers and Booleans.
    The host enforces Golden's numeric ranges and collection limits locally.
 4. The provider call runs outside the guest worker. The package receives no
-   credentials. Golden validates the result before invoking `finish`, which
+   credentials. Golden validates the result before invoking that method, which
    can convert the model's response to a different typed output. The host
    receives that result and token counts. Apply project edits separately.
+
+To vary the response by action or setting, keep the default `finish` and
+declare additional methods named `finish-<variant>` on the same service.
+List each one in `usesServices`, publish its input and output schemas,
+give it the same scope as `prepare` and bind its handler. Include an optional
+`finishMethod` field in the output schema of `prepare`. An enum of the
+declared method IDs is a good fit.
+
+For example, a caption tool can return `finishMethod: "finish-title"`
+when the user wants only a title. The input of `finish-title` contains
+only `title`. Omit the selector or return `"finish"` for a full response
+with both `title` and `notes`. Choose the method for every request,
+including repairs and reviews. The choice stays local. The selected input
+schema governs the provider response, local decoding and validation.
+Unknown, undeclared or differently scoped methods fail before transport.
+Hosts without selector support reject the extra field in the prepared result.
 
 For local conversion that also needs the original input, declare the optional
 method `compose-generation` on the same service and scope. Its input schema
 must accept a record with `request` (the original action input) and `result`
-(the validated output of `finish`). Its typed return value becomes the action
-output. This extra QuickJS invocation stays local and has its own byte and
-time budgets. The model still only receives the prepared prompt and the
-schema for `finish`.
+(the validated output of any selected finish method). Its typed return
+value becomes the action output. This extra QuickJS invocation stays local
+and has its own byte and time budgets. The model still only receives the
+prepared prompt and the selected response schema.
 
 Dropping the host future cancels the request. Revoking approval or replacing
 the project invalidates pending work. A declined or truncated response never
-reaches `finish`.
+reaches the selected finish method.
 
 The desktop workbench entry point is `generateFromExtension(session, action, signal)`
 from `golden_ui`. Supply the active extension as `owner`, its own service key as

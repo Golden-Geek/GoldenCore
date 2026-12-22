@@ -8,10 +8,21 @@ fn install(
     schema: serde_json::Value,
     code: &[u8],
 ) -> (ExtensionLease, ContractKey) {
+    install_configured(profile, owner, grant, schema, code, |_| {})
+}
+
+fn install_configured(
+    profile: &ServiceProfile,
+    owner: &str,
+    grant: bool,
+    schema: serde_json::Value,
+    code: &[u8],
+    configure: impl FnOnce(&mut serde_json::Value),
+) -> (ExtensionLease, ContractKey) {
     let key = format!("{owner}.create@1");
     let text = json!({"kind":"string","maxBytes":256});
     let budget = json!({"maxInputBytes":2048,"maxOutputBytes":2048,"timeoutMs":1000});
-    let manifest:PackageManifest = serde_json::from_value(json!({
+    let mut manifest = json!({
         "format":"golden.package/1","sdkAbi":1,"id":owner,"version":"1.0.0","name":owner,
         "permissions":[{"kind":"service","scope":"create","required":true},
             {"kind":"aiGeneration","scope":"create","required":false}],
@@ -20,12 +31,15 @@ fn install(
             "methods":[
                 {"id":"prepare","handler":"prepare","scope":"create","input":{"root":text},
                 "output":{"root":{"kind":"record","fields":[{"name":"instructions","schema":text},{"name":"input","schema":text},
+                    {"name":"finishMethod","schema":text,"required":false},
                     {"name":"imageCount","schema":{"kind":"integer","min":0,"max":8},"required":false}]}},
                 "budget":budget},
                 {"id":"finish","handler":"finish","scope":"create","input":{"root":schema},"output":{"root":text},"budget":budget}
             ]}],
         "behavior":"behavior.js"
-    })).unwrap();
+    });
+    configure(&mut manifest);
+    let manifest: PackageManifest = serde_json::from_value(manifest).unwrap();
     let artifact = PackageArtifact::pack(
         manifest,
         [("behavior.js".parse().unwrap(), code.to_vec())].into(),
@@ -50,6 +64,174 @@ fn install(
         profile.runtime.extension_registry().lease(&selection.package).unwrap(),
         key.parse().unwrap(),
     )
+}
+
+fn add_method(manifest: &mut serde_json::Value, id: &str, input: serde_json::Value) {
+    manifest["usesServices"][0]["methods"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(id));
+    let methods = manifest["publishesServices"][0]["methods"].as_array_mut().unwrap();
+    let mut method = methods[1].clone();
+    method["id"] = json!(id);
+    method["handler"] = json!(id);
+    method["input"]["root"] = input;
+    methods.push(method);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ai_prepared_finish_selects_the_transport_and_decoder_for_each_package() {
+    let profile = ServiceProfile::new();
+    let (a, key_a) = install_configured(
+        &profile,
+        "studio.ink",
+        true,
+        json!({"kind":"record","fields":[{"name":"color","schema":{"kind":"string","maxBytes":16}}]}),
+        br#"export default {activate(ctx) {
+            ctx.services.bind("prepare", input=>({instructions:"Pick ink",input,...(input==="pair"?{finishMethod:"finish-pair",imageCount:1}:{})}));
+            ctx.services.bind("finish", value=>"ink "+value.color);
+            ctx.services.bind("finish-pair", value=>value.pair.join("+"));
+            ctx.services.bind("compose-generation", ({request,result})=>request+":"+result);
+        }}"#,
+        |manifest| {
+            add_method(manifest, "finish-pair", json!({"kind":"record","fields":[
+                {"name":"pair","schema":{"kind":"list","minItems":2,"maxItems":2,"item":{"kind":"integer","min":0,"max":255}}}
+            ]}));
+            let text = json!({"kind":"string","maxBytes":256});
+            add_method(manifest, "compose-generation", json!({"kind":"record","fields":[
+                {"name":"request","schema":text},{"name":"result","schema":text}
+            ]}));
+        });
+    let (b, key_b) = install_configured(
+        &profile,
+        "studio.captions",
+        true,
+        json!({"kind":"record","fields":[{"name":"title","schema":{"kind":"string","maxBytes":40}},
+            {"name":"notes","schema":{"kind":"string","maxBytes":64}}]}),
+        br#"export default {activate(ctx) {
+            ctx.services.bind("prepare", input=>({instructions:"Name it",input,finishMethod:input==="short"?"finish-title":"finish"}));
+            ctx.services.bind("finish", value=>value.title+" "+value.notes);
+            ctx.services.bind("finish-title", value=>value.title);
+        }}"#,
+        |manifest| {
+            add_method(manifest, "finish-title", json!({"kind":"record","fields":[
+                {"name":"title","schema":{"kind":"string","maxBytes":40}}
+            ]}));
+        });
+    let runtime = &profile.runtime;
+    let images = [vec![1, 2, 3]];
+    let pair = runtime
+        .generate_with_schema(
+            &a,
+            &key_a,
+            br#""pair""#,
+            &images,
+            |request, approved, document| async move {
+                assert_eq!(request.prompt.instructions, "Pick ink");
+                assert_eq!(request.prompt.input, "pair");
+                assert_eq!(approved, &[vec![1, 2, 3]]);
+                assert_eq!(request.schema["required"], json!(["pair"]));
+                assert_eq!(request.schema["additionalProperties"], false);
+                assert!(request.schema["properties"].get("color").is_none());
+                let local = request.with_local_bounds(&document).unwrap();
+                assert_eq!(local.schema["properties"]["pair"]["minItems"], 2);
+                assert_eq!(local.schema["properties"]["pair"]["maxItems"], 2);
+                Ok((r#"{"pair":[32,90]}"#.into(), Usage::default()))
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(pair.output, "pair:32+90");
+    let title = runtime
+        .generate_with(&b, &key_b, br#""short""#, |request| async move {
+            assert_eq!(request.schema["required"], json!(["title"]));
+            assert!(request.schema["properties"].get("notes").is_none());
+            Ok((r#"{"title":"Orbit"}"#.into(), Usage::default()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(title.output, "Orbit");
+    for invalid in [r#"{"title":"Orbit","notes":"disabled"}"#, r#"{"pair":[1,2]}"#] {
+        let issue = runtime
+            .generate_with(&b, &key_b, br#""short""#, |_| async move {
+                Ok((invalid.into(), Usage::default()))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(issue.code, DiagnosticCode::InvalidPayload);
+    }
+    let full = runtime
+        .generate_with(&b, &key_b, br#""long""#, |request| async move {
+            assert!(request.schema["properties"].get("notes").is_some());
+            Ok((r#"{"title":"Orbit","notes":"Twice"}"#.into(), Usage::default()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(full.output, "Orbit Twice");
+    let plain = runtime
+        .generate_with(&a, &key_a, br#""one""#, |request| async move {
+            assert_eq!(request.schema["required"], json!(["color"]));
+            Ok((r#"{"color":"blue"}"#.into(), Usage::default()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(plain.output, "one:ink blue");
+    let denied = runtime
+        .generate_with(&a, &key_a, br#""pair""#, |_| async { panic!("missing image") })
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, DiagnosticCode::PermissionDenied);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ai_prepared_finish_cannot_route_to_unapproved_methods_or_non_result_handlers() {
+    let profile = ServiceProfile::new();
+    let schema = json!({"kind":"record","fields":[{"name":"tag","schema":{"kind":"boolean"}}]});
+    let (lease, key) = install_configured(
+        &profile,
+        "studio.tags",
+        true,
+        schema.clone(),
+        br#"export default {activate(ctx) {
+            ctx.services.bind("prepare", input=>({instructions:"Classify",input,finishMethod:input}));
+            for (const id of ["finish","inspect","finish-other","finish-private","finish-invalid"])
+                ctx.services.bind(id, value=>"tag");
+        }}"#,
+        |manifest| {
+            add_method(manifest, "inspect", schema.clone());
+            add_method(manifest, "finish-other", schema.clone());
+            manifest["permissions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"kind":"service","scope":"other","required":true}));
+            manifest["publishesServices"][0]["methods"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["scope"] = json!("other");
+            add_method(manifest, "finish-private", schema.clone());
+            manifest["usesServices"][0]["methods"].as_array_mut().unwrap().pop();
+            add_method(manifest, "finish-invalid", json!({"kind":"boolean"}));
+        },
+    );
+    for (name, expected) in [
+        ("", DiagnosticCode::InvalidPayload),
+        ("prepare", DiagnosticCode::InvalidPayload),
+        ("inspect", DiagnosticCode::InvalidPayload),
+        ("finish-", DiagnosticCode::InvalidPayload),
+        ("finish-missing", DiagnosticCode::InvalidContract),
+        ("finish-other", DiagnosticCode::PermissionDenied),
+        ("finish-private", DiagnosticCode::PermissionDenied),
+        ("finish-invalid", DiagnosticCode::InvalidContract),
+    ] {
+        let result = profile
+            .runtime
+            .generate_with(&lease, &key, &serde_json::to_vec(name).unwrap(), |_| async {
+                panic!("unexpected transport")
+            })
+            .await;
+        assert_eq!(result.unwrap_err().code, expected, "{name}");
+    }
 }
 
 fn palette(profile: &ServiceProfile, grant: bool) -> (ExtensionLease, ContractKey) {

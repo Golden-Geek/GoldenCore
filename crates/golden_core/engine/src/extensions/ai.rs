@@ -16,7 +16,7 @@ pub use provider::{Connection, Provider};
 
 pub use super::{AiGenerationReply as Generation, AiUsage as Usage};
 
-/// The two strings returned by a package's prepare method.
+/// The provider-facing part of a package's prepare result. Host controls stay local.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prompt {
@@ -30,7 +30,7 @@ pub struct Prompt {
 pub struct Request {
     /// Text prepared by the admitted package.
     pub prompt: Prompt,
-    /// A strict JSON schema derived from the finish method input.
+    /// A strict JSON schema derived from the selected finish method input.
     pub schema: Value,
 }
 
@@ -161,7 +161,6 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 resolve(&method.id)
             })
             .transpose()?;
-        let schema = provider_schema::<false>(&finish.input)?;
         let check = || {
             lease.check()?;
             if self.current_project_generation() != project {
@@ -181,6 +180,35 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 "Review images do not match the prepared generation request.",
             ));
         }
+        // A planner may narrow or switch the response contract per invocation.
+        // Resolve only published finish handlers of this same service. Never
+        // accept a schema from the guest or pass this selector to a provider.
+        let (finish, end) = match prepared
+            .as_object_mut()
+            .and_then(|record| record.remove("finishMethod"))
+        {
+            None => (finish, end),
+            Some(Value::String(id)) if id == "finish" => (finish, end),
+            Some(Value::String(id)) if id.starts_with("finish-") && id.len() > "finish-".len() => {
+                let selected = method(&id)?;
+                if selected.scope != prepare.scope {
+                    return Err(error(
+                        DiagnosticCode::PermissionDenied,
+                        "The selected AI finish method must share the prepare scope.",
+                    ));
+                }
+                (selected, resolve(&selected.id)?)
+            }
+            Some(_) => {
+                return Err(error(
+                    DiagnosticCode::InvalidPayload,
+                    "Expected finish or a declared finish-variant method.",
+                ));
+            }
+        };
+        // Transport, local constrained decoding and guest validation all
+        // use the same selected input contract, including during repairs.
+        let schema = provider_schema::<false>(&finish.input)?;
         let prompt: Prompt = serde_json::from_value(prepared).map_err(|_| {
             error(
                 DiagnosticCode::InvalidPayload,
