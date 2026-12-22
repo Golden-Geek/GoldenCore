@@ -19,7 +19,8 @@ fn install(
         "publishesServices":[{"owner":owner,"key":key,"minor":0,"effect":"readOnly","cancellation":"cancel",
             "methods":[
                 {"id":"prepare","handler":"prepare","scope":"create","input":{"root":text},
-                "output":{"root":{"kind":"record","fields":[{"name":"instructions","schema":text},{"name":"input","schema":text}]}},
+                "output":{"root":{"kind":"record","fields":[{"name":"instructions","schema":text},{"name":"input","schema":text},
+                    {"name":"imageCount","schema":{"kind":"integer","min":0,"max":8},"required":false}]}},
                 "budget":budget},
                 {"id":"finish","handler":"finish","scope":"create","input":{"root":schema},"output":{"root":text},"budget":budget}
             ]}],
@@ -119,6 +120,39 @@ async fn ai_two_independent_packages_use_one_host() {
         .await
         .unwrap_err();
     assert_eq!(malformed.code, DiagnosticCode::InvalidPayload);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ai_checks_prepared_image_count_before_transport() {
+    let profile = ServiceProfile::new();
+    let (lease, key) = install(
+        &profile,
+        "studio.review",
+        true,
+        json!({"kind":"record","fields":[{"name":"label","schema":{"kind":"string","maxBytes":16}}]}),
+        br#"export default {activate(ctx) {
+            ctx.services.bind("prepare", input=>({instructions:"Suggest label",input,imageCount:input==="review"?1:0}));
+            ctx.services.bind("finish", value=>value.label);
+        }}"#,
+    );
+    let images = &[vec![1, 2], vec![3, 4]];
+    for (input, expected) in [(br#""text""#.as_slice(), 0), (br#""review""#.as_slice(), 1)] {
+        for count in 0..=2 {
+            let result = profile
+                .runtime
+                .generate_with_images(&lease, &key, input, &images[..count], |_, actual| async move {
+                    assert_eq!(count, expected, "unapproved transport");
+                    assert_eq!(actual, &images[..expected]);
+                    Ok((r#"{"label":"ok"}"#.into(), Usage::default()))
+                })
+                .await;
+            if count == expected {
+                assert_eq!(result.unwrap().output, "ok");
+            } else {
+                assert_eq!(result.unwrap_err().code, DiagnosticCode::PermissionDenied);
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

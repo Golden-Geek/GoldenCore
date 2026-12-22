@@ -104,6 +104,10 @@ on that scope. Make the latter optional if local edits can work offline.
    package lease, service key, typed input and a host-owned connection.
 2. The package's `prepare` handler returns a record containing two strings,
    `instructions` and `input`. Include only the context the user intends to send.
+   Optionally declare and return `imageCount` as an integer from 0 to 8. Golden
+   checks the exact number of host-approved attachments before calling the
+   provider. Return zero for text-only requests. Omitting the field leaves the
+   choice to the trusted caller. This count stays local.
 3. Golden derives the model's output schema from the input of `finish`.
    Use a record with required fields, nested records, lists, tagged unions,
    named definitions, enums, strings, UUIDs, numbers, integers and Booleans.

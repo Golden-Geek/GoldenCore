@@ -72,6 +72,24 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         F: FnOnce(Request) -> R,
         R: Future<Output = ContractResult<(String, Usage)>>,
     {
+        self.generate_with_images(lease, key, input, &[], |request, _| send(request))
+            .await
+    }
+
+    /// Run a generation with host-approved review images. A package can further restrict
+    /// attachments by returning the expected image count from prepare.
+    pub async fn generate_with_images<'a, F, R>(
+        &self,
+        lease: &ExtensionLease,
+        key: &ContractKey,
+        input: &[u8],
+        images: &'a [Vec<u8>],
+        send: F,
+    ) -> ContractResult<Generation>
+    where
+        F: FnOnce(Request, &'a [Vec<u8>]) -> R,
+        R: Future<Output = ContractResult<(String, Usage)>>,
+    {
         let project = self.current_project_generation();
         let registry = self.extension_registry();
         let package = registry.current_published_package(lease, key)?;
@@ -136,7 +154,15 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             }
             Ok(())
         };
-        let prepared = self.start_published_service_method(&start, input)?.receive().await?;
+        let mut prepared = self.start_published_service_method(&start, input)?.receive().await?;
+        if let Some(count) = prepared.as_object_mut().and_then(|record| record.remove("imageCount"))
+            && (images.len() > 8 || count.as_u64() != Some(images.len() as u64))
+        {
+            return Err(error(
+                DiagnosticCode::PermissionDenied,
+                "Review images do not match the prepared generation request.",
+            ));
+        }
         let prompt: Prompt = serde_json::from_value(prepared).map_err(|_| {
             error(
                 DiagnosticCode::InvalidPayload,
@@ -150,7 +176,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             ));
         }
         check()?;
-        let pending = send(Request { prompt, schema });
+        let pending = send(Request { prompt, schema }, images);
         tokio::pin!(pending);
         let (text, usage) = loop {
             tokio::select! {

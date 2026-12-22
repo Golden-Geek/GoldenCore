@@ -235,7 +235,7 @@ async fn run<T: ProjectLifecycle>(
         return Err("The project changed.".into());
     }
     runtime
-        .generate_with(&lease, &request.service, &input, |request| async move {
+        .generate_with_images(&lease, &request.service, &input, &images, |request, images| async move {
             match route {
                 Route::ChatGpt(app)=>{
                     let reject=|message|Box::new(Diagnostic::new(DiagnosticPhase::Invoke,DiagnosticCode::Rejected,message));
@@ -244,12 +244,12 @@ async fn run<T: ProjectLifecycle>(
                         _=changes.changed()=>Err(reject(String::from("ChatGPT account changed. Start generation again."))),
                         result=async {
                             let connection=super::chatgpt::connection(app,prefs.model,prefs.tokens).await.map_err(reject)?;
-                            connection.send(request,&images).await
+                            connection.send(request, images).await
                         }=>result
                     }
                 }
                 Route::Local(local) => local
-                    .generate(&prefs.model, prefs.tokens, request, &images)
+                    .generate(&prefs.model, prefs.tokens, request, images)
                     .await
                     .map_err(|message| {
                         Box::new(Diagnostic::new(
@@ -258,7 +258,7 @@ async fn run<T: ProjectLifecycle>(
                             message,
                         ))
                     }),
-                Route::Cloud(connection) => connection.send(request, &images).await,
+                Route::Cloud(connection) => connection.send(request, images).await,
             }
         })
         .await
