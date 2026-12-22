@@ -76,6 +76,11 @@ impl Folder {
         self.schema_owned
     }
 
+    pub(crate) fn close_user_item_catalog(&mut self) {
+        self.schema_owned = true;
+        self.accepts_authored_items = false;
+    }
+
     /// Admits public extension blueprints into an ordinary organizational folder.
     pub fn allow_authored_items(&mut self) {
         if !self.schema_owned {

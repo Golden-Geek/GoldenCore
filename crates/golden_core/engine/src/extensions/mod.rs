@@ -3,7 +3,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     marker::PhantomData,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 pub use golden_extensions::*;
@@ -137,6 +137,7 @@ pub struct ExtensionCatalogContext<'a> {
     pub(crate) authored: &'a BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
     pub(crate) plan: &'a ResolutionPlan,
     pub(crate) views: &'a view::PublishedViews,
+    pub(crate) embedded_types: &'a Mutex<BTreeSet<QualifiedId>>,
 }
 
 impl ExtensionCatalogContext<'_> {
@@ -151,6 +152,18 @@ impl ExtensionCatalogContext<'_> {
             return None;
         }
         self.authored.get(id).cloned()
+    }
+
+    /// Resolves a package schema that the contribution embeds in its own objects.
+    /// The schema stays available for typed instantiation and editing, and gets
+    /// no standalone catalog entry.
+    pub fn embedded_authored_type(&self, id: &QualifiedId) -> Option<Arc<PreparedAuthoredType>> {
+        let authored = self.authored_type(id)?;
+        self.embedded_types
+            .lock()
+            .expect("embedded authored type selection poisoned")
+            .insert(id.clone());
+        Some(authored)
     }
 
     /// Looks up a binding admitted from the contributing package.

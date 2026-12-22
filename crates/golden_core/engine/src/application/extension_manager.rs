@@ -1322,16 +1322,24 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     views: prepare_views(&plan, &artifacts)?,
                     modules: Default::default(),
                 };
-                let mut blueprints = Vec::new();
-                let authored = prepare_authored(&base, &plan, &artifacts, &mut blueprints)?;
-                let catalog = prepare_blueprints::<T>(&base, &plan, &authored, &published, &artifacts)?;
-                if blueprints.len() + catalog.len() > MAX_REGISTRATIONS {
+                let authored = prepare_authored(&base, &plan, &artifacts)?;
+                let embedded_types = Mutex::new(BTreeSet::new());
+                let catalog =
+                    prepare_blueprints::<T>(&base, &plan, &authored, &published, &artifacts, &embedded_types)?;
+                let embedded_types = embedded_types
+                    .into_inner()
+                    .expect("embedded authored type selection poisoned");
+                let standalone = authored.iter().filter(|(id, _)| !embedded_types.contains(*id));
+                if standalone.clone().count() + catalog.len() > MAX_REGISTRATIONS {
                     return Err(extension_error(
                         DiagnosticCode::Deferred,
                         "host extension catalog capacity exhausted",
                     ));
                 }
-                blueprints.extend(catalog);
+                let blueprints: Vec<_> = standalone
+                    .map(|(_, definition)| definition.catalog_entry())
+                    .chain(catalog)
+                    .collect();
                 let mut prepare: BTreeSet<_> = base
                     .plan()
                     .map(|previous| plan.impact_from(previous).prepare.into_iter().collect())
@@ -1703,11 +1711,10 @@ type PreparedParts<T> = (
     Vec<ModifierSelection>,
 );
 
-fn prepare_authored<T: ProjectLifecycle>(
+fn prepare_authored(
     base: &RegistrySnapshot,
     plan: &ResolutionPlan,
     artifacts: &[PackageArtifact],
-    blueprints: &mut Vec<BlueprintDecl<T>>,
 ) -> ContractResult<BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>> {
     let mut authored = BTreeMap::new();
     for artifact in artifacts {
@@ -1720,10 +1727,10 @@ fn prepare_authored<T: ProjectLifecycle>(
             continue;
         }
         for definition in &manifest.authored_types {
-            if blueprints.len() == MAX_REGISTRATIONS {
+            if authored.len() == MAX_REGISTRATIONS {
                 return Err(extension_error(
                     DiagnosticCode::Deferred,
-                    "host extension catalog capacity exhausted",
+                    "host authored type capacity exhausted",
                 ));
             }
             let prepared = Arc::new(PreparedAuthoredType::new(definition).map_err(|mut diagnostic| {
@@ -1741,7 +1748,6 @@ fn prepare_authored<T: ProjectLifecycle>(
                 diagnostic.declaration = Some(definition.id.to_string());
                 return Err(diagnostic);
             }
-            blueprints.push(prepared.catalog_entry());
             authored.insert(definition.id.clone(), prepared);
         }
     }
@@ -1754,6 +1760,7 @@ fn prepare_blueprints<T: ProjectLifecycle>(
     authored: &BTreeMap<QualifiedId, Arc<PreparedAuthoredType>>,
     published: &PublishedRoutes,
     artifacts: &[PackageArtifact],
+    embedded_types: &Mutex<BTreeSet<QualifiedId>>,
 ) -> ContractResult<Vec<BlueprintDecl<T>>> {
     let contributions = &plan.contributions;
     if contributions.len() > MAX_REGISTRATIONS {
@@ -1803,6 +1810,7 @@ fn prepare_blueprints<T: ProjectLifecycle>(
                                 authored,
                                 plan,
                                 views: &published.views,
+                                embedded_types,
                             },
                         )
                     })

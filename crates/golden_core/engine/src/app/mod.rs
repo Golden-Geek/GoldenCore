@@ -148,7 +148,9 @@ mod ai_preferences;
 /// Preferences are regular folder/parameter nodes so existing inspectors can edit them, but
 /// the subtree is tagged for app-data persistence rather than project/session persistence.
 pub fn default_preferences_tree(default_data_folder: impl Into<String>) -> NodeTree {
-    let mut preferences = NodeTree::new(app_data_folder("Preferences", PREFERENCES_DECL_ID));
+    let mut root = app_data_folder("Preferences", PREFERENCES_DECL_ID);
+    root.close_user_item_catalog();
+    let mut preferences = NodeTree::new(root);
     preferences.push_child(NodeTree::new(app_data_folder(
         "Startup and Update",
         PREFERENCES_STARTUP_AND_UPDATE_DECL_ID,
@@ -369,6 +371,13 @@ pub fn ensure_preferences_tree<T: Node>(engine: &mut Engine<T>, default_data_fol
 /// Merges declared Preferences defaults, adding each missing subtree in one operation.
 /// Existing node identities, parameter values and extra saved declarations are preserved.
 pub fn ensure_preferences_defaults<T: Node>(engine: &mut Engine<T>, defaults: NodeTree) {
+    // Older preferences stored an ordinary folder that inherited the project catalog.
+    if let Some(folder) = live_preferences_root(engine)
+        .and_then(|id| engine.nodes.get_mut(id))
+        .and_then(|node| node.as_any_mut().downcast_mut::<Folder>())
+    {
+        folder.close_user_item_catalog();
+    }
     let root = engine.root;
     merge_declared_defaults(engine, root, defaults);
 }

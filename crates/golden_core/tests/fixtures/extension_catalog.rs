@@ -147,7 +147,7 @@ impl ProjectLifecycle for CatalogNode {
         let settings = settings
             .parse()
             .ok()
-            .and_then(|id| context.authored_type(&id))
+            .and_then(|id| context.embedded_authored_type(&id))
             .ok_or_else(|| {
                 Box::new(Diagnostic::new(
                     DiagnosticPhase::Prepare,

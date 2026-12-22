@@ -456,6 +456,7 @@ fn revocation_updates_the_live_catalog_when_recovery_preflight_fails() {
 
 #[test]
 fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {
+    const EMBEDDED_SETTINGS: &str = "blueprint::extensions::authored::fixture.folders:settings";
     let directory = tempfile::tempdir().unwrap();
     let store = PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap();
     let runtime = ProductionRuntime::with_extension_store(
@@ -494,6 +495,11 @@ fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {
     assert_eq!(runtime.current_project_generation(), project);
     let visible = read.snapshot_for_scope(UiSubscriptionScope::WholeGraph);
     assert_eq!(visible.history, history);
+    assert!(visible.nodes.iter().all(|node| {
+        node.creatable_user_items
+            .iter()
+            .all(|item| item.node_type != EMBEDDED_SETTINGS)
+    }));
     let item = visible
         .nodes
         .iter()
@@ -514,6 +520,18 @@ fn declarative_catalog_is_live_and_project_replacement_keeps_one_registry() {
     assert!(std::sync::Arc::ptr_eq(&active, &runtime.extension_registry()));
     assert!(lease.check().is_ok());
     let root = runtime.capture_app(|engine| engine.root).unwrap();
+    let refused = runtime
+        .apply_ui_transaction(
+            UiEditIntent::CreateUserItem {
+                parent: root,
+                node_type: EMBEDDED_SETTINGS.into(),
+                label: None,
+                initial_params: Vec::new(),
+            },
+            None,
+        )
+        .unwrap();
+    assert!(!refused.acknowledgement.success);
     runtime
         .capture_app(|engine| {
             let item = engine

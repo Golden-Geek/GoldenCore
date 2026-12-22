@@ -1,5 +1,7 @@
 use super::*;
-use crate::app::{default_preferences_tree, ensure_preferences_defaults, live_preferences_root};
+use crate::app::{default_preferences_tree, ensure_preferences_defaults, live_child_by_decl, live_preferences_root};
+use crate::blueprints::{BlueprintDecl, BlueprintId};
+use crate::extensions::AUTHORED_ITEM_KIND;
 use crate::node::DeclId;
 
 fn defaults(extra: bool) -> NodeTree {
@@ -52,4 +54,40 @@ fn extending_defaults_preserves_authored_values_and_identity_and_fills_every_mis
     ensure_preferences_defaults(&mut engine, defaults(true));
     engine.apply_edits().unwrap();
     assert_eq!(to_sparse_preferences_json_pretty(&engine).unwrap(), before);
+}
+
+#[test]
+fn preferences_stop_catalog_inheritance_after_loading_legacy_folders() {
+    let engine = || {
+        let mut root = Folder::new("Root");
+        root.allow_authored_items();
+        let mut engine = Engine::<PreferencesTestNode>::new(root.into());
+        engine.register_blueprint(BlueprintDecl::new(
+            BlueprintId::new("project_item"),
+            "Project item",
+            AUTHORED_ITEM_KIND,
+            || Folder::new("Project item").into(),
+        ));
+        engine
+    };
+
+    let mut legacy = engine();
+    let mut preferences = defaults(true);
+    preferences.node.project_decode_data(&serde_json::Value::Null).unwrap();
+    ensure_preferences_defaults(&mut legacy, preferences);
+    legacy.apply_edits().unwrap();
+    let expected = live_preferences_root(&legacy).unwrap();
+    assert_eq!(legacy.catalog_creatable_items(expected).len(), 1);
+    let saved = to_sparse_preferences_json_pretty(&legacy).unwrap().unwrap();
+
+    let mut restored = engine();
+    let root = insert_sparse_preferences_json(&mut restored, &saved).unwrap().unwrap();
+    let section = live_child_by_decl(&restored, root, "extension").unwrap();
+    let value = live_child_by_decl(&restored, section, "saved").unwrap();
+    ensure_preferences_defaults(&mut restored, defaults(true));
+    restored.apply_edits().unwrap();
+    assert_eq!(restored.catalog_creatable_items(restored.root).len(), 1);
+    assert!(restored.catalog_creatable_items(root).is_empty());
+    assert!(restored.catalog_creatable_items(section).is_empty());
+    assert_eq!(live_child_by_decl(&restored, section, "saved"), Some(value));
 }
