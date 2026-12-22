@@ -13,7 +13,7 @@ pub(super) struct Upload {
 impl Upload {
     pub fn new(gpu: &wgpu::Device, pipelines: &Pipelines, image: &ImageData) -> Result<Self, BackendError> {
         let staging = ImageTexture::prepare(gpu, image)?;
-        let texture = ImageTexture::new(gpu, pipelines, image.descriptor().extent);
+        let texture = ImageTexture::new(gpu, pipelines, image.descriptor());
         Ok(Self { texture, staging })
     }
 
@@ -27,37 +27,47 @@ impl Upload {
 }
 
 pub(super) struct ImageTexture {
-    extent: Extent2D,
-    encoded: wgpu::Texture,
-    linear: wgpu::TextureView,
-    source: wgpu::BindGroup,
+    descriptor: TextureDescriptor,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    premultiply: Option<wgpu::BindGroup>,
 }
 
 impl ImageTexture {
     pub fn accepts(descriptor: TextureDescriptor) -> bool {
-        descriptor.format == PixelFormat::Rgba8Unorm
-            && descriptor.color_encoding == ColorEncoding::Srgb
-            && descriptor.alpha_mode == AlphaMode::Straight
+        Self::is_data(descriptor)
+            || (descriptor.format == PixelFormat::Rgba8Unorm
+                && descriptor.color_encoding == ColorEncoding::Srgb
+                && descriptor.alpha_mode == AlphaMode::Straight)
     }
 
-    pub fn staging_bytes(extent: Extent2D) -> u64 {
-        u64::from(row_pitch(extent)) * u64::from(extent.height())
+    pub fn is_data(descriptor: TextureDescriptor) -> bool {
+        descriptor.format == PixelFormat::Rgba32Float
+            && descriptor.color_encoding == ColorEncoding::Linear
+            && descriptor.alpha_mode == AlphaMode::Opaque
     }
 
-    pub fn resource_bytes(extent: Extent2D, uploads_in_flight: u64) -> u64 {
+    pub fn staging_bytes(descriptor: TextureDescriptor) -> u64 {
+        u64::from(upload_pitch(descriptor)) * u64::from(descriptor.extent.height())
+    }
+
+    pub fn resource_bytes(descriptor: TextureDescriptor, uploads_in_flight: u64) -> u64 {
+        let extent = descriptor.extent;
         // Straight sRGBA8 input plus a filterable, premultiplied linear RGBA16F texture.
-        Self::staging_bytes(extent) * uploads_in_flight + u64::from(extent.width()) * u64::from(extent.height()) * 12
+        let texel_bytes = if Self::is_data(descriptor) { 16 } else { 12 };
+        Self::staging_bytes(descriptor) * uploads_in_flight
+            + u64::from(extent.width()) * u64::from(extent.height()) * texel_bytes
     }
 
     pub fn prepare(gpu: &wgpu::Device, image: &ImageData) -> Result<wgpu::Buffer, BackendError> {
-        let extent = image.descriptor().extent;
-        let staging = pipeline::upload_buffer(gpu, "Golden Video image upload", Self::staging_bytes(extent));
+        let descriptor = image.descriptor();
+        let staging = pipeline::upload_buffer(gpu, "Golden Video image upload", Self::staging_bytes(descriptor));
         {
             let mut mapped = staging
                 .get_mapped_range_mut(..)
                 .map_err(|_| BackendError::AllocationFailed)?;
-            let row_bytes = extent.width() as usize * 4;
-            let pitch = row_pitch(extent) as usize;
+            let row_bytes = descriptor.extent.width() as usize * descriptor.format.bytes_per_pixel() as usize;
+            let pitch = upload_pitch(descriptor) as usize;
             for (row, source) in image.pixels().chunks_exact(row_bytes).enumerate() {
                 let offset = row * pitch;
                 mapped.slice(offset..offset + row_bytes).copy_from_slice(source);
@@ -67,7 +77,24 @@ impl ImageTexture {
         Ok(staging)
     }
 
-    pub fn new(gpu: &wgpu::Device, pipelines: &Pipelines, extent: Extent2D) -> Self {
+    pub fn new(gpu: &wgpu::Device, pipelines: &Pipelines, descriptor: TextureDescriptor) -> Self {
+        let extent = descriptor.extent;
+        if Self::is_data(descriptor) {
+            // Procedural textures carry four independent floats, including the fourth component.
+            let texture = pipeline::texture(
+                gpu,
+                extent,
+                wgpu::TextureFormat::Rgba32Float,
+                wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            return Self {
+                descriptor,
+                texture,
+                view,
+                premultiply: None,
+            };
+        }
         let encoded = gpu.create_texture(&wgpu::TextureDescriptor {
             label: Some("Golden Video straight sRGBA8 image"),
             size: pipeline::size(extent),
@@ -91,24 +118,32 @@ impl ImageTexture {
         )
         .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
-            extent,
-            encoded,
-            linear,
-            source,
+            descriptor,
+            texture: encoded,
+            view: linear,
+            premultiply: Some(source),
         }
     }
 
     pub fn view(&self) -> &wgpu::TextureView {
-        &self.linear
+        &self.view
     }
 
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines, staging: Option<&wgpu::Buffer>) {
         let Some(staging) = staging else {
-            pipeline::clear(encoder, &self.linear, wgpu::Color::TRANSPARENT);
+            pipeline::clear(encoder, &self.view, wgpu::Color::TRANSPARENT);
             return;
         };
-        copy_staged(encoder, staging, &self.encoded, self.extent);
-        pipeline::sample(encoder, &self.linear, &pipelines.premultiply, &self.source);
+        copy_rows(
+            encoder,
+            staging,
+            &self.texture,
+            self.descriptor.extent,
+            upload_pitch(self.descriptor),
+        );
+        if let Some(source) = &self.premultiply {
+            pipeline::sample(encoder, &self.view, &pipelines.premultiply, source);
+        }
     }
 }
 
@@ -118,12 +153,22 @@ pub(super) fn copy_staged(
     texture: &wgpu::Texture,
     extent: Extent2D,
 ) {
+    copy_rows(encoder, staging, texture, extent, row_pitch(extent));
+}
+
+fn copy_rows(
+    encoder: &mut wgpu::CommandEncoder,
+    staging: &wgpu::Buffer,
+    texture: &wgpu::Texture,
+    extent: Extent2D,
+    pitch: u32,
+) {
     encoder.copy_buffer_to_texture(
         wgpu::TexelCopyBufferInfo {
             buffer: staging,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(row_pitch(extent)),
+                bytes_per_row: Some(pitch),
                 rows_per_image: None,
             },
         },
@@ -134,4 +179,9 @@ pub(super) fn copy_staged(
 
 pub(super) fn row_pitch(extent: Extent2D) -> u32 {
     (extent.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+fn upload_pitch(descriptor: TextureDescriptor) -> u32 {
+    (descriptor.extent.width() * descriptor.format.bytes_per_pixel() as u32)
+        .next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }

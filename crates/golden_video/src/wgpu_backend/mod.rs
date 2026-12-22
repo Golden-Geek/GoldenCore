@@ -304,6 +304,7 @@ impl Backend for WgpuBackend {
         let device = self.device.as_ref().ok_or(BackendError::DeviceLost)?;
         let limits = device.gpu.limits();
         let mut bytes = 0_u64;
+        let mut data_inputs = HashSet::new();
         for external in plan.external_textures() {
             let extent = external.descriptor.extent;
             #[cfg(any(
@@ -326,12 +327,25 @@ impl Backend for WgpuBackend {
             };
             if !ImageTexture::accepts(external.descriptor)
                 || !fits(extent, limits.max_texture_dimension_2d)
-                || ImageTexture::staging_bytes(extent) > limits.max_buffer_size
+                || ImageTexture::staging_bytes(external.descriptor) > limits.max_buffer_size
             {
                 return Err(BackendError::UnsupportedPlan);
             }
+            if ImageTexture::is_data(external.descriptor) {
+                let features = device
+                    .adapter
+                    .get_texture_format_features(wgpu::TextureFormat::Rgba32Float);
+                if !features.allowed_usages.contains(
+                    wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                ) {
+                    return Err(BackendError::UnsupportedPlan);
+                }
+                data_inputs.insert(external.id);
+            }
             bytes = bytes
-                .checked_add(ImageTexture::resource_bytes(extent, uploads_in_flight))
+                .checked_add(ImageTexture::resource_bytes(external.descriptor, uploads_in_flight))
                 .ok_or(BackendError::ResourceSizeOverflow)?;
         }
         let procedure_flags = wgpu::DownlevelFlags::COMPUTE_SHADERS
@@ -340,6 +354,13 @@ impl Backend for WgpuBackend {
         let mut procedure_uniforms = HashMap::new();
         let mut canvas_images = HashSet::new();
         for pass in plan.passes() {
+            if !matches!(
+                pass.operation,
+                RenderOperation::Procedure(_) | RenderOperation::ProcedureRaster(_)
+            ) && pass.operation.sources().any(|id| data_inputs.contains(&id))
+            {
+                return Err(BackendError::UnsupportedPlan);
+            }
             for image in pass.operation.canvas_images() {
                 if canvas_images.insert(Arc::as_ptr(image)) {
                     let descriptor = image.descriptor();
@@ -468,6 +489,9 @@ impl Backend for WgpuBackend {
                 .ok_or(BackendError::ResourceSizeOverflow)?;
         }
         for output in plan.outputs() {
+            if data_inputs.contains(&output.source) {
+                return Err(BackendError::UnsupportedPlan);
+            }
             let charge = if let Some((extent, _)) = readback_for(&self.outputs, &self.plan_readbacks, plan, output)? {
                 if !fits(extent, limits.max_texture_dimension_2d)
                     || Capture::staging_bytes(extent) > limits.max_buffer_size
