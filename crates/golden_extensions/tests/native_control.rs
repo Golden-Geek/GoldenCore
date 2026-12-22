@@ -258,7 +258,6 @@ fn invalid_length_is_rejected_before_body_read_and_truncation_is_an_error() {
 fn malformed_wire_values_and_peer_supplied_authority_are_rejected() {
     let codec = NativeFraming::default();
     let too_deep = format!("{}0{}", "[".repeat(16), "]".repeat(16));
-    let too_many = serde_json::to_vec(&vec![0; 4096]).unwrap();
     let mut impossible_hello = fixture()["hello"].clone();
     impossible_hello["offer"]["identity"] = fixture()["accept"]["session"]["identity"].clone();
     let forged = serde_json::to_vec(&impossible_hello).unwrap();
@@ -267,7 +266,6 @@ fn malformed_wire_values_and_peer_supplied_authority_are_rejected() {
         &b"{\"kind\":\"message\",\"message\":{\"kind\":\"shutdown\",\"extra\":true}}"[..],
         &b"\"\xff\""[..],
         too_deep.as_bytes(),
-        too_many.as_slice(),
         forged.as_slice(),
     ] {
         assert!(matches!(
@@ -275,6 +273,22 @@ fn malformed_wire_values_and_peer_supplied_authority_are_rejected() {
             Err(NativeFrameError::Json(_))
         ));
     }
+}
+
+#[test]
+fn dense_helper_messages_follow_the_negotiated_frame_size() {
+    let codec = NativeFraming::new(32768).unwrap();
+    let mut reply = fixture()["response"].clone();
+    reply["message"]["outcome"]["output"] = json!({"samples":vec![0;8192]});
+    let message: NativeHelperFrame = serde_json::from_value(reply).unwrap();
+    let mut bytes = vec![];
+    codec.write_helper(&mut bytes, &message).unwrap();
+    assert_eq!(codec.read_helper(&mut bytes.as_slice()).unwrap(), Some(message.clone()));
+    let smaller = NativeFraming::new(8192).unwrap();
+    assert!(smaller.read_helper(&mut bytes.as_slice()).is_err());
+    let mut sink = vec![];
+    assert!(smaller.write_helper(&mut sink, &message).is_err());
+    assert!(sink.is_empty());
 }
 
 #[test]

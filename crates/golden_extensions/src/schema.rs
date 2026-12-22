@@ -28,7 +28,9 @@ impl SchemaLimits {
         max_schema_depth: 12,
         max_schema_fields: 4096,
         max_value_depth: 16,
-        max_values: 4096,
+        // Every JSON value takes at least one byte. By default the byte budget
+        // alone bounds cardinality. A caller can still opt into a tighter cap.
+        max_values: u32::MAX,
         max_payload_bytes: 256 * 1024,
     };
 
@@ -578,9 +580,8 @@ impl CompiledSchema {
 
     /// A small data-only example. Authority-bearing values must come from the live host.
     pub(crate) fn sdk_example(&self) -> Option<Value> {
-        const EXAMPLE_VALUES: u32 = 4096;
         const EXAMPLE_BYTES: usize = 16 * 1024;
-        let mut remaining = EXAMPLE_VALUES;
+        let mut remaining = self.limits.max_values.min(EXAMPLE_BYTES as u32);
         let example = self.example(&self.root, &mut remaining)?;
         self.validate(&example).ok()?;
         (crate::canonical_bytes(&example).ok()?.len() <= EXAMPLE_BYTES).then_some(example)

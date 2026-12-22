@@ -107,7 +107,8 @@ external effect. The broker never replays it.
 
 Each frame carries a 32-bit little-endian byte count followed by that many UTF-8 JSON bytes.
 Both peers reject duplicate keys, unknown envelope fields, truncated frames and trailing
-JSON data. The hard ceiling is 256 KiB, 16 value levels and 4,096 values. Post-handshake
+JSON data. Frames allow up to 256 KiB and 16 value levels. Dense arrays can use
+the whole byte budget without a separate count limit. Post-handshake
 frames use the smaller negotiated byte ceiling. Decimal strings carry full-width request,
 stream, heartbeat and generation identifiers.
 

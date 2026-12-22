@@ -150,6 +150,14 @@ fn fixture_contract_validates_the_typed_proposal_and_exports_deterministically()
     let bytes = host.canonical_bytes().unwrap();
     let decoded: HostDescription = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(bytes, decoded.canonical_bytes().unwrap());
+    // Exported limits participate in host identity. An explicit old limit
+    // must still reproduce the exact earlier host description.
+    let mut previous = decoded.clone();
+    previous.limits.max_values = 4096;
+    assert_eq!(
+        previous.digest().unwrap().to_string(),
+        "72323f953756531500b04d083ed288f315602eaa9d6c759f157453ad99875776"
+    );
     assert_eq!(
         host.digest().unwrap().to_string(),
         include_str!("fixtures/level-host.sha256").trim()
@@ -200,6 +208,54 @@ fn compile(schema: Value) -> ContractResult<CompiledSchema> {
 }
 
 #[test]
+fn json_lists_can_fill_the_byte_budget_and_respect_opt_in_limits() {
+    let document: SchemaDocument = serde_json::from_value(json!({"root":{
+        "kind":"list","maxItems":131071,"item":{"kind":"integer","min":0,"max":100}
+    }}))
+    .unwrap();
+    let compiled = document.clone().compile().unwrap();
+    let mut dense = json!(vec![0; 131071]);
+    dense[0] = json!(10);
+    let bytes = serde_json::to_vec(&dense).unwrap();
+    assert_eq!(bytes.len(), 256 * 1024);
+    compiled.validate(&dense).unwrap();
+    assert_eq!(compiled.decode(&bytes).unwrap(), dense);
+    dense[0] = json!(100);
+    assert!(compiled.validate(&dense).unwrap_err().message.contains("byte limit"));
+    assert!(
+        compiled
+            .decode(&serde_json::to_vec(&dense).unwrap())
+            .unwrap_err()
+            .message
+            .contains("byte limit")
+    );
+
+    let limited = SchemaLimits {
+        max_values: 4,
+        ..SchemaLimits::default()
+    };
+    assert!(document.compile_with_limits(limited).is_err());
+    let row: SchemaDocument =
+        serde_json::from_value(json!({"root":{"kind":"list","maxItems":4,"item":{"kind":"boolean"}}})).unwrap();
+    let small = row.compile_with_limits(limited).unwrap();
+    small.decode(b"[true,true,true]").unwrap();
+    assert!(
+        small
+            .decode(b"[true,true,true,true]")
+            .unwrap_err()
+            .message
+            .contains("value limit")
+    );
+    assert!(
+        small
+            .validate(&json!(vec![true; 4]))
+            .unwrap_err()
+            .message
+            .contains("value limit")
+    );
+}
+
+#[test]
 fn schema_rejects_recursive_duplicate_and_over_budget_declarations() {
     let cycle = json!({"root":{"kind":"named","id":"a"},"definitions":[
         {"id":"a","schema":{"kind":"named","id":"b"}},
@@ -244,7 +300,7 @@ fn schema_rejects_recursive_duplicate_and_over_budget_declarations() {
         ]}}))
         .is_err()
     );
-    assert!(compile(json!({"root":{"kind":"list","maxItems":4097,"item":{"kind":"boolean"}}})).is_err());
+    assert!(compile(json!({"root":{"kind":"list","minItems":3,"maxItems":2,"item":{"kind":"boolean"}}})).is_err());
     assert!(compile(json!({"root":{"kind":"integer","min":-3,"max":9007199254740992_i64}})).is_err());
 }
 
@@ -273,8 +329,6 @@ fn nested_payloads_enforce_value_budgets_and_shape() {
     ] {
         assert!(compiled.validate(&bad).is_err());
     }
-    let max = compile(json!({"root":{"kind":"list","maxItems":4096,"item":{"kind":"boolean"}}})).unwrap();
-    assert!(max.validate(&json!(vec![true; 4096])).is_err());
     assert!(compiled.decode(&vec![b' '; 256 * 1024 + 1]).is_err());
     let reference = json!({"kind":"target","ref":"43baaaea-19a4-4d61-8126-96d7507d01ef"});
     let denied = compiled

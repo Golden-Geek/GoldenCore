@@ -7,6 +7,12 @@ publisher declarations the same way when the extension depends on their
 features or services. Each export also contains a reference and data-only
 examples.
 
+JSON service messages can use the full method byte budget up to 256 KiB and
+16 levels of nesting. There is no separate default limit on the number of
+values. Declare list sizes with `schema.list(item, maxItems, minItems)`.
+The method's byte budget still applies to the complete encoded message,
+including record keys and delimiters. A host may opt into tighter limits.
+
 ```sh
 my-host --export-extension-sdk ./host-sdk
 ```

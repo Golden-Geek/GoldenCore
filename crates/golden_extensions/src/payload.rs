@@ -102,25 +102,40 @@ impl<'de> Visitor<'de> for ReadValue<'_> {
 }
 
 pub(crate) fn check_value(value: &Value, limits: SchemaLimits) -> ContractResult<()> {
-    check_structure(value, limits.max_value_depth, &mut (limits.max_values as usize))?;
+    // Preflight an already materialized tree before serializing it. Stop
+    // traversing as soon as even one byte per value cannot fit.
+    let mut remaining = limits.max_values.min(limits.max_payload_bytes) as usize;
+    check_structure(
+        value,
+        limits.max_value_depth,
+        &mut remaining,
+        limits.max_values < limits.max_payload_bytes,
+    )?;
     serde_json::to_writer(ByteBudget(limits.max_payload_bytes as usize), value)
         .map_err(|error| invalid_payload("", error.to_string()))
 }
 
-fn check_structure(value: &Value, depth: u8, remaining: &mut usize) -> ContractResult<()> {
+fn check_structure(value: &Value, depth: u8, remaining: &mut usize, count_limited: bool) -> ContractResult<()> {
     if depth == 0 {
         return Err(invalid_payload("", "payload exceeds its nesting limit"));
     }
-    *remaining = remaining
-        .checked_sub(1)
-        .ok_or_else(|| invalid_payload("", "payload exceeds its value limit"))?;
+    *remaining = remaining.checked_sub(1).ok_or_else(|| {
+        invalid_payload(
+            "",
+            if count_limited {
+                "payload exceeds its value limit"
+            } else {
+                "payload exceeds its byte limit"
+            },
+        )
+    })?;
     match value {
         Value::Array(values) => values
             .iter()
-            .try_for_each(|value| check_structure(value, depth - 1, remaining)),
+            .try_for_each(|value| check_structure(value, depth - 1, remaining, count_limited)),
         Value::Object(values) => values
             .values()
-            .try_for_each(|value| check_structure(value, depth - 1, remaining)),
+            .try_for_each(|value| check_structure(value, depth - 1, remaining, count_limited)),
         _ => Ok(()),
     }
 }
