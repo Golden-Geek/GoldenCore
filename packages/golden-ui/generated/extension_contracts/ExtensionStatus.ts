@@ -9,4 +9,4 @@ import type { WireCounter } from "./WireCounter";
 /**
  * Local host-management projection outside the authored project.
  */
-export type ExtensionStatus = { epoch: WireCounter, installed: { [key in PackageId]: Array<ContentDigest> }, desiredEnabled: { [key in PackageId]: ContentDigest }, confirmedEnabled: { [key in PackageId]: ContentDigest }, active: { [key in PackageId]: ActiveExtension }, candidate: ExtensionCandidateStatus | null, retiring: Array<ActiveExtension>, diagnostics: Array<Diagnostic>, activeButUnsaved: boolean, };
+export type ExtensionStatus = { epoch: WireCounter, installed: { [key in PackageId]: Array<ContentDigest> }, repositories: { [key in PackageId]: string }, desiredEnabled: { [key in PackageId]: ContentDigest }, confirmedEnabled: { [key in PackageId]: ContentDigest }, active: { [key in PackageId]: ActiveExtension }, candidate: ExtensionCandidateStatus | null, retiring: Array<ActiveExtension>, diagnostics: Array<Diagnostic>, activeButUnsaved: boolean, };

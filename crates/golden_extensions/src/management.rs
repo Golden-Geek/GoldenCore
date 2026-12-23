@@ -60,6 +60,7 @@ pub struct ExtensionCandidateStatus {
 pub struct ExtensionStatus {
     pub epoch: WireCounter,
     pub installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
+    pub repositories: BTreeMap<PackageId, String>,
     pub desired_enabled: BTreeMap<PackageId, ContentDigest>,
     pub confirmed_enabled: BTreeMap<PackageId, ContentDigest>,
     pub active: BTreeMap<PackageId, ActiveExtension>,
@@ -217,6 +218,14 @@ pub enum ExtensionManagerRequest {
     Catalog,
     Registry,
     Install,
+    InstallFromRepository {
+        url: String,
+    },
+    CheckRepositoryUpdates,
+    DownloadRepositoryUpdate {
+        package: PackageId,
+        version: PackageVersion,
+    },
     Review {
         selection: PackageSelection,
     },
@@ -270,6 +279,14 @@ pub struct ExtensionDevelopmentStatus {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// A published version newer than the locally installed revisions.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionRepositoryUpdate {
+    pub package: PackageId,
+    pub version: PackageVersion,
+}
+
 /// Reply from a local extension management operation.
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -281,6 +298,14 @@ pub enum ExtensionManagerReply {
     Installed {
         selection: PackageSelection,
         status: Box<ExtensionStatus>,
+    },
+    Staged {
+        selection: PackageSelection,
+        status: Box<ExtensionStatus>,
+    },
+    RepositoryUpdates {
+        updates: Vec<ExtensionRepositoryUpdate>,
+        diagnostics: Vec<Diagnostic>,
     },
     Catalog {
         listings: Vec<ExtensionListing>,

@@ -18,9 +18,9 @@ use crate::{
         ActiveExtension, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass,
         ExtensionActivationReview, ExtensionCatalogContext, ExtensionLease, ExtensionRegistryReport, GrantSet,
         HostPlatform, MAX_REGISTRATIONS, ModifierSelection, PackageArtifact, PackageId, PackageOrigin, PackageProfile,
-        PackageSelection, PackageStore, Participation, PermissionKind, PermissionScope, PreparedAuthoredType,
-        PublishedRoutes, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan, ResolvedPackage, SdkExport,
-        WireCounter, extension_blueprint_id,
+        PackageSelection, PackageStore, PackageVersion, Participation, PermissionKind, PermissionScope,
+        PreparedAuthoredType, PublishedRoutes, QualifiedId, RegistrySnapshot, ResolutionInput, ResolutionPlan,
+        ResolvedPackage, SdkExport, WireCounter, extension_blueprint_id,
         guest::{GuestHost, GuestProgram, GuestScript, GuestWorker, QuotaPermit, RequestQuota},
         modifier_selections,
         native_helper::NativeHelperTrust,
@@ -684,14 +684,40 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         state.ensure_open()?;
         let store = state.store()?;
         let artifact = store.stage(bytes)?;
+        Ok(self.remember_staged(&artifact, None))
+    }
+
+    /// Records a downloaded release for review without enabling it.
+    pub fn stage_repository(
+        &self,
+        bytes: Vec<u8>,
+        repository: &str,
+        version: &PackageVersion,
+        update: Option<&PackageId>,
+    ) -> ContractResult<PackageSelection> {
+        let state = self.state();
+        let _publication = state.begin_publish()?;
+        let artifact = state.store()?.stage_repository(bytes, repository, version, update)?;
+        Ok(self.remember_staged(&artifact, Some(repository)))
+    }
+
+    fn remember_staged(&self, artifact: &PackageArtifact, repository: Option<&str>) -> PackageSelection {
+        let state = self.state();
         let mut progress = state.progress.lock().expect("extension progress poisoned");
+        let selection = PackageSelection::from(artifact);
         progress
             .profile
             .installed
-            .entry(artifact.manifest().id.clone())
+            .entry(selection.package.clone())
             .or_default()
-            .insert(artifact.digest());
-        Ok(PackageSelection::from(&artifact))
+            .insert(selection.digest);
+        if let Some(repository) = repository {
+            progress
+                .profile
+                .repositories
+                .insert(selection.package.clone(), repository.to_owned());
+        }
+        selection
     }
 
     /// Reads one explicitly chosen local archive under the host's limits.
@@ -738,6 +764,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         ExtensionStatus {
             epoch: registry.epoch(),
             installed: progress.profile.installed.clone(),
+            repositories: progress.profile.repositories.clone(),
             desired_enabled,
             confirmed_enabled: progress.profile.enabled.clone(),
             active: registry

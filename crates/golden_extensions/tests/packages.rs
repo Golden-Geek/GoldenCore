@@ -361,6 +361,67 @@ fn offline_compatibility_distinguishes_unavailable_optional_and_denied_required_
 }
 
 #[test]
+fn repository_updates_preserve_the_source_and_confirmed_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let open = || PackageStore::open(root.path(), ArchiveLimits::default()).unwrap();
+    let first = pack(manifest(), files());
+    let id = first.manifest().id.clone();
+    let source = "https://github.com/example/levels";
+    let store = open();
+    store.stage(first.archive_bytes().to_vec()).unwrap();
+    assert!(store.profile().unwrap().repositories.is_empty());
+    store.confirm(&first, None, &host()).unwrap();
+    store
+        .stage_repository(first.archive_bytes().to_vec(), source, &first.manifest().version, None)
+        .unwrap();
+    drop(store);
+
+    let mut definition = manifest();
+    definition.version = "2.0.0".parse().unwrap();
+    let second = pack(definition, files());
+    let store = open();
+    let profile = store.profile().unwrap();
+    assert_eq!(profile.repositories.get(&id).map(String::as_str), Some(source));
+    for (repository, version, package) in [
+        ("https://github.com/other/levels", &second.manifest().version, &id),
+        (source, &first.manifest().version, &id),
+        (source, &second.manifest().version, &"studio.other".parse().unwrap()),
+    ] {
+        assert!(
+            store
+                .stage_repository(second.archive_bytes().to_vec(), repository, version, Some(package))
+                .is_err()
+        );
+        assert_eq!(store.profile().unwrap(), profile);
+    }
+
+    store
+        .stage_repository(
+            second.archive_bytes().to_vec(),
+            source,
+            &second.manifest().version,
+            Some(&id),
+        )
+        .unwrap();
+    assert!(
+        store
+            .stage_repository(
+                first.archive_bytes().to_vec(),
+                source,
+                &first.manifest().version,
+                Some(&id)
+            )
+            .is_err()
+    );
+    assert_eq!(store.confirmed(&id).unwrap().unwrap().digest(), first.digest());
+    store.confirm(&second, Some(first.digest()), &host()).unwrap();
+    let profile = store.profile().unwrap();
+    store.confirm_enabled(&profile, BTreeMap::new()).unwrap();
+    store.remove_disabled(&id).unwrap();
+    assert!(open().profile().unwrap().repositories.is_empty());
+}
+
+#[test]
 fn denied_or_invalid_candidates_leave_the_confirmed_revision_intact_after_reopen() {
     let root = tempfile::tempdir().unwrap();
     let store = PackageStore::open(root.path(), ArchiveLimits::default()).unwrap();

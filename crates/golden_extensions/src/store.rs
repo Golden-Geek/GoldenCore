@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ArchiveLimits, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, GrantSet,
-    HostDescription, HostPlatform, PackageArtifact, PackageId, PackageSelection, PermissionScope,
+    HostDescription, HostPlatform, PackageArtifact, PackageId, PackageSelection, PackageVersion, PermissionScope,
     canonical::canonical_serialized,
     compatibility::issue,
     native_helper::{NativeHelperLaunch, NativeHelperTrust},
@@ -25,6 +25,8 @@ struct Profile {
     format: u32,
     #[serde(default)]
     installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    repositories: BTreeMap<PackageId, String>,
     confirmed: BTreeMap<PackageId, ContentDigest>,
     grants: GrantSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,6 +47,7 @@ impl Default for Profile {
         Self {
             format: PROFILE_VERSION,
             installed: BTreeMap::new(),
+            repositories: BTreeMap::new(),
             confirmed: BTreeMap::new(),
             grants: GrantSet::default(),
             pending: None,
@@ -70,6 +73,7 @@ impl Profile {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PackageProfile {
     pub installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
+    pub repositories: BTreeMap<PackageId, String>,
     pub enabled: BTreeMap<PackageId, ContentDigest>,
     pub grants: GrantSet,
 }
@@ -110,7 +114,66 @@ impl PackageStore {
     /// Validates a private snapshot and records its immutable content as installed.
     pub fn stage(&self, bytes: Vec<u8>) -> ContractResult<PackageArtifact> {
         let artifact = PackageArtifact::open(bytes, self.limits)?;
+        self.stage_artifact(artifact, None)
+    }
+
+    /// Records a checked repository archive and its source in one profile write.
+    pub fn stage_repository(
+        &self,
+        bytes: Vec<u8>,
+        repository: &str,
+        version: &PackageVersion,
+        update: Option<&PackageId>,
+    ) -> ContractResult<PackageArtifact> {
+        let artifact = PackageArtifact::open(bytes, self.limits)?;
+        let manifest = artifact.manifest();
+        if &manifest.version != version || update.is_some_and(|package| &manifest.id != package) {
+            return Err(store_error(
+                DiagnosticCode::Rejected,
+                "the release does not match the archive's package or version",
+            ));
+        }
+        self.stage_artifact(artifact, Some((repository, update.is_some())))
+    }
+
+    fn stage_artifact(
+        &self,
+        artifact: PackageArtifact,
+        repository: Option<(&str, bool)>,
+    ) -> ContractResult<PackageArtifact> {
         let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        let package = &artifact.manifest().id;
+        let mut source_changed = false;
+        if let Some((source, update)) = repository {
+            let previous = profile.repositories.get(package);
+            if previous.is_some_and(|previous| previous != source) || (update && previous.is_none()) {
+                return Err(store_error(
+                    DiagnosticCode::Conflict,
+                    "the package has a different repository source",
+                ));
+            }
+            if let Some(revisions) = profile.installed.get(package) {
+                for digest in revisions {
+                    let installed = self.open_content(package, *digest)?;
+                    let precedence = artifact
+                        .manifest()
+                        .version
+                        .version()
+                        .cmp_precedence(installed.manifest().version.version());
+                    if precedence.is_lt() || (update && precedence.is_eq()) {
+                        return Err(store_error(
+                            DiagnosticCode::Conflict,
+                            "this release is no longer newer than the installed package",
+                        ));
+                    }
+                }
+            }
+            source_changed = previous.is_none();
+            if source_changed {
+                profile.repositories.insert(package.clone(), source.to_owned());
+            }
+        }
         let path = self.content_path(artifact.digest());
         match read_regular(&path) {
             Ok(file) => {
@@ -127,13 +190,12 @@ impl PackageStore {
             }
             Err(error) => return Err(store_io(error)),
         }
-        let mut profile = self.read_profile()?;
         let installed = profile
             .installed
-            .entry(artifact.manifest().id.clone())
+            .entry(package.clone())
             .or_default()
             .insert(artifact.digest());
-        if profile.garbage.remove(&artifact.digest()) || installed {
+        if profile.garbage.remove(&artifact.digest()) || installed || source_changed {
             self.write_profile(&profile)?;
         }
         Ok(artifact)
@@ -156,6 +218,7 @@ impl PackageStore {
             ));
         }
         if let Some(revisions) = profile.installed.remove(package) {
+            profile.repositories.remove(package);
             profile.grants.remove_package(package);
             profile.garbage.extend(revisions);
             self.write_profile(&profile)?;
@@ -194,6 +257,7 @@ impl PackageStore {
         profile.recover();
         Ok(PackageProfile {
             installed: profile.installed,
+            repositories: profile.repositories,
             enabled: profile.confirmed,
             grants: profile.grants,
         })

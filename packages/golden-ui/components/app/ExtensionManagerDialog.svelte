@@ -13,6 +13,7 @@
 	import type { ExtensionListing } from '../../generated/extension_contracts/ExtensionListing';
 	import type { ExtensionScreenshot } from '../../generated/extension_contracts/ExtensionScreenshot';
 	import type { ExtensionRegistryReport } from '../../generated/extension_contracts/ExtensionRegistryReport';
+	import type { ExtensionRepositoryUpdate } from '../../generated/extension_contracts/ExtensionRepositoryUpdate';
 	import type { ExtensionProjectChoice } from '../../generated/extension_contracts/ExtensionProjectChoice';
 	import type { PackageSelection } from '../../generated/extension_contracts/PackageSelection';
 	import type { PermissionScope } from '../../generated/extension_contracts/PermissionScope';
@@ -46,6 +47,13 @@
 	let registry = $state<ExtensionRegistryReport | null>(null);
 	let view = $state<View>('installed');
 	let query = $state('');
+	let showRepositoryForm = $state(false);
+	let repositoryUrl = $state('');
+	let repositoryInput = $state<HTMLInputElement>();
+	let repositoryUpdates = $state<ExtensionRepositoryUpdate[]>([]);
+	let repositoryIssues = $state<Diagnostic[]>([]);
+	let repositoryCheck = $state(false);
+	let repositoryMessage = $state('');
 	let listings = $state<ExtensionListing[]>([]);
 	let selection = $state<PackageSelection | null>(null);
 	let review = $state<ExtensionActivationReview | null>(null);
@@ -108,6 +116,8 @@
 						.map((digest) => ({ digest, version: null }))
 				],
 				update,
+				repository: status?.repositories?.[id],
+				repositoryUpdate: repositoryUpdates.find((release) => release.package === id),
 				words: extensionSearchIndex(id, releases),
 				state: status?.active[id]
 					? status.active[id].origin.kind === 'development'
@@ -234,6 +244,37 @@
 		}
 	}
 
+	async function checkRepositoryUpdates(manual = false) {
+		if (!Object.keys(status?.repositories ?? {}).length || repositoryCheck) return;
+		repositoryCheck = true;
+		repositoryMessage = '';
+		repositoryIssues = [];
+		const key = JSON.stringify(status?.installed ?? {});
+		try {
+			const reply = await invokeManager({ kind: 'checkRepositoryUpdates' });
+			if (reply.kind === 'repositoryUpdates' && key === JSON.stringify(status?.installed ?? {})) {
+				repositoryUpdates = reply.updates;
+				repositoryIssues = reply.diagnostics;
+				if (manual && !reply.updates.length && !reply.diagnostics.length) {
+					repositoryMessage = 'All repository extensions are up to date.';
+				}
+			}
+		} catch (error) {
+			const issue = diagnostic(error);
+			repositoryMessage = typeof issue === 'string' ? issue : issue.message;
+		} finally {
+			repositoryCheck = false;
+		}
+	}
+
+	async function toggleRepositoryForm() {
+		showRepositoryForm = !showRepositoryForm;
+		if (showRepositoryForm) {
+			await tick();
+			repositoryInput?.focus();
+		}
+	}
+
 	async function chooseProvider(selection: ExtensionProjectChoice, requested: string | null) {
 		const session = appState.session;
 		const report = registry;
@@ -308,6 +349,23 @@
 					await loadReview(reply.selection);
 					await revealCard(reply.selection.package);
 					message = 'Installed and active.';
+					break;
+				case 'staged':
+					keepStatus(reply.status);
+					repositoryUpdates = repositoryUpdates.filter(
+						({ package: id }) => id !== reply.selection.package
+					);
+					repositoryIssues = repositoryIssues.filter(
+						(item) => item.package !== reply.selection.package
+					);
+					showRepositoryForm = false;
+					repositoryUrl = '';
+					view = 'installed';
+					query = '';
+					await syncCatalog();
+					await loadReview(reply.selection);
+					await revealCard(reply.selection.package);
+					message = 'Review the downloaded revision before enabling it.';
 					break;
 				case 'review':
 					keepReview(reply);
@@ -418,7 +476,7 @@
 	onMount(() => {
 		dialog.showModal();
 		search?.focus();
-		void refresh();
+		void refresh().then(() => checkRepositoryUpdates());
 		const timer = setInterval(() => void refresh(), 1200);
 		return () => clearInterval(timer);
 	});
@@ -489,10 +547,47 @@
 						<span class="action-glyph" aria-hidden="true">{@html installIcon}</span>
 						Install from File…
 					</button>
+					<button
+						type="button"
+						disabled={busy}
+						aria-expanded={showRepositoryForm}
+						onclick={toggleRepositoryForm}>Install from Git URL…</button>
+					{#if Object.keys(status?.repositories ?? {}).length}
+						<button
+							type="button"
+							disabled={busy || repositoryCheck}
+							onclick={() => checkRepositoryUpdates(true)}
+							>{repositoryCheck ? 'Checking for Updates…' : 'Check for Updates'}</button>
+					{/if}
 					<button type="button" disabled={busy} onclick={() => run({ kind: 'exportHostSdk' })}
 						>Export Host SDK…</button>
 				</div>
 			</div>
+			{#if showRepositoryForm}
+				<form
+					class="toolbar repository-form"
+					onsubmit={(event) => {
+						event.preventDefault();
+						void run({ kind: 'installFromRepository', url: repositoryUrl.trim() });
+					}}>
+					<input
+						type="url"
+						aria-label="Public GitHub repository URL"
+						placeholder="https://github.com/owner/repository"
+						bind:this={repositoryInput}
+						bind:value={repositoryUrl}
+						maxlength="300"
+						required
+						disabled={busy} />
+					<button type="submit" disabled={busy || !repositoryUrl.trim()}
+						>Download for Review</button>
+					<button type="button" disabled={busy} onclick={toggleRepositoryForm}>Cancel</button>
+				</form>
+			{/if}
+			{#if repositoryMessage}<p class="notice" role="status">{repositoryMessage}</p>{/if}
+			{#each repositoryIssues as error (error.package)}
+				<p class="notice error" role="status">{error.package} · {error.message}</p>
+			{/each}
 			{#if view === 'available' || !matches.length}
 				<div class="empty" role="status" in:fade={{ duration }}>
 					<span class="empty-icon" aria-hidden="true">{@html extensionIcon}</span>
@@ -521,12 +616,15 @@
 						{@const expanded = card.expanded}
 						{@const preferred = card.preferred}
 						{@const latest = card.update}
+						{@const remote = card.repositoryUpdate}
 						{@const version = preferred?.version}
-						{@const action = latest
-							? `Update to ${latest.version}`
-							: version
-								? `${card.state === 'Disabled' ? 'Enable' : 'Manage'} ${version}`
-								: 'Review'}
+						{@const action = remote
+							? `Review update to ${remote.version}`
+							: latest
+								? `Update to ${latest.version}`
+								: version
+									? `${card.state === 'Disabled' ? 'Enable' : 'Manage'} ${version}`
+									: 'Review'}
 						<article
 							class="package-card"
 							data-extension-id={card.id}
@@ -542,11 +640,19 @@
 								{action}
 								toggle={() => toggleCard(card.id, card.defaultDigest)}
 								choose={() => {
+									if (remote) {
+										void run({
+											kind: 'downloadRepositoryUpdate',
+											package: card.id,
+											version: remote.version
+										});
+										return;
+									}
 									const next = latest?.selection ?? {
 										package: card.id,
 										digest: card.defaultDigest
 									};
-									if (latest || card.state === 'Disabled') activate(next);
+									if (!card.repository && (latest || card.state === 'Disabled')) activate(next);
 									else {
 										inspect(next);
 										void revealCard(card.id);
@@ -679,8 +785,13 @@
 				<dl>
 					<dt>Package</dt>
 					<dd>{selection.package}</dd>
-					<dt>Source</dt>
-					<dd>Local archive</dd>
+					{#if status?.repositories?.[selection.package]}
+						<dt>Update repository</dt>
+						<dd>{status.repositories[selection.package]}</dd>
+					{:else}
+						<dt>Source</dt>
+						<dd>Local archive</dd>
+					{/if}
 					<dt>Selected archive</dt>
 					<dd>{review.proposed.digest}</dd>
 					<dt>Enabled release</dt>
@@ -874,6 +985,13 @@
 	.package-tools {
 		margin-inline-start: auto;
 	}
+	.repository-form {
+		margin-block-start: 0.65rem;
+	}
+	.repository-form input {
+		flex: 1 1 20rem;
+		min-inline-size: 0;
+	}
 	.result-count {
 		margin-block: 0.9rem 0.45rem;
 		color: var(--extension-muted);
@@ -1034,6 +1152,7 @@
 	button,
 	select,
 	input[type='search'],
+	input[type='url'],
 	dialog :global(.extension-action) {
 		min-block-size: 1.8rem;
 		box-sizing: border-box;
