@@ -105,6 +105,8 @@ pub struct SequenceNode {
     binding: Option<Box<TimelineBinding>>,
     #[state(default = GENERIC_LAYERS)]
     catalog: &'static [LayerFactory],
+    #[state(default = &[])]
+    companion_layers: &'static [LayerFactory],
     #[state(default = SystemClock::new())]
     clock: SystemClock,
     #[state(default = crate::Transport::default())]
@@ -164,6 +166,13 @@ impl SequenceNode {
         let mut node = Self::new();
         node.catalog = catalog;
         node
+    }
+
+    /// Also offer these host-provided layers when a package owns the clip schema.
+    /// Hosts should use the same factories when restoring an existing sequence.
+    pub fn with_companion_layers(mut self, layers: &'static [LayerFactory]) -> Self {
+        self.companion_layers = layers;
+        self
     }
 
     pub fn compile(&self, cues: Vec<Cue>) -> Result<Sequence, &'static str> {
@@ -510,23 +519,38 @@ impl Node for SequenceNode {
     }
     fn user_container_accepts_item(&self, item_type: &str, item_kind: &str) -> bool {
         if self.binding.is_some() {
-            return item_type == CLIP_LAYER.node_type && item_kind == LAYER_KIND;
+            return item_kind == LAYER_KIND
+                && (item_type == CLIP_LAYER.node_type
+                    || self.companion_layers.iter().any(|entry| entry.node_type == item_type));
         }
         matches!(item_kind, GROUP | LAYER_KIND)
     }
     fn user_creatable_items(&self) -> Vec<UserCreatableItem> {
         if let Some(binding) = self.timeline_binding() {
-            return vec![UserCreatableItem::new(
+            return std::iter::once(UserCreatableItem::new(
                 CLIP_LAYER.node_type,
                 LAYER_KIND,
                 binding.layer_label(),
-            )];
+            ))
+            .chain(
+                self.companion_layers
+                    .iter()
+                    .map(|entry| UserCreatableItem::new(entry.node_type, LAYER_KIND, entry.label)),
+            )
+            .collect();
         }
         layer_choices(self.catalog)
     }
     fn create_user_item(&self, kind: &str) -> Option<Box<dyn Node>> {
         if self.binding.is_some() {
-            return (kind == CLIP_LAYER.node_type).then(CLIP_LAYER.create);
+            return if kind == CLIP_LAYER.node_type {
+                Some((CLIP_LAYER.create)())
+            } else {
+                self.companion_layers
+                    .iter()
+                    .find(|entry| entry.node_type == kind)
+                    .map(|entry| (entry.create)())
+            };
         }
         make_layer(self.catalog, kind)
     }

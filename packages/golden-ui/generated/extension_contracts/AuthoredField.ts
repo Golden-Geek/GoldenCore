@@ -2,4 +2,8 @@
 import type { AuthoredDefinition } from "./AuthoredDefinition";
 import type { LocalId } from "./LocalId";
 
-export type AuthoredField = { id: LocalId, label: string, help: string, required: boolean, definition: AuthoredDefinition, };
+export type AuthoredField = { id: LocalId, label: string, help: string, required: boolean,
+/**
+ * An optional parameter that can be added to previously saved instances.
+ */
+compatibleAddition?: boolean, definition: AuthoredDefinition, };

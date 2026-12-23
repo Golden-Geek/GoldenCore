@@ -115,6 +115,7 @@ pub(crate) struct PackageOwner {
     pub generation: golden_extensions::WireCounter,
     pub guard: golden_io::RevisionGuard,
     pub vertices: u32,
+    pub resolve: bool,
 }
 
 /// Render-plan invocation. Buffer ownership is scoped to the current project, pass and device.

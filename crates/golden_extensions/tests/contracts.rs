@@ -407,6 +407,36 @@ fn authored_schema_hashes_ordinary_golden_data_and_structure_only() {
 }
 
 #[test]
+fn compatible_row_parameters_preserve_the_base_schema_fingerprint() {
+    let mut schema: AuthoredType = serde_json::from_value(json!({
+        "id":"studio.levels:meter", "schema":1, "label":"Meter", "fields":[
+            {"id":"levels", "label":"Levels", "definition":{"kind":"collection", "maxRows":4, "fields":[
+                {"id":"value", "label":"Level", "definition":{"kind":"parameter", "default":{"Float":3.0}}}
+            ]}}
+        ]
+    }))
+    .unwrap();
+    let original = schema.fingerprint().unwrap();
+    let mut addition = serde_json::from_value::<golden_extensions::AuthoredField>(json!({
+        "id":"offset", "label":"Offset", "required":false, "compatibleAddition":true,
+        "definition":{"kind":"parameter", "default":{"Float":0.0}}
+    }))
+    .unwrap();
+    let AuthoredDefinition::Collection { fields, .. } = &mut schema.fields[0].definition else {
+        panic!()
+    };
+    fields.push(addition.clone());
+    assert_eq!(schema.fingerprint().unwrap(), original);
+
+    let AuthoredDefinition::Collection { fields, .. } = &mut schema.fields[0].definition else {
+        panic!()
+    };
+    addition.required = true;
+    fields[1] = addition;
+    assert!(schema.fingerprint().is_err());
+}
+
+#[test]
 fn authored_curve_enablement_is_validated_and_part_of_the_schema() {
     let mut schema: AuthoredType = serde_json::from_value(json!({
         "id":"studio.levels:meter", "schema":1, "label":"Meter", "fields":[

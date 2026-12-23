@@ -32,6 +32,10 @@ pub struct AuthoredField {
     pub help: String,
     #[serde(default = "required_default")]
     pub required: bool,
+    /// An optional parameter that can be added to previously saved instances.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compatible_addition: Option<bool>,
     pub definition: AuthoredDefinition,
 }
 
@@ -197,10 +201,21 @@ fn structural_fields<'a>(
     }
     charge(path, remaining, fields.len())?;
     let mut ids = BTreeSet::new();
+    let mut additions = false;
     fields
         .iter()
         .map(|field| {
             let path = child_path(path, field.id.as_str());
+            let addition = field.compatible_addition == Some(true);
+            if addition && (field.required || !matches!(field.definition, AuthoredDefinition::Parameter { .. }))
+                || additions && !addition
+            {
+                return Err(invalid_contract(
+                    &path,
+                    "compatible additions must be trailing optional parameters",
+                ));
+            }
+            additions |= addition;
             if !ids.insert(&field.id) {
                 return Err(invalid_contract(&path, "duplicate authored declaration ID"));
             }
@@ -276,12 +291,13 @@ fn structural_fields<'a>(
                     }
                 }
             };
-            Ok(StructuralField {
+            Ok((!addition).then_some(StructuralField {
                 id: &field.id,
                 required: field.required,
                 definition,
-            })
+            }))
         })
+        .filter_map(Result::transpose)
         .collect()
 }
 

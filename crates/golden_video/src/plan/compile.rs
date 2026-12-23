@@ -228,9 +228,7 @@ pub(super) fn compile(
                 #[cfg(feature = "extensions")]
                 if let Some(RenderOperation::Procedure(procedure)) = owner
                     && let Some(package) = &procedure.owner
-                    && !matches!(&pass.operation, RenderOperation::ProcedureRaster(draw)
-                        if draw.mode == super::ProcedureRasterMode::DepthTriangles
-                            && !draw.fullscreen && !draw.deferred && draw.vertices == package.vertices)
+                    && !valid_package_view(&plan, pass, &resources, *source, package)
                 {
                     return Err(PlanError::InvalidProcedureView {
                         pass: pass.id,
@@ -288,6 +286,46 @@ pub(super) fn compile(
         #[cfg(all(windows, feature = "d3d11"))]
         history_targets,
     })
+}
+
+#[cfg(all(
+    feature = "extensions",
+    any(all(windows, feature = "d3d11"), feature = "wgpu-backend")
+))]
+fn valid_package_view(
+    plan: &RenderPlan,
+    pass: &super::RenderPass,
+    resources: &BTreeMap<TextureId, Resource>,
+    source: TextureId,
+    package: &crate::procedure::PackageOwner,
+) -> bool {
+    let RenderOperation::ProcedureRaster(draw) = &pass.operation else {
+        return false;
+    };
+    if draw.mode != super::ProcedureRasterMode::DepthTriangles || draw.deferred {
+        return false;
+    }
+    if !draw.fullscreen {
+        return draw.vertices == package.vertices && draw.textures.iter().all(Option::is_none);
+    }
+    let [Some(surface), rest @ ..] = &draw.textures else {
+        return false;
+    };
+    if !package.resolve
+        || draw.vertices != 3
+        || draw.sources.as_ref() != [source]
+        || draw.tile_count() != 1
+        || rest.iter().any(Option::is_some)
+    {
+        return false;
+    }
+    let Some(Writer::Pass(index)) = resources.get(surface).map(|resource| resource.writer) else {
+        return false;
+    };
+    let producer = &plan.passes[index];
+    producer.descriptor.extent == pass.descriptor.extent
+        && matches!(&producer.operation, RenderOperation::ProcedureRaster(view)
+            if !view.fullscreen && view.tile_count() == 1 && view.sources.as_ref() == [source])
 }
 
 #[cfg(all(windows, feature = "d3d11"))]

@@ -31,6 +31,7 @@ describes the program. Here is `draw.json` for the [two planes shader](tests/fix
 | vertices | 3–1536 per instance in multiples of three. The entire draw is limited to 12,582,912 vertices. |
 | parameters | 0–256 vec4f values after the two host registers. The pool and uniform buffer together must fit the host's per-program budget. |
 | inputs | 0–16 consecutive compute texture slots. Defaults to zero. |
+| resolve | Optional Boolean. When true, the raster shader declares one `texture_2d<f32>` at binding 19. Requires triangle contract minor 1. |
 
 Use group 0. Binding 0 is an array of `2 + parameters` vec4f uniforms. Register 0
 contains width, height, step seconds and the reset flag. Register 1 contains active
@@ -58,6 +59,12 @@ registers to select a camera or output. The raster stage receives the view's
 actual extent. Submit through the video runtime to retain the package guard
 through installation and device recovery. Revocation stops dispatch and drawing
 on subsequent frames.
+
+A host can call `PreparedTriangleProgram::resolve` with that same owner and an
+earlier raster target drawn from it at the same extent. The shader receives the target at binding
+19 and `frame[1].w = -3`. In this phase the vertex entry emits a fullscreen
+triangle from vertex IDs 0 through 2 and the pixel entry returns the final
+premultiplied color. The host selects the pass and owns the intermediate texture.
 
 The [qualification test](src/runtime/core/tests/triangles.rs) checks two packages
 and synchronized readbacks for two different views. On Windows, after software

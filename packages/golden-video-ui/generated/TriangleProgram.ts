@@ -28,4 +28,8 @@ parameters: number,
 /**
  * Dense compute texture inputs beginning at binding 3.
  */
-inputs: number, };
+inputs: number,
+/**
+ * Opt in to a fullscreen resolve that samples one earlier raster target.
+ */
+resolve?: boolean, };

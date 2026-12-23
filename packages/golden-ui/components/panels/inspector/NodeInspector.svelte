@@ -286,7 +286,7 @@
 		style="--container-color: {color}"
 		onpointerenter={handlePointerEnter}
 		onpointerleave={handlePointerLeave}>
-		{#snippet builtInHeader(actions?: Snippet, trailingExtra?: Snippet)}
+		{#snippet builtInHeader(actions?: Snippet, trailingExtra?: Snippet, displayLabel?: string)}
 			{#if !isRoot}
 				<div class="node-header">
 					<span
@@ -376,7 +376,7 @@
 									startRename();
 								}}
 								title={isNameChangeable ? 'Double-click to rename' : undefined}>
-								{node.meta.label || 'Container'}
+								{displayLabel ?? (node.meta.label || 'Container')}
 							</span>
 						{/if}
 
@@ -492,8 +492,8 @@
 				{hasChildren}
 				{toggleCollapsed}
 				{setCollapsed}>
-				{#snippet defaultHeader(actions?: Snippet, trailingExtra?: Snippet)}
-					{@render builtInHeader(actions, trailingExtra)}
+				{#snippet defaultHeader(actions?: Snippet, trailingExtra?: Snippet, displayLabel?: string)}
+					{@render builtInHeader(actions, trailingExtra, displayLabel)}
 				{/snippet}
 				{#snippet defaultContent(content?: Snippet, extraClass: String = '')}
 					{@render builtInContent(content, extraClass)}

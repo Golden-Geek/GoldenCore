@@ -143,7 +143,10 @@ pub(crate) fn create_item(parent: &dyn Node, kind: &str, context: &UserItemCreat
             let Some(binding) = sequence.timeline_binding() else {
                 return Some(item);
             };
-            let mut fields = context.instantiate_authored(binding.identity_for(kind)?)?;
+            let Some(identity) = binding.identity_for(kind) else {
+                return Some(item);
+            };
+            let mut fields = context.instantiate_authored(identity)?;
             let meta = &mut fields.node.node_data_mut().meta;
             meta.decl_id = DeclId(TIMELINE_FIELDS.into());
             meta.user_permissions = NodeUserPermissions::none();

@@ -91,6 +91,13 @@ remains organizational. Consumers should check effective enablement.
 This option changes the schema fingerprint. Omitting it leaves item
 enablement off and preserves the existing schema identity.
 
+A package can mark a trailing optional parameter `compatibleAddition: true`
+when adding it to an existing authored collection row. These fields are still
+validated and count toward the authored node budget. They leave the base schema
+fingerprint intact so persisted collection identities remain valid. A host can
+call `prepare_authored_row_additions` to append the missing parameters from the
+active declaration, supplying converted values where needed.
+
 A viewport can record gestures as ordinary authored collection rows. Declare
 the stroke tool ID and sample limit in `actions`, then match that ID in the
 editor's stroke-delivery tool. Use `append.collection` to name the collection

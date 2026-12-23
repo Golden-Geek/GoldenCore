@@ -46,6 +46,10 @@ pub struct TriangleProgram {
     /// Dense compute texture inputs beginning at binding 3.
     #[serde(default)]
     pub inputs: u32,
+    /// Opt in to a fullscreen resolve that samples one earlier raster target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolve: Option<bool>,
 }
 
 /// Ordered persistent compute program. The published texture must use linear,

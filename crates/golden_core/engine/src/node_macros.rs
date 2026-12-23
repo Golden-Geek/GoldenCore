@@ -649,7 +649,14 @@ macro_rules! define_user_item_factory_methods {
 /// `define_node_enum!(pub enum MyNodes { Audio(my_app::AudioNode) });`
 #[macro_export]
 macro_rules! define_node_enum {
-    ($vis:vis enum $enum_name:ident { $($variant:ident($node_ty:ty)),* $(,)? }) => {
+    // A variant can use `Variant(Type => factory)` to provide application defaults
+    // when the project codec must recreate the node without a parent factory.
+    (@project_instance $node:ident) => { $node };
+    (@project_instance $node:ident, $factory:path) => {{
+        let _ = $node;
+        $factory()
+    }};
+    ($vis:vis enum $enum_name:ident { $($variant:ident($node_ty:ty $(=> $project_factory:path)?)),* $(,)? }) => {
         $vis enum $enum_name {
             Folder(Box<$crate::node::Folder>),
             UserContext(Box<$crate::node::UserContextNode>),
@@ -1408,6 +1415,7 @@ macro_rules! define_node_enum {
 
                 $(
                     if let Some(node) = <$node_ty as $crate::node::Node>::project_create(node_type) {
+                        let node = $crate::define_node_enum!(@project_instance node $(, $project_factory)?);
                         return Some(Self::$variant(Box::new(node)));
                     }
                 )*
@@ -1577,7 +1585,8 @@ macro_rules! define_node_enum {
                 }
 
                 $(
-                    if let Some(mut node) = <$node_ty as $crate::node::Node>::project_create(node_type) {
+                    if let Some(node) = <$node_ty as $crate::node::Node>::project_create(node_type) {
+                        let mut node = $crate::define_node_enum!(@project_instance node $(, $project_factory)?);
                         $crate::node::Node::node_data_mut(&mut node).meta.label = meta.label.clone();
                         $crate::node::Node::project_decode_data(&mut node, data)?;
                         return Ok(Self::$variant(Box::new(node)));

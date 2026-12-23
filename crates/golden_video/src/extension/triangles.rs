@@ -88,7 +88,7 @@ impl PreparedTriangleProgram {
             if stride != definition.stride
                 || parameters != definition.parameters as usize
                 || u32::from(inputs) != (1u32 << definition.inputs) - 1
-                || raster != 0
+                || raster != u16::from(definition.resolve.unwrap_or_default())
             {
                 return Err("Triangle shader bindings must match its declared layout".into());
             }
@@ -135,6 +135,7 @@ impl PreparedTriangleProgram {
             generation: owner.generation,
             guard,
             vertices: self.definition.vertices,
+            resolve: self.definition.resolve.unwrap_or_default(),
         });
         Ok(invocation)
     }
@@ -152,6 +153,21 @@ impl PreparedTriangleProgram {
             [None; MAX_PROCEDURE_TEXTURES],
         )
         .ok_or_else(|| invalid("Invalid triangle view"))
+    }
+
+    /// Run the package's fullscreen pixel stage with its earlier raster target in slot zero.
+    pub fn resolve(
+        &self,
+        source: TextureId,
+        surface: TextureId,
+        prefix: RasterParameters,
+    ) -> Result<ProcedureRaster, VideoProgramError> {
+        if !self.definition.resolve.unwrap_or_default() || prefix.len() > self.definition.parameters as usize {
+            return Err(invalid("Invalid triangle resolve"));
+        }
+        let mut textures = [None; MAX_PROCEDURE_TEXTURES];
+        textures[0] = Some(surface);
+        Ok(ProcedureRaster::fullscreen(source, prefix, textures))
     }
 }
 

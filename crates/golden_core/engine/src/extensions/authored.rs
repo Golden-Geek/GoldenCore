@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     blueprints::{BlueprintDecl, BlueprintId},
-    edit::NodeTree,
+    edit::{Edit, NodeTree},
     engine::{Engine, EngineEditError},
     node::{
         DeclId, Folder, Node, NodeId, NodeUserPermissions, PresentationHint, UserCreatableItem, UserNodeRole,
@@ -301,7 +301,7 @@ fn fields_match<T: Node>(
 
 fn field_matches<T: Node>(
     engine: &Engine<T>,
-    node: &T,
+    node: &dyn Node,
     definition: &AuthoredDefinition,
     owner: &AuthoredTypeIdentity,
     path: &mut Vec<LocalId>,
@@ -382,13 +382,74 @@ fn field_matches<T: Node>(
     }
 }
 
-fn ordinary_group(node: &impl Node, can_be_disabled: bool) -> Option<&Folder> {
+fn ordinary_group(node: &dyn Node, can_be_disabled: bool) -> Option<&Folder> {
     node.as_any()
         .downcast_ref::<Folder>()
         .filter(|folder| folder.authored_type().is_none() && node.node_data().meta.can_be_disabled == can_be_disabled)
 }
 
 impl<T: Node> Engine<T> {
+    /// Gets the declared default of a compatible optional parameter on a collection row.
+    pub fn authored_row_addition_default(&self, row: NodeId, id: &LocalId) -> Option<&ParamValue> {
+        let collection = self.row_additions(row)?;
+        let field = collection
+            .fields
+            .iter()
+            .find(|field| field.id == *id && field.compatible_addition == Some(true))?;
+        match &field.definition {
+            AuthoredDefinition::Parameter { default, .. } => Some(default),
+            _ => None,
+        }
+    }
+
+    /// Append the active declaration's compatible optional parameters to an older row.
+    /// The caller can supply converted values for the missing parameters.
+    pub fn prepare_authored_row_additions(
+        &self,
+        row: NodeId,
+        mut values: std::collections::BTreeMap<LocalId, ParamValue>,
+    ) -> Result<Vec<Edit>, String> {
+        let collection = self.row_additions(row).ok_or("Missing authored row declaration")?;
+        let mut edits = Vec::new();
+        for field in collection
+            .fields
+            .iter()
+            .filter(|field| field.compatible_addition == Some(true))
+        {
+            let value = values.remove(&field.id);
+            if children(self, row).any(|node| node.node_data().meta.decl_id.0.as_str() == field.id.as_str()) {
+                continue;
+            }
+            let mut tree = collection
+                .definition
+                .field_tree(field, &mut collection.scope.path.clone());
+            if let Some(value) = value {
+                let accepted = tree.node.engine_prepare_param_value(value.clone())?;
+                if accepted != value || tree.node.engine_set_param_value(accepted).is_none() {
+                    return Err(format!("Invalid compatible value for {}", field.id));
+                }
+            }
+            edits.push(Edit::AddNodeTree {
+                parent: row,
+                tree,
+                prev_sibling: None,
+            });
+        }
+        if !values.is_empty() {
+            return Err("Unknown compatible row parameters".into());
+        }
+        Ok(edits)
+    }
+
+    fn row_additions(&self, row: NodeId) -> Option<LiveCollection<'_>> {
+        let folder = self.authored_folder(row)?;
+        let AuthoredRows::Row { scope } = folder.authored_rows()? else {
+            return None;
+        };
+        let collection = self.live_collection(folder.node_data().parent?, self.extension_registry()?)?;
+        (collection.scope == *scope).then_some(collection)
+    }
+
     fn authored_folder(&self, node: NodeId) -> Option<&Folder> {
         self.nodes.get(node)?.as_any().downcast_ref::<Folder>()
     }
@@ -572,6 +633,25 @@ impl<T: Node> Engine<T> {
         let is_row = matches!(row, Some(AuthoredRows::Row { .. }));
         let policy = self.authored_collection_policy(parent);
         match (policy, row) {
+            (None, _)
+                if !is_row
+                    && self.row_additions(parent).is_some_and(|collection| {
+                        let id = child.node_data().meta.decl_id.0.as_str();
+                        collection.fields.iter().any(|field| {
+                            field.compatible_addition == Some(true)
+                                && field.id.as_str() == id
+                                && field_matches(
+                                    self,
+                                    child,
+                                    &field.definition,
+                                    &collection.scope.owner,
+                                    &mut Vec::new(),
+                                )
+                        }) && children(self, parent).all(|node| node.node_data().meta.decl_id.0.as_str() != id)
+                    }) =>
+            {
+                Ok(())
+            }
             (None, _) if !is_row && self.within_authored_folders(parent) => Err(collection_error(
                 edit_index,
                 operation,
