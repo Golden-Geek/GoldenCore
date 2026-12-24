@@ -64,6 +64,12 @@ impl GenerationCancellation {
 }
 
 impl GenerationSession {
+    /// Project generation and history state captured before preflight. Compare
+    /// both when joining this session to previously captured application data.
+    pub fn origin(&self) -> (ProjectGeneration, u64) {
+        (self.scope.project, self.scope.history)
+    }
+
     /// Actual decision routes, including nested providers, across all attempts.
     pub fn decision_trace(&self) -> Vec<crate::extensions::DecisionRecord> {
         self.scope.budget.trace()

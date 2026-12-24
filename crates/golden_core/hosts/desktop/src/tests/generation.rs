@@ -14,12 +14,12 @@ fn request(id: Uuid) -> AiGenerationRequest {
 async fn ai_cancellation_is_exclusive_and_releases_admission() {
     let host = GenerationHost {
         accounts: Default::default(),
-        run: Box::new(|_, _, _| Box::pin(std::future::pending())),
+        run: Box::new(|_, _, _, _| Box::pin(std::future::pending())),
         active: Mutex::new(None),
     };
     let id = Uuid::new_v4();
     let another = Uuid::new_v4();
-    let mut first = Box::pin(host.start(String::new(), request(id), None));
+    let mut first = Box::pin(host.start(String::new(), request(id), None, Some(7)));
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(first.as_mut().poll(cx)))
             .await
@@ -27,14 +27,17 @@ async fn ai_cancellation_is_exclusive_and_releases_admission() {
     );
     assert!(!host.cancel(another));
     assert_eq!(
-        host.start(String::new(), request(another), None).await.unwrap_err(),
+        host.start(String::new(), request(another), None, None)
+            .await
+            .err()
+            .unwrap(),
         "A generation is already running."
     );
     assert!(host.cancel(id));
     assert!(!host.cancel(id));
-    assert_eq!(first.await.unwrap_err(), "Generation cancelled.");
+    assert_eq!(first.await.err().unwrap(), "Generation cancelled.");
     assert!(host.active.lock().unwrap().is_none());
-    let mut second = Box::pin(host.start(String::new(), request(another), None));
+    let mut second = Box::pin(host.start(String::new(), request(another), None, None));
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(second.as_mut().poll(cx)))
             .await

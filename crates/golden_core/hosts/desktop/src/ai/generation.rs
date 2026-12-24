@@ -7,8 +7,8 @@ use golden_engine::{
     app::{PREFERENCES_AI_DECL_ID, ProjectLifecycle, preferences_root_from_snapshot},
     application::ProductionRuntime,
     extensions::{
-        AiGenerationReply, AiGenerationRequest, Diagnostic, DiagnosticCode, DiagnosticPhase,
-        ai::{Connection, Provider},
+        AiGenerationReply, AiGenerationRequest, Diagnostic, DiagnosticCode, DiagnosticPhase, SchemaDocument,
+        ai::{Connection, GenerationSession, Provider, Request},
     },
     parameter::ParamValue,
 };
@@ -23,10 +23,12 @@ use super::{authorize, lm_studio::LocalServer};
 #[path = "../tests/generation.rs"]
 mod tests;
 
-type ResultFuture = Pin<Box<dyn Future<Output = Result<AiGenerationReply, String>> + Send>>;
+type Completed = (AiGenerationReply, Option<GenerationSession>);
+type ResultFuture = Pin<Box<dyn Future<Output = Result<Completed, String>> + Send>>;
+type Dispatch = dyn Fn(String, AiGenerationRequest, Option<[String; 2]>, Option<u64>) -> ResultFuture + Send + Sync;
 pub(crate) struct GenerationHost {
     pub(super) accounts: super::chatgpt::AccountHost,
-    run: Box<dyn Fn(String, AiGenerationRequest, Option<[String; 2]>) -> ResultFuture + Send + Sync>,
+    run: Box<Dispatch>,
     active: Mutex<Option<(Uuid, oneshot::Sender<()>)>>,
 }
 
@@ -36,8 +38,15 @@ impl GenerationHost {
         let changes = accounts.changed.clone();
         Self {
             accounts,
-            run: Box::new(move |app, request, expected| {
-                Box::pin(run(runtime.clone(), app, request, changes.subscribe(), expected))
+            run: Box::new(move |app, request, expected, history| {
+                Box::pin(run(
+                    runtime.clone(),
+                    app,
+                    request,
+                    changes.subscribe(),
+                    expected,
+                    history,
+                ))
             }),
             active: Mutex::new(None),
         }
@@ -48,7 +57,8 @@ impl GenerationHost {
         app: String,
         request: AiGenerationRequest,
         expected: Option<[String; 2]>,
-    ) -> Result<AiGenerationReply, String> {
+        history: Option<u64>,
+    ) -> Result<Completed, String> {
         let id = Uuid::parse_str(&request.id).map_err(|_| "Invalid generation identity.")?;
         let (stop, cancelled) = oneshot::channel();
         {
@@ -68,7 +78,7 @@ impl GenerationHost {
         tokio::select! {
             biased;
             _ = cancelled => Err("Generation cancelled.".into()),
-            result = (self.run)(app,request,expected) => result
+            result = (self.run)(app,request,expected,history) => result
         }
     }
 
@@ -94,8 +104,31 @@ pub(crate) async fn generate_ai<R: Runtime>(
     authorize(&window)?;
     window
         .state::<GenerationHost>()
-        .start(window.config().identifier.clone(), request, expected)
+        .start(window.config().identifier.clone(), request, expected, None)
         .await
+        .map(|(reply, _)| reply)
+}
+
+/// Run a user-initiated desktop generation against a captured project and
+/// history state. Uses the same destination checks, image limits and
+/// cancellation command as ordinary generation, and requires publisher
+/// preflight. The caller's cancellation future also stops the request.
+/// Retain the returned session with the prepared edit for Apply.
+pub async fn generate_reviewed<R: Runtime>(
+    window: &WebviewWindow<R>,
+    request: AiGenerationRequest,
+    expected: [String; 2],
+    history: u64,
+    cancelled: impl Future<Output = ()> + Send,
+) -> Result<(AiGenerationReply, GenerationSession), String> {
+    authorize(window)?;
+    let host = window.state::<GenerationHost>();
+    let (reply, review) = tokio::select! {
+        biased;
+        _ = cancelled => return Err("Generation cancelled.".into()),
+        result = host.start(window.config().identifier.clone(), request, Some(expected), Some(history)) => result?,
+    };
+    Ok((reply, review.ok_or("Generation review unavailable.")?))
 }
 
 #[tauri::command]
@@ -241,7 +274,8 @@ async fn run<T: ProjectLifecycle>(
     request: AiGenerationRequest,
     mut changes: tokio::sync::watch::Receiver<u64>,
     expected: Option<[String; 2]>,
-) -> Result<AiGenerationReply, String> {
+    history: Option<u64>,
+) -> Result<Completed, String> {
     let lease = runtime
         .extension_registry()
         .lease(&request.selection.package)
@@ -265,33 +299,66 @@ async fn run<T: ProjectLifecycle>(
     if runtime.current_project_generation().get() != request.project.get() {
         return Err("The project changed.".into());
     }
-    runtime
-        .generate_with_schema(&lease, &request.service, &input, &images, |request, images, schema| async move {
-            match route {
-                Route::ChatGpt(app)=>{
-                    let reject=|message|Box::new(Diagnostic::new(DiagnosticPhase::Invoke,DiagnosticCode::Rejected,message));
-                    tokio::select!{
-                        biased;
-                        _=changes.changed()=>Err(reject(String::from("ChatGPT account changed. Start generation again."))),
-                        result=async {
-                            let connection=super::chatgpt::connection(app,prefs.model,prefs.tokens).await.map_err(reject)?;
-                            connection.with_chatgpt_reasoning(&prefs.reasoning_effort)?.send(request, images).await
-                        }=>result
-                    }
+    let mut review = if let Some(history) = history {
+        let session = runtime
+            .preflight_generation(&lease, &request.service, &input)
+            .await
+            .map_err(|error| error.message)?;
+        let (project, captured_history) = session.origin();
+        if project.get() != request.project.get() || captured_history != history {
+            return Err("The captured project changed. Start generation again.".into());
+        }
+        Some(session)
+    } else {
+        None
+    };
+    let send = |request: Request, images, schema: SchemaDocument| async move {
+        match route {
+            Route::ChatGpt(app) => {
+                let reject = |message| {
+                    Box::new(Diagnostic::new(
+                        DiagnosticPhase::Invoke,
+                        DiagnosticCode::Rejected,
+                        message,
+                    ))
+                };
+                tokio::select! {
+                    biased;
+                    _=changes.changed()=>Err(reject(String::from("ChatGPT account changed. Start generation again."))),
+                    result=async {
+                        let connection=super::chatgpt::connection(app,prefs.model,prefs.tokens).await.map_err(reject)?;
+                        connection.with_chatgpt_reasoning(&prefs.reasoning_effort)?.send(request, images).await
+                    }=>result
                 }
-                Route::Local(local) => local
-                    .generate(&prefs.model, prefs.tokens, &prefs.local, request.with_local_bounds(&schema)?, images, Some(schema.compile()?))
-                    .await
-                    .map_err(|message| {
-                        Box::new(Diagnostic::new(
-                            DiagnosticPhase::Invoke,
-                            DiagnosticCode::Rejected,
-                            message,
-                        ))
-                    }),
-                Route::Cloud(connection) => connection.send(request, images).await,
             }
-        })
-        .await
-        .map_err(|e| e.message)
+            Route::Local(local) => local
+                .generate(
+                    &prefs.model,
+                    prefs.tokens,
+                    &prefs.local,
+                    request.with_local_bounds(&schema)?,
+                    images,
+                    Some(schema.compile()?),
+                )
+                .await
+                .map_err(|message| {
+                    Box::new(Diagnostic::new(
+                        DiagnosticPhase::Invoke,
+                        DiagnosticCode::Rejected,
+                        message,
+                    ))
+                }),
+            Route::Cloud(connection) => connection.send(request, images).await,
+        }
+    };
+    let reply = match &mut review {
+        Some(session) => runtime.generate_approved(session, &images, send).await,
+        None => {
+            runtime
+                .generate_with_schema(&lease, &request.service, &input, &images, send)
+                .await
+        }
+    }
+    .map_err(|error| error.message)?;
+    Ok((reply, review))
 }
