@@ -154,11 +154,47 @@ untrusted data, including when quoting them in a prompt.
 
 Inside a service, `features.catalog(key)` reads the approved providers for an
 owned or declared decision without invoking any handlers. Entries contain
-`contract`, `minor`, `implementation`, `version`, `descriptor` and `revision`.
+`contract`, `minor`, `implementation`, `version`, `descriptor`, `childInputs` and `revision`.
 The generated publisher types determine the descriptor type. Entries are in
 qualified ID order. An absent optional binding returns an empty list. A catalog
 may contain up to 1,024 entries and use up to 1 MiB. Check the opaque revision
 again before relying on a choice. It conveys no permissions.
+
+### Calling a child decision
+
+A QuickJS provider can declare up to eight named inputs on a published decision.
+Each child contract must be published by the provider or listed in its required
+features. Declare `children: [{ input: 'scale', contract: 'studio.tint.scale@1' }]`
+on the contribution. Use exactly one binding mode for each handler.
+
+```ts
+ctx.features.bindComposite('bright', async (value, children) => {
+    const handle = children.selected('scale');
+    if (handle === null) return value * 2;
+    return await children.invoke('scale', handle, value);
+});
+```
+
+In the calling service, use `features.childOptions(key, implementation, input)`
+to show the available descriptors. Use the returned handle for selection even
+when labels match. An optional fourth argument lists ancestor selections in
+order for deeper inputs. Only the provider needs the child contract's types.
+Pass the chosen inputs as `[{ input, handle }]` to the fourth argument of
+`features.invokeComposite(key, implementation, value, choices)`, or as
+`children` on a preflight route. Each choice can have its own `children`.
+Handles expire with the call or generation session. Keep them out of saved
+documents and model prompts.
+
+The provider receives only `selected`, `catalog` and `invoke`. An explicit
+choice must succeed. In an approved generation the catalog is restricted to
+that choice. With no selection, use a documented local baseline. The isolated
+author test exercises this baseline. Ordinary synchronous decisions still use
+`bind` and can be called without a service.
+
+Nested calls share the remaining deadline. The host allows eight nested calls
+in depth, 32 selections per tree and a cumulative 64 decision dispatches and
+child catalog reads, 2 MiB of JSON and 65,536 expanded values per service tree
+or generation session. Reentering an active worker fails with a route path.
 
 ### Host-mediated AI generation
 

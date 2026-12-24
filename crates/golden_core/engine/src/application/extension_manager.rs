@@ -2258,6 +2258,7 @@ fn prepare_guests(
                     diagnostic
                 })?;
             Some(GuestScript {
+                composites: manifest.composite_bindings(),
                 source: source.to_vec(),
                 source_map: artifact.bundle_source_map(path).map(<[u8]>::to_vec),
                 handlers,

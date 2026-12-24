@@ -156,6 +156,14 @@ impl From<&PermissionNeed> for PermissionScope {
     }
 }
 
+/// A local selection input bound to a package-published decision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChildDecision {
+    pub input: LocalId,
+    pub contract: ContractKey,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Contribution {
@@ -163,6 +171,10 @@ pub struct Contribution {
     pub contract: ContractId,
     pub major: NonZeroU32,
     pub kind: Participation,
+    /// Nonempty only for asynchronous composite providers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ChildDecision>>", optional)]
+    pub children: Vec<ChildDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stage: Option<ModifierStage>,
@@ -288,6 +300,15 @@ pub struct PackageManifest {
 }
 
 impl PackageManifest {
+    /// The subset of feature names that must use bindComposite.
+    pub fn composite_bindings(&self) -> BTreeSet<String> {
+        self.contributes
+            .iter()
+            .filter(|entry| !entry.children.is_empty())
+            .filter_map(|entry| entry.handler.as_ref().map(ToString::to_string))
+            .collect()
+    }
+
     /// Binding names expected during activation of the checked QuickJS module.
     pub fn behavior_bindings(&self) -> (BTreeSet<String>, BTreeSet<String>) {
         let features = self
@@ -828,10 +849,51 @@ impl PackageManifest {
         }
 
         let mut metadata_bytes = limits.max_payload_bytes as usize;
+        let composites = self.composite_bindings();
         for entry in &self.contributes {
             let key = entry.key();
             let path = format!("/contributes/{}", entry.id);
             check_modifier_order(entry, &path)?;
+            if entry
+                .handler
+                .as_ref()
+                .is_some_and(|handler| composites.contains(handler.as_str()))
+                && entry.children.is_empty()
+            {
+                return Err(invalid_package(
+                    &path,
+                    "a handler cannot be both synchronous and composite",
+                ));
+            }
+            if !entry.children.is_empty() {
+                let path = format!("{path}/children");
+                let published_decision = |key: &ContractKey| {
+                    published.contains_key(key)
+                        || requirements
+                            .get(key)
+                            .is_some_and(|r| r.owner.is_some() && !optional.contains(key))
+                };
+                if entry.kind != Participation::Provide
+                    || entry.execution_class() != Some(ExecutionClass::QuickJs)
+                    || !published_decision(&key)
+                    || entry.children.len() > 8
+                {
+                    return Err(invalid_package(
+                        &path,
+                        "composite providers require a published QuickJS decision and at most eight child inputs",
+                    ));
+                }
+                index_unique(&path, &entry.children, |child| &child.input)?;
+                charge_schema(&mut available_fields, entry.children.len() as u32, &path)?;
+                for child in &entry.children {
+                    if !published_decision(&child.contract) {
+                        return Err(invalid_package(
+                            &path,
+                            "a child decision must be owned or explicitly required",
+                        ));
+                    }
+                }
+            }
             if !requirements.contains_key(&key) && !published.contains_key(&key) {
                 return Err(invalid_package(
                     &path,

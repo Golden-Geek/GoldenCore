@@ -1,12 +1,34 @@
 use super::*;
 use crate::extensions::{ContentDigest, ai::GenerationSession};
 
+mod children;
+use children::install_child;
+
 const RULE: &str = "studio.paint.rule@1";
 const SCRIPT: &[u8] = br#"export default {activate(ctx) {
+  ctx.features.bind("back",x=>x);
   const key = "studio.paint.rule@1";
+  let retained;
+  ctx.services.bind("probe", async (input,{features})=>{
+    const [entry]=features.catalog(key);
+    const options=features.childOptions(key,entry.implementation,"scale");
+    if(options.some(o=>"implementation" in o || "revision" in o)) throw Error("leaked child identity");
+    const index=input==="second" ? 1 : 0;
+    const choices=[{input:"scale",handle:options[index].handle}];
+    if(input==="cross") choices[0].handle=entry.revision;
+    if(input==="retain") retained=choices[0].handle;
+    if(input==="replay") choices[0].handle=retained;
+    if(input==="duplicate") choices.push(choices[0]);
+    const value=await features.invokeComposite(key,entry.implementation,
+        ({fanout:9,ignore:8,unknown:6,substitute:5})[input] ?? 7,choices);
+    return String(value);
+  });
   ctx.services.bind("preflight", (input,{features})=>{
     const [entry] = features.catalog(key);
-    const route = {handle:"r1", contract:key, implementation:entry.implementation, revision:entry.revision};
+    const options = features.childOptions(key,entry.implementation,"scale");
+    const children = options.length ? [{input:"scale",handle:options[0].handle}] : [];
+    if(input==="missing") children.push({input:"scale",handle:"0".repeat(64)});
+    const route = {handle:"r1", contract:key, implementation:entry.implementation, revision:entry.revision,children};
     if(input==="wrong") route.revision = "0".repeat(64);
     if(input==="foreign") route.contract = "studio.other.rule@1";
     return {request:{alias:"r1",summary:entry.descriptor.label}, routes: input==="repeat"?[route,route]:[route]};
@@ -40,7 +62,10 @@ fn setup() -> (
                 json!({"kind":"record","fields":[{"name":"alias","schema":text},{"name":"summary","schema":text}]});
             let route = json!({"kind":"record","fields":[
                 {"name":"handle","schema":text},{"name":"contract","schema":text},
-                {"name":"implementation","schema":text},{"name":"revision","schema":text}
+                {"name":"implementation","schema":text},{"name":"revision","schema":text},
+                {"name":"children","schema":{"kind":"list","maxItems":4,"item":{"kind":"record","fields":[
+                    {"name":"input","schema":text},{"name":"handle","schema":text}
+                ]}}}
             ]});
             manifest["publishes"] = json!([{
                 "owner":"studio.paint","key":RULE,"minor":1,"documentation":"Map a color intensity.",
@@ -49,7 +74,14 @@ fn setup() -> (
                 "permissions":[],"budget":{"maxInputBytes":64,"maxOutputBytes":64,"timeoutMs":500},
                 "fallback":"rejectInvocation","preparation":"prepare","retirement":"cancel"
             }]);
+            let mut back = manifest["publishes"][0].clone();
+            back["key"] = json!("studio.paint.back@1");
+            back["contribution"] = json!(null);
+            manifest["publishes"].as_array_mut().unwrap().push(back);
+            manifest["contributes"] =
+                json!([{"id":"back","kind":"provide","contract":"studio.paint.back","major":1,"handler":"back"}]);
             add_method(manifest, "preflight", text.clone());
+            add_method(manifest, "probe", text.clone());
             let methods = &mut manifest["publishesServices"][0]["methods"];
             methods[0]["input"]["root"] = request.clone();
             methods[2]["output"]["root"] = json!({"kind":"record","fields":[
@@ -89,11 +121,27 @@ fn provider(label: serde_json::Value, factor: i32) -> PackageArtifact {
         "requires":[{"id":"studio.paint.rule","owner":"studio.paint","major":1}],
         "permissions":[{"kind":"file","scope":"palette","required":false}],
         "contributes":[{"id":"bright","kind":"provide","contract":"studio.paint.rule","major":1,
-            "handler":"bright","permissions":[permission],"data":{"label":label}}],
+            "handler":"bright","children":[{"input":"scale","contract":"studio.tint.scale@1"}],
+            "permissions":[permission],"data":{"label":label}}],
         "behavior":"behavior.js"
     }))
     .unwrap();
-    let source = format!("export default {{activate(ctx){{ctx.features.bind('bright',value=>value*{factor});}}}}");
+    let source = format!(
+        r#"export default {{activate(ctx){{
+        ctx.features.bindComposite('bright',async(value,children)=>{{
+            if(Object.keys(children).sort().join(',')!=='catalog,invoke,selected') throw Error('unexpected capabilities');
+            const handle=children.selected('scale');
+            if (!handle) return value*{factor};
+            const entries=children.catalog('scale');
+            if (entries.length!==1 || entries[0].handle!==handle) throw Error('wrong catalog');
+            if(value===8) return 16;
+            if(value===6) children.catalog('undeclared');
+            if(value===5) return await children.invoke('scale','0'.repeat(64),value);
+            if(value===9) for(let i=0;i<64;i++) await children.invoke('scale',handle,value);
+            return await children.invoke('scale',handle,value);
+        }});
+    }}}}"#
+    );
     PackageArtifact::pack(
         manifest,
         [("behavior.js".parse().unwrap(), source.into_bytes())].into(),
@@ -252,16 +300,8 @@ async fn reviewed_request_survives_retries_and_baked_history_survives_retirement
 async fn retirement_of_a_child_provider_invalidates_review_even_when_the_parent_stays_live() {
     let (profile, lease, key, parent, _) = setup();
     let runtime = &profile.runtime;
-    let child = PackageArtifact::pack(serde_json::from_value(json!({
-        "format":"golden.package/1", "sdkAbi":1,"id":"studio.linear","version":"1.0.0","name":"Linear",
-        "dependencies":[{"id":"studio.tint","range":"^1"}],
-        "requires":[{"id":"studio.tint.scale","owner":"studio.tint","major":1}],
-        "contributes":[{"id":"linear","kind":"provide","contract":"studio.tint.scale","major":1,"handler":"linear"}],
-        "behavior":"behavior.js"
-    })).unwrap(),[("behavior.js".parse().unwrap(),b"export default {activate(ctx){ctx.features.bind('linear',x=>x)}}".to_vec())].into(),ArchiveLimits::default()).unwrap();
+    let selected = install_child(&profile, "studio.linear", "x=>x*2");
     let manager = runtime.extensions();
-    let selected = manager.stage(child.archive_bytes().to_vec()).unwrap();
-    profile.enable(&selected);
     let current = manager.status().active[&parent.package].clone();
     let registry = runtime.extension_registry();
     let parent_lease = registry.lease(&parent.package).unwrap();
@@ -276,6 +316,16 @@ async fn retirement_of_a_child_provider_invalidates_review_even_when_the_parent_
         .await
         .unwrap();
     generate(&profile, &mut preview).await;
+    let trace = preview.decision_trace();
+    assert_eq!(trace.len(), 2);
+    assert_eq!(
+        trace[1].revision,
+        runtime.provider_catalog(&parent_lease, &scale).unwrap()[0].revision
+    );
+    assert_eq!(
+        trace[1].path,
+        ["studio.paint", "studio.tint", "studio.linear"].map(|s| s.parse().unwrap())
+    );
     manager.remove(&selected.package).unwrap();
     assert_eq!(manager.status().active[&parent.package], current);
     assert!(runtime.provider_catalog(&parent_lease, &scale).unwrap().is_empty());
@@ -350,7 +400,7 @@ async fn stale_routes_cannot_write_after_same_version_rebuild_revocation_removal
 async fn scoped_preflight_rejects_bad_choices_and_cancels_pending_transport() {
     let (profile, lease, key, selection, scope) = setup();
     let runtime = &profile.runtime;
-    for input in ["wrong", "repeat", "foreign"] {
+    for input in ["wrong", "repeat", "foreign", "missing"] {
         assert!(
             runtime
                 .preflight_generation(&lease, &key, &serde_json::to_vec(input).unwrap())

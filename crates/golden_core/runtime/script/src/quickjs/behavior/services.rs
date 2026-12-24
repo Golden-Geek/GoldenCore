@@ -83,6 +83,32 @@ pub type BehaviorServiceReply = Result<Vec<u8>, Vec<u8>>;
 
 /// Services available under the current invocation's authority and deadline.
 pub trait BehaviorServiceHost: Send + Sync {
+    /// True only for a composite turn with no service or resource authority.
+    fn is_composite(&self) -> bool {
+        false
+    }
+    /// Exact local input selection, or null for a provider's local default.
+    fn selected_child(&self, _input: &str) -> BehaviorServiceReply {
+        Ok(b"null".to_vec())
+    }
+    /// Opaque options of an admitted composite. The parent cannot address the child by ID.
+    fn child_options(&self, _key: &str, _implementation: &str, _input: &str, _path: &[u8]) -> BehaviorServiceReply {
+        Err(br#"{"code":"unsupported","phase":"invoke","message":"child options unavailable"}"#.to_vec())
+    }
+    /// Starts a composite with explicit local choices.
+    fn start_composite(
+        &self,
+        _key: &str,
+        _implementation: &str,
+        _choices: &[u8],
+        _input: Vec<u8>,
+    ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        Err(br#"{"code":"unsupported","phase":"invoke","message":"composite unavailable"}"#.to_vec())
+    }
+    /// Host-originated diagnostic for a failed child. Never supplied by guest JS.
+    fn child_error(&self) -> Option<Vec<u8>> {
+        None
+    }
     /// Admits the locally selected project command.
     fn start_command(&self, _input: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
         Err(
@@ -199,9 +225,22 @@ impl QuickJsBehavior {
         deadline: Instant,
         host: Arc<dyn BehaviorServiceHost>,
     ) -> Result<Vec<u8>, BehaviorError> {
-        let handler = self.services.get(handler).ok_or(BehaviorError::GuestFault)?;
+        let composite = host.is_composite();
+        let handler = if composite {
+            self.handlers.get(handler).filter(|_| self.composites.contains(handler))
+        } else {
+            self.services.get(handler)
+        }
+        .ok_or(BehaviorError::GuestFault)?;
+        // Service proxies are reusable under the current service's grants.
+        // A composite never opens that slot or reactivates old child handles.
+        let slot = if composite {
+            ServiceSlot::default()
+        } else {
+            self.service_turn.clone()
+        };
         self.context.with(|ctx| {
-            *self.service_turn.borrow_mut() = Some(ServiceTurn {
+            *slot.borrow_mut() = Some(ServiceTurn {
                 host: host.clone(),
                 bake: bake::Queue::default(),
                 started: 0,
@@ -227,7 +266,11 @@ impl QuickJsBehavior {
                         let result = (|| {
                             if handler_result.is_none() {
                                 let handler = handler.clone().restore(&ctx)?;
-                                let context = service_context(&ctx, self.service_turn.clone())?;
+                                let context = if composite {
+                                    child_context(&ctx, slot.clone())?
+                                } else {
+                                    service_context(&ctx, slot.clone())?
+                                };
                                 handler_result =
                                     Some(handler.call::<_, MaybePromise>((ctx.json_parse(input)?, context))?);
                             }
@@ -253,7 +296,7 @@ impl QuickJsBehavior {
                             .filter(|value| value.len() <= maximum_output)
                             .ok_or(BehaviorError::InvalidResult);
                     }
-                    let mut turn = self.service_turn.borrow_mut();
+                    let mut turn = slot.borrow_mut();
                     let active = turn.as_mut().expect("active service turn");
                     // The package VM is suspended. Generated code receives no
                     // outer VM objects and uses the remaining service deadline.
@@ -279,10 +322,55 @@ impl QuickJsBehavior {
                     }
                 }
             })();
-            self.service_turn.borrow_mut().take();
+            slot.borrow_mut().take();
             result
         })
     }
+}
+
+fn child_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<QuickJsObject<'js>, QuickJsError> {
+    let api = QuickJsObject::new(ctx.clone())?;
+    for name in ["selected", "catalog"] {
+        let slot = slot.clone();
+        api.set(
+            name,
+            QuickJsFunction::new(ctx.clone(), move |ctx: QuickJsCtx<'js>, input: String| {
+                let host = current_host(&ctx, &slot)?;
+                let data = if name == "selected" {
+                    host.selected_child(&input)
+                } else {
+                    host.feature_catalog(&input)
+                };
+                ctx.json_parse(data.map_err(|error| throw_diagnostic(&ctx, error))?)
+            })?,
+        )?;
+    }
+    api.set(
+        "invoke",
+        QuickJsFunction::new(
+            ctx.clone(),
+            move |name: String, handle: String, input: QuickJsValue<'js>| {
+                start_call(input, &slot, |host, bytes| {
+                    host.start_decision(&name, Some(&handle), bytes)
+                })
+            },
+        )?,
+    )?;
+    Ok(api)
+}
+
+fn selection_json<'js>(ctx: &QuickJsCtx<'js>, selection: Opt<QuickJsValue<'js>>) -> Result<Vec<u8>, QuickJsError> {
+    let Some(value) = selection.0 else {
+        return Ok(b"[]".to_vec());
+    };
+    let json = ctx
+        .json_stringify(value)?
+        .ok_or_else(|| Exception::throw_type(ctx, "expected child choices"))?
+        .to_string()?;
+    if json.len() > 16384 {
+        return Err(Exception::throw_type(ctx, "child choices exceed 16 KiB"));
+    }
+    Ok(json.into_bytes())
 }
 
 fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<QuickJsObject<'js>, QuickJsError> {
@@ -365,6 +453,33 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
         .call::<_, QuickJsObject>((command,))?;
     api.set("commands", commands)?;
     let features = QuickJsObject::new(ctx.clone())?;
+    let options = slot.clone();
+    features.set(
+        "childOptions",
+        QuickJsFunction::new(
+            ctx.clone(),
+            move |ctx: QuickJsCtx<'js>, key: String, id: String, name: String, path: Opt<QuickJsValue<'js>>| {
+                let path = selection_json(&ctx, path)?;
+                let data = current_host(&ctx, &options)?
+                    .child_options(&key, &id, &name, &path)
+                    .map_err(|error| throw_diagnostic(&ctx, error))?;
+                ctx.json_parse(data)
+            },
+        )?,
+    )?;
+    let composite = slot.clone();
+    features.set(
+        "invokeComposite",
+        QuickJsFunction::new(
+            ctx.clone(),
+            move |key: String, id: String, input: QuickJsValue<'js>, choices: Opt<QuickJsValue<'js>>| {
+                let choices = selection_json(input.ctx(), choices)?;
+                start_call(input, &composite, |host, bytes| {
+                    host.start_composite(&key, &id, &choices, bytes)
+                })
+            },
+        )?,
+    )?;
     let decision_slot = slot.clone();
     features.set(
         "invoke",

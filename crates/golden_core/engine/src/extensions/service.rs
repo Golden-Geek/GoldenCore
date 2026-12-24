@@ -21,6 +21,8 @@ use crate::extensions::native_helper::{NativeDirection, NativeRouteKey, NativeRo
 use crate::node::NodeUuid;
 
 mod decision;
+pub(super) use decision::DecisionBudget;
+pub use decision::DecisionRecord;
 
 const MAX_NESTED_CALLS: usize = 8;
 const SERVICE_REPLY_POLL: Duration = Duration::from_millis(2);
@@ -109,6 +111,11 @@ pub struct PublishedServiceMethod {
 pub struct PublishedServiceCall(PendingServiceCall);
 
 impl PublishedServiceCall {
+    /// Decisions dispatched so far by this call and its descendants.
+    pub fn decision_trace(&self) -> Vec<DecisionRecord> {
+        self.0.frame.budget.trace()
+    }
+
     pub(super) async fn receive(self) -> ContractResult<serde_json::Value> {
         loop {
             if let Some(reply) = self.0.receive_checked(Duration::ZERO) {
@@ -436,6 +443,8 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
 }
 
 struct ServiceFrame {
+    budget: Arc<DecisionBudget>,
+    failure: Mutex<Option<Box<Diagnostic>>>,
     registry: RegistryRef,
     handle: PublishedServiceMethod,
     parent: Option<Arc<ServiceFrame>>,
@@ -448,7 +457,15 @@ struct ServiceFrame {
 impl ServiceFrame {
     fn check(&self) -> ContractResult<()> {
         if let Some(scope) = &self.handle.generation {
-            scope.check(live_registry(&self.registry, &self.handle.key)?.as_ref())?;
+            scope
+                .check(live_registry(&self.registry, &self.handle.key)?.as_ref())
+                .map_err(|error| {
+                    if error.code == DiagnosticCode::StaleRoute {
+                        self.failure.lock().expect("decision failure").clone().unwrap_or(error)
+                    } else {
+                        error
+                    }
+                })?;
         }
         self.handle.consumer.check()?;
         self.handle.publisher.check()?;
@@ -464,12 +481,12 @@ impl ServiceFrame {
             ));
         }
         if Instant::now() >= self.deadline {
-            return Err(diagnostic(
+            return Err(self.budget.timeout(diagnostic(
                 DiagnosticPhase::Invoke,
                 DiagnosticCode::Timeout,
                 &self.handle.key,
                 "service deadline elapsed",
-            ));
+            )));
         }
         Ok(())
     }
@@ -631,7 +648,34 @@ impl BehaviorServiceHost for GuestServiceHost {
         if self.0.handle.generation.is_some() {
             return Err(wire_error(ai::restricted()));
         }
-        decision::start(&self.0, key, implementation, input)
+        decision::start(&self.0, key, implementation, input, &[])
+            .map(|call| Box::new(call) as Box<dyn PendingBehaviorService>)
+            .map_err(wire_error)
+    }
+
+    fn child_error(&self) -> Option<Vec<u8>> {
+        self.0.failure.lock().expect("decision failure").clone().map(wire_error)
+    }
+
+    fn child_options(&self, key: &str, implementation: &str, input: &str, path: &[u8]) -> BehaviorServiceReply {
+        if self.0.handle.generation.as_ref().is_some_and(|s| !s.preflight()) {
+            return Err(wire_error(ai::restricted()));
+        }
+        decision::options(&self.0, key, implementation, input, path).map_err(wire_error)
+    }
+
+    fn start_composite(
+        &self,
+        key: &str,
+        implementation: &str,
+        choices: &[u8],
+        input: Vec<u8>,
+    ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        if self.0.handle.generation.is_some() {
+            return Err(wire_error(ai::restricted()));
+        }
+        let choices: Vec<ChildChoice> = serde_json::from_slice(choices).map_err(|_| bad_selector())?;
+        decision::start(&self.0, key, Some(implementation), input, &choices)
             .map(|call| Box::new(call) as Box<dyn PendingBehaviorService>)
             .map_err(wire_error)
     }
@@ -649,7 +693,14 @@ impl BehaviorServiceHost for GuestServiceHost {
             .as_ref()
             .ok_or_else(|| wire_error(ai::restricted()))?;
         let route = scope.approved(key, alias).map_err(wire_error)?;
-        let call = decision::start(&self.0, key, Some(&route.implementation.to_string()), input).map_err(wire_error)?;
+        let call = decision::start(
+            &self.0,
+            key,
+            Some(&route.implementation.to_string()),
+            input,
+            &route.children,
+        )
+        .map_err(wire_error)?;
         scope.record(route);
         Ok(Box::new(call))
     }
@@ -841,6 +892,12 @@ fn start_service(
     let proposed = started + Duration::from_millis(u64::from(method.budget.timeout_ms));
     let deadline = parent.as_ref().map_or(proposed, |parent| parent.deadline.min(proposed));
     let frame = Arc::new(ServiceFrame {
+        budget: parent
+            .as_ref()
+            .map(|p| p.budget.clone())
+            .or_else(|| handle.generation.as_ref().map(|s| s.budget.clone()))
+            .unwrap_or_default(),
+        failure: Mutex::default(),
         registry,
         handle: handle.clone(),
         depth: parent.as_ref().map_or(0, |parent| parent.depth + 1),
@@ -943,8 +1000,10 @@ impl PendingServiceCall {
         }
         let handle = &self.frame.handle;
         let bytes = result.map_err(|mut error| {
-            error.package = Some(handle.publisher.identity().selection.package.clone());
-            error.declaration = Some(handle.key.to_string());
+            if error.details.dependency_chain.is_empty() {
+                error.package = Some(handle.publisher.identity().selection.package.clone());
+                error.declaration = Some(handle.key.to_string());
+            }
             error
         })?;
         let live = live_registry(&self.frame.registry, &handle.key)?;

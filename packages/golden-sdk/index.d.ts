@@ -1,4 +1,6 @@
 import type {
+	ChildChoice,
+	ChildOption,
 	CommandAvailability,
 	Contribution,
 	ExtensionViewportFrame,
@@ -20,6 +22,8 @@ import type {
 export { schema } from './schema.js';
 
 export type {
+	ChildChoice,
+	ChildOption,
 	CommandAvailability,
 	ContractDescriptor,
 	Diagnostic,
@@ -94,6 +98,20 @@ type Metadata = ReadonlyData<
 >;
 type FeatureBinding = { handler: string; kind: 'provide' | 'replace' | 'modify' };
 type FeatureHandlers<C extends readonly AuthorContribution[]> = Extract<C[number], FeatureBinding>;
+type CompositeHandlers<C extends readonly AuthorContribution[]> =
+	Extract<FeatureHandlers<C>, { children: readonly [unknown, ...unknown[]] }>;
+type ChildInputs<D> = D extends { children: readonly (infer I)[] }
+	? Extract<I, { input: string; contract: string }> : never;
+type ChildSignature<D, K> = SignatureAt<FeatureContracts, Extract<ChildInputs<D>, { input: K }>['contract']>;
+type ChildContext<D> = {
+	selected(input: ChildInputs<D>['input']): string | null;
+	catalog<K extends ChildInputs<D>['input']>(input: K): readonly ReadonlyData<
+		Omit<ChildOption, 'descriptor'> & { descriptor: Descriptor<ChildSignature<D, K>> }
+	>[];
+	invoke<K extends ChildInputs<D>['input']>(
+		input: K, handle: string, value: In<ChildSignature<D, K>>
+	): Promise<Out<ChildSignature<D, K>>>;
+};
 type FeatureKey<C extends AuthorContribution> = `${C['contract']}@${C['major']}`;
 type SignatureAt<M, K> = K extends keyof M ? M[K] : never;
 type In<S> = S extends { input: infer T } ? T : never;
@@ -183,6 +201,14 @@ type ServiceContext<U extends readonly AuthorServiceRequirement[], M extends rea
 		candidates(contract: keyof FeatureContracts & string): readonly string[];
 		/** Available providers in qualified-ID order. Does not call their handlers. */
 		catalog<K extends keyof FeatureContracts & string>(contract: K): readonly CatalogEntry<K>[];
+		childOptions(
+			contract: keyof FeatureContracts & string, implementation: string, input: string,
+			path?: readonly ReadonlyData<ChildChoice>[]
+		): readonly ReadonlyData<ChildOption>[];
+		invokeComposite<K extends keyof FeatureContracts & string>(
+			contract: K, implementation: string, input: In<FeatureContracts[K]>,
+			children?: readonly ReadonlyData<ChildChoice>[]
+		): Promise<Out<FeatureContracts[K]>>;
 		/** Use a short handle from the reviewed preflight during generation. */
 		invokeApproved<K extends keyof FeatureContracts & string>(
 			contract: K, handle: string, input: In<FeatureContracts[K]>
@@ -221,7 +247,14 @@ type ActivationContext<
 		onAvailability(callback: (entries: readonly ReadonlyData<CommandAvailability>[]) => void): void;
 	};
 	readonly features: {
-		bind<N extends FeatureHandlers<C>['handler']>(
+		bindComposite<N extends CompositeHandlers<C>['handler']>(
+			handler: N,
+			implementation: (
+				input: FeatureInput<Extract<CompositeHandlers<C>, { handler: N }>>,
+				children: ChildContext<Extract<CompositeHandlers<C>, { handler: N }>>
+			) => Promise<FeatureOutput<Extract<CompositeHandlers<C>, { handler: N }>>>
+		): void;
+		bind<N extends Exclude<FeatureHandlers<C>, CompositeHandlers<C>>['handler']>(
 			handler: N,
 			implementation: (
 				input: FeatureInput<Extract<FeatureHandlers<C>, { handler: N }>>

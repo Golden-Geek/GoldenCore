@@ -142,6 +142,7 @@ impl Drop for QuotaPermit {
 type Reply = (ContractResult<Vec<u8>>, [QuotaPermit; 2]);
 
 pub(crate) struct GuestScript {
+    pub composites: BTreeSet<String>,
     pub source: Vec<u8>,
     pub source_map: Option<Vec<u8>>,
     pub handlers: BTreeSet<String>,
@@ -173,7 +174,13 @@ struct Invocation {
     permits: [QuotaPermit; 2],
 }
 
-type AdmissionCheck = Arc<dyn Fn() -> ContractResult<()> + Send + Sync>;
+type AdmissionCheck = Arc<dyn DecisionAdmission>;
+
+pub(super) trait DecisionAdmission: Send + Sync {
+    fn admit(&self) -> ContractResult<()>;
+    fn children(self: Arc<Self>) -> Arc<dyn BehaviorServiceHost>;
+    fn fault(&self, error: &Diagnostic);
+}
 
 pub(crate) struct PendingGuestCall {
     terminal: Arc<AtomicBool>,
@@ -256,14 +263,16 @@ impl GuestWorker {
             move |worker| {
                 let (behavior, source_map) = match program.script {
                     Some(GuestScript {
+                        composites,
                         source,
                         source_map,
                         handlers,
                         services,
                     }) => {
-                        match QuickJsBehavior::activate_with_services(
+                        match QuickJsBehavior::activate_with_composites(
                             &source,
                             handlers,
+                            composites,
                             services,
                             worker.cancellation().clone(),
                         ) {
@@ -352,8 +361,8 @@ impl GuestWorker {
                         ));
                         continue;
                     }
-                    if let Some(check) = admission
-                        && let Err(error) = check()
+                    if let Some(check) = &admission
+                        && let Err(error) = check.admit()
                     {
                         let _ = reply.send((Err(error), permits));
                         continue;
@@ -388,7 +397,22 @@ impl GuestWorker {
                         continue;
                     };
                     let result = if let Some(service) = service {
-                        behavior.invoke_service(&handler, &input, maximum_output, deadline, service)
+                        let result =
+                            behavior.invoke_service(&handler, &input, maximum_output, deadline, service.clone());
+                        // A rejected child promise is a routing error, not a VM
+                        // fault. Preserve the authoritative diagnostic and path.
+                        if let Some(bytes) = service.child_error()
+                            && (service.is_composite()
+                                || matches!(
+                                    result,
+                                    Err(BehaviorError::GuestFault | BehaviorError::GuestException { .. })
+                                ))
+                            && let Ok(issue) = serde_json::from_slice::<Diagnostic>(&bytes)
+                        {
+                            let _ = reply.send((Err(Box::new(issue)), permits));
+                            continue;
+                        }
+                        result
                     } else {
                         behavior.invoke(&handler, &input, maximum_output, remaining)
                     };
@@ -410,6 +434,11 @@ impl GuestWorker {
                         result.map_err(|error| guest_error(DiagnosticPhase::Invoke, error, source_map.as_deref()));
                     if faulted && let Err(diagnostic) = &result {
                         if diagnostic.code != DiagnosticCode::Cancelled {
+                            // Preserve the causal route before quarantine publishes
+                            // a new registry and invalidates the caller's snapshot.
+                            if let Some(check) = &admission {
+                                check.fault(diagnostic);
+                            }
                             terminal.store(true, Ordering::Release);
                             *runtime_fault.lock().expect("guest fault poisoned") = Some((**diagnostic).clone());
                         }
@@ -518,6 +547,21 @@ impl GuestWorker {
         deadline: Instant,
         admission: Option<AdmissionCheck>,
     ) -> ContractResult<PendingGuestCall> {
+        let context = if binding.children.is_empty() {
+            None
+        } else {
+            Some(
+                admission
+                    .clone()
+                    .ok_or_else(|| {
+                        invoke_error(
+                            DiagnosticCode::Unsupported,
+                            "composite decisions require a service caller",
+                        )
+                    })?
+                    .children(),
+            )
+        };
         let handler = match binding.execution_class() {
             #[cfg(feature = "wasm-extensions")]
             Some(ExecutionClass::Wasm) => GuestHandler::Wasm(binding.id.clone()),
@@ -531,7 +575,7 @@ impl GuestWorker {
                 ));
             }
         };
-        self.start(handler, input, budget, deadline, None, admission)
+        self.start(handler, input, budget, deadline, context, admission)
     }
 
     pub(crate) fn start_service(

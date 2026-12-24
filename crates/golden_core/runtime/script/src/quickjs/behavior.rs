@@ -94,6 +94,7 @@ struct BindingRegistration {
 /// The activation context only registers handlers. Ordinary project
 /// script globals, module loading hooks and project handles are absent.
 pub struct QuickJsBehavior {
+    composites: BTreeSet<String>,
     // Drop all VM-owned values before the context and runtime.
     handlers: Handlers,
     services: Handlers,
@@ -124,7 +125,18 @@ impl QuickJsBehavior {
         services: BTreeSet<String>,
         cancellation: WorkerCancellation,
     ) -> Result<Self, BehaviorError> {
-        Self::activate_module(source, handlers, services, cancellation, None)
+        Self::activate_with_composites(source, handlers, BTreeSet::new(), services, cancellation)
+    }
+
+    /// Activate a module whose composite handlers were declared in the manifest.
+    pub fn activate_with_composites(
+        source: &[u8],
+        handlers: BTreeSet<String>,
+        composites: BTreeSet<String>,
+        services: BTreeSet<String>,
+        cancellation: WorkerCancellation,
+    ) -> Result<Self, BehaviorError> {
+        Self::activate_module(source, handlers, composites, services, cancellation, None)
     }
 
     /// Loads a package into a fresh bounded author-test runtime with a fixed JavaScript clock.
@@ -134,16 +146,40 @@ impl QuickJsBehavior {
         services: BTreeSet<String>,
         cancellation: WorkerCancellation,
     ) -> Result<Self, BehaviorError> {
-        Self::activate_module(source, handlers, services, cancellation, Some(AUTHOR_TEST_CLOCK))
+        Self::activate_composites_for_author_test(source, handlers, BTreeSet::new(), services, cancellation)
+    }
+
+    /// Activate an isolated module including its declared composite providers.
+    pub fn activate_composites_for_author_test(
+        source: &[u8],
+        handlers: BTreeSet<String>,
+        composites: BTreeSet<String>,
+        services: BTreeSet<String>,
+        cancellation: WorkerCancellation,
+    ) -> Result<Self, BehaviorError> {
+        Self::activate_module(
+            source,
+            handlers,
+            composites,
+            services,
+            cancellation,
+            Some(AUTHOR_TEST_CLOCK),
+        )
     }
 
     fn activate_module(
         source: &[u8],
-        handlers: BTreeSet<String>,
+        mut handlers: BTreeSet<String>,
+        composites: BTreeSet<String>,
         services: BTreeSet<String>,
         cancellation: WorkerCancellation,
         bootstrap: Option<&str>,
     ) -> Result<Self, BehaviorError> {
+        for name in &composites {
+            if !handlers.remove(name) {
+                return Err(BehaviorError::Bindings("undeclared composite handler".into()));
+            }
+        }
         let runtime = QuickJsRuntimeHandle::new().map_err(|_| BehaviorError::GuestFault)?;
         runtime.set_memory_limit(32 * 1024 * 1024);
         runtime.set_max_stack_size(SCRIPT_MAX_STACK_BYTES);
@@ -163,6 +199,7 @@ impl QuickJsBehavior {
                 .map_err(|_| BehaviorError::GuestFault)
         })?;
         let mut behavior = Self {
+            composites: composites.clone(),
             handlers: BTreeMap::new(),
             services: BTreeMap::new(),
             service_availability: None,
@@ -184,7 +221,7 @@ impl QuickJsBehavior {
                 if let Some(bootstrap) = bootstrap {
                     ctx.eval::<(), _>(bootstrap).map_err(|_| BehaviorError::GuestFault)?;
                 }
-                activate_module(ctx, source, handlers, services, &behavior.read_error_stack)
+                activate_module(ctx, source, handlers, composites, services, &behavior.read_error_stack)
             })
         })?;
         Ok(behavior)
@@ -225,6 +262,11 @@ impl QuickJsBehavior {
         maximum_output: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, BehaviorError> {
+        if self.composites.contains(handler) {
+            return Err(BehaviorError::Bindings(
+                "composite decision requires a scoped caller".into(),
+            ));
+        }
         self.invoke_bound(&self.handlers, handler, input, maximum_output, timeout)
     }
 
@@ -296,10 +338,12 @@ fn activate_module(
     ctx: QuickJsCtx<'_>,
     source: &[u8],
     handlers: BTreeSet<String>,
+    composites: BTreeSet<String>,
     services: BTreeSet<String>,
     read_error_stack: &Handler,
 ) -> Result<(Handlers, Handlers, Option<Handler>, Option<Handler>), BehaviorError> {
     let features = registration(handlers);
+    let composites = registration(composites);
     let services = registration(services);
     let service_availability = registration(BTreeSet::from(["availability".into()]));
     let command_availability = registration(BTreeSet::from(["availability".into()]));
@@ -309,7 +353,15 @@ fn activate_module(
         let entry: QuickJsObject = module.get("default")?;
         let activate: QuickJsFunction = entry.get("activate")?;
         let api = QuickJsObject::new(ctx.clone())?;
-        api.set("features", binding_api(&ctx, features.clone())?)?;
+        let feature_api = binding_api(&ctx, features.clone())?;
+        let composite = composites.clone();
+        feature_api.set(
+            "bindComposite",
+            QuickJsFunc::from(move |name: String, function: QuickJsFunction<'_>| {
+                bind_handler(&composite, &name, function)
+            }),
+        )?;
+        api.set("features", feature_api)?;
         let service_api = binding_api(&ctx, services.clone())?;
         availability_api(&service_api, service_availability.clone())?;
         api.set("services", service_api)?;
@@ -321,11 +373,13 @@ fn activate_module(
         Ok(())
     })();
 
-    let feature_handlers = close_bindings(&features);
+    let mut feature_handlers = close_bindings(&features);
+    feature_handlers.extend(close_bindings(&composites));
     let service_handlers = close_bindings(&services);
     let service_observer = close_bindings(&service_availability).remove("availability");
     let command_observer = close_bindings(&command_availability).remove("availability");
     if features.borrow().invalid
+        || composites.borrow().invalid
         || services.borrow().invalid
         || service_availability.borrow().invalid
         || command_availability.borrow().invalid
@@ -336,6 +390,7 @@ fn activate_module(
     }
     map_js(&ctx, operation, read_error_stack)?;
     check_bindings(&features.borrow(), "feature")?;
+    check_bindings(&composites.borrow(), "composite")?;
     check_bindings(&services.borrow(), "service")?;
     Ok((feature_handlers, service_handlers, service_observer, command_observer))
 }

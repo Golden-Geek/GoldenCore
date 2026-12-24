@@ -500,6 +500,24 @@ impl PackageArtifact {
 
         for entry in &manifest.contributes {
             let key = entry.key();
+            for child in &entry.children {
+                if let Some(descriptor) = available.get(&child.contract)
+                    && (descriptor.cardinality != crate::Cardinality::Single
+                        || descriptor.participation.contains(&crate::Participation::Modify)
+                        || !descriptor.participation.contains(&crate::Participation::Provide)
+                        || !descriptor.classes.iter().any(|c| c.uses_guest_wire()))
+                {
+                    report.add(
+                        issue(
+                            manifest,
+                            DiagnosticCode::InvalidContract,
+                            &format!("/contributes/{}/children/{}", entry.id, child.input),
+                            "child inputs require a data-only published decision",
+                        ),
+                        true,
+                    );
+                }
+            }
             // Malformed static data is a package error even when the binding
             // would currently be hidden by an optional grant or gate.
             let provider = entry.is_decision_provider()

@@ -43,8 +43,8 @@ pub(crate) use prepared::prepare_module_contributions;
 pub use prepared::{ContributionInput, PreparedContribution, PreparedDecision};
 pub(crate) use published::prepare_published_decisions;
 pub use published::{PublishedDecision, PublishedDecisionDescription};
+pub use service::{DecisionRecord, PublishedServiceCall, PublishedServiceMethod};
 pub(crate) use service::{GuestFaultHandler, prepare_services};
-pub use service::{PublishedServiceCall, PublishedServiceMethod};
 pub(crate) use view::{PreparedView, prepare_views};
 
 /// A terminal guest error can itself cause a generation change before the

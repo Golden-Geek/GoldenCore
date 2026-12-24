@@ -21,6 +21,9 @@ export type AuthoredField = { id: LocalId, label: string, help: string, required
 compatibleAddition?: boolean, definition: AuthoredDefinition, };
 export type AuthoredType = { id: QualifiedId, schema: number, label: string, help: string, fields: Array<AuthoredField>, };
 export type Cardinality = "single" | "multiple";
+export type ChildChoice = { input: LocalId, handle: ContentDigest, children?: Array<ChildChoice>, };
+export type ChildDecision = { input: LocalId, contract: ContractKey, };
+export type ChildOption = { handle: ContentDigest, version: PackageVersion, childInputs: Array<LocalId>, descriptor: unknown, };
 export type CommandAvailability = { id: QualifiedId, status: ServiceAvailabilityStatus, };
 export type CommandPlacement = "menu" | "toolbar" | "nodeContext";
 export type ContentDigest = string;
@@ -28,7 +31,11 @@ export type ContractAvailability = { "kind": "available" } | { "kind": "unavaila
 export type ContractDescriptor = { owner: Namespace, key: ContractKey, minor: number, documentation: string, input: SchemaDocument, output: SchemaDocument, contribution: SchemaDocument | null, participation: Array<Participation>, cardinality: Cardinality, selection: SelectionScope, classes: Array<ExecutionClass>, budget: FeatureBudget, permissions: Array<PermissionNeed>, defaultImplementation: QualifiedId | null, fallback: FallbackPolicy, preparation: PreparationPolicy, retirement: RetirementPolicy, };
 export type ContractId = string;
 export type ContractKey = string;
-export type Contribution = { id: LocalId, contract: ContractId, major: number, kind: Participation, stage?: ModifierStage, before?: Array<ModifierReference>, after?: Array<ModifierReference>, handler: LocalId | null, execution: ExecutionClass | null, variant: LocalId | null,
+export type Contribution = { id: LocalId, contract: ContractId, major: number, kind: Participation,
+/**
+ * Nonempty only for asynchronous composite providers.
+ */
+children?: Array<ChildDecision>, stage?: ModifierStage, before?: Array<ModifierReference>, after?: Array<ModifierReference>, handler: LocalId | null, execution: ExecutionClass | null, variant: LocalId | null,
 /**
  * Portable core module using the Golden Wasm guest ABI.
  */
@@ -379,7 +386,7 @@ micro: number,
  * Order within the pass.
  */
 seq: number, };
-export type ProviderEntry = { contract: ContractKey, minor: number, implementation: QualifiedId, version: PackageVersion, descriptor: unknown, revision: ContentDigest, };
+export type ProviderEntry = { childInputs: Array<LocalId>, contract: ContractKey, minor: number, implementation: QualifiedId, version: PackageVersion, descriptor: unknown, revision: ContentDigest, };
 export type PublisherDescription = { sdkAbi: number, package: PackageId, name: string, version: PackageVersion, digest: ContentDigest, contracts: Array<ContractDescriptor>, services: Array<ServiceDescriptor>, };
 export type QualifiedId = string;
 export type RangeConstraint = { "kind": "uniform",

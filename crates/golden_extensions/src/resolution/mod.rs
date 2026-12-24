@@ -152,11 +152,34 @@ pub struct ResolvedContribution {
     pub declaration: Contribution,
 }
 
+/// An opaque selection for one input. Descendants belong to that selection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChildChoice {
+    pub input: LocalId,
+    pub handle: ContentDigest,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(type = "Array<ChildChoice>", optional)]
+    pub children: Vec<ChildChoice>,
+}
+
+/// Only these fields cross a composite provider's boundary during preflight.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildOption {
+    pub handle: ContentDigest,
+    pub version: crate::PackageVersion,
+    pub child_inputs: Vec<LocalId>,
+    #[ts(type = "unknown")]
+    pub descriptor: Option<serde_json::Value>,
+}
+
 /// Public static information for one admitted package decision. A revision
 /// identifies a choice for revalidation, never an authorization to invoke it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderEntry {
+    pub child_inputs: Vec<LocalId>,
     pub contract: ContractKey,
     pub minor: u32,
     pub implementation: QualifiedId,

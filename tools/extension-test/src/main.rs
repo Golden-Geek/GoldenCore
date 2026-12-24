@@ -14,7 +14,10 @@ use golden_extensions::{
     PackageId, PackageManifest, PackageRevision, Participation, ReferenceUse, SchemaLimits, resolve_bundle_source,
 };
 use golden_io::WorkerCancellation;
-use golden_script::{BehaviorError, QuickJsBehavior};
+use golden_script::{
+    BehaviorError, BehaviorServiceHandle, BehaviorServiceHost, BehaviorServiceReply, PendingBehaviorService,
+    QuickJsBehavior,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -102,9 +105,10 @@ fn run(args: &[OsString]) -> ContractResult<Value> {
                     "the checked contract definition is missing",
                 )
             })?;
-            let guest = QuickJsBehavior::activate_for_author_test(
+            let guest = QuickJsBehavior::activate_composites_for_author_test(
                 source,
                 features.clone(),
+                manifest.composite_bindings(),
                 services.clone(),
                 WorkerCancellation::default(),
             )
@@ -180,6 +184,29 @@ fn cases(reader: impl Read) -> ContractResult<Vec<Case>> {
     Ok(cases)
 }
 
+// Isolated author cases exercise the local baseline with no installed children.
+struct Isolated;
+impl BehaviorServiceHost for Isolated {
+    fn is_composite(&self) -> bool {
+        true
+    }
+    fn feature_candidates(&self, _: &str) -> BehaviorServiceReply {
+        Ok(b"[]".to_vec())
+    }
+    fn feature_catalog(&self, _: &str) -> BehaviorServiceReply {
+        Ok(b"[]".to_vec())
+    }
+    fn resolve(&self, _: &str, _: &str) -> Result<Option<BehaviorServiceHandle>, Vec<u8>> {
+        Err(b"null".to_vec())
+    }
+    fn start(&self, _: &BehaviorServiceHandle, _: Vec<u8>) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        Err(b"null".to_vec())
+    }
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
 fn invoke(
     guest: &QuickJsBehavior,
     contribution: &Contribution,
@@ -214,14 +241,20 @@ fn invoke(
             "case input exceeds the contract budget",
         ));
     }
-    let actual = guest
-        .invoke(
+    let limit = contract.budget.max_output_bytes as usize;
+    let timeout = Duration::from_millis(u64::from(contract.budget.timeout_ms));
+    let actual = if contribution.children.is_empty() {
+        guest.invoke(handler.as_str(), &bytes, limit, timeout)
+    } else {
+        guest.invoke_service(
             handler.as_str(),
             &bytes,
-            contract.budget.max_output_bytes as usize,
-            Duration::from_millis(u64::from(contract.budget.timeout_ms)),
+            limit,
+            std::time::Instant::now() + timeout,
+            std::sync::Arc::new(Isolated),
         )
-        .map_err(|error| guest_error(DiagnosticPhase::Invoke, error, source_map))?;
+    }
+    .map_err(|error| guest_error(DiagnosticPhase::Invoke, error, source_map))?;
     let actual = output.decode_scoped(&actual, require_data)?;
     if actual != case.expect {
         return Err(issue(

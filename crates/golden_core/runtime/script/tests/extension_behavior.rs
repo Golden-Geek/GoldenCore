@@ -18,6 +18,29 @@ use golden_script::{
 const DOUBLE: &[u8] = include_bytes!("../../../../golden_extensions/tests/fixtures/level-package/behavior.js");
 const DEADLINE: Duration = Duration::from_secs(2);
 
+#[test]
+fn feature_binding_mode_must_match_the_manifest_exactly() {
+    for (bindings, composite) in [
+        ("f.bind('run',x=>x)", true),
+        ("f.bindComposite('run',async x=>x)", false),
+        ("f.bind('run',x=>x);f.bindComposite('run',async x=>x)", true),
+    ] {
+        let source = format!("export default {{activate({{features:f}}){{{bindings}}}}}");
+        let result = QuickJsBehavior::activate_with_composites(
+            source.as_bytes(),
+            BTreeSet::from(["run".into()]),
+            if composite {
+                BTreeSet::from(["run".into()])
+            } else {
+                BTreeSet::new()
+            },
+            BTreeSet::new(),
+            WorkerCancellation::default(),
+        );
+        assert!(result.is_err(), "{bindings}");
+    }
+}
+
 fn bake_fixture() -> (QuickJsBehavior, Arc<AwaitHost>) {
     let behavior = QuickJsBehavior::activate_with_services(
         br#"export default {activate(ctx) {

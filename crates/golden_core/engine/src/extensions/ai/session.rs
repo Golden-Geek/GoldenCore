@@ -27,6 +27,9 @@ pub struct ApprovedRoute {
     pub implementation: QualifiedId,
     /// Opaque catalog revision returned during preflight.
     pub revision: ContentDigest,
+    /// Opaque selections for declared inputs of this provider.
+    #[serde(default)]
+    pub children: Vec<crate::extensions::ChildChoice>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +64,11 @@ impl GenerationCancellation {
 }
 
 impl GenerationSession {
+    /// Actual decision routes, including nested providers, across all attempts.
+    pub fn decision_trace(&self) -> Vec<crate::extensions::DecisionRecord> {
+        self.scope.budget.trace()
+    }
+
     /// A cancellation handle that can be shared with a local review window.
     pub fn cancellation(&self) -> GenerationCancellation {
         GenerationCancellation(Arc::downgrade(&self.scope))
@@ -108,6 +116,7 @@ impl Drop for GenerationSession {
 }
 
 pub(in crate::extensions) struct RouteScope {
+    pub(in crate::extensions) budget: Arc<crate::extensions::service::DecisionBudget>,
     caller: ExtensionLease,
     registry: Weak<RegistrySnapshot>,
     project: ProjectGeneration,
@@ -228,6 +237,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .decode_scoped(input, |_| Err("Preflight accepts data only.".into()))?;
         let input = canonical_bytes(&normalized)?;
         let scope = Arc::new(RouteScope {
+            budget: Arc::default(),
             caller: lease.clone(),
             registry: Arc::downgrade(&registry),
             project,
@@ -268,6 +278,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 {
                     return Err(stale());
                 }
+                scope
+                    .budget
+                    .validate(&registry, &contract, &route.implementation, &route.children)?;
             }
         }
         let request = canonical_bytes(&selection.request)?;

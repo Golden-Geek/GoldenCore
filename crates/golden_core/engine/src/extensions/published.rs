@@ -353,20 +353,14 @@ impl RegistrySnapshot {
         let mut bytes = 2;
         for binding in self.providers(key) {
             let id = &binding.package.package;
-            let revision = serde_json::to_vec(&(
-                self.epoch(),
-                &binding.key,
-                handle.publisher.identity(),
-                self.leases[id].identity(),
-            ))
-            .expect("serializable provider revision");
             let entry = ProviderEntry {
+                child_inputs: binding.declaration.children.iter().map(|c| c.input.clone()).collect(),
                 contract: key.clone(),
                 minor: descriptor.minor,
                 implementation: binding.key.implementation.clone(),
                 version: plan.active[id].version.clone(),
                 descriptor: binding.declaration.data.clone(),
-                revision: ContentDigest::hash(&revision),
+                revision: self.provider_revision(&handle, binding),
             };
             bytes += serde_json::to_vec(&entry).expect("serializable provider entry").len() + 1;
             if entries.len() >= 1024 || bytes > 1024 * 1024 {
@@ -379,6 +373,22 @@ impl RegistrySnapshot {
             entries.push(entry);
         }
         Ok(entries)
+    }
+
+    pub(super) fn provider_revision(
+        &self,
+        handle: &PublishedDecision,
+        binding: &ResolvedContribution,
+    ) -> ContentDigest {
+        ContentDigest::hash(
+            &serde_json::to_vec(&(
+                self.epoch(),
+                &binding.key,
+                handle.publisher.identity(),
+                self.leases[&binding.package.package].identity(),
+            ))
+            .expect("serializable provider revision"),
+        )
     }
 
     pub(super) fn current_published_package(
