@@ -7,12 +7,8 @@ function initialize(event) {
 		return;
 	window.removeEventListener('message', initialize);
 	const port = event.ports[0];
-	let worker,
-		timer,
-		surface,
-		moduleUrl,
-		workerUrl,
-		busy = false;
+	let worker, timer, surface, moduleUrl, workerUrl, pending;
+	const maxActionLength = 262144;
 	const releaseSources = () => {
 		if (moduleUrl) URL.revokeObjectURL(moduleUrl);
 		if (workerUrl) URL.revokeObjectURL(workerUrl);
@@ -27,8 +23,24 @@ function initialize(event) {
 		output.textContent = 'The extension editor stopped responding.';
 	};
 	port.onmessage = ({ data }) => {
+		if (data?.kind === 'action') {
+			if (
+				pending ||
+				!worker ||
+				surface !== 'text' ||
+				typeof data.id !== 'string' ||
+				data.id.length > 64 ||
+				typeof data.input !== 'string' ||
+				data.input.length > maxActionLength
+			)
+				return fail();
+			pending = 'action';
+			worker.postMessage({ action: { id: data.id, input: data.input } });
+			timer = setTimeout(fail, 1500);
+			return;
+		}
 		if (
-			busy ||
+			pending ||
 			typeof data?.title !== 'string' ||
 			!data.fields ||
 			typeof data.fields !== 'object' ||
@@ -45,6 +57,7 @@ function initialize(event) {
 				const post = self.postMessage.bind(self);
 				const listen = self.addEventListener.bind(self);
 				const encode = JSON.stringify.bind(JSON);
+				const decode = JSON.parse.bind(JSON);
 				const slice = Function.call.bind(String.prototype.slice);
 				const indexOf = Function.call.bind(String.prototype.indexOf);
 				const exec = Function.call.bind(RegExp.prototype.exec);
@@ -72,6 +85,15 @@ function initialize(event) {
 					} catch { return null; }
 				}
 				listen('message', async ({ data }) => {
+					if (data.action) {
+						try {
+							const { action } = await editor;
+							const request = { id: data.action.id, input: decode(data.action.input) };
+							const result = encode(await action(request));
+							post(typeof result === 'string' && result.length <= ${maxActionLength} ? result : null);
+						} catch { post(null); }
+						return;
+					}
 					try {
 						const { default: render } = await editor;
 						const result = await render(data);
@@ -88,23 +110,33 @@ function initialize(event) {
 				return fail();
 			}
 			worker.onmessage = ({ data: result }) => {
-				if (!busy) return fail();
+				if (!pending) return fail();
+				if (pending === 'action') {
+					if (result !== null && (typeof result !== 'string' || result.length > maxActionLength))
+						return fail();
+					clearTimeout(timer);
+					pending = undefined;
+					port.postMessage({ kind: 'actionResult', result });
+					return;
+				}
 				if (typeof result !== 'string') {
 					const { line, column } = result ?? {};
-					return fail([line, column].every((n) => Number.isInteger(n) && n > 0 && n <= 0xffffffff)
-						? { line, column }
-						: undefined);
+					return fail(
+						[line, column].every((n) => Number.isInteger(n) && n > 0 && n <= 0xffffffff)
+							? { line, column }
+							: undefined
+					);
 				}
 				if (result.length > 16384) return fail();
 				clearTimeout(timer);
 				releaseSources();
-				busy = false;
+				pending = undefined;
 				if (surface === 'text') output.textContent = result;
 				port.postMessage({ kind: 'rendered', frame: surface === 'viewport' ? result : null });
 			};
 			worker.onerror = () => fail();
 		}
-		busy = true;
+		pending = 'render';
 		worker.postMessage({ title: data.title, fields: data.fields, interactions: data.interactions });
 		// First paint includes loading the isolated worker and the package module.
 		timer = setTimeout(fail, workerUrl ? 5000 : 1500);

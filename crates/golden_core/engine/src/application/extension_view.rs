@@ -2,17 +2,46 @@ use std::collections::BTreeMap;
 
 use super::{ApplicationError, ProductionRuntime, ProductionState, ProjectLifecycle};
 use crate::{
-    engine::NodeAttachment,
+    engine::{Engine, NodeAttachment},
     extensions::{
         Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionLease, ExtensionViewContent, ExtensionViewFailureRequest,
-        ExtensionViewRequest, PreparedView, WireCounter, resolve_bundle_source,
+        ExtensionViewRequest, PermissionKind, PreparedView, WireCounter, resolve_bundle_source,
     },
-    node::NodeUuid,
+    node::{NodeId, NodeUuid},
 };
 
 const MAX_PROJECTED_BYTES: usize = 64 * 1024;
 
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Captures data for an application command initiated on an attached extension view.
+    /// The host owns the command and must constrain the returned data to its declared scope.
+    /// The callback has the same control-thread constraints as [Self::capture_app].
+    pub fn capture_extension_view_command<R: Send + 'static>(
+        &self,
+        request: ExtensionViewRequest,
+        capture: impl FnOnce(&Engine<T>, NodeId) -> R + Send + 'static,
+    ) -> Result<R, ApplicationError> {
+        self.call_state(move |state| {
+            if request.include_source || request.attachment.is_none() {
+                return Err(reject(
+                    DiagnosticCode::InvalidPayload,
+                    "the command requires an attached view",
+                ));
+            }
+            let (view, _, attachment) = authorize_view(state, &request)?;
+            let engine = &state.engine;
+            if !engine.extension_registry().is_some_and(|registry| {
+                registry.viewport_write_granted(view) && registry.viewport_permission(view, PermissionKind::ProjectRead)
+            }) {
+                return Err(reject(
+                    DiagnosticCode::PermissionDenied,
+                    "the view command is not approved",
+                ));
+            }
+            Ok(capture(engine, attachment.node))
+        })?
+    }
+
     /// Maps a renderer position through the debug data of its authorized package revision.
     pub fn resolve_extension_view_failure(
         &self,

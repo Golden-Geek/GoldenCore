@@ -32,11 +32,26 @@
 	let failed = $state(false);
 	let sentSource = false;
 	let busy = false;
+	let painted = false;
+	let closed = false;
+	let action:
+		| {
+				id: string;
+				input: string;
+				sent: boolean;
+				resolve(result: unknown): void;
+				reject(error: Error): void;
+		  }
+		| undefined;
+	const maxActionLength = 262144;
 	let latest: ExtensionViewContent | undefined;
 	let dirty = false;
 	const input = createViewportInputQueue();
 
 	function close() {
+		closed = true;
+		action?.reject(new Error('The extension editor is unavailable.'));
+		action = undefined;
 		clearTimeout(timeout);
 		port?.close();
 		input.clear();
@@ -47,7 +62,14 @@
 		onFailure?.(position, attachedKey);
 	}
 	function flush() {
-		if (!ready || failed || busy || !port || !latest) return;
+		if (!ready || closed || busy || !port || !latest) return;
+		if (painted && action) {
+			action.sent = true;
+			busy = true;
+			port.postMessage({ kind: 'action', id: action.id, input: action.input });
+			timeout = setTimeout(stop, 2500);
+			return;
+		}
 		const interactions = input.take();
 		if (!dirty && interactions.length === 0) return;
 		const { title, fields, source } = latest;
@@ -56,6 +78,23 @@
 		port.postMessage({ title, fields, interactions, ...(sentSource ? {} : { source, surface }) });
 		timeout = setTimeout(stop, sentSource ? 2500 : 6500);
 		sentSource = true;
+	}
+	export async function invokeAction(id: string, value: unknown): Promise<unknown> {
+		if (closed || surface !== 'text' || action)
+			throw new Error('The extension editor is busy or unavailable.');
+		const input = JSON.stringify(value);
+		if (
+			id.length === 0 ||
+			id.length > 64 ||
+			input === undefined ||
+			input.length > maxActionLength
+		) {
+			throw new Error('The extension action exceeds its input limits.');
+		}
+		return new Promise((resolve, reject) => {
+			action = { id, input, sent: false, resolve, reject };
+			flush();
+		});
 	}
 	export function sendInput(
 		sample: ExtensionViewportInput,
@@ -86,8 +125,26 @@
 						: undefined
 				);
 			}
-			if (!ready || !busy || data?.kind !== 'rendered') return stop();
+			if (!ready || !busy) return stop();
+			if (action?.sent) {
+				if (data?.kind !== 'actionResult') return stop();
+				const current = action;
+				action = undefined;
+				busy = false;
+				try {
+					if (typeof data.result !== 'string' || data.result.length > maxActionLength) {
+						throw new Error('The extension action did not return a valid result.');
+					}
+					current.resolve(JSON.parse(data.result));
+				} catch (error) {
+					current.reject(error instanceof Error ? error : new Error(String(error)));
+				}
+				flush();
+				return;
+			}
+			if (data?.kind !== 'rendered') return stop();
 			busy = false;
+			painted = true;
 			if (surface === 'viewport') {
 				const frame = typeof data.frame === 'string' ? readViewportFrame(data.frame) : null;
 				if (!frame) return stop();

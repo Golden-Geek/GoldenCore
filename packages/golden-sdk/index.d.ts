@@ -68,6 +68,12 @@ type ExtensionViewInput = {
 /** An isolated view runs in a worker and returns text for the host to render. */
 export type ExtensionViewRenderer = (input: ExtensionViewInput) => string | Promise<string>;
 
+/** Optional named action export for text views invoked by the application. */
+export type ExtensionViewAction<Input, Output> = (request: {
+	readonly id: string;
+	readonly input: Input;
+}) => Output | Promise<Output>;
+
 /** Prepares the next host-owned canvas and finite capture rules off the input path. */
 export type ExtensionViewportRenderer = (input: ExtensionViewInput & {
 	readonly interactions: readonly ExtensionViewportInput[];

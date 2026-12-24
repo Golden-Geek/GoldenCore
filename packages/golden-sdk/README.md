@@ -481,6 +481,21 @@ evaluates preparation and local approvals. The [decision chain starters](https:/
 show how to package a publisher, a composite provider with its own extension
 point, a leaf provider and an independent service consumer.
 
+### Isolated text view actions
+
+When an application contribution declares an action for a text view, its
+module can export a named `action` function alongside the default renderer.
+Type it as `ExtensionViewAction<Input, Output>` and use the application's
+documented input and output types. The workbench calls it with an action ID
+and a JSON input after the initial render. Return a JSON value within 262144
+UTF-16 code units and 1500 ms. Rendering and actions run serially in the
+same isolated worker.
+
+The application selects the attached editor, checks `projectRead`,
+`command`, and `projectWrite` grants at its local view ID, and validates
+the result before acting on it. The module receives only the data supplied
+by the application. Returning a result does not write to the project.
+
 ## Core Wasm guests
 
 Exports for Wasm decisions include `wasm_guest.rs` and a Cargo template.

@@ -9,6 +9,7 @@ export type { UiBrowserPreviewDependency } from './generated/rust_protocol/UiBro
 export { registerCommandHandler } from './store/commands.svelte';
 export type { CommandId, CommandExecuteContext } from './store/commands.svelte';
 export { provideExtensionViewportBackground } from './components/panels/extensions/viewport-background';
+export { provideExtensionViewTools, type ExtensionViewToolsProps } from './components/panels/extensions/view-tools';
 export { extensionViews, openExtensionView } from './store/extension-views.svelte';
 export { generateFromExtension, type GenerationAction } from './store/ai-generation';
 export {

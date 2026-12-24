@@ -454,6 +454,19 @@ fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
     };
     view.attachment = Some(runtime.read_extension_view(view.clone()).unwrap().attachment);
     view.include_source = false;
+    assert_eq!(
+        runtime
+            .capture_extension_view_command(view.clone(), |_, target| target)
+            .unwrap(),
+        item.node_id
+    );
+    let mut stale_command = view.clone();
+    stale_command.attachment = Some(WireCounter::new(view.attachment.unwrap().get() + 1));
+    assert!(
+        runtime
+            .capture_extension_view_command(stale_command, |_, _| unreachable!())
+            .is_err()
+    );
     let first = UiClientLease::new(Some("workbench"));
     let replacement = UiClientLease::new(Some("workbench"));
     let send = |client, request: ExtensionViewportGestureRequest| {
@@ -626,6 +639,11 @@ fn viewport_gesture_is_bound_to_the_physical_connection_and_current_grants() {
         generation: updated.generation,
         ..view.clone()
     };
+    assert!(matches!(
+        runtime.capture_extension_view_command(current_view.clone(), |_, _| unreachable!()),
+        Err(golden_core::application::ApplicationError::Extension(error))
+            if error.code == golden_core::extensions::DiagnosticCode::PermissionDenied
+    ));
     assert_eq!(
         send(&replacement, stroke(current_view, vec![0.9]))
             .error_code

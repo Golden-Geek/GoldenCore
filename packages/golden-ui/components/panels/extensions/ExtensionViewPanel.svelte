@@ -11,6 +11,7 @@
 	import ExtensionViewFrame from './ExtensionViewFrame.svelte';
 	import ExtensionViewportView from './ExtensionViewportView.svelte';
 	import { useExtensionViewportBackground } from './viewport-background';
+	import { useExtensionViewTools } from './view-tools';
 
 	let { params }: PanelProps = $props();
 	let panel = $state(untrack(() => params));
@@ -51,6 +52,8 @@
 		)
 	);
 	const resolveBackground = useExtensionViewportBackground();
+	const Tools = useExtensionViewTools();
+	let frame = $state<ReturnType<typeof ExtensionViewFrame>>();
 	const Background = $derived(
 		view && target && session ? resolveBackground?.(view, target, session) : undefined
 	);
@@ -190,11 +193,19 @@
 	{:else if rendererKey && current && shellUrl && view}
 		{#key rendererKey}
 			<ExtensionViewFrame
+				bind:this={frame}
 				{shellUrl}
 				label={view.label}
 				content={current.content}
 				{rendererKey}
 				onFailure={reportRendererFailure} />
+			{#if Tools && session && attachedView && frame}
+				{@const attachedFrame = frame}
+				<Tools
+					view={attachedView}
+					{session}
+					invokeAction={attachedFrame.invokeAction} />
+			{/if}
 		{/key}
 	{:else if key && failure?.key === key}
 		<p role="status">{failure.message}</p>
