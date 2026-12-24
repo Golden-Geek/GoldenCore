@@ -234,11 +234,10 @@ impl<T: Node> Engine<T> {
         Ok(())
     }
 
-    pub(super) fn reconcile_loaded_declared_children(
-        &mut self,
+    pub(super) fn loaded_child_events(
+        &self,
         node_ids: &[NodeId],
-        creation_context: NodeCreationContext,
-    ) -> Result<(), ProjectPersistenceError> {
+    ) -> Result<Vec<(NodeId, EventFrame)>, ProjectPersistenceError> {
         let mut index_by_node = HashMap::<NodeId, usize>::new();
         let mut per_node_events = Vec::<(NodeId, EventFrame)>::new();
 
@@ -282,6 +281,15 @@ impl<T: Node> Engine<T> {
             }
         }
 
+        Ok(per_node_events)
+    }
+
+    pub(super) fn reconcile_loaded_declared_children(
+        &mut self,
+        node_ids: &[NodeId],
+        creation_context: NodeCreationContext,
+    ) -> Result<(), ProjectPersistenceError> {
+        let per_node_events = self.loaded_child_events(node_ids)?;
         if per_node_events.is_empty() {
             return Ok(());
         }

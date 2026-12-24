@@ -18,7 +18,7 @@ fn setup_in(initial: usize, nested: bool) -> (tempfile::TempDir, Runtime, NodeUu
     let directory = tempfile::tempdir().unwrap();
     let mut engine = create_new_project_engine::<CatalogNode>().unwrap();
     if nested {
-        let mut container: CatalogNode = fixture::Root::new().into();
+        let mut container: CatalogNode = fixture::ReviewContainer::new().into();
         container.node_data_mut().meta.label = "Inner catalog".into();
         engine.add_node(container, Some(engine.root));
         engine.apply_edits().unwrap();
@@ -134,6 +134,24 @@ fn link_changes() -> Vec<Change> {
 fn enclosing_context_preserves_siblings_without_authorizing_them() {
     let (_dir, runtime, owner) = setup_in(0, true);
     let context = named(&runtime, "Inner catalog");
+    runtime
+        .capture_app(move |e| {
+            let owner = e
+                .nodes
+                .get(context.node_id)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<fixture::ReviewContainer>()
+                .unwrap();
+            assert!(owner.initialized);
+        })
+        .unwrap();
+    let clock = child(&runtime, context.node_id, "timing");
+    set(
+        &runtime,
+        child(&runtime, clock.node_id, "length").node_id,
+        ParamValue::Float(2.5),
+    );
     let root = runtime.capture_app(|e| e.root).unwrap();
     edit(&runtime, create(root, TYPE, "Outside"));
     edit(&runtime, create(context.node_id, TYPE, "Timing"));
@@ -185,6 +203,19 @@ fn enclosing_context_preserves_siblings_without_authorizing_them() {
             link_changes(),
             move |e, summary| {
                 assert!(e.node_id_by_uuid(outside).is_none());
+                let owner = e.nodes.get(e.node_id_by_uuid(context.uuid).unwrap()).unwrap();
+                let container = owner.as_any().downcast_ref::<fixture::ReviewContainer>().unwrap();
+                assert!(!container.initialized);
+                let clock_id = container.timing().unwrap();
+                assert_eq!(Some(clock_id), e.node_id_by_uuid(clock.uuid));
+                let timing_node = e
+                    .nodes
+                    .get(clock_id)
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<fixture::ReviewTiming>()
+                    .unwrap();
+                assert_eq!(timing_node.length(), 2.5);
                 let left = e.node_id_by_uuid(summary.created[&id("left")]).unwrap();
                 let row = e.nodes.get(left).unwrap().as_any().downcast_ref::<Folder>().unwrap();
                 assert!(row.is_authored_row() && !row.is_authored_row_folder());

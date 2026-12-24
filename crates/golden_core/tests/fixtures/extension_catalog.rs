@@ -46,9 +46,47 @@ impl Node for Root {
     }
 }
 
+#[golden_core::node("review_timing", impl_node)]
+#[children(length: f64 = 1.0;)]
+pub struct ReviewTiming {}
+
+impl ReviewTiming {
+    #[allow(dead_code, reason = "Read by the authored review suite")]
+    pub fn length(&self) -> f64 {
+        self.length.get()
+    }
+}
+
+#[golden_core::node("review_container")]
+#[children(node timing: ReviewTiming = ReviewTiming::new() (label = "Clock");)]
+pub struct ReviewContainer {
+    #[state(default = false)]
+    pub initialized: bool,
+}
+
+#[golden_core::node("review_container", from_struct)]
+impl Node for ReviewContainer {
+    fn init(&mut self, _ctx: &mut golden_core::process_ctx::ProcessCtx) {
+        self.initialized = true;
+    }
+
+    fn user_container_rules(&self) -> Option<UserContainerRules> {
+        Some(UserContainerRules::new(&["folder", AUTHORED_ITEM_KIND]))
+    }
+}
+
+impl ReviewContainer {
+    #[allow(dead_code, reason = "Read by the authored review suite")]
+    pub fn timing(&self) -> Option<golden_core::node::NodeId> {
+        self.timing.current_id()
+    }
+}
+
 golden_core::define_node_enum!(
     pub enum CatalogNode {
         Root,
+        ReviewContainer,
+        ReviewTiming,
     }
 );
 

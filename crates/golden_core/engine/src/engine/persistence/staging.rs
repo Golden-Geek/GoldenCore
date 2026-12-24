@@ -45,8 +45,35 @@ impl<T: ProjectLifecycle> Engine<T> {
                 copy.load_children_records(id, &[record], &mut T::project_decode_node)?;
             }
             copy.resolve_reference_caches();
+            copy.bind_review_handles()?;
             Ok(copy)
         })
+    }
+
+    // Reconnect generated child and parameter handles using only declaration
+    // hooks. Never run init, ready or app inbox callbacks on a review copy.
+    // The captured records are authoritative. Ignore requests to materialize
+    // defaults or change presentation while binding the existing children.
+    fn bind_review_handles(&mut self) -> Result<(), ProjectPersistenceError> {
+        let ids = self.collect_loaded_subtree_node_ids(self.root)?;
+        let snapshot = self.build_process_tree_snapshot();
+        for &id in &ids {
+            let mut ctx = self.callback_context(ExecutionPhase::EngineTick);
+            ctx.set_tree_snapshot(snapshot.clone());
+            self.nodes
+                .get_mut(id)
+                .ok_or(ProjectPersistenceError::MissingNode(id))?
+                .engine_on_attached(&mut ctx);
+        }
+        for (id, events) in self.loaded_child_events(&ids)? {
+            let mut ctx = self.callback_context(ExecutionPhase::EngineTick);
+            ctx.set_tree_snapshot(snapshot.clone());
+            ctx.events = events;
+            let node = self.nodes.get_mut(id).ok_or(ProjectPersistenceError::MissingNode(id))?;
+            node.engine_materialize_declared_inbox(&mut ctx);
+            node.engine_sync_bound_param_handles(&mut |param| self.parameter_values_cache.get(&param).cloned());
+        }
+        Ok(())
     }
 
     /// Retain the actual generated children (including default curve keys)
