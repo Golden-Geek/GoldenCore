@@ -3,6 +3,11 @@
 use super::*;
 
 impl Folder {
+    /// True for a typed item in an authored collection, including grouped rows.
+    pub fn is_authored_row(&self) -> bool {
+        matches!(self.authored_rows(), Some(AuthoredRows::Row { .. }))
+    }
+
     /// True for organizational folders inside an extension's ordered collection.
     pub fn is_authored_row_folder(&self) -> bool {
         matches!(self.authored_rows(), Some(AuthoredRows::Group { .. }))

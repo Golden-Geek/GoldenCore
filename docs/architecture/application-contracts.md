@@ -44,6 +44,16 @@ provide link targets. The domain validator receives the final detached tree and 
 Use UUIDs for lookups because runtime IDs belong to that private engine. The validator can
 reject a change or return app-owned review data, including a prepared timeline.
 
+If evaluation depends on surrounding application nodes, capture an
+`Engine::authored_review_context` for the smallest enclosing subtree when the review
+begins. The project root is excluded. Pass the context to
+`ProductionRuntime::prepare_authored_edits_with_context` so the detached validator can
+read those nodes and their persistent settings. Every approved root must lie inside that
+subtree. Only scoped handles are addressable. Keep the extra context private to the host.
+Use `Engine::check_authored_review_context` before displaying cached results. Preparation
+and commit both check the context's identity, revision, effective enablement, registry and
+history.
+
 Drop the returned `PreparedEdit` to discard the proposal. To commit, pass it once to
 `ProductionRuntime::apply_authored_edits` with the generation session if applicable.
 The host checks the live registry, history, subtree revisions and enabled state before

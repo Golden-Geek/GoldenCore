@@ -104,11 +104,21 @@ pub struct Summary {
     pub deleted: BTreeSet<NodeUuid>,
 }
 
+#[derive(Clone)]
 struct Guard {
     id: NodeId,
     uuid: NodeUuid,
     revision: SubtreeRevision,
     enabled: bool,
+}
+
+/// Opaque application-owned snapshot guard for the smallest enclosing
+/// subtree needed by a domain validator. Never accept this from a package.
+#[derive(Clone)]
+pub struct ReviewContext {
+    owner: Guard,
+    registry: Weak<RegistrySnapshot>,
+    history: u64,
 }
 
 enum Step {
@@ -124,6 +134,7 @@ pub struct PreparedEdit<R> {
     registry: Weak<RegistrySnapshot>,
     history: u64,
     guards: Vec<Guard>,
+    context: Option<ReviewContext>,
     steps: Vec<Step>,
     summary: Summary,
     review: R,
@@ -163,6 +174,49 @@ fn apply<T: Node>(engine: &mut Engine<T>, edit: Edit) -> Result<(), String> {
 }
 
 impl<T: ProjectLifecycle> Engine<T> {
+    /// Pin an enclosing application subtree without copying its records yet.
+    /// Capturing a context does not grant handles or write permissions.
+    pub fn authored_review_context(&self, id: NodeId) -> Result<ReviewContext, String> {
+        if id == self.root {
+            return Err("A review context cannot be the project root".into());
+        }
+        let revision = self
+            .process_tree_snapshot()
+            .subtree_revision(id)
+            .ok_or("Missing review context")?;
+        Ok(ReviewContext {
+            owner: Guard {
+                id,
+                uuid: uuid(self, id),
+                revision,
+                enabled: self.is_effectively_enabled(id),
+            },
+            registry: Arc::downgrade(
+                self.extension_registry
+                    .as_ref()
+                    .ok_or("Extension registry unavailable")?,
+            ),
+            history: self.current_history_state_id(),
+        })
+    }
+
+    /// Check a captured context before showing or using a staged result.
+    pub fn check_authored_review_context(&self, context: &ReviewContext) -> Result<(), String> {
+        let owner = &context.owner;
+        if self.node_id_by_uuid(owner.uuid) != Some(owner.id)
+            || self.current_history_state_id() != context.history
+            || self
+                .extension_registry
+                .as_ref()
+                .is_none_or(|r| !Weak::ptr_eq(&context.registry, &Arc::downgrade(r)))
+            || self.is_effectively_enabled(owner.id) != owner.enabled
+            || self.process_tree_snapshot().subtree_revision(owner.id) != Some(owner.revision)
+        {
+            return Err("The authored review context changed".into());
+        }
+        Ok(())
+    }
+
     /// Prepare a detached view containing only the approved roots. Use UUIDs
     /// to look up nodes in this view. Runtime IDs are private to each engine.
     /// The validator must be read-only and can reject the entire proposal.
@@ -172,13 +226,14 @@ impl<T: ProjectLifecycle> Engine<T> {
         changes: Vec<Change>,
         validate: impl FnOnce(&Self, &Summary) -> Result<R, String>,
     ) -> Result<PreparedEdit<R>, String> {
-        self.capture_authored_edits(scope, changes, validate)?()
+        self.capture_authored_edits(None, scope, changes, validate)?()
     }
 
     // Capture only persistent records and guards on the actor. Decoding,
     // planning and the application validator run on the requesting thread.
     pub(crate) fn capture_authored_edits<R, F>(
         &self,
+        context: Option<ReviewContext>,
         scope: Scope,
         changes: Vec<Change>,
         validate: F,
@@ -221,11 +276,21 @@ impl<T: ProjectLifecycle> Engine<T> {
             });
             roots.push(id);
         }
-        let build = self.capture_authored_roots(&roots).map_err(|e| e.to_string())?;
+        let capture = if let Some(context) = &context {
+            self.check_authored_review_context(context)?;
+            let owner = context.owner.id;
+            if roots.iter().any(|&id| id != owner && !self.is_descendant_of(id, owner)) {
+                return Err("Authorized root is outside the review context".into());
+            }
+            std::slice::from_ref(&context.owner.id)
+        } else {
+            roots.as_slice()
+        };
+        let build = self.capture_authored_roots(capture).map_err(|e| e.to_string())?;
         let mut external_targets = BTreeSet::new();
         if changes.iter().any(|change| matches!(change, Change::Delete(_))) {
             for id in self.nodes.keys() {
-                if roots.iter().any(|&r| r == id || self.is_descendant_of(id, r)) {
+                if capture.iter().any(|&r| r == id || self.is_descendant_of(id, r)) {
                     continue;
                 }
                 self.nodes
@@ -244,6 +309,7 @@ impl<T: ProjectLifecycle> Engine<T> {
             }
             let review = validate(&staged, &summary)?;
             Ok(PreparedEdit {
+                context,
                 registry,
                 history,
                 guards,

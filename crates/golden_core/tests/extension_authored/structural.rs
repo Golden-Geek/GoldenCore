@@ -11,9 +11,20 @@ use serde_json::Value;
 type Runtime = ProductionRuntime<CatalogNode>;
 
 fn setup(initial: usize) -> (tempfile::TempDir, Runtime, NodeUuid) {
+    setup_in(initial, false)
+}
+
+fn setup_in(initial: usize, nested: bool) -> (tempfile::TempDir, Runtime, NodeUuid) {
     let directory = tempfile::tempdir().unwrap();
+    let mut engine = create_new_project_engine::<CatalogNode>().unwrap();
+    if nested {
+        let mut container: CatalogNode = fixture::Root::new().into();
+        container.node_data_mut().meta.label = "Inner catalog".into();
+        engine.add_node(container, Some(engine.root));
+        engine.apply_edits().unwrap();
+    }
     let runtime = ProductionRuntime::with_extension_store(
-        create_new_project_engine::<CatalogNode>().unwrap(),
+        engine,
         UiProjectFileSpec::default(),
         Some(PackageStore::open(directory.path().join("extensions"), ArchiveLimits::default()).unwrap()),
     )
@@ -41,7 +52,11 @@ fn setup(initial: usize) -> (tempfile::TempDir, Runtime, NodeUuid) {
     let manager = runtime.extensions();
     let selection = manager.stage(package.archive_bytes().to_vec()).unwrap();
     manager.apply(ExtensionChange::Enable { selection }).unwrap();
-    let root = runtime.capture_app(|e| e.root).unwrap();
+    let root = if nested {
+        named(&runtime, "Inner catalog").node_id
+    } else {
+        runtime.capture_app(|e| e.root).unwrap()
+    };
     edit(&runtime, create(root, TYPE, "Palette"));
     let owner = named(&runtime, "Palette").uuid;
     (directory, runtime, owner)
@@ -113,6 +128,98 @@ fn link_changes() -> Vec<Change> {
         Change::Enable(path("right"), false),
         Change::Set(path("left.color"), ParamValue::Color(0.4, 0.5, 0.6, 1.)),
     ]
+}
+
+#[test]
+fn enclosing_context_preserves_siblings_without_authorizing_them() {
+    let (_dir, runtime, owner) = setup_in(0, true);
+    let context = named(&runtime, "Inner catalog");
+    let root = runtime.capture_app(|e| e.root).unwrap();
+    edit(&runtime, create(root, TYPE, "Outside"));
+    edit(&runtime, create(context.node_id, TYPE, "Timing"));
+    let outside = named(&runtime, "Outside").uuid;
+    let timing = named(&runtime, "Timing");
+    let v = child(&runtime, timing.node_id, "value");
+    let pin = || {
+        runtime
+            .capture_app(move |e| {
+                assert!(e.authored_review_context(e.root).is_err());
+                e.authored_review_context(context.node_id).unwrap()
+            })
+            .unwrap()
+    };
+    let initial = pin();
+    let before = document(&runtime);
+    let mut forged = scope(&runtime, owner);
+    forged.handles.insert(id("other"), timing.uuid);
+    let attempt = runtime.prepare_authored_edits_with_context(
+        Some(initial.clone()),
+        forged,
+        vec![Change::Set(path("other.value"), ParamValue::Int(20))],
+        |_, _| Ok(()),
+    );
+    assert!(
+        attempt
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("outside the authorized roots")
+    );
+    let attempt = runtime.prepare_authored_edits_with_context(
+        Some(initial.clone()),
+        scope(&runtime, outside),
+        link_changes(),
+        |_, _| Ok(()),
+    );
+    assert!(
+        attempt
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("outside the review context")
+    );
+    let stage = |guard| {
+        runtime.prepare_authored_edits_with_context(
+            Some(guard),
+            scope(&runtime, owner),
+            link_changes(),
+            move |e, summary| {
+                assert!(e.node_id_by_uuid(outside).is_none());
+                let left = e.node_id_by_uuid(summary.created[&id("left")]).unwrap();
+                let row = e.nodes.get(left).unwrap().as_any().downcast_ref::<Folder>().unwrap();
+                assert!(row.is_authored_row() && !row.is_authored_row_folder());
+                let timing = e.node_id_by_uuid(timing.uuid).unwrap();
+                assert_eq!(
+                    e.nodes.get(timing).unwrap().node_data().parent,
+                    e.node_id_by_uuid(context.uuid)
+                );
+                let value = e.node_id_by_uuid(v.uuid).unwrap();
+                assert_eq!(
+                    e.nodes.get(value).unwrap().engine_param_snapshot().unwrap().value,
+                    ParamValue::Int(3)
+                );
+                Ok(())
+            },
+        )
+    };
+    let prepared = stage(initial.clone()).unwrap();
+    assert_eq!(document(&runtime), before);
+    let history = runtime.history_state().unwrap();
+    set(&runtime, v.node_id, ParamValue::Int(9));
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(document(&runtime), before);
+    assert_eq!(runtime.history_state().unwrap().undo_len, history.undo_len);
+    assert!(stage(initial).err().unwrap().to_string().contains("context changed"));
+    let error = runtime
+        .apply_authored_edits(prepared, None, |_, _, _| Ok(vec![]))
+        .unwrap_err();
+    assert!(error.to_string().contains("context changed"), "{error}");
+    assert_eq!(document(&runtime), before);
+    apply(&runtime, stage(pin()).unwrap());
+    assert_eq!(named(&runtime, "Timing").uuid, timing.uuid);
+    assert_eq!(named(&runtime, "Outside").uuid, outside);
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(document(&runtime), before);
 }
 
 #[test]

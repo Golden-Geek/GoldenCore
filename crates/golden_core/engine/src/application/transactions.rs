@@ -116,8 +116,21 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         changes: Vec<crate::extensions::structural::Change>,
         validate: impl FnOnce(&Engine<T>, &crate::extensions::structural::Summary) -> Result<R, String> + Send + 'static,
     ) -> Result<crate::extensions::structural::PreparedEdit<R>, ApplicationError> {
+        self.prepare_authored_edits_with_context(None, scope, changes, validate)
+    }
+
+    /// Include a pinned application subtree when the domain validator needs
+    /// surrounding state, such as a timeline. Only the original scope can be
+    /// addressed by the proposal. Pass None for isolated authored roots.
+    pub fn prepare_authored_edits_with_context<R: 'static>(
+        &self,
+        context: Option<crate::extensions::structural::ReviewContext>,
+        scope: crate::extensions::structural::Scope,
+        changes: Vec<crate::extensions::structural::Change>,
+        validate: impl FnOnce(&Engine<T>, &crate::extensions::structural::Summary) -> Result<R, String> + Send + 'static,
+    ) -> Result<crate::extensions::structural::PreparedEdit<R>, ApplicationError> {
         let prepare = self
-            .capture_app(move |engine| engine.capture_authored_edits(scope, changes, validate))?
+            .capture_app(move |engine| engine.capture_authored_edits(context, scope, changes, validate))?
             .map_err(ApplicationError::Operation)?;
         prepare().map_err(ApplicationError::Operation)
     }

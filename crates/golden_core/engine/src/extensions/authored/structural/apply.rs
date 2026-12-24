@@ -166,6 +166,9 @@ impl<T: ProjectLifecycle> Engine<T> {
         self.apply_implicit_ui_edit_session("Apply authored changes", "__authored", None, move |engine| {
             let root = engine.root;
             let reject = |message: String| collection_error(0, "ApplyAuthoredChanges", root, &message);
+            if let Some(context) = &prepared.context {
+                engine.check_authored_review_context(context).map_err(reject)?;
+            }
             if engine.current_history_state_id() != prepared.history
                 || engine
                     .extension_registry
