@@ -16,6 +16,105 @@ golden_core::define_node_enum!(
 );
 impl ProjectLifecycle for PublisherApp {}
 
+#[test]
+#[ignore = "requires npm ci and GOLDEN_EXTENSION_ARCHIVE pointing to the built archive tool"]
+fn sdk_packages_route_exact_decisions_without_a_default() {
+    use golden_core::extensions::{PermissionKind, SdkExport, describe_host};
+    use std::{path::Path, process::Command};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<PublisherApp>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(root.join("profile"), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    SdkExport::host(&describe_host::<PublisherApp>().unwrap())
+        .unwrap()
+        .write_to(&root.join("host"))
+        .unwrap();
+
+    // Compile separate projects against this host. Only the publisher archive crosses projects.
+    let manager = runtime.extensions();
+    let pack = |name: &str, dependency: Option<&Path>| {
+        let archive = root.join(format!("{name}.golden-extension"));
+        let mut cli = Command::new("node");
+        cli.args(["../../packages/golden-extension-tool/cli.mjs", "pack"])
+            .arg(Path::new("tests/fixtures/keyed_decision").join(name))
+            .arg("--host")
+            .arg(root.join("host/sdk.json"))
+            .arg("--out")
+            .arg(&archive);
+        if let Some(dependency) = dependency {
+            cli.arg("--dependency").arg(dependency);
+        }
+        let output = cli.output().unwrap();
+        assert!(
+            output.status.success(),
+            "packing {name}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        archive
+    };
+    let install = |archive: &Path, scope: Option<&str>| {
+        let selection = manager.stage_file(archive).unwrap();
+        if let Some(scope) = scope {
+            let grant = PermissionScope {
+                kind: PermissionKind::Service,
+                scope: scope.parse().unwrap(),
+            };
+            manager
+                .approve_activation(&selection, manager.status().epoch, &[grant].into())
+                .unwrap();
+        }
+        let package = selection.package.clone();
+        manager.apply(ExtensionChange::Enable { selection }).unwrap();
+        package
+    };
+    let archive = pack("publisher", None);
+    let publisher = install(&archive, Some("calculate"));
+    let invoke = |package: &_, key: &str, method: &str, input: serde_json::Value| {
+        let lease = runtime.extension_registry().lease(package).unwrap();
+        let handle = runtime
+            .resolve_published_service_method(&lease, &key.parse().unwrap(), &method.parse().unwrap())
+            .unwrap()
+            .unwrap();
+        runtime
+            .invoke_published_service_method(&handle, &serde_json::to_vec(&input).unwrap())
+            .unwrap()
+    };
+    let calculate = |route: &str| {
+        invoke(
+            &publisher,
+            "studio.arithmetic.calculator@1",
+            "calculate",
+            json!({"route": route, "value": 7}),
+        )
+    };
+    let double = "studio.double:apply";
+    let negate = "studio.negate:apply";
+    assert_eq!(calculate(""), json!({"candidates": []}));
+    assert_eq!(calculate(double), json!({"candidates": [], "error": "unavailable"}));
+
+    let probe = install(&pack("negate", Some(&archive)), Some("probe"));
+    let removable = install(&pack("double", Some(&archive)), None);
+    assert_eq!(calculate(double), json!({"candidates": [double, negate], "result": 14}));
+    assert_eq!(calculate(negate), json!({"candidates": [double, negate], "result": -7}));
+    assert_eq!(
+        invoke(&probe, "studio.negate.probe@1", "reenter", json!(7)),
+        json!("studio.negate/studio.negate")
+    );
+
+    manager.remove(&removable).unwrap();
+    assert_eq!(
+        calculate(double),
+        json!({"candidates": [negate], "error": "unavailable"})
+    );
+    assert_eq!(calculate(negate), json!({"candidates": [negate], "result": -7}));
+}
+
 const PUBLISHER: &str = include_str!("fixtures/published_palette/publisher.json");
 const PUBLISHER_JS: &[u8] = include_bytes!("fixtures/published_palette/publisher.js");
 const CONSUMER: &str = include_str!("fixtures/published_palette/consumer.json");

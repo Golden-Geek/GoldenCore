@@ -151,6 +151,19 @@ jobs:
           sudo apt-get install -y $LINUX_BUILD_PACKAGES
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - uses: actions/setup-node@v6
+        if: runner.os == 'Linux'
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Route independently packed SDK decisions
+        if: runner.os == 'Linux'
+        env:
+          GOLDEN_EXTENSION_ARCHIVE: ${{ github.workspace }}/target/debug/golden_extension_archive
+        run: |
+          npm ci --workspace @golden/extension-tool
+          cargo build --locked -p golden_extensions --bin golden_extension_archive
+          cargo test --locked -p golden_core --test extension_publisher sdk_packages_route_exact_decisions_without_a_default -- --ignored --exact
       - run: cargo clippy --locked --workspace --all-targets --features "${{ matrix.features }}" -- -D warnings
       - run: cargo test --locked --workspace --features "${{ matrix.features }}" -- --test-threads=1
       - run: git diff --exit-code
