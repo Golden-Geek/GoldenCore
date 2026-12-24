@@ -152,6 +152,10 @@ impl Transport {
         Ok(())
     }
 
+    pub(super) fn offline(&self) -> bool {
+        self.limits.requests == 0
+    }
+
     pub(super) async fn get(&mut self, url: &Url, limit: usize, missing: &str) -> ContractResult<Vec<u8>> {
         let mut stop = self.cancel.subscribe();
         self.check()?;

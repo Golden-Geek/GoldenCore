@@ -14,6 +14,9 @@ use crate::{
 mod graph;
 mod impact;
 mod policy;
+mod solver;
+
+pub use solver::*;
 
 pub use impact::{ResolutionImpact, RevokedGrant};
 pub use policy::{

@@ -13,6 +13,7 @@ use crate::extension_manager::command_error;
 
 mod git;
 mod index;
+mod planning;
 mod transport;
 
 pub use index::OfficialIndex;

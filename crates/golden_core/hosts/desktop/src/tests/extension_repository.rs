@@ -458,3 +458,202 @@ async fn changed_bytes_under_an_installed_version_require_separate_review() {
     assert_eq!(store.confirmed(id).unwrap().unwrap().digest(), original.digest());
     assert_eq!(store.profile().unwrap().installed[id].len(), 2);
 }
+
+#[tokio::test]
+async fn solve_git_leaf_across_two_repositories_and_signed_catalog_then_repair_offline() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use golden_engine::extensions::{InstallInput, InstallTarget, PackageProfile};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let pack = |id: &str, dependencies: Value| {
+        PackageArtifact::pack(
+            serde_json::from_value(json!({"format":"golden.package/1","sdkAbi":1,"id":id,
+            "name":id,"version":"1.0.0","dependencies":dependencies}))
+            .unwrap(),
+            BTreeMap::new(),
+            ArchiveLimits::MAXIMUM,
+        )
+        .unwrap()
+    };
+    let leaf = pack(
+        "example.leaf",
+        json!([
+            {"id":"example.middle","range":"^1","source":{"kind":"git","url":GIT}},
+            {"id":"example.base","range":"^1"}
+        ]),
+    );
+    let middle = pack("example.middle", json!([{"id":"example.base","range":"^1"}]));
+    let base = pack("example.base", json!([]));
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[12; 32]).unwrap();
+    let keys = [signer.public_key().as_ref().try_into().unwrap()];
+    let payload = json!({"format":"golden.catalog/1","sequence":1,"publishedAt":10,"expiresAt":20,
+        "packages":[{"id":"example.base","publisher":"Studio","repository":"https://code.example.test/team/base",
+        "releases":[{"manifest":base.manifest(),"size":base.archive_bytes().len(),"url":"https://catalog.example.test/base.golden-extension",
+            "sha256":base.digest(),"withdrawn":false}]}]}).to_string();
+    let envelope =
+        json!({"payload":STANDARD.encode(&payload),"signature":STANDARD.encode(signer.sign(payload.as_bytes()))})
+            .to_string();
+    let server = Server::start(move |path| {
+        Some(match path {
+            "/repos/example/package/releases?per_page=50&page=1" => json!([github(&leaf)]).to_string().into_bytes(),
+            "/example/package/releases/download/v1.0.0/package.golden-extension" => leaf.archive_bytes().to_vec(),
+            INDEX => index(&middle).to_string().into_bytes(),
+            FILE => middle.archive_bytes().to_vec(),
+            "/list" => envelope.as_bytes().to_vec(),
+            "/base.golden-extension" => base.archive_bytes().to_vec(),
+            _ => return None,
+        })
+    });
+    let mut session = server.session(Default::default());
+    let official = session
+        .update_index(
+            &Url::parse("https://catalog.example.test/list").unwrap(),
+            &keys,
+            None,
+            11,
+        )
+        .await
+        .unwrap();
+    let target = InstallTarget::Git {
+        url: GITHUB.parse().unwrap(),
+        version: None,
+    };
+    let empty = PackageProfile::default();
+    let host = host();
+    let optional = Default::default();
+    let solution = session
+        .solve(
+            InstallInput {
+                host: &host,
+                builtins: &[],
+                profile: &empty,
+                installed: &[],
+                target: &target,
+                local: None,
+                optional: &optional,
+                limits: Default::default(),
+            },
+            Some(&official),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        session.progress().borrow().requests,
+        6,
+        "one catalog, two repository pages and three unique archive requests"
+    );
+    assert_eq!(
+        solution
+            .artifacts()
+            .iter()
+            .map(|a| a.manifest().id.to_string())
+            .collect::<Vec<_>>(),
+        ["example.base", "example.middle", "example.leaf"]
+    );
+    assert_eq!(solution.requirements(&"example.base".parse().unwrap()).len(), 2);
+    assert_eq!(solution.admit(&host, &[], &empty.grants).unwrap().active.len(), 3);
+    assert_eq!(empty, PackageProfile::default());
+    // A user-selected file with a registered ID must match the signed release.
+    let mut files = server.session(DownloadLimits {
+        requests: 0,
+        ..Default::default()
+    });
+    let file_target = InstallTarget::LocalFile {};
+    for (artifact, valid) in [
+        (&solution.artifacts()[0], true),
+        (
+            &pack("example.base", json!([{"id":"other.package","range":"*"}])),
+            false,
+        ),
+    ] {
+        let result = files
+            .solve(
+                InstallInput {
+                    host: &host,
+                    builtins: &[],
+                    profile: &empty,
+                    installed: &[],
+                    target: &file_target,
+                    local: Some(artifact),
+                    optional: &optional,
+                    limits: Default::default(),
+                },
+                Some(&official),
+            )
+            .await;
+        if valid {
+            let local = result.unwrap();
+            assert_eq!(local.artifacts()[0].digest(), artifact.digest());
+            assert!(matches!(
+                local.installation_lock().packages[local.target()].provenance,
+                PackageProvenance::Official { .. }
+            ));
+        } else {
+            assert_eq!(result.err().unwrap().code, DiagnosticCode::Conflict);
+        }
+    }
+    assert_eq!(files.progress().borrow().requests, 0);
+    let mut profile = PackageProfile {
+        installation_lock: solution.installation_lock().clone(),
+        ..Default::default()
+    };
+    for artifact in solution.artifacts() {
+        let id = artifact.manifest().id.clone();
+        profile
+            .installed
+            .entry(id.clone())
+            .or_default()
+            .insert(artifact.digest());
+        profile.enabled.insert(id, artifact.digest());
+    }
+    let repair = InstallTarget::Repair {
+        package: solution.target().clone(),
+    };
+    let mut offline = server.session(DownloadLimits {
+        requests: 0,
+        ..Default::default()
+    });
+    let cached = offline
+        .solve(
+            InstallInput {
+                host: &host,
+                builtins: &[],
+                profile: &profile,
+                installed: solution.artifacts(),
+                target: &repair,
+                local: None,
+                optional: &optional,
+                limits: Default::default(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(cached.installation_lock(), solution.installation_lock());
+    assert_eq!(offline.progress().borrow().requests, 0);
+    let mut incomplete = server.session(DownloadLimits {
+        requests: 0,
+        ..Default::default()
+    });
+    let issue = incomplete
+        .solve(
+            InstallInput {
+                host: &host,
+                builtins: &[],
+                profile: &profile,
+                installed: &solution.artifacts()[1..],
+                target: &repair,
+                local: None,
+                optional: &optional,
+                limits: Default::default(),
+            },
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        issue.message.contains("example.base") && issue.message.contains(&solution.artifacts()[0].digest().to_string()),
+        "{issue}"
+    );
+    assert_eq!(incomplete.progress().borrow().requests, 0);
+}

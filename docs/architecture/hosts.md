@@ -935,6 +935,32 @@ and `cancellation().send_replace(true)` to stop. With zero requests, supply
 verified local artifacts through `remember` and use cached metadata or
 an existing lock. Each fetch rechecks the supplied claims on cache hits.
 
+### Selecting an installation
+
+Pass one immutable `InstallInput` to `ReleaseSession::solve` with the verified
+index, if available. Supply a checked local archive for a file request.
+Use the enabled selections, grants, repository mappings and installation lock
+from one profile snapshot. Include previously inspected installed archives so
+compatible local revisions can satisfy dependencies without network access.
+
+The portable `golden_extensions::solve_install` search starts with the requested
+package and every enabled selection. It tries the current dependency revision,
+then compatible installed versions, then published versions in descending
+order. A request for latest prioritizes the newest stable root. Exact versions,
+local files, pins and locked repair digests constrain the search. An additional
+incoming edge can invalidate an earlier choice. Backtracking removes all
+constraints introduced by discarded manifests. A failed integrity check stops
+the operation. Search limits default to 32 packages along a path, 256 unique
+packages and 2048 candidate evaluations across the operation.
+
+The solution exposes one artifact per selected ID in preparation order,
+incoming requirements, a proposed lock and required permissions awaiting
+review. The first admission uses a private copy of the grants to check
+feasibility. No approvals are written. After review, use `InstallSolution::admit`
+with the actual grants and current host capabilities. Every selected package
+must pass together. The manager owns the publication fence and must reject a
+stale snapshot before it changes the profile.
+
 ### Product-signed index
 
 The application supplies the HTTPS endpoint, Ed25519 public keys, clock,
