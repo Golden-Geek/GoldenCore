@@ -32,11 +32,22 @@ pub(super) fn enable(node: NodeId, enabled: bool) -> Edit {
     }
 }
 
+pub(super) fn rename(node: NodeId, label: String) -> Edit {
+    Edit::PatchMeta {
+        node,
+        patch: NodeMetaPatch {
+            label: Some(label),
+            ..Default::default()
+        },
+    }
+}
+
 impl Step {
     fn apply<T: Node>(self, engine: &mut Engine<T>) -> Result<(), String> {
         let edit = match self {
             Step::Create(parent, tree) => insert(engine, resolve(engine, parent)?, tree),
             Step::Enable(target, enabled) => enable(resolve(engine, target)?, enabled),
+            Step::Rename(target, label) => rename(resolve(engine, target)?, label),
             Step::Delete(target) => Edit::RemoveNode {
                 node: resolve(engine, target)?,
             },

@@ -522,6 +522,47 @@ fn folder_moves_preserve_links_and_deletions_require_repairing_surviving_links()
 }
 
 #[test]
+fn reviewed_rename_keeps_the_row_identity_and_incoming_reference() {
+    let (_dir, runtime, owner) = setup(0);
+    apply(
+        &runtime,
+        prepare(&runtime, scope(&runtime, owner), link_changes()).unwrap(),
+    );
+    let right = named(&runtime, "right");
+    let left = named(&runtime, "left");
+    let before = document(&runtime);
+    let handles = || bindings(&runtime, owner, &["left", "right"]);
+    let rename = || Change::Rename(id("right"), "renamed".into());
+    for rejected in [
+        vec![Change::Rename(id("root"), "renamed".into())],
+        vec![Change::Rename(id("right"), "\n".into())],
+        vec![rename(), Change::Delete(id("right"))],
+    ] {
+        assert!(prepare(&runtime, handles(), rejected).is_err());
+    }
+    let token = runtime
+        .prepare_authored_edits(handles(), vec![rename()], move |stage, summary| {
+            assert_eq!(summary.renamed.get(&right.uuid).map(String::as_str), Some("renamed"));
+            let staged = stage.nodes.get(stage.node_id_by_uuid(right.uuid).unwrap()).unwrap();
+            assert_eq!(staged.node_data().meta.label, "renamed");
+            assert!(summary.created.is_empty() && summary.deleted.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    assert!(document(&runtime) == before);
+    runtime.apply_authored_edits(token, None, |_, _, _| Ok(vec![])).unwrap();
+    assert_eq!(named(&runtime, "renamed").uuid, right.uuid);
+    let ParamValue::Reference(link) = value(child(&runtime, left.node_id, "target")) else {
+        panic!("missing reference");
+    };
+    assert_eq!(link.uuid(), right.uuid);
+    edit(&runtime, UiEditIntent::Undo);
+    assert!(document(&runtime) == before);
+    edit(&runtime, UiEditIntent::Redo);
+    assert_eq!(named(&runtime, "renamed").uuid, right.uuid);
+}
+
+#[test]
 fn rejected_inputs_and_stale_reviews_never_publish() {
     let (_dir, runtime, owner) = setup(0);
     let mut outside = scope(&runtime, owner);

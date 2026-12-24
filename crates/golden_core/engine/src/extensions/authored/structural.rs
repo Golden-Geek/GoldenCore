@@ -83,6 +83,8 @@ pub enum Change {
         /// Immediate preceding sibling.
         after: Option<LocalId>,
     },
+    /// Change the visible label of an existing row or organizational folder.
+    Rename(LocalId, String),
     /// Change the built-in enabled state of a disableable node.
     Enable(Path, bool),
     /// Remove a row or group and its descendants.
@@ -98,6 +100,8 @@ pub struct Summary {
     pub values: BTreeMap<NodeUuid, ParamValue>,
     /// Node, destination parent and preceding sibling in command order.
     pub moved: Vec<(NodeUuid, NodeUuid, Option<NodeUuid>)>,
+    /// Reviewed labels of renamed rows and folders.
+    pub renamed: BTreeMap<NodeUuid, String>,
     /// Local enabled state changes.
     pub enabled: BTreeMap<NodeUuid, bool>,
     /// All removed identities, including descendants.
@@ -124,6 +128,7 @@ pub struct ReviewContext {
 enum Step {
     Create(NodeUuid, NodeTree),
     Move(NodeUuid, NodeUuid, Option<NodeUuid>),
+    Rename(NodeUuid, String),
     Enable(NodeUuid, bool),
     Delete(NodeUuid),
 }

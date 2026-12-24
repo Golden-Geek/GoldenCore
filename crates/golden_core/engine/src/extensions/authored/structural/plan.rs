@@ -36,6 +36,7 @@ pub(super) fn build<T: ProjectLifecycle>(
                 label,
             } => plan.create(handle, &parent, kind, label)?,
             Change::Move { handle, parent, after } => plan.move_item(&handle, &parent, after.as_ref())?,
+            Change::Rename(handle, label) => plan.rename(&handle, label)?,
             Change::Delete(handle) => plan.delete(&handle)?,
             Change::Enable(path, enabled) => plan.enable(&path, enabled)?,
             Change::Set(path, value) => {
@@ -147,9 +148,7 @@ impl<T: ProjectLifecycle> Planner<'_, T> {
         if self.scope.handles.contains_key(&handle) {
             return Err("Reused authored item handle".into());
         }
-        if label.trim().is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
-            return Err("Invalid authored item label".into());
-        }
+        check_label(&label)?;
         let parent = self.path(path, true)?;
         let collection = self
             .engine
@@ -228,6 +227,25 @@ impl<T: ProjectLifecycle> Planner<'_, T> {
         Ok(())
     }
 
+    fn rename(&mut self, handle: &LocalId, label: String) -> Result<(), String> {
+        check_label(&label)?;
+        let node = self.branch(handle)?;
+        let meta = &self.engine.nodes.get(node).expect("resolved item").node_data().meta;
+        if !meta.user_permissions.can_edit_name {
+            return Err("This item does not allow renaming".into());
+        }
+        let key = meta.uuid;
+        if self.summary.renamed.contains_key(&key) {
+            return Err("Duplicate rename of an authored item".into());
+        }
+        if meta.label != label {
+            apply(self.engine, super::apply::rename(node, label.clone()))?;
+            self.summary.renamed.insert(key, label.clone());
+            self.steps.push(Step::Rename(key, label));
+        }
+        Ok(())
+    }
+
     fn delete(&mut self, handle: &LocalId) -> Result<(), String> {
         let node = self.branch(handle)?;
         let key = uuid(self.engine, node);
@@ -235,6 +253,7 @@ impl<T: ProjectLifecycle> Planner<'_, T> {
             let removed = uuid(self.engine, id);
             if self.summary.created.values().any(|k| *k == removed)
                 || self.summary.enabled.contains_key(&removed)
+                || self.summary.renamed.contains_key(&removed)
                 || self.summary.moved.iter().any(|(k, _, _)| *k == removed)
             {
                 return Err("Cannot also edit a removed item".into());
@@ -245,4 +264,11 @@ impl<T: ProjectLifecycle> Planner<'_, T> {
         self.steps.push(Step::Delete(key));
         Ok(())
     }
+}
+
+fn check_label(label: &str) -> Result<(), String> {
+    if label.trim().is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
+        return Err("Invalid authored item label".into());
+    }
+    Ok(())
 }
