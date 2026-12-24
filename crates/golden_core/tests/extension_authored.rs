@@ -1,6 +1,8 @@
 #[path = "fixtures/extension_catalog.rs"]
 #[allow(dead_code)]
 mod fixture;
+#[path = "extension_authored/structural.rs"]
+mod structural;
 
 use std::collections::BTreeMap;
 

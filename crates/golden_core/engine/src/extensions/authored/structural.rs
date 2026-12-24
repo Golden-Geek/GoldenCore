@@ -1,0 +1,256 @@
+//! Prepared, host-scoped changes to installed authored types.
+//!
+//! The application supplies the root identities, permissions and existing handles.
+//! A proposal can name only those handles and the new local IDs it defines.
+//! Structure is staged in order. All field assignments, including forward
+//! references, are checked together against the final topology.
+use super::*;
+use crate::{
+    app::ProjectLifecycle,
+    engine::SubtreeRevision,
+    node::{NodeMetaPatch, NodeReference, NodeUuid},
+    parameter::ParameterEventBehaviour,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Weak,
+};
+
+mod apply;
+mod plan;
+
+/// Authority for one exact installed type in the current project.
+pub struct Root {
+    /// Persistent identity of the authored instance.
+    pub uuid: NodeUuid,
+    /// Expected package, type and schema fingerprint.
+    pub identity: AuthoredTypeIdentity,
+    /// A read-only root may supply reference targets.
+    pub writable: bool,
+}
+
+/// Trusted application input. Keep separate from the proposed changes.
+pub struct Scope {
+    /// Non-overlapping roots visible to the domain validator.
+    pub roots: Vec<Root>,
+    /// Short aliases for existing roots, rows and organizational folders.
+    pub handles: BTreeMap<LocalId, NodeUuid>,
+}
+
+/// A handle followed by declared field IDs. Collection indices and labels
+/// never participate in identity resolution.
+#[derive(Clone, Debug)]
+pub struct Path {
+    /// Existing alias or an ID allocated by a create operation.
+    pub handle: LocalId,
+    /// Fixed schema path, empty for the item itself.
+    pub fields: Vec<LocalId>,
+}
+
+/// Kind of branch to append to an authorized collection or group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Branch {
+    /// A typed row initialized from the published schema.
+    Row,
+    /// An organizational folder in a collection that allows grouping.
+    Folder,
+}
+
+/// Host-decoded proposal operations. This is a local Rust API, not a wire format.
+#[derive(Clone, Debug)]
+pub enum Change {
+    /// Append a new item. Subsequent structural operations may use its handle.
+    Create {
+        /// Fresh request-local identifier.
+        handle: LocalId,
+        /// Owning collection or organizational folder.
+        parent: Path,
+        /// Branch type.
+        kind: Branch,
+        /// User-visible label.
+        label: String,
+    },
+    /// Set an exact, non-reference parameter value.
+    Set(Path, ParamValue),
+    /// Assign a typed link or clear it. No arbitrary UUID or cache hints.
+    Reference(Path, Option<Path>),
+    /// Move or reorder a row or folder. Omit the predecessor to prepend.
+    Move {
+        /// Row or group to move.
+        handle: LocalId,
+        /// Destination within the same collection.
+        parent: Path,
+        /// Immediate preceding sibling.
+        after: Option<LocalId>,
+    },
+    /// Change the built-in enabled state of a disableable node.
+    Enable(Path, bool),
+    /// Remove a row or group and its descendants.
+    Delete(LocalId),
+}
+
+/// Immutable record of the reviewed changes, keyed by persistent identity.
+#[derive(Default, Debug)]
+pub struct Summary {
+    /// IDs allocated once for the new handles.
+    pub created: BTreeMap<LocalId, NodeUuid>,
+    /// Reviewed parameter assignments, including reference UUIDs without runtime IDs.
+    pub values: BTreeMap<NodeUuid, ParamValue>,
+    /// Node, destination parent and preceding sibling in command order.
+    pub moved: Vec<(NodeUuid, NodeUuid, Option<NodeUuid>)>,
+    /// Local enabled state changes.
+    pub enabled: BTreeMap<NodeUuid, bool>,
+    /// All removed identities, including descendants.
+    pub deleted: BTreeSet<NodeUuid>,
+}
+
+struct Guard {
+    id: NodeId,
+    uuid: NodeUuid,
+    revision: SubtreeRevision,
+    enabled: bool,
+}
+
+enum Step {
+    Create(NodeUuid, NodeTree),
+    Move(NodeUuid, NodeUuid, Option<NodeUuid>),
+    Enable(NodeUuid, bool),
+    Delete(NodeUuid),
+}
+
+/// Single-use, non-serializable edit token. Dropping it discards the proposal.
+/// The application can carry its own prepared timeline or review data in R.
+pub struct PreparedEdit<R> {
+    registry: Weak<RegistrySnapshot>,
+    history: u64,
+    guards: Vec<Guard>,
+    steps: Vec<Step>,
+    summary: Summary,
+    review: R,
+}
+
+impl<R> PreparedEdit<R> {
+    /// Inspect the exact change set without taking ownership of its edits.
+    pub fn summary(&self) -> &Summary {
+        &self.summary
+    }
+
+    /// Inspect app-specific validation or preview data.
+    pub fn review(&self) -> &R {
+        &self.review
+    }
+}
+
+fn resolve<T: Node>(engine: &Engine<T>, uuid: NodeUuid) -> Result<NodeId, String> {
+    engine
+        .node_id_by_uuid(uuid)
+        .ok_or_else(|| "Missing or deleted authored target".into())
+}
+
+fn uuid<T: Node>(engine: &Engine<T>, id: NodeId) -> NodeUuid {
+    engine
+        .nodes
+        .get(id)
+        .expect("resolved authored node")
+        .node_data()
+        .meta
+        .uuid
+}
+
+fn apply<T: Node>(engine: &mut Engine<T>, edit: Edit) -> Result<(), String> {
+    engine.edits.push(edit);
+    engine.apply_edits().map_err(|e| e.to_string())
+}
+
+impl<T: ProjectLifecycle> Engine<T> {
+    /// Prepare a detached view containing only the approved roots. Use UUIDs
+    /// to look up nodes in this view. Runtime IDs are private to each engine.
+    /// The validator must be read-only and can reject the entire proposal.
+    pub fn prepare_authored_edits<R>(
+        &self,
+        scope: Scope,
+        changes: Vec<Change>,
+        validate: impl FnOnce(&Self, &Summary) -> Result<R, String>,
+    ) -> Result<PreparedEdit<R>, String> {
+        self.capture_authored_edits(scope, changes, validate)?()
+    }
+
+    // Capture only persistent records and guards on the actor. Decoding,
+    // planning and the application validator run on the requesting thread.
+    pub(crate) fn capture_authored_edits<R, F>(
+        &self,
+        scope: Scope,
+        changes: Vec<Change>,
+        validate: F,
+    ) -> Result<impl FnOnce() -> Result<PreparedEdit<R>, String> + use<T, R, F>, String>
+    where
+        F: FnOnce(&Self, &Summary) -> Result<R, String>,
+    {
+        if scope.roots.is_empty()
+            || scope.roots.len() > 32
+            || changes.is_empty()
+            || changes.len() > 4096
+            || scope.handles.len() > 4096
+        {
+            return Err("Invalid authored edit scope or operation count".into());
+        }
+        let registry = Arc::downgrade(
+            self.extension_registry
+                .as_ref()
+                .ok_or("Extension registry unavailable")?,
+        );
+        let history = self.current_history_state_id();
+        let snapshot = self.process_tree_snapshot();
+        let mut roots = Vec::new();
+        let mut guards = Vec::new();
+        for root in &scope.roots {
+            let id = resolve(self, root.uuid)?;
+            self.authored_extension_lease(id).map_err(|e| e.to_string())?;
+            if self.authored_extension_type(id) != Some(&root.identity)
+                || roots
+                    .iter()
+                    .any(|&r| r == id || self.is_descendant_of(id, r) || self.is_descendant_of(r, id))
+            {
+                return Err("Wrong type or overlapping authored roots".into());
+            }
+            guards.push(Guard {
+                id,
+                uuid: root.uuid,
+                revision: snapshot.subtree_revision(id).ok_or("Missing root revision")?,
+                enabled: self.is_effectively_enabled(id),
+            });
+            roots.push(id);
+        }
+        let build = self.capture_authored_roots(&roots).map_err(|e| e.to_string())?;
+        let mut external_targets = BTreeSet::new();
+        if changes.iter().any(|change| matches!(change, Change::Delete(_))) {
+            for id in self.nodes.keys() {
+                if roots.iter().any(|&r| r == id || self.is_descendant_of(id, r)) {
+                    continue;
+                }
+                self.nodes
+                    .get(id)
+                    .expect("live node")
+                    .engine_visit_references(&mut |link| {
+                        external_targets.insert(link.uuid());
+                    });
+            }
+        }
+        Ok(move || {
+            let mut staged = build().map_err(|e| e.to_string())?;
+            let (steps, summary) = plan::build(&mut staged, scope, changes)?;
+            if !external_targets.is_disjoint(&summary.deleted) {
+                return Err("Removal leaves a reference outside the approved roots".into());
+            }
+            let review = validate(&staged, &summary)?;
+            Ok(PreparedEdit {
+                registry,
+                history,
+                guards,
+                steps,
+                summary,
+                review,
+            })
+        })
+    }
+}

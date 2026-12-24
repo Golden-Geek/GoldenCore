@@ -1,0 +1,206 @@
+use super::*;
+
+pub(super) fn insert<T: Node>(engine: &Engine<T>, parent: NodeId, tree: NodeTree) -> Edit {
+    let prev_sibling = engine
+        .nodes
+        .get(parent)
+        .expect("resolved parent")
+        .node_data()
+        .last_child;
+    if tree.user_role == UserNodeRole::ItemRoot {
+        Edit::AddUserItemTree {
+            parent,
+            tree,
+            prev_sibling,
+        }
+    } else {
+        Edit::AddNodeTree {
+            parent,
+            tree,
+            prev_sibling,
+        }
+    }
+}
+
+pub(super) fn enable(node: NodeId, enabled: bool) -> Edit {
+    Edit::PatchMeta {
+        node,
+        patch: NodeMetaPatch {
+            enabled: Some(enabled),
+            ..Default::default()
+        },
+    }
+}
+
+impl Step {
+    fn apply<T: Node>(self, engine: &mut Engine<T>) -> Result<(), String> {
+        let edit = match self {
+            Step::Create(parent, tree) => insert(engine, resolve(engine, parent)?, tree),
+            Step::Enable(target, enabled) => enable(resolve(engine, target)?, enabled),
+            Step::Delete(target) => Edit::RemoveNode {
+                node: resolve(engine, target)?,
+            },
+            Step::Move(target, parent, prev) => Edit::MoveNode {
+                node: resolve(engine, target)?,
+                new_parent: resolve(engine, parent)?,
+                new_prev_sibling: prev.map(|id| resolve(engine, id)).transpose()?,
+            },
+        };
+        apply(engine, edit)
+    }
+}
+
+impl Summary {
+    // Include links from out-of-scope nodes that may have changed since capture.
+    pub(super) fn check_removals<T: Node>(&self, engine: &Engine<T>) -> Result<(), String> {
+        if self.deleted.is_empty() {
+            return Ok(());
+        }
+        for id in engine.nodes.keys() {
+            let mut dangling = false;
+            engine
+                .nodes
+                .get(id)
+                .expect("live node")
+                .engine_visit_references(&mut |link| {
+                    dangling |= self.deleted.contains(&link.uuid());
+                });
+            if dangling {
+                return Err("Removal leaves a dangling authored reference".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_fields<T: Node>(&self, engine: &mut Engine<T>) -> Result<(), String> {
+        if self.values.is_empty() {
+            return Ok(());
+        }
+        let mut values = Vec::with_capacity(self.values.len());
+        for (&key, value) in &self.values {
+            let id = resolve(engine, key)?;
+            let target = engine
+                .nodes
+                .get(id)
+                .unwrap()
+                .engine_param_snapshot()
+                .ok_or("Expected authored parameter")?;
+            if target.read_only || discriminant(&target.value) != discriminant(value) {
+                return Err("Field is read-only or has a different type".into());
+            }
+            if let ParamValue::Reference(link) = value
+                && !link.is_empty()
+            {
+                resolve(engine, link.uuid())?;
+            }
+            values.push((id, value.clone()));
+        }
+        let checked = engine
+            .prepare_atomic_parameter_values(0, values.clone())
+            .map_err(|e| e.to_string())?;
+        if checked.len() != values.len()
+            || checked
+                .iter()
+                .zip(&values)
+                .any(|((id, value), (expected_id, expected))| {
+                    id != expected_id
+                        || match (expected, value) {
+                            (ParamValue::Reference(a), ParamValue::Reference(b)) => {
+                                a.uuid() != b.uuid() || (!a.is_empty() && b.cached_id().is_none())
+                            }
+                            _ => value != expected,
+                        }
+                })
+        {
+            return Err("Field edit requires normalization or additional unreviewed changes".into());
+        }
+        apply(
+            engine,
+            Edit::SetParamsAtomic {
+                values,
+                behaviour: ParameterEventBehaviour::Append,
+            },
+        )
+    }
+
+    pub(super) fn check_links<T: Node>(engine: &Engine<T>, root: NodeId) -> Result<(), String> {
+        for id in engine.collect_subtree_node_ids(root) {
+            let Some(param) = engine
+                .nodes
+                .get(id)
+                .and_then(|n| n.as_any().downcast_ref::<Parameter>())
+            else {
+                continue;
+            };
+            let ParamValue::Reference(link) = &param.value else {
+                continue;
+            };
+            if !link.is_empty() && engine.node_id_by_uuid(link.uuid()).is_some() {
+                let mut exact = link.clone();
+                exact.clear_cached_id();
+                engine.normalize_reference_value_for_param(id, exact)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<T: ProjectLifecycle> Engine<T> {
+    /// Consume a reviewed proposal in one history step. When invoked by an
+    /// application operation this joins its enclosing atomic journal.
+    pub fn commit_authored_edits<R>(&mut self, prepared: PreparedEdit<R>) -> Result<(), String> {
+        self.commit_authored_edits_with(prepared, |_, _, _| Ok(()))
+    }
+
+    /// Apply trusted app work (for example a prepared timeline) after the scoped
+    /// changes and before notification settlement. Propagate a rejection to the
+    /// caller's enclosing transaction. The companion must use ordinary edits.
+    pub fn commit_authored_edits_with<R>(
+        &mut self,
+        prepared: PreparedEdit<R>,
+        companion: impl FnOnce(&mut Self, &Summary, R) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.has_active_edit_session() && !self.has_atomic_journal() {
+            return Err("Finish the active edit session before applying a proposal".into());
+        }
+        self.apply_implicit_ui_edit_session("Apply authored changes", "__authored", None, move |engine| {
+            let root = engine.root;
+            let reject = |message: String| collection_error(0, "ApplyAuthoredChanges", root, &message);
+            if engine.current_history_state_id() != prepared.history
+                || engine
+                    .extension_registry
+                    .as_ref()
+                    .is_none_or(|r| !Weak::ptr_eq(&prepared.registry, &Arc::downgrade(r)))
+            {
+                return Err(reject("The project or extension registry changed".into()));
+            }
+            let snapshot = engine.process_tree_snapshot();
+            for guard in &prepared.guards {
+                if engine.node_id_by_uuid(guard.uuid) != Some(guard.id)
+                    || snapshot.subtree_revision(guard.id) != Some(guard.revision)
+                    || engine.is_effectively_enabled(guard.id) != guard.enabled
+                {
+                    return Err(reject("Authored root changed after review".into()));
+                }
+                engine
+                    .authored_extension_lease(guard.id)
+                    .map_err(|e| reject(e.to_string()))?;
+            }
+            for step in prepared.steps {
+                step.apply(engine).map_err(reject)?;
+            }
+            prepared.summary.apply_fields(engine).map_err(reject)?;
+            prepared.summary.check_removals(engine).map_err(reject)?;
+            for guard in &prepared.guards {
+                engine
+                    .authored_extension_lease(guard.id)
+                    .map_err(|e| reject(e.to_string()))?;
+                Summary::check_links(engine, guard.id).map_err(reject)?;
+            }
+            companion(engine, &prepared.summary, prepared.review).map_err(reject)?;
+            prepared.summary.check_removals(engine).map_err(reject)?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+    }
+}

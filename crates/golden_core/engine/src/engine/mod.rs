@@ -166,7 +166,7 @@ pub struct Engine<T: Node> {
     /// Runtime listener subscriptions - two-way index for O(tree_depth) routing.
     pub(crate) event_listeners: listener_index::ListenerIndex,
     /// App-registered reference filters keyed by `ReferenceConstraints.custom_filter_key`.
-    reference_filters: HashMap<String, Box<ReferenceFilterFn<T>>>,
+    reference_filters: HashMap<String, Arc<ReferenceFilterFn<T>>>,
     /// Unified catalog registry for blueprint-backed dynamic node types.
     blueprints: crate::blueprints::BlueprintRegistry<T>,
     pub(crate) extension_registry: Option<Arc<crate::extensions::RegistrySnapshot>>,
@@ -607,12 +607,15 @@ impl<T: Node> Engine<T> {
     where
         F: Fn(&Engine<T>, NodeId, NodeId, NodeId) -> bool + Send + Sync + 'static,
     {
-        self.reference_filters.insert(key.into(), Box::new(filter));
+        self.reference_filters.insert(key.into(), Arc::new(filter));
     }
 
     /// Removes a custom reference filter callback.
     pub fn unregister_reference_filter(&mut self, key: &str) -> Option<Box<ReferenceFilterFn<T>>> {
-        self.reference_filters.remove(key)
+        let filter = self.reference_filters.remove(key)?;
+        Some(Box::new(move |engine, param, root, candidate| {
+            filter(engine, param, root, candidate)
+        }))
     }
 
     /// Moves edits from a processing context into the engine queue.

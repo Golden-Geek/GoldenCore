@@ -10,6 +10,60 @@ impl Folder {
 }
 
 impl<T: Node> Engine<T> {
+    // A folder move keeps every descendant and the collection's total counts.
+    // Check the deepest folder, including empty branches, at its new location.
+    pub(crate) fn validate_authored_group_move(
+        &self,
+        index: usize,
+        node: NodeId,
+        parent: NodeId,
+        same_collection: bool,
+    ) -> Result<bool, EngineEditError> {
+        let is_group = |id| self.authored_folder(id).is_some_and(Folder::is_authored_row_folder);
+        if !is_group(node) {
+            return Ok(false);
+        }
+        let owner = self.authored_collection_owner(parent);
+        let reject = || {
+            collection_error(
+                index,
+                "MoveNode",
+                parent,
+                "folder must stay within its authored collection and depth",
+            )
+        };
+        let Some(AuthoredRows::Collection {
+            folder_depth: Some(limit),
+            ..
+        }) = self.authored_folder(owner).and_then(Folder::authored_rows)
+        else {
+            return Err(reject());
+        };
+        if !same_collection {
+            return Err(reject());
+        }
+        let mut depth = 1usize;
+        let mut cursor = parent;
+        while cursor != owner {
+            depth += 1;
+            cursor = self
+                .nodes
+                .get(cursor)
+                .and_then(|n| n.node_data().parent)
+                .ok_or_else(reject)?;
+        }
+        let nested = self
+            .collection_nodes(node)
+            .filter(|(n, _)| is_group(n.id()))
+            .map(|(_, level)| usize::from(level) + 1)
+            .max()
+            .unwrap_or(0);
+        if depth + nested > usize::from(*limit) {
+            return Err(reject());
+        }
+        Ok(true)
+    }
+
     pub(crate) fn authored_collection_owner(&self, mut parent: NodeId) -> NodeId {
         while let Some(folder) = self.authored_folder(parent).filter(|f| f.is_authored_row_folder()) {
             let Some(up) = folder.node_data().parent else {

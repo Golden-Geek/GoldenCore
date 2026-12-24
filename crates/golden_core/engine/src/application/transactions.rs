@@ -108,6 +108,84 @@ fn extension_worker_stopped() -> ApplicationError {
 }
 
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Freeze the approved roots on the project actor and prepare on the
+    /// calling thread. Run this from an application worker for large reviews.
+    pub fn prepare_authored_edits<R: 'static>(
+        &self,
+        scope: crate::extensions::structural::Scope,
+        changes: Vec<crate::extensions::structural::Change>,
+        validate: impl FnOnce(&Engine<T>, &crate::extensions::structural::Summary) -> Result<R, String> + Send + 'static,
+    ) -> Result<crate::extensions::structural::PreparedEdit<R>, ApplicationError> {
+        let prepare = self
+            .capture_app(move |engine| engine.capture_authored_edits(scope, changes, validate))?
+            .map_err(ApplicationError::Operation)?;
+        prepare().map_err(ApplicationError::Operation)
+    }
+
+    /// Consume a scoped edit on the project actor and publish one observation
+    /// batch. The app supplies any companion edits from its prepared review.
+    /// A generation-backed proposal must include its local generation session.
+    pub fn apply_authored_edits<R: Send + 'static>(
+        &self,
+        prepared: crate::extensions::structural::PreparedEdit<R>,
+        preview: Option<crate::extensions::ai::GenerationSession>,
+        companion: impl FnOnce(
+            &Engine<T>,
+            &crate::extensions::structural::Summary,
+            R,
+        ) -> Result<Vec<crate::edit::Edit>, String>
+        + Send
+        + 'static,
+    ) -> Result<UiEventBatch, ApplicationError> {
+        let read_model = self.inner.read_model.clone();
+        let project_document = self.inner.project_document.clone();
+        let publication_hook = self.inner.read_model_publication_hook.clone();
+        self.call_state(move |state| {
+            if state.project_pause_error().is_some()
+                || state.has_extension_ui_session()
+                || state.engine.has_active_edit_session()
+            {
+                return Err(ApplicationError::Operation(
+                    "Finish the current operation before applying authored changes.".into(),
+                ));
+            }
+            if let Some(preview) = &preview {
+                preview
+                    .check_apply(
+                        state.engine.extension_registry().expect("runtime registry"),
+                        state.project_generation(),
+                        state.engine.current_history_state_id(),
+                    )
+                    .map_err(ApplicationError::Extension)?;
+            }
+            let engine = &mut state.engine;
+            let before = engine.ui_event_log().last().map(|event| event.time);
+            engine
+                .commit_authored_edits_with(prepared, |engine, summary, review| {
+                    for edit in companion(engine, summary, review)? {
+                        if matches!(
+                            edit,
+                            crate::edit::Edit::BeginEditSession { .. } | crate::edit::Edit::EndEditSession { .. }
+                        ) {
+                            return Err("Companion edits must share the enclosing history step".into());
+                        }
+                        engine.edits.push(edit);
+                    }
+                    engine.settle_edit_notifications(16).map_err(|e| e.to_string())?;
+                    T::settle_pending_operations(engine)
+                })
+                .map_err(ApplicationError::Operation)?;
+            let capture = read_model.collect_event_batch(engine, before);
+            Ok(publish_event_capture(
+                &project_document,
+                &read_model,
+                &publication_hook,
+                engine,
+                capture,
+            ))
+        })?
+    }
+
     /// Consume a reviewed generation on the control actor, checking its exact
     /// project, history and routes in the same turn as a synchronous edit.
     pub fn apply_generation(

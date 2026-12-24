@@ -28,6 +28,30 @@ Intrinsic factories also define sparse persistence baselines: they must return i
 with both live and still-unbound parent Parameters. Contextual factories may choose source-specific
 defaults for fresh objects; those choices must never leak into decode or sparse omission decisions.
 
+**Reviewing changes to authored collections.** Use `extensions::structural` for updates to
+individual rows. The application builds a trusted `Scope` from exact root UUIDs, installed
+type identities, write permissions and short handles for existing items. Treat the proposed
+`Change` list as untrusted. Never accept scope bindings from a proposal. Each `Path` starts
+at a handle and traverses declared fields. To cross a variable collection use another handle.
+Names and row indices have no authority.
+
+Call `ProductionRuntime::prepare_authored_edits` from a worker. The project actor captures
+the approved roots and guards. The caller stages structural changes in order, applying all
+field assignments together once their targets exist. Keep collection counts within bounds
+at each insertion and removal. Reparenting stays within one collection. Use `Reference` for
+typed links and clear surviving links when deleting their targets. A read-only root can
+provide link targets. The domain validator receives the final detached tree and a `Summary`.
+Use UUIDs for lookups because runtime IDs belong to that private engine. The validator can
+reject a change or return app-owned review data, including a prepared timeline.
+
+Drop the returned `PreparedEdit` to discard the proposal. To commit, pass it once to
+`ProductionRuntime::apply_authored_edits` with the generation session if applicable.
+The host checks the live registry, history, subtree revisions and enabled state before
+applying the reviewed edits. Resolve any companion edits from the reviewed data inside
+that same transaction. Keep callbacks free of I/O and external side effects. An error
+rolls back graph and history changes before publication. Application operations already
+inside a journal can use the corresponding `Engine` methods directly.
+
 MapGyver inserts authored objects as curated items, including nested editable Channel/Surface
 roots. Its detached project preparation also classifies existing authored types before publication,
 preserving UUIDs and Parameter state; declared Parameters and paired Matrix exports stay internal.

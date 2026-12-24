@@ -19,6 +19,7 @@ use crate::{
 
 mod groups;
 mod rows;
+pub mod structural;
 pub use rows::{AuthoredFieldValue, AuthoredRowValues};
 
 /// Item kind accepted by application containers that host generic authored extension objects.

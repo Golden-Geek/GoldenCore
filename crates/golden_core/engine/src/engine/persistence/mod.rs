@@ -23,6 +23,7 @@ use super::{Engine, EngineEditError};
 mod duplicate;
 mod import;
 mod lifecycle;
+mod staging;
 mod transaction;
 mod types;
 
