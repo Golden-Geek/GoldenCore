@@ -19,7 +19,15 @@ async fn ai_cancellation_is_exclusive_and_releases_admission() {
     };
     let id = Uuid::new_v4();
     let another = Uuid::new_v4();
-    let mut first = Box::pin(host.start(String::new(), request(id), None, Some(7)));
+    let mut first = Box::pin(host.start(
+        String::new(),
+        request(id),
+        None,
+        Some(ReviewRequest {
+            history: 7,
+            previous_routes: None,
+        }),
+    ));
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(first.as_mut().poll(cx)))
             .await

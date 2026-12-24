@@ -8,7 +8,7 @@ use golden_engine::{
     application::ProductionRuntime,
     extensions::{
         AiGenerationReply, AiGenerationRequest, Diagnostic, DiagnosticCode, DiagnosticPhase, SchemaDocument,
-        ai::{Connection, GenerationSession, Provider, Request},
+        ai::{ApprovedRoute, Connection, GenerationSession, Provider, Request},
     },
     parameter::ParamValue,
 };
@@ -25,7 +25,13 @@ mod tests;
 
 type Completed = (AiGenerationReply, Option<GenerationSession>);
 type ResultFuture = Pin<Box<dyn Future<Output = Result<Completed, String>> + Send>>;
-type Dispatch = dyn Fn(String, AiGenerationRequest, Option<[String; 2]>, Option<u64>) -> ResultFuture + Send + Sync;
+type Dispatch =
+    dyn Fn(String, AiGenerationRequest, Option<[String; 2]>, Option<ReviewRequest>) -> ResultFuture + Send + Sync;
+
+struct ReviewRequest {
+    history: u64,
+    previous_routes: Option<Vec<ApprovedRoute>>,
+}
 pub(crate) struct GenerationHost {
     pub(super) accounts: super::chatgpt::AccountHost,
     run: Box<Dispatch>,
@@ -57,7 +63,7 @@ impl GenerationHost {
         app: String,
         request: AiGenerationRequest,
         expected: Option<[String; 2]>,
-        history: Option<u64>,
+        review: Option<ReviewRequest>,
     ) -> Result<Completed, String> {
         let id = Uuid::parse_str(&request.id).map_err(|_| "Invalid generation identity.")?;
         let (stop, cancelled) = oneshot::channel();
@@ -78,7 +84,7 @@ impl GenerationHost {
         tokio::select! {
             biased;
             _ = cancelled => Err("Generation cancelled.".into()),
-            result = (self.run)(app,request,expected,history) => result
+            result = (self.run)(app,request,expected,review) => result
         }
     }
 
@@ -121,12 +127,55 @@ pub async fn generate_reviewed<R: Runtime>(
     history: u64,
     cancelled: impl Future<Output = ()> + Send,
 ) -> Result<(AiGenerationReply, GenerationSession), String> {
+    generate_review(
+        window,
+        request,
+        expected,
+        ReviewRequest {
+            history,
+            previous_routes: None,
+        },
+        cancelled,
+    )
+    .await
+}
+
+/// Run a repair with its own cancellation and commit guard. Require the exact
+/// shortlist from the original review before dispatching to the model.
+pub async fn retry_reviewed_generation<R: Runtime>(
+    window: &WebviewWindow<R>,
+    request: AiGenerationRequest,
+    expected: [String; 2],
+    history: u64,
+    previous_routes: Vec<ApprovedRoute>,
+    cancelled: impl Future<Output = ()> + Send,
+) -> Result<(AiGenerationReply, GenerationSession), String> {
+    generate_review(
+        window,
+        request,
+        expected,
+        ReviewRequest {
+            history,
+            previous_routes: Some(previous_routes),
+        },
+        cancelled,
+    )
+    .await
+}
+
+async fn generate_review<R: Runtime>(
+    window: &WebviewWindow<R>,
+    request: AiGenerationRequest,
+    expected: [String; 2],
+    review: ReviewRequest,
+    cancelled: impl Future<Output = ()> + Send,
+) -> Result<(AiGenerationReply, GenerationSession), String> {
     authorize(window)?;
     let host = window.state::<GenerationHost>();
     let (reply, review) = tokio::select! {
         biased;
         _ = cancelled => return Err("Generation cancelled.".into()),
-        result = host.start(window.config().identifier.clone(), request, Some(expected), Some(history)) => result?,
+        result = host.start(window.config().identifier.clone(), request, Some(expected), Some(review)) => result?,
     };
     Ok((reply, review.ok_or("Generation review unavailable.")?))
 }
@@ -274,7 +323,7 @@ async fn run<T: ProjectLifecycle>(
     request: AiGenerationRequest,
     mut changes: tokio::sync::watch::Receiver<u64>,
     expected: Option<[String; 2]>,
-    history: Option<u64>,
+    review: Option<ReviewRequest>,
 ) -> Result<Completed, String> {
     let lease = runtime
         .extension_registry()
@@ -299,14 +348,20 @@ async fn run<T: ProjectLifecycle>(
     if runtime.current_project_generation().get() != request.project.get() {
         return Err("The project changed.".into());
     }
-    let mut review = if let Some(history) = history {
+    let mut review = if let Some(review) = review {
         let session = runtime
             .preflight_generation(&lease, &request.service, &input)
             .await
             .map_err(|error| error.message)?;
         let (project, captured_history) = session.origin();
-        if project.get() != request.project.get() || captured_history != history {
+        if project.get() != request.project.get() || captured_history != review.history {
             return Err("The captured project changed. Start generation again.".into());
+        }
+        if review
+            .previous_routes
+            .is_some_and(|routes| !session.routes().eq(routes.iter()))
+        {
+            return Err("The approved provider routes changed. Start generation again.".into());
         }
         Some(session)
     } else {

@@ -26,7 +26,7 @@ mod window_state;
 #[cfg(target_os = "windows")]
 mod windows_process_job;
 
-pub use ai::generation::generate_reviewed;
+pub use ai::generation::{generate_reviewed, retry_reviewed_generation};
 pub use desktop::{
     LaunchArgs, launch_engine_with_args, launch_engine_with_config, launch_engine_with_native_presentation,
     launch_engine_with_services, launch_engine_with_ui_assets, launch_engine_with_ui_assets_and_dev_server,
