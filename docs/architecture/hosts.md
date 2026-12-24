@@ -995,9 +995,11 @@ cannot restore that authority.
 
 ### Desktop installation review
 
-Pass the verified product snapshot to `HostServices::with_extension_index`.
-The local manager uses that same snapshot for the Available list and dependency
-resolution. The list includes freshness and published versions, including
+Pass an `OfficialCatalog` to `HostServices::with_extension_catalog` for signed
+updates, or a fixed snapshot to `HostServices::with_extension_index`.
+The local manager pins a snapshot when each installation begins. Revisions
+of an open review retain that snapshot across catalog refreshes.
+The list includes freshness and published versions, including
 explicitly selectable prereleases. An unconfigured host can still open local
 archives and public HTTPS Git releases.
 
@@ -1046,8 +1048,19 @@ and worker retirement. A later installation or startup retries pending cleanup.
 
 ### Product-signed index
 
-The application supplies the HTTPS endpoint, Ed25519 public keys, clock,
-seed snapshot and durable cache. Verify a seed or cached envelope with
+Create `extension_releases::OfficialCatalog::new(endpoint, keys, seed)` with a
+product HTTPS endpoint, trusted Ed25519 public keys and a signed seed envelope.
+The desktop manager reverifies `extension-catalog-v1.json` in the application's
+data directory against the current keys and seed sequence. Opening Available
+or checking for updates requests a fresh index. Online installation also
+checks when the last successful refresh was over five minutes ago. This
+request uses the installation's cancellation and download limits. Offline
+installation makes no request. A five-second catalog timeout, rejected
+signature or failed cache write leaves the last verified list available.
+Concurrent processes recheck the disk revision under a lock before replacing it.
+
+Other clients can use `with_cache_dir`, `refresh` and `snapshot` on the same
+catalog. For custom storage, verify a seed or cached envelope with
 `OfficialIndex::verify` and check `is_fresh` separately. Call `update_index`
 with the previous snapshot and current Unix time. Replace cached bytes
 atomically with `envelope()` only on success. A stale response, lower sequence

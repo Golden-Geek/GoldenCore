@@ -725,8 +725,11 @@ where
         listener.print_address()?;
     }
     let ai = crate::ai::GenerationHost::new(runtime.clone());
-    let extension_manager =
-        crate::extension_manager::LocalExtensionManager::new(runtime.clone(), development, extension_index);
+    let extension_manager = crate::extension_manager::LocalExtensionManager::new(
+        runtime.clone(),
+        development,
+        extension_index.map(|index| index.with_cache_dir(&app_data_dir)),
+    );
     let background = background.map(|factory| factory(runtime.clone())).transpose()?;
     let presentation = presentation.map(|factory| factory(runtime)).transpose()?;
 

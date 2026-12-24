@@ -15,6 +15,9 @@ use golden_engine::{
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::sync::{Arc, Mutex};
 
+#[path = "official_catalog.rs"]
+mod official_catalog;
+
 golden_engine::define_node_enum!(
     enum TestNode {}
 );
@@ -87,7 +90,7 @@ fn releases(updates: bool) -> (Installations, Server, PackageArtifact) {
             _ => return archives.get(path).cloned(),
         })
     });
-    (Installations::new(Some(official)), server, local)
+    (Installations::new(Some(official.into())), server, local)
 }
 
 fn runtime(dir: &tempfile::TempDir) -> ProductionRuntime<TestNode> {

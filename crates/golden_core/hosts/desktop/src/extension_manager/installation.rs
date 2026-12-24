@@ -1,5 +1,5 @@
 use super::*;
-use crate::extension_releases::{DownloadLimits, DownloadProgress};
+use crate::extension_releases::{DownloadLimits, DownloadProgress, OfficialIndex};
 use golden_engine::extensions::{
     ExtensionStatus, InstallInput, InstallPlanPhase as Phase, InstallPlanRef, PackageApproval, WireCounter,
     native_helper::NativeHelperTrust,
@@ -22,7 +22,7 @@ fn event(plan: InstallPlanRef, phase: Phase, totals: DownloadProgress) -> Instal
 }
 
 pub(crate) struct Installations {
-    index: Option<OfficialIndex>,
+    catalog: Option<OfficialCatalog>,
     state: Mutex<Acquisition>,
 }
 
@@ -40,6 +40,7 @@ struct Pending {
 }
 
 struct Draft {
+    index: Option<Arc<OfficialIndex>>,
     target: InstallTarget,
     local: Option<PackageArtifact>,
     path: Option<PathBuf>,
@@ -48,27 +49,44 @@ struct Draft {
     expires: Instant,
 }
 
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 impl Installations {
-    pub fn new(index: Option<OfficialIndex>) -> Self {
+    pub fn new(catalog: Option<OfficialCatalog>) -> Self {
         Self {
-            index,
+            catalog,
             state: Mutex::default(),
         }
     }
 
+    pub fn refresh(&self) -> ContractResult<()> {
+        if self.catalog.is_none() {
+            return Ok(());
+        }
+        self.refresh_with(&mut ReleaseSession::new(Default::default())?)
+    }
+
+    pub(crate) fn refresh_with(&self, session: &mut ReleaseSession) -> ContractResult<()> {
+        let Some(catalog) = &self.catalog else { return Ok(()) };
+        tokio::runtime::Handle::current().block_on(catalog.refresh(session, now()))
+    }
+
     pub fn catalog(&self) -> Reply {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let index = self.catalog.as_ref().map(OfficialCatalog::snapshot);
         Reply::OfficialCatalog {
-            configured: self.index.is_some(),
-            fresh: self.index.as_ref().is_some_and(|index| index.is_fresh(now)),
-            releases: self.index.as_ref().map(OfficialIndex::listings).unwrap_or_default(),
+            configured: index.is_some(),
+            fresh: index.as_ref().is_some_and(|index| index.is_fresh(now())),
+            releases: index.as_deref().map(OfficialIndex::listings).unwrap_or_default(),
         }
     }
 
     pub fn official_updates(&self, current: &ExtensionStatus) -> Vec<ExtensionRepositoryUpdate> {
+        let index = self.catalog.as_ref().map(OfficialCatalog::snapshot);
         current
             .locked
             .iter()
@@ -79,7 +97,7 @@ impl Installations {
                 ) {
                     return None;
                 }
-                let (_, releases) = self.index.as_ref()?.lookup(package)?;
+                let (_, releases) = index.as_ref()?.lookup(package)?;
                 let latest = releases.iter().find(|r| !r.is_prerelease())?;
                 latest
                     .version()
@@ -198,6 +216,7 @@ impl Installations {
         self.resolve(
             runtime,
             Draft {
+                index: None,
                 target,
                 path,
                 local: None,
@@ -256,6 +275,22 @@ impl Installations {
                     .map_err(|error| command_error(DiagnosticCode::Unavailable, error.to_string()))?;
                 draft.local = Some(PackageArtifact::read(file, registry.description().archive_limits)?);
             }
+            if draft.index.is_none()
+                && let Some(catalog) = &self.catalog
+            {
+                // Pin the catalog across optional-edge and source revisions.
+                // The first online acquisition shares the plan's cancellation and byte budget.
+                if !draft.session.is_offline()
+                    && let Err(issue) =
+                        tokio::runtime::Handle::current().block_on(catalog.check(&mut draft.session, now(), false))
+                {
+                    if issue.code == DiagnosticCode::Cancelled {
+                        return Err(issue);
+                    }
+                    eprintln!("Using the last verified extension catalog. {}", issue.message);
+                }
+                draft.index = Some(catalog.snapshot());
+            }
             let builtins: Vec<_> = registry.builtin_implementations().collect();
             let input = InstallInput {
                 host: registry.description(),
@@ -267,7 +302,7 @@ impl Installations {
                 optional: &draft.optional,
                 limits: Default::default(),
             };
-            tokio::runtime::Handle::current().block_on(draft.session.solve(input, self.index.as_ref()))
+            tokio::runtime::Handle::current().block_on(draft.session.solve(input, draft.index.as_deref()))
         };
         let solution = solve();
         draft.session.detach_observer();
@@ -287,7 +322,7 @@ impl Installations {
                     && !profile.installation_lock.packages.contains_key(&package)
                     && !profile.installation_lock.source_pins.contains_key(&package)
                     && !draft.session.sources.contains_key(&package)
-                    && self.index.as_ref().and_then(|index| index.lookup(&package)).is_none()
+                    && draft.index.as_ref().and_then(|index| index.lookup(&package)).is_none()
                 {
                     let has_options = !draft.optional.is_empty();
                     slot.pending = Some(Pending {

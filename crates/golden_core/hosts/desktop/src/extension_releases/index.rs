@@ -10,6 +10,9 @@ use serde::Deserialize;
 
 use super::{Candidate, MAX_METADATA, ReleaseSession, command_error, invalid, order};
 
+mod catalog;
+pub use catalog::OfficialCatalog;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
@@ -162,6 +165,22 @@ impl OfficialIndex {
         &self.envelope
     }
 
+    /// Monotonic revision used to compare signed snapshots from this publisher.
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// Check the sequence floor and reject conflicting contents at one revision.
+    fn check_successor(&self, next: &Self) -> ContractResult<()> {
+        if next.sequence < self.sequence || (next.sequence == self.sequence && next.digest != self.digest) {
+            return Err(command_error(
+                DiagnosticCode::Rejected,
+                "Official index conflicts with the last verified snapshot.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Check freshness at a UTC Unix timestamp in seconds.
     pub fn is_fresh(&self, now: u64) -> bool {
         (self.published_at..self.expires_at).contains(&now)
@@ -189,15 +208,14 @@ impl ReleaseSession {
             .get(endpoint, MAX_METADATA, "Official release index not found.")
             .await?;
         let next = OfficialIndex::verify(&bytes, trusted_keys)?;
-        if !next.is_fresh(now)
-            || previous.is_some_and(|last| {
-                next.sequence < last.sequence || (next.sequence == last.sequence && next.digest != last.digest)
-            })
-        {
+        if !next.is_fresh(now) {
             return Err(command_error(
                 DiagnosticCode::Rejected,
-                "Official index is stale or conflicts with the last verified snapshot.",
+                "Official index is outside its publication period.",
             ));
+        }
+        if let Some(last) = previous {
+            last.check_successor(&next)?;
         }
         Ok(next)
     }

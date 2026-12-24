@@ -16,7 +16,7 @@ mod index;
 mod planning;
 mod transport;
 
-pub use index::OfficialIndex;
+pub use index::{OfficialCatalog, OfficialIndex};
 pub use transport::{DownloadLimits, DownloadProgress};
 
 #[cfg(test)]
@@ -138,6 +138,10 @@ pub struct ReleaseSession {
 }
 
 impl ReleaseSession {
+    pub(crate) fn is_offline(&self) -> bool {
+        self.transport.offline()
+    }
+
     pub(crate) fn detach_observer(&mut self) {
         self.transport.observer = None;
     }

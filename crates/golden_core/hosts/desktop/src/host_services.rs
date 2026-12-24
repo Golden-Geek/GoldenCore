@@ -16,7 +16,7 @@ pub struct HostServices<T: ProjectLifecycle, R: Runtime> {
     pub(crate) background: Option<HeadlessFactory<T>>,
     pub(crate) desktop_plugins: Vec<tauri::plugin::TauriPlugin<R>>,
     pub(crate) desktop_updates: Option<DesktopUpdateConfig>,
-    pub(crate) extension_index: Option<crate::extension_releases::OfficialIndex>,
+    pub(crate) extension_index: Option<crate::extension_releases::OfficialCatalog>,
 }
 impl<T: ProjectLifecycle, R: Runtime> Default for HostServices<T, R> {
     fn default() -> Self {
@@ -32,8 +32,14 @@ impl<T: ProjectLifecycle, R: Runtime> Default for HostServices<T, R> {
 }
 impl<T: ProjectLifecycle, R: Runtime> HostServices<T, R> {
     /// Supply the product's verified catalog for discovery and source resolution.
-    pub fn with_extension_index(mut self, index: crate::extension_releases::OfficialIndex) -> Self {
-        self.extension_index = Some(index);
+    pub fn with_extension_index(self, index: crate::extension_releases::OfficialIndex) -> Self {
+        self.with_extension_catalog(index.into())
+    }
+
+    /// Configure signed updates and a verified seed for the desktop extension manager.
+    /// Cached envelopes live under the application's data directory.
+    pub fn with_extension_catalog(mut self, catalog: crate::extension_releases::OfficialCatalog) -> Self {
+        self.extension_index = Some(catalog);
         self
     }
 

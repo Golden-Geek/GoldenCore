@@ -20,7 +20,7 @@ use tauri::{Manager, Runtime, Url, WebviewWindow};
 
 use crate::extension_development::DevelopmentServer;
 
-use crate::extension_releases::{OfficialIndex, ReleaseSession};
+use crate::extension_releases::{OfficialCatalog, ReleaseSession};
 pub(crate) mod installation;
 
 #[cfg(test)]
@@ -41,7 +41,7 @@ impl LocalExtensionManager {
     pub fn new<T: ProjectLifecycle>(
         runtime: ProductionRuntime<T>,
         development: Option<DevelopmentServer>,
-        index: Option<OfficialIndex>,
+        index: Option<OfficialCatalog>,
     ) -> Self {
         let development = Mutex::new(development);
         let plans = Installations::new(index);
@@ -72,7 +72,12 @@ impl LocalExtensionManager {
                     }
                 }
                 Task::Manage(Request::Status) => status(manager.status()),
-                Task::Manage(Request::OfficialCatalog) => plans.catalog(),
+                Task::Manage(Request::OfficialCatalog) => {
+                    if let Err(issue) = plans.refresh() {
+                        eprintln!("Using the last verified extension catalog. {}", issue.message);
+                    }
+                    plans.catalog()
+                }
                 Task::Manage(Request::PlanInstall { target, offline }) => {
                     plans.plan(&runtime, target, None, offline, observer)?
                 }
@@ -121,6 +126,7 @@ impl LocalExtensionManager {
                     observer,
                 )?,
                 Task::Manage(Request::CheckRepositoryUpdates) => {
+                    let issue = plans.refresh().err();
                     let current = manager.status();
                     let official = plans.official_updates(&current);
                     let repositories = current
@@ -150,7 +156,11 @@ impl LocalExtensionManager {
                             Some((package, url, version))
                         })
                         .collect();
-                    tokio::runtime::Handle::current().block_on(check_repository_updates(repositories, official))?
+                    tokio::runtime::Handle::current().block_on(check_repository_updates(
+                        repositories,
+                        official,
+                        issue,
+                    ))?
                 }
                 Task::Manage(Request::Catalog) => {
                     let mut listings: Vec<_> = manager
@@ -268,8 +278,9 @@ fn parse_repository(url: &str) -> ContractResult<GitRepository> {
 async fn check_repository_updates(
     repositories: Vec<(PackageId, String, PackageVersion)>,
     mut updates: Vec<ExtensionRepositoryUpdate>,
+    catalog_issue: Option<Box<Diagnostic>>,
 ) -> ContractResult<Reply> {
-    let mut diagnostics = Vec::new();
+    let mut diagnostics: Vec<_> = catalog_issue.into_iter().map(|issue| *issue).collect();
     for batch in repositories.chunks(4) {
         let mut requests = tokio::task::JoinSet::new();
         for (package, url, current) in batch.iter().cloned() {
