@@ -197,9 +197,16 @@ try {
 const consumerSource = spec
 	.replace('fixture.level.transform', 'studio.portable.mix')
 	.replace('minMinor: 0', 'minMinor: 2, owner: "studio.portable"')
-	.replace('fixture.level.transform', 'studio.portable.mix');
+	.replace('fixture.level.transform', 'studio.portable.mix')
+	.replace('handler: "double"', 'handler: "double", data: { preset: "double" }');
 const withDependency = (extra) => consumerSource.replace('permissions: [],',
 	'permissions: [], dependencies: [{ id: "studio.portable", range: "^1"' + extra + ' }],');
+const incomplete = await project('consumer-no-data', {
+	'extension.ts': withDependency('').replace(', data: { preset: "double" }', '')
+});
+const rejected = command(['validate', incomplete, '--host', host, '--dependency', publisherArchive], 2);
+assert.ok(rejected.compatibility.diagnostics.some(({ blocking, diagnostic }) =>
+	blocking && diagnostic.code === 'invalid_payload' && diagnostic.details.path === '/contributes/double/data'));
 const consumer = await project('consumer', { 'extension.ts': withDependency('') });
 const peer = command(['validate', consumer, '--host', host, '--dependency', publisherArchive]);
 assert.equal(peer.compatibility.compatible, true);

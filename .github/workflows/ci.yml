@@ -160,10 +160,12 @@ jobs:
         if: runner.os == 'Linux'
         env:
           GOLDEN_EXTENSION_ARCHIVE: ${{ github.workspace }}/target/debug/golden_extension_archive
+          GOLDEN_DECISION_TOOL: ${{ runner.temp }}/golden-decision-tool
         run: |
           npm ci --workspace @golden/extension-tool
-          cargo build --locked -p golden_extensions --bin golden_extension_archive
-          cargo test --locked -p golden_core --test extension_publisher sdk_packages_route_exact_decisions_without_a_default -- --ignored --exact
+          cargo build --locked -p golden_extensions --bin golden_extension_archive -p golden_extension_test --bin golden_extension_test
+          npm run pack:extension-tool -- "$GOLDEN_EXTENSION_ARCHIVE" target/debug/golden_extension_test "$GOLDEN_DECISION_TOOL"
+          cargo test --locked -p golden_core --test extension_publisher -- --ignored
       - run: cargo clippy --locked --workspace --all-targets --features "${{ matrix.features }}" -- -D warnings
       - run: cargo test --locked --workspace --features "${{ matrix.features }}" -- --test-threads=1
       - run: git diff --exit-code

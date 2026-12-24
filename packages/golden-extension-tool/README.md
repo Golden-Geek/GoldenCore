@@ -37,7 +37,50 @@ describes the fields and image limits.
 Use `--dependency publisher.golden-extension` for each selected publisher.
 The compiler reads its contracts from the validated archive.
 `golden_extension publisher-sdk ARCHIVE OUTPUT-DIRECTORY` exports declarations
-and data examples for independent TypeScript projects.
+and data examples for independent TypeScript projects. Add `--host SDK` and
+one `--dependency ARCHIVE` per selected dependency to verify compatibility
+before writing. With `--json`, the verified result includes the host digest
+and selected dependency revisions. Without a host only archive structure is
+checked.
+
+## Build a decision chain
+
+The four QuickJS starters use separate projects. Each dependent starter reads
+one direct publisher archive to find its owner and check the example signature.
+Use any package IDs you control. Keep the corresponding filenames in sync.
+Run these commands in the directory containing the host export.
+
+```sh
+golden_extension create math --starter publisher --id studio.math --host host-sdk/sdk.json
+golden_extension pack math --out studio.math.golden-extension --host host-sdk/sdk.json
+golden_extension publisher-sdk studio.math.golden-extension math-sdk --host host-sdk/sdk.json
+
+golden_extension create pipeline --starter composite --id studio.pipeline --host host-sdk/sdk.json --dependency studio.math.golden-extension
+golden_extension pack pipeline --out studio.pipeline.golden-extension --host host-sdk/sdk.json --dependency studio.math.golden-extension
+golden_extension publisher-sdk studio.pipeline.golden-extension pipeline-sdk --host host-sdk/sdk.json --dependency studio.math.golden-extension
+
+golden_extension create scale --starter leaf --id studio.scale --host host-sdk/sdk.json --dependency studio.pipeline.golden-extension
+golden_extension pack scale --out studio.scale.golden-extension --host host-sdk/sdk.json --dependency studio.pipeline.golden-extension
+
+golden_extension create reader --starter consumer --id studio.reader --host host-sdk/sdk.json --dependency studio.math.golden-extension
+golden_extension pack reader --out studio.reader.golden-extension --host host-sdk/sdk.json --dependency studio.math.golden-extension
+```
+
+The publisher declares an integer transform. The composite implements it and
+publishes a scale decision. The leaf doubles the value. Run the generated
+provider tests using the commands in each README. The publisher only declares
+a contract and the consumer runs as a service, so these two use host checks.
+
+Install the archives in the order above. Approve the consumer's `calculate`
+service permission. From the host call `studio.reader.calculator@1` method
+`calculate` with `{"route":"studio.pipeline:increment","value":3,"scale":true}`.
+The result is `{"status":"ok","value":7}`. With scaling off the result is 4.
+The consumer has no dependency on either provider. An absent transform returns
+`unavailable`. Requesting scaling with zero or multiple candidates returns
+`choose-scale`. A production chooser can present the available options and
+pass the selected handle within the same session.
+
+## Verify and develop
 
 Inspection and validation report archive structure, compatibility with the
 selected host and revisions, and unverified preparation. The actual host

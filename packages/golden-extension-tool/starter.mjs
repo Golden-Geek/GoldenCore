@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { fail } from './diagnostics.mjs';
 import { readRegular, text } from './inputs.mjs';
 import { native } from './native.mjs';
+import { decisionStarter } from './decision-starters.mjs';
 
 const SDK_LIMIT = 1024 * 1024;
 const HOST_LIMIT = 64 * 1024 * 1024;
@@ -13,8 +14,13 @@ const EXAMPLE_FILES = ['sdk.json', 'contracts.d.ts', 'examples.json', 'REFERENCE
 const sdkRoot = path.dirname(fileURLToPath(import.meta.resolve('@golden/sdk')));
 
 /** Generates the same project files for the CLI and the local app action. */
-export function createStarter({ root, id, host, starter = 'command', sdkArchive }) {
-	if (!['command', 'level'].includes(starter)) fail('invalid_payload', 'Choose the command or level starter.');
+export function createStarter({ root, id, host, starter = 'command', sdkArchive, dependency }) {
+	const standalone = ['command', 'level', 'publisher'].includes(starter);
+	if (!standalone && !['composite', 'leaf', 'consumer'].includes(starter)) {
+		fail('invalid_payload', 'Choose command, level, publisher, composite, leaf or consumer.');
+	}
+	if (standalone && dependency) fail('invalid_payload', 'This starter does not use a dependency.');
+	if (!standalone && !dependency) fail('invalid_payload', 'Supply the direct publisher archive with --dependency.');
 	if (existsSync(root) && (!lstatSync(root).isDirectory() || readdirSync(root).length !== 0)) {
 		fail('conflict', 'Choose a new or empty project directory.');
 	}
@@ -26,7 +32,8 @@ export function createStarter({ root, id, host, starter = 'command', sdkArchive 
 		if (!canonical.classes.includes('quickJs')) {
 			fail('unsupported', 'This starter requires a host with QuickJS behavior.');
 		}
-		const template = starter === 'level' ? levels(id, canonical) : command(id);
+		const template = starter === 'level' ? levels(id, canonical)
+			: starter === 'command' ? command(id) : decisionStarter(starter, id, dependency, scratch);
 		const sdk = JSON.parse(text(readRegular(path.join(sdkRoot, 'package.json'), SDK_LIMIT, 'SDK metadata'), 'SDK metadata'));
 		const archiveName = 'golden-sdk-' + sdk.version + '.tgz';
 		const shipped = fileURLToPath(new URL('./kit/' + archiveName, import.meta.url));
@@ -47,11 +54,12 @@ export function createStarter({ root, id, host, starter = 'command', sdkArchive 
 			}
 		};
 		const files = new Map([
-			['extension.ts', template.source], ['README.md', quickStart(id, starter)],
+			['extension.ts', template.source], ['README.md', template.guide ?? quickStart(id, starter)],
 			['package.json', json(pkg)], ['package-lock.json', json(lock)],
 			['.gitignore', 'node_modules/\n*.golden-extension\n'],
-			['tests/cases.json', json(template.cases)], ['vendor/' + archiveName, archive]
+			['vendor/' + archiveName, archive]
 		]);
+		if (template.cases) files.set('tests/cases.json', json(template.cases));
 		for (const file of EXAMPLE_FILES) {
 			files.set('host-sdk/' + file, readRegular(path.join(sdkOutput, file), HOST_LIMIT, 'Host SDK file'));
 		}

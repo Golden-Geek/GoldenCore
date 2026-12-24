@@ -475,8 +475,11 @@ before commit drops the proposal.
 The `golden_extension` tool uses the host's archive parser. Its
 `publisher-sdk ARCHIVE OUTPUT-DIRECTORY` command exports feature and service
 signatures. Supply `--host host-sdk/sdk.json` and repeat `--dependency ARCHIVE`
-to check against a selected host and dependency set. The host evaluates
-preparation and local approvals.
+to check against a selected host and dependency set before exporting. A
+blocking compatibility error leaves the destination untouched. The host
+evaluates preparation and local approvals. The [decision chain starters](https://github.com/Golden-Geek/GoldenCore/tree/main/packages/golden-extension-tool#build-a-decision-chain)
+show how to package a publisher, a composite provider with its own extension
+point, a leaf provider and an independent service consumer.
 
 ## Core Wasm guests
 

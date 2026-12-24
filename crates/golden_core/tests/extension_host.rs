@@ -69,9 +69,20 @@ impl ProjectLifecycle for ExportOnly {
 
 #[test]
 fn malformed_host_registrations_stop_startup() {
+    // A native-only contract cannot register a Rust builtin. Hosts without a
+    // native process owner reject the execution class before that check.
+    let native_error = if describe_host::<Empty>()
+        .unwrap()
+        .classes
+        .contains(&ExecutionClass::NativeHelper)
+    {
+        DiagnosticCode::InvalidContract
+    } else {
+        DiagnosticCode::Unsupported
+    };
     for (diagnostic, code) in [
         (describe_host::<Duplicate>().unwrap_err(), DiagnosticCode::Conflict),
-        (describe_host::<Unsupported>().unwrap_err(), DiagnosticCode::Unsupported),
+        (describe_host::<Unsupported>().unwrap_err(), native_error),
     ] {
         assert_eq!(diagnostic.code, code);
         assert_eq!(diagnostic.declaration.as_deref(), Some("fixture.level.transform@1"));
@@ -88,6 +99,28 @@ fn empty_app_starts_and_offline_export_matches_the_live_fixture_registration() {
     )
     .unwrap();
     assert!(runtime.extension_registry().description().contracts.is_empty());
+    let mut expected = [
+        ExecutionClass::Rust,
+        ExecutionClass::QuickJs,
+        #[cfg(feature = "wasm-extensions")]
+        ExecutionClass::Wasm,
+    ]
+    .into_iter()
+    .collect::<std::collections::BTreeSet<_>>();
+    // Linux and macOS support depends on the available process owner.
+    if cfg!(all(windows, target_arch = "x86_64"))
+        || (cfg!(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos"
+        )) && runtime
+            .extension_registry()
+            .description()
+            .classes
+            .contains(&ExecutionClass::NativeHelper))
+    {
+        expected.insert(ExecutionClass::NativeHelper);
+    }
+    assert_eq!(runtime.extension_registry().description().classes, expected);
 
     let bytes = describe_host::<ExportOnly>().unwrap().canonical_bytes().unwrap();
     let runtime = ProductionRuntime::new(
@@ -101,16 +134,7 @@ fn empty_app_starts_and_offline_export_matches_the_live_fixture_registration() {
     );
     let description: HostDescription = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(description.contracts.len(), 1);
-    assert_eq!(
-        description.classes,
-        [
-            ExecutionClass::Rust,
-            ExecutionClass::QuickJs,
-            #[cfg(feature = "wasm-extensions")]
-            ExecutionClass::Wasm,
-        ]
-        .into()
-    );
+    assert_eq!(description.classes, expected);
     assert_eq!(
         description.archive_limits,
         golden_core::extensions::ArchiveLimits::default()

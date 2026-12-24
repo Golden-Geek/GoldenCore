@@ -6,14 +6,14 @@ import { hostOptions, native } from './native.mjs';
 
 const HELP = `Golden extension author tools
 
-  golden_extension create PROJECT --id PACKAGE --host SDK [--starter command|level] [--json]
+  golden_extension create PROJECT --id PACKAGE --host SDK [--starter command|level|publisher|leaf|composite|consumer] [--dependency ARCHIVE] [--json]
   golden_extension dev PROJECT --connect LOCAL-SESSION [--dependency ARCHIVE ...] [--json]
   golden_extension test PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
   golden_extension inspect PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
   golden_extension validate PROJECT --host SDK [--dependency ARCHIVE ...] [--json]
   golden_extension pack PROJECT --out FILE.golden-extension --host SDK [--dependency ARCHIVE ...] [--debug] [--json]
   golden_extension inspect|validate ARCHIVE [--host SDK] [--dependency ARCHIVE ...] [--json]
-  golden_extension publisher-sdk ARCHIVE OUTPUT-DIRECTORY [--json]
+  golden_extension publisher-sdk ARCHIVE OUTPUT-DIRECTORY [--host SDK] [--dependency ARCHIVE ...] [--json]
 
 PROJECT is a directory containing extension.ts. SDK is the host's exported sdk.json.
 Inspection, validation and packing do not activate extension code.
@@ -39,15 +39,14 @@ try {
 }
 
 async function run([operation, ...args]) {
-	if (operation === 'publisher-sdk') {
-		const files = args.filter((arg) => arg !== '--json');
-		if (files.length !== 2 || files.some((arg) => arg.startsWith('--'))) usage('Supply an archive and a new SDK directory.');
-		return native(['publisher-sdk', ...files.map((file) => path.resolve(file))]);
-	}
+	const exporting = operation === 'publisher-sdk';
+	if (exporting) args = args.filter((arg) => arg !== '--json');
 	const [input, ...options] = args;
-	if (!input || input.startsWith('--') || !['inspect', 'validate', 'pack', 'create', 'test', 'dev'].includes(operation)) {
+	if (!input || input.startsWith('--') || !['inspect', 'validate', 'pack', 'create', 'test', 'dev', 'publisher-sdk'].includes(operation)) {
 		usage('Choose an operation and a project directory or archive.');
 	}
+	const destination = exporting && options.shift();
+	if (exporting && (!destination || destination.startsWith('--'))) usage('Supply an archive and a new SDK directory.');
 	let host;
 	let connect;
 	let id;
@@ -69,15 +68,16 @@ async function run([operation, ...args]) {
 		else if (option === '--id' && !id && operation === 'create') id = value;
 		else if (option === '--starter' && !starter && operation === 'create') starter = value;
 		else if (option === '--out' && !output && operation === 'pack') output = path.resolve(value);
-		else if (option === '--dependency' && operation !== 'create' && dependencies.length < 256) dependencies.push(path.resolve(value));
+		else if (option === '--dependency' && dependencies.length < (operation === 'create' ? 1 : 256)) dependencies.push(path.resolve(value));
 		else usage('Unknown, repeated or excessive option ' + option + '.');
 	}
 	if (dependencies.length && !host && operation !== 'dev') usage('Selected dependencies require --host.');
 	const root = path.resolve(input);
+	if (exporting) return native(['publisher-sdk', root, path.resolve(destination), ...hostOptions(host, dependencies)]);
 	if (operation === 'create') {
 		if (!host || !id) usage('Create requires --id and --host.');
 		const { createStarter } = await import('./starter.mjs');
-		return { report: createStarter({ root, id, host, starter }), status: 0 };
+		return { report: createStarter({ root, id, host, starter, dependency: dependencies[0] }), status: 0 };
 	}
 	const kind = statSync(root);
 	if (operation === 'dev') {

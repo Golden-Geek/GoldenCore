@@ -18,7 +18,7 @@ const USAGE: &str = concat!(
     "Golden extension archive and SDK backend\n",
     "  host-sdk HOST OUTPUT-DIRECTORY\n",
     "  starter-sdk HOST PACKAGE OUTPUT-DIRECTORY\n",
-    "  publisher-sdk ARCHIVE OUTPUT-DIRECTORY\n",
+    "  publisher-sdk ARCHIVE OUTPUT-DIRECTORY [--host HOST] [--dependency ARCHIVE ...]\n",
     "  inspect ARCHIVE [--host HOST] [--dependency ARCHIVE ...]\n",
     "  validate ARCHIVE [--host HOST] [--dependency ARCHIVE ...]\n",
     "  pack OUTPUT [--host HOST] [--dependency ARCHIVE ...]   (compiler payload on stdin)\n",
@@ -69,10 +69,20 @@ fn run(args: &[OsString]) -> ContractResult<(Value, bool)> {
             }
             host_sdk(&host, output)
         }
-        (Some("publisher-sdk"), [source, output]) => {
+        (Some("publisher-sdk"), [source, output, options @ ..]) => {
             let artifact = PackageArtifact::read(open(source)?, ArchiveLimits::default())?;
+            let inputs = Inputs::parse(options)?;
+            let mut result = json!({"digest": artifact.digest()});
+            if inputs.host.is_some() {
+                let (report, compatible) = inputs.report(&artifact)?;
+                if !compatible {
+                    return Ok((report, false));
+                }
+                result["hostDigest"] = report["hostDigest"].clone();
+                result["selectedDependencies"] = report["selectedDependencies"].clone();
+            }
             export(SdkExport::publisher(&artifact)?, output)?;
-            Ok((json!({"digest": artifact.digest()}), true))
+            Ok((result, true))
         }
         (Some(command @ ("inspect" | "validate" | "pack")), [file, options @ ..]) => {
             let limits = ArchiveLimits::default();

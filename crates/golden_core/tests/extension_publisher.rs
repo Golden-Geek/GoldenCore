@@ -17,6 +17,83 @@ golden_core::define_node_enum!(
 impl ProjectLifecycle for PublisherApp {}
 
 #[test]
+#[ignore = "requires GOLDEN_DECISION_TOOL pointing to the packaged Golden author tool"]
+fn decision_starters_call_an_independent_provider_tree_on_one_host() {
+    use golden_core::extensions::{PermissionKind, SdkExport, describe_host};
+    use std::{env, process::Command};
+
+    let root = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<PublisherApp>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(root.path().join("profile"), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let host = root.path().join("host");
+    SdkExport::host(&describe_host::<PublisherApp>().unwrap())
+        .unwrap()
+        .write_to(&host)
+        .unwrap();
+    let status = Command::new("node")
+        .arg("tests/fixtures/decision-starters.mjs")
+        .arg(env::var_os("GOLDEN_DECISION_TOOL").expect("supply the packaged author tool directory"))
+        .arg(host.join("sdk.json"))
+        .arg(root.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let manager = runtime.extensions();
+    let install = |name: &str, approve: bool| {
+        let selection = manager
+            .stage_file(&root.path().join(format!("{name}.golden-extension")))
+            .unwrap();
+        if approve {
+            let grant = PermissionScope {
+                kind: PermissionKind::Service,
+                scope: "calculate".parse().unwrap(),
+            };
+            manager
+                .approve_activation(&selection, manager.status().epoch, &[grant].into())
+                .unwrap();
+        }
+        let package = selection.package.clone();
+        manager.apply(ExtensionChange::Enable { selection }).unwrap();
+        package
+    };
+    install("studio.math", false);
+    let consumer = install("studio.reader", true);
+    let calculate = |scale: bool| {
+        let lease = runtime.extension_registry().lease(&consumer).unwrap();
+        let method = runtime
+            .resolve_published_service_method(
+                &lease,
+                &"studio.reader.calculator@1".parse().unwrap(),
+                &"calculate".parse().unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+        let input = json!({"value":3,"scale":scale,"route":"studio.pipeline:increment"});
+        runtime
+            .invoke_published_service_method(&method, &serde_json::to_vec(&input).unwrap())
+            .unwrap()
+    };
+    assert_eq!(calculate(false), json!({"status":"unavailable"}));
+    install("studio.pipeline", false);
+    assert_eq!(calculate(false), json!({"status":"ok","value":4}));
+    assert_eq!(calculate(true), json!({"status":"choose-scale"}));
+    let leaf = install("studio.scale", false);
+    assert_eq!(calculate(true), json!({"status":"ok","value":7}));
+    assert_eq!(calculate(false), json!({"status":"ok","value":4}));
+    let alternative = install("other.scale", false);
+    assert_eq!(calculate(true), json!({"status":"choose-scale"}));
+    manager.remove(&alternative).unwrap();
+    assert_eq!(calculate(true), json!({"status":"ok","value":7}));
+    manager.remove(&leaf).unwrap();
+    assert_eq!(calculate(true), json!({"status":"choose-scale"}));
+}
+
+#[test]
 #[ignore = "requires npm ci and GOLDEN_EXTENSION_ARCHIVE pointing to the built archive tool"]
 fn sdk_packages_route_exact_decisions_without_a_default() {
     use golden_core::extensions::{
