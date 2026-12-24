@@ -167,6 +167,9 @@ impl Constraints {
         let previous = lock.packages.get(id).map(|p| &p.provenance);
         let official = catalog.official(id);
         let mut repositories = BTreeSet::new();
+        if let Some(url) = catalog.supplied_source(id) {
+            repositories.insert(url.clone());
+        }
         if let Some(url) = profile.repositories.get(id) {
             repositories.insert(
                 url.parse::<GitRepository>()

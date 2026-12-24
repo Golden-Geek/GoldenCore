@@ -14,6 +14,7 @@ use crate::{
 mod graph;
 mod impact;
 mod policy;
+mod removal;
 mod solver;
 
 pub use solver::*;

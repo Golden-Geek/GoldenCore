@@ -5,9 +5,10 @@ import type { InstallPlanPhase } from "./InstallPlanPhase";
 import type { InstallPlanRef } from "./InstallPlanRef";
 import type { NativeHelperTrust } from "./NativeHelperTrust";
 import type { PackageId } from "./PackageId";
+import type { RemovalImpact } from "./RemovalImpact";
 import type { WireCounter } from "./WireCounter";
 
 /**
  * Read-only projection. A commit accepts only the reference and scoped approvals.
  */
-export type InstallPlanReview = { plan: InstallPlanRef, target: PackageId, helpers: Array<NativeHelperTrust>, expiresAtMs: WireCounter, phase: InstallPlanPhase, items: Array<InstallPlanItem>, diagnostics: Array<Diagnostic>, };
+export type InstallPlanReview = { plan: InstallPlanRef, target: PackageId, removal: RemovalImpact | null, helpers: Array<NativeHelperTrust>, expiresAtMs: WireCounter, phase: InstallPlanPhase, items: Array<InstallPlanItem>, diagnostics: Array<Diagnostic>, };

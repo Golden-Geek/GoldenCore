@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import type { InstallPlanReview } from '../../generated/extension_contracts/InstallPlanReview';
 	import type { InstallAction } from '../../generated/extension_contracts/InstallAction';
+	import type { ExtensionManagerRequest } from '../../generated/extension_contracts/ExtensionManagerRequest';
 	import type { PermissionScope } from '../../generated/extension_contracts/PermissionScope';
 	import {
 		choice,
@@ -18,12 +19,14 @@
 		review,
 		stale,
 		commit,
+		revise,
 		cancel,
 		permissionLabel
 	}: {
 		review: InstallPlanReview;
 		stale: boolean;
 		commit: (request: Commit) => void;
+		revise: (request: Extract<ExtensionManagerRequest, { kind: 'reviseInstall' }>) => void;
 		cancel: () => void;
 		permissionLabel: (scope: PermissionScope) => string;
 	} = $props();
@@ -123,6 +126,30 @@
 					</div>
 				{/if}
 				<small>SHA-256 · {item.selection.digest}</small>
+				{#each item.optional as edge (edge.id)}
+					{@const included = review.items.some(
+						(i) => i.selection.package === edge.id && Object.hasOwn(i.requiredBy, id)
+					)}
+					<label>
+						<input
+							type="checkbox"
+							checked={included}
+							disabled={stale || expired}
+							onchange={() =>
+								revise({
+									kind: 'reviseInstall',
+									plan: review.plan,
+									revision: {
+										kind: 'optional',
+										consumer: id,
+										package: edge.id,
+										selected: !included
+									}
+								})} />
+						Include optional dependency {edge.id}
+						{edge.range} · {edge.source.kind === 'git' ? edge.source.url : 'Official lookup'}
+					</label>
+				{/each}
 				{#if item.manuallyDisabled}
 					<label
 						><input

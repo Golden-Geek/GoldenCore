@@ -33,6 +33,11 @@ pub struct InstallOffer<T> {
 pub trait InstallCatalog {
     type Entry: Send;
     fn official(&self, id: &PackageId) -> Option<&PackageProvenance>;
+    /// A temporary mapping for an otherwise unresolved dependency. The
+    /// installed profile changes only after review of the verified package.
+    fn supplied_source(&self, _id: &PackageId) -> Option<&GitRepository> {
+        None
+    }
     /// Verify a local archive against the complete signed entry before
     /// attributing its bytes to a registered publisher.
     fn attests(&self, _artifact: &PackageArtifact) -> bool {
@@ -160,6 +165,18 @@ impl<'a> Problem<'a> {
         input.host.check()?;
         input.profile.installation_lock.check()?;
         let target = match input.target {
+            InstallTarget::Installed { selection, .. } => {
+                if !input.installed.iter().any(|a| PackageSelection::from(a) == *selection)
+                    || !input
+                        .profile
+                        .installed
+                        .get(&selection.package)
+                        .is_some_and(|ids| ids.contains(&selection.digest))
+                {
+                    return Err(missing(&selection.package, "repair the missing archive first"));
+                }
+                selection.package.clone()
+            }
             InstallTarget::LocalFile {} => input
                 .local
                 .ok_or_else(|| error(DiagnosticCode::InvalidPayload, "Missing selected local archive."))?
@@ -256,7 +273,30 @@ pub async fn solve_install(
         }
         loop {
             let Some(frame) = stack.last_mut() else {
-                return Err(failure.expect("exhausted search has a diagnostic"));
+                let mut issue = failure.expect("exhausted search has a diagnostic");
+                if matches!(problem.input.target, InstallTarget::Update { .. }) {
+                    // The search also starts at active transitive packages. Trace
+                    // their constraints back to named installations for the user.
+                    let locked = &problem.input.profile.installation_lock.packages;
+                    let graph: graph::Graph<_> = locked
+                        .iter()
+                        .map(|(id, record)| (id.clone(), record.dependencies.iter().map(|d| d.id.clone()).collect()))
+                        .collect();
+                    let affected = graph::affected(&graph, &[problem.target.clone()].into());
+                    let roots: Vec<_> = locked
+                        .iter()
+                        .filter(|(id, record)| record.root.is_some() && affected.contains_key(*id))
+                        .map(|(id, _)| id.to_string())
+                        .collect();
+                    if !roots.is_empty() {
+                        issue.message.push_str(&format!(
+                            " Update held back for {}. Affected installations include {}.",
+                            problem.target,
+                            roots.join(", ")
+                        ));
+                    }
+                }
+                return Err(issue);
             };
             selected.remove(&frame.id);
             if let Some(choice) = frame.next(&problem, catalog, &mut evaluations).await? {

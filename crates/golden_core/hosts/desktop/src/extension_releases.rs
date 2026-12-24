@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use golden_engine::extensions::{
-    ArchiveLimits, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, GitRepository, HostDescription,
-    PackageArtifact, PackageDependency, PackageId, PackageManifest, PackageProvenance, PackageRevision, PackageVersion,
+    ArchiveLimits, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, GitRepository, PackageArtifact,
+    PackageDependency, PackageId, PackageManifest, PackageProvenance, PackageVersion,
 };
 use reqwest::Url;
 use tokio::sync::watch;
@@ -130,6 +130,7 @@ fn order(candidates: &mut [Candidate]) -> ContractResult<()> {
 /// One bounded acquisition operation. Exclusive access serializes downloads and
 /// shares inspected archives across all incoming edges, including backtracking.
 pub struct ReleaseSession {
+    pub(crate) sources: BTreeMap<PackageId, GitRepository>,
     transport: transport::Transport,
     catalogs: BTreeMap<GitRepository, Vec<Candidate>>,
     artifacts: BTreeMap<ContentDigest, PackageArtifact>,
@@ -137,6 +138,10 @@ pub struct ReleaseSession {
 }
 
 impl ReleaseSession {
+    pub(crate) fn detach_observer(&mut self) {
+        self.transport.observer = None;
+    }
+
     pub(crate) fn observe(
         &mut self,
         observer: impl Fn(golden_engine::extensions::InstallPlanPhase, DownloadProgress) + Send + Sync + 'static,
@@ -148,6 +153,7 @@ impl ReleaseSession {
     pub fn new(limits: DownloadLimits) -> ContractResult<Self> {
         Ok(Self {
             transport: transport::Transport::new(limits)?,
+            sources: BTreeMap::new(),
             catalogs: BTreeMap::new(),
             artifacts: BTreeMap::new(),
             observed: BTreeMap::new(),
@@ -209,42 +215,5 @@ impl ReleaseSession {
         self.observed.insert(candidate.url.clone(), artifact.digest());
         self.remember(artifact.clone());
         Ok(artifact)
-    }
-
-    // Single-root manager entry point. Global planning consumes the same list and fetch operations.
-    pub(crate) async fn compatible(
-        &mut self,
-        repository: &GitRepository,
-        requested: Option<&PackageVersion>,
-        expected: Option<&PackageId>,
-        host: &HostDescription,
-        active: &BTreeMap<PackageId, PackageRevision>,
-    ) -> ContractResult<PackageArtifact> {
-        let mut identity = expected.cloned();
-        let mut blocked = None;
-        for release in self.enumerate(repository).await? {
-            if requested.map_or_else(|| release.is_prerelease(), |version| version != release.version()) {
-                continue;
-            }
-            let artifact = self.fetch(&release, identity.as_ref()).await?;
-            identity.get_or_insert_with(|| artifact.manifest().id.clone());
-            let report = artifact.offline_compatibility(host, active)?;
-            if report.compatible {
-                return Ok(artifact);
-            }
-            if blocked.is_none() {
-                blocked = report
-                    .diagnostics
-                    .into_iter()
-                    .find(|row| row.blocking)
-                    .map(|row| Box::new(row.diagnostic));
-            }
-        }
-        Err(blocked.unwrap_or_else(|| {
-            command_error(
-                DiagnosticCode::Unavailable,
-                "No matching release with a prebuilt .golden-extension archive was found.",
-            )
-        }))
     }
 }

@@ -1016,6 +1016,34 @@ private libraries and platform. Unchecked optional permissions stay ungranted.
 Cancellation after the registry swap is rejected. An unsaved installation
 requires confirmation through `retryConfirmation`.
 
+Use `reviseInstall` to select an optional dependency for a particular consumer.
+If the resolver returns `sourceNeeded`, the user can supply a public HTTPS Git
+repository for that unregistered package or return to required dependencies
+when optional choices are present. Revisions reuse the private archive and
+download budget. Review the new plan reference each time. The source pin
+becomes part of the installed profile only on approval and publication.
+
+The `update` target of `planInstall` checks the requested version against
+existing consumers. The `repair` target recovers the locked digest. Use
+`installed` with `promote` to keep a dependency as an explicit installation
+even after its last consumer is removed.
+
+### Disabling and removing installations
+
+Send `planRemove` with `cascade` and `removeOrphans` initially false. Set
+`disableOnly` to retain archives. Show the returned dependents and request
+a fresh plan for each change of scope. A cascade stops consumers before
+their providers. Commit the reviewed reference with empty `approvals` and
+`native` arrays. A change to the project or its package requirements can
+invalidate the review before publication.
+
+Implement `ProjectLifecycle::project_extension_packages` to report packages
+referenced by the project. Orphan cleanup considers only dependencies
+detached by this removal. It keeps project references, explicit installations,
+pins and dependencies still needed by other installations, including disabled
+ones. The store collects unreferenced archives after durable confirmation
+and worker retirement. A later installation or startup retries pending cleanup.
+
 ### Product-signed index
 
 The application supplies the HTTPS endpoint, Ed25519 public keys, clock,

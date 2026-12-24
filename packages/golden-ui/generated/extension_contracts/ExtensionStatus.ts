@@ -3,10 +3,11 @@ import type { ActiveExtension } from "./ActiveExtension";
 import type { ContentDigest } from "./ContentDigest";
 import type { Diagnostic } from "./Diagnostic";
 import type { ExtensionCandidateStatus } from "./ExtensionCandidateStatus";
+import type { LockedPackage } from "./LockedPackage";
 import type { PackageId } from "./PackageId";
 import type { WireCounter } from "./WireCounter";
 
 /**
  * Local host-management projection outside the authored project.
  */
-export type ExtensionStatus = { epoch: WireCounter, installed: { [key in PackageId]: Array<ContentDigest> }, repositories: { [key in PackageId]: string }, desiredEnabled: { [key in PackageId]: ContentDigest }, confirmedEnabled: { [key in PackageId]: ContentDigest }, active: { [key in PackageId]: ActiveExtension }, candidate: ExtensionCandidateStatus | null, retiring: Array<ActiveExtension>, diagnostics: Array<Diagnostic>, activeButUnsaved: boolean, };
+export type ExtensionStatus = { epoch: WireCounter, locked: { [key in PackageId]: LockedPackage }, installed: { [key in PackageId]: Array<ContentDigest> }, repositories: { [key in PackageId]: string }, desiredEnabled: { [key in PackageId]: ContentDigest }, confirmedEnabled: { [key in PackageId]: ContentDigest }, active: { [key in PackageId]: ActiveExtension }, candidate: ExtensionCandidateStatus | null, retiring: Array<ActiveExtension>, diagnostics: Array<Diagnostic>, activeButUnsaved: boolean, };

@@ -59,6 +59,7 @@ pub struct ExtensionCandidateStatus {
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionStatus {
     pub epoch: WireCounter,
+    pub locked: BTreeMap<PackageId, crate::LockedPackage>,
     pub installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
     pub repositories: BTreeMap<PackageId, String>,
     pub desired_enabled: BTreeMap<PackageId, ContentDigest>,
@@ -223,8 +224,14 @@ pub enum ExtensionManagerRequest {
         #[serde(default)]
         offline: bool,
     },
+    ReviseInstall {
+        plan: InstallPlanRef,
+        revision: crate::InstallRevision,
+    },
     PlanRemove {
         package: PackageId,
+        #[serde(default, rename = "disableOnly")]
+        disable_only: bool,
         cascade: bool,
         #[serde(rename = "removeOrphans")]
         remove_orphans: bool,
@@ -315,6 +322,13 @@ pub struct ExtensionRepositoryUpdate {
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ExtensionManagerReply {
+    SourceNeeded {
+        plan: InstallPlanRef,
+        package: PackageId,
+        #[serde(rename = "hasOptions")]
+        has_options: bool,
+        issue: Box<Diagnostic>,
+    },
     OfficialCatalog {
         configured: bool,
         fresh: bool,

@@ -321,6 +321,13 @@ pub struct PreparedExtensionChange<T: ProjectLifecycle> {
     development_edit: Option<DevelopmentEdit>,
 }
 
+impl<T: ProjectLifecycle> PreparedExtensionChange<T> {
+    /// Ordered generations that will be revoked at publication.
+    pub fn retirement_order(&self) -> impl Iterator<Item = &ActiveExtension> {
+        self.retiring.iter().map(ExtensionLease::identity)
+    }
+}
+
 /// Trusted local adapter to the one extension manager in a production runtime.
 pub struct ExtensionManager<T: ProjectLifecycle> {
     runtime: ProductionRuntime<T>,
@@ -796,6 +803,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .map_or(&progress.profile, |live| &live.profile);
         ExtensionStatus {
             epoch: registry.epoch(),
+            locked: visible.installation_lock.packages.clone(),
             installed: visible.installed.clone(),
             repositories: visible.repositories.clone(),
             desired_enabled,
@@ -1043,6 +1051,19 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
     /// Disables a package, verifies retirement and releases its managed archives.
     /// A stalled worker leaves the package disabled and allows removal to be retried.
     pub fn remove(&self, package: &PackageId) -> ContractResult<ExtensionStatus> {
+        // A managed revision cannot be detached with the old single-archive
+        // operation. A direct API call never authorizes a cascade or cleanup.
+        if self
+            .state()
+            .store()?
+            .profile()?
+            .installation_lock
+            .packages
+            .contains_key(package)
+        {
+            let review = self.plan_removal(package, false, false, false)?;
+            return self.commit(self.prepare_installation(review.plan, &[], &[])?);
+        }
         if self.status().desired_enabled.contains_key(package) {
             self.apply(ExtensionChange::Disable {
                 package: package.clone(),
@@ -1098,6 +1119,10 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
     }
 
     pub(super) fn restore(&self) -> ContractResult<()> {
+        // A prior shutdown may have preceded worker retirement or file collection.
+        if let Some(store) = &self.state().store {
+            let _ = store.collect_retired_archives();
+        }
         let has_selection = !self
             .state()
             .progress
@@ -1212,6 +1237,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
     ) -> ContractResult<PreparedParts<T>> {
         let expected = store.profile()?;
         let batch = admission.install.as_ref().map(|install| &install.approved);
+        let withdrawal = batch.map(|batch| batch.withdrawn()).filter(|ids| !ids.is_empty());
         let proposed = batch.map_or(&expected, |approved| approved.profile());
         let (grants, mut faults) = {
             let progress = admission.manager.progress.lock().expect("extension progress poisoned");
@@ -1229,6 +1255,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             None => None,
         };
         if installed_change.is_some_and(|id| development.contains_key(id))
+            || withdrawal.is_some_and(|ids| ids.iter().any(|id| development.contains_key(id)))
             || (batch.is_some() && enabled.keys().any(|id| development.contains_key(id)))
         {
             return Err(extension_error(
@@ -1326,6 +1353,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 BTreeSet::from([selection.package.clone()])
             }
             (_, Some(edit @ DevelopmentEdit::Replace(_))) => BTreeSet::from([edit.package().clone()]),
+            _ if withdrawal.is_some() => BTreeSet::new(),
             _ if batch.is_some() => enabled.keys().cloned().collect(),
             _ => BTreeSet::new(),
         };
@@ -1390,6 +1418,18 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             {
                 plan.check_update_from(previous, &activating)?;
             }
+            if let Some(withdrawn) = withdrawal
+                && let Some(previous) = base.plan()
+                && let Some(id) = previous
+                    .active
+                    .keys()
+                    .find(|id| !withdrawn.contains(*id) && !plan.active.contains_key(*id))
+            {
+                return Err(extension_error(
+                    DiagnosticCode::Conflict,
+                    format!("Removal would also stop {id}. Review its dependencies."),
+                ));
+            }
             let failed_before = |package: &PackageId| {
                 batch.is_none()
                     && !base.leases.contains_key(package)
@@ -1403,6 +1443,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     base.plan(),
                     &modifiers,
                     matches!(change, Some(ExtensionChange::Disable { .. }))
+                        || withdrawal.is_some()
                         || (batch.is_none()
                             && change.is_none()
                             && development_edit.is_none_or(DevelopmentEdit::closing)),
@@ -1611,6 +1652,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let manager = state.clone();
         let serial = admission.serial;
         let reference = install.map(|change| change.reference);
+        let project = install.and_then(|change| change.project.clone());
         let live_installation = install.map(|change| LiveInstallation {
             profile: change.approved.profile().clone(),
             artifacts: change.approved.artifacts().to_vec(),
@@ -1637,6 +1679,14 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .inner
             .control
             .call(move |state| {
+                if let Some(expected) = &project
+                    && installation::ProjectUse::capture(&state.engine, state.project_generation())? != *expected
+                {
+                    return Err(extension_error(
+                        DiagnosticCode::StaleProject,
+                        "Project requirements changed. Review removal again.",
+                    ));
+                }
                 if modifier_selections(&state.engine)? != modifiers {
                     return Err(extension_error(
                         DiagnosticCode::RevisionConflict,
@@ -1701,16 +1751,19 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 for blueprint in blueprints {
                     state.engine.register_blueprint(blueprint);
                 }
+                // Revoke and stop each consumer before its provider. Iterating
+                // the worker maps here would impose lexical package order.
                 for lease in retiring {
+                    let id = &lease.identity().selection.package;
                     lease.revoke();
-                }
-                for (id, worker) in &base.guests {
-                    if next.guests.get(id).is_none_or(|kept| !Arc::ptr_eq(kept, worker)) {
+                    if let Some(worker) = base.guests.get(id)
+                        && next.guests.get(id).is_none_or(|kept| !Arc::ptr_eq(kept, worker))
+                    {
                         worker.cancel();
                     }
-                }
-                for (id, worker) in &base.native {
-                    if next.native.get(id).is_none_or(|kept| !Arc::ptr_eq(kept, worker)) {
+                    if let Some(worker) = base.native.get(id)
+                        && next.native.get(id).is_none_or(|kept| !Arc::ptr_eq(kept, worker))
+                    {
                         worker.cancel();
                     }
                 }
@@ -1780,6 +1833,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             return Err(error);
         }
         drop(admission);
+        if reference.is_some() {
+            self.collect_retired_archives(store);
+        }
         Ok(self.status())
     }
 
@@ -1820,8 +1876,21 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             {
                 progress.candidate = None;
             }
+            drop(progress);
+            self.collect_retired_archives(store);
         }
         Ok(self.status())
+    }
+
+    fn collect_retired_archives(&self, store: &PackageStore) {
+        let mut progress = self.state().progress.lock().expect("extension progress poisoned");
+        progress.prune_retired();
+        if progress.retiring.is_empty() && self.state().native_owners.retiring().is_empty() {
+            drop(progress);
+            // A failed collection leaves a durable reservation. The confirmed
+            // profile remains authoritative, and startup retries collection.
+            let _ = store.collect_retired_archives();
+        }
     }
 
     /// Stops admitting package work as the owning host shuts down.

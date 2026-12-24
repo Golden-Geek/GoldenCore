@@ -21,9 +21,11 @@ impl Problem<'_> {
             let direct = id == &self.target
                 && !matches!(
                     input.target,
-                    InstallTarget::Update { .. } | InstallTarget::Repair { .. }
+                    InstallTarget::Update { .. }
+                        | InstallTarget::Repair { .. }
+                        | InstallTarget::Installed { promote: false, .. }
                 );
-            let legacy = previous.is_none() && input.profile.enabled.contains_key(id);
+            let legacy = previous.is_none() && input.profile.installed.contains_key(id);
             let mut root = previous.and_then(|p| p.root.clone());
             if root.is_none() && (direct || legacy) {
                 let range = if manifest.version.version().pre.is_empty() {

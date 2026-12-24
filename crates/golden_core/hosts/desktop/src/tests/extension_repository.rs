@@ -6,7 +6,47 @@ use serde_json::{Value, json};
 mod installation_review;
 #[path = "release_server.rs"]
 mod release_server;
+use golden_engine::extensions::{HostDescription, PackageRevision};
 use release_server::Server;
+
+// Probe individual releases without starting a full graph installation.
+impl ReleaseSession {
+    async fn compatible(
+        &mut self,
+        repository: &GitRepository,
+        requested: Option<&PackageVersion>,
+        expected: Option<&PackageId>,
+        host: &HostDescription,
+        active: &BTreeMap<PackageId, PackageRevision>,
+    ) -> ContractResult<PackageArtifact> {
+        let mut identity = expected.cloned();
+        let mut blocked = None;
+        for release in self.enumerate(repository).await? {
+            if requested.map_or_else(|| release.is_prerelease(), |version| version != release.version()) {
+                continue;
+            }
+            let artifact = self.fetch(&release, identity.as_ref()).await?;
+            identity.get_or_insert_with(|| artifact.manifest().id.clone());
+            let report = artifact.offline_compatibility(host, active)?;
+            if report.compatible {
+                return Ok(artifact);
+            }
+            if blocked.is_none() {
+                blocked = report
+                    .diagnostics
+                    .into_iter()
+                    .find(|row| row.blocking)
+                    .map(|row| Box::new(row.diagnostic));
+            }
+        }
+        Err(blocked.unwrap_or_else(|| {
+            command_error(
+                DiagnosticCode::Unavailable,
+                "No matching release with a prebuilt .golden-extension archive was found.",
+            )
+        }))
+    }
+}
 
 const GIT: &str = "https://code.example.test/team/nested/Package.git";
 const GITHUB: &str = "https://github.com/Example/Package.git/";

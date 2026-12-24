@@ -40,6 +40,10 @@ impl InstallCatalog for Catalog<'_> {
         self.index?.lookup(id).map(|(origin, _)| origin)
     }
 
+    fn supplied_source(&self, id: &PackageId) -> Option<&GitRepository> {
+        self.session.sources.get(id)
+    }
+
     fn attests(&self, artifact: &PackageArtifact) -> bool {
         self.index
             .and_then(|index| index.lookup(&artifact.manifest().id))

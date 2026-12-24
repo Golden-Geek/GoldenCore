@@ -9,10 +9,10 @@ use golden_engine::{
     app::ProjectLifecycle,
     application::ProductionRuntime,
     extensions::{
-        ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionActivationReview, ExtensionChange,
-        ExtensionListing, ExtensionManagerReply as Reply, ExtensionManagerRequest as Request,
-        ExtensionRepositoryUpdate, ExtensionScreenshot, GitRepository, InstallProgress, InstallTarget, PackageArtifact,
-        PackageId, PackagePath, PackageSelection, PackageVersion, PermissionKind,
+        ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionActivationReview, ExtensionListing,
+        ExtensionManagerReply as Reply, ExtensionManagerRequest as Request, ExtensionRepositoryUpdate,
+        ExtensionScreenshot, GitRepository, InstallProgress, InstallTarget, PackageArtifact, PackageId, PackagePath,
+        PackageSelection, PackageVersion, PermissionKind,
     },
 };
 use image::{ImageFormat, ImageReader};
@@ -76,6 +76,9 @@ impl LocalExtensionManager {
                 Task::Manage(Request::PlanInstall { target, offline }) => {
                     plans.plan(&runtime, target, None, offline, observer)?
                 }
+                Task::Manage(Request::ReviseInstall { plan, revision }) => {
+                    plans.revise(&runtime, plan, revision, observer)?
+                }
                 Task::Manage(Request::ReviewPlan { plan }) => Reply::Plan {
                     review: Box::new(manager.review_installation(plan)?),
                 },
@@ -84,13 +87,19 @@ impl LocalExtensionManager {
                     plan,
                     approvals,
                     native,
-                }) => status(installation::commit(&runtime, plan, approvals, native, observer)?),
-                Task::Manage(Request::PlanRemove { .. }) => {
-                    return Err(command_error(
-                        DiagnosticCode::Unsupported,
-                        "This host does not support removal plans.",
-                    ));
+                }) => {
+                    let result = installation::commit(&runtime, plan, approvals, native, observer)?;
+                    plans.discard_draft();
+                    status(result)
                 }
+                Task::Manage(Request::PlanRemove {
+                    package,
+                    disable_only,
+                    cascade,
+                    remove_orphans,
+                }) => Reply::Plan {
+                    review: Box::new(manager.plan_removal(&package, disable_only, cascade, remove_orphans)?),
+                },
                 Task::Manage(Request::InstallFromRepository { url }) => plans.plan(
                     &runtime,
                     InstallTarget::Git {
@@ -101,30 +110,30 @@ impl LocalExtensionManager {
                     false,
                     observer,
                 )?,
-                Task::Manage(Request::DownloadRepositoryUpdate { package, version }) => {
-                    let current = manager.status();
-                    let url = current.repositories.get(&package).ok_or_else(|| {
-                        command_error(DiagnosticCode::Unavailable, "This extension has no repository source.")
-                    })?;
-                    let repository = parse_repository(url)?;
-                    let artifact = fetch_release(&runtime, &repository, Some(&version), Some(&package))?;
-                    let selection = manager.stage_repository(
-                        artifact.archive_bytes().to_vec(),
-                        repository.as_str(),
-                        &version,
-                        Some(&package),
-                    )?;
-                    Reply::Staged {
-                        selection,
-                        status: Box::new(manager.status()),
-                    }
-                }
+                Task::Manage(Request::DownloadRepositoryUpdate { package, version }) => plans.plan(
+                    &runtime,
+                    InstallTarget::Update {
+                        package,
+                        version: Some(version),
+                    },
+                    None,
+                    false,
+                    observer,
+                )?,
                 Task::Manage(Request::CheckRepositoryUpdates) => {
                     let current = manager.status();
+                    let official = plans.official_updates(&current);
                     let repositories = current
                         .repositories
                         .into_iter()
                         .filter_map(|(package, url)| {
+                            if let Some(record) = current.locked.get(&package) {
+                                return matches!(
+                                    record.provenance,
+                                    golden_engine::extensions::PackageProvenance::Git { .. }
+                                )
+                                .then(|| (package, url, record.version.clone()));
+                            }
                             let version = current
                                 .installed
                                 .get(&package)?
@@ -141,7 +150,7 @@ impl LocalExtensionManager {
                             Some((package, url, version))
                         })
                         .collect();
-                    tokio::runtime::Handle::current().block_on(check_repository_updates(repositories))?
+                    tokio::runtime::Handle::current().block_on(check_repository_updates(repositories, official))?
                 }
                 Task::Manage(Request::Catalog) => {
                     let mut listings: Vec<_> = manager
@@ -203,10 +212,12 @@ impl LocalExtensionManager {
                 Task::Manage(Request::Revoke { selection, permission }) => {
                     status(manager.revoke_grant(&selection, &permission)?)
                 }
-                Task::Manage(Request::Disable { package }) => {
-                    status(manager.apply(ExtensionChange::Disable { package })?)
-                }
-                Task::Manage(Request::Remove { package }) => status(manager.remove(&package)?),
+                Task::Manage(Request::Disable { package }) => Reply::Plan {
+                    review: Box::new(manager.plan_removal(&package, true, false, false)?),
+                },
+                Task::Manage(Request::Remove { package }) => Reply::Plan {
+                    review: Box::new(manager.plan_removal(&package, false, false, false)?),
+                },
                 Task::Manage(Request::RetryConfirmation) => status(manager.retry_confirmation()?),
                 Task::Manage(Request::StartDevelopment { package, permissions }) => {
                     if permissions
@@ -254,31 +265,10 @@ fn parse_repository(url: &str) -> ContractResult<GitRepository> {
     })
 }
 
-fn fetch_release<T: ProjectLifecycle>(
-    runtime: &ProductionRuntime<T>,
-    repository: &GitRepository,
-    version: Option<&PackageVersion>,
-    expected: Option<&PackageId>,
-) -> ContractResult<PackageArtifact> {
-    let registry = runtime.extension_registry();
-    let manager = runtime.extensions();
-    let active = registry
-        .plan()
-        .into_iter()
-        .flat_map(|plan| &plan.active)
-        // Development attachments have no installed archive and cannot satisfy a durable install.
-        .filter(|(_, package)| matches!(package.origin, golden_engine::extensions::PackageOrigin::Installed))
-        .map(|(id, package)| Ok((id.clone(), manager.installed_artifact(&package.selection)?.revision())))
-        .collect::<ContractResult<_>>()?;
-    tokio::runtime::Handle::current().block_on(async {
-        ReleaseSession::new(Default::default())?
-            .compatible(repository, version, expected, registry.description(), &active)
-            .await
-    })
-}
-
-async fn check_repository_updates(repositories: Vec<(PackageId, String, PackageVersion)>) -> ContractResult<Reply> {
-    let mut updates = Vec::new();
+async fn check_repository_updates(
+    repositories: Vec<(PackageId, String, PackageVersion)>,
+    mut updates: Vec<ExtensionRepositoryUpdate>,
+) -> ContractResult<Reply> {
     let mut diagnostics = Vec::new();
     for batch in repositories.chunks(4) {
         let mut requests = tokio::task::JoinSet::new();

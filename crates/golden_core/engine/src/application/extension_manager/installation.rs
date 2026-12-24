@@ -10,14 +10,58 @@ const REVIEW_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
 pub(super) struct PendingInstall {
     snapshot: InstallationSnapshot,
-    solution: InstallSolution,
+    proposal: Proposal,
     review: InstallPlanReview,
     expires: Instant,
+}
+
+enum Proposal {
+    Install(Box<InstallSolution>),
+    Removal(ProjectUse),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ProjectUse {
+    generation: crate::app::ProjectGeneration,
+    packages: BTreeSet<PackageId>,
+}
+
+impl ProjectUse {
+    pub(super) fn capture<T: ProjectLifecycle>(
+        engine: &crate::engine::Engine<T>,
+        generation: crate::app::ProjectGeneration,
+    ) -> ContractResult<Self> {
+        let mut packages = T::project_extension_packages(engine)?;
+        let mut keep = |id: &QualifiedId| {
+            if let Ok(package) = id.owner().as_str().parse::<PackageId>() {
+                packages.insert(package);
+            }
+        };
+        for (id, _) in engine.nodes.iter() {
+            if let Some(identity) = engine.authored_extension_type(id) {
+                keep(&identity.id);
+            }
+        }
+        if let Some(registry) = engine.extension_registry() {
+            for entry in engine.extension_project_choices(registry) {
+                for id in entry.choice.requested.iter().chain(&entry.choice.effective) {
+                    keep(id);
+                }
+            }
+        }
+        for selection in modifier_selections(engine)? {
+            for id in selection.enabled.iter().chain(&selection.user_order) {
+                keep(id);
+            }
+        }
+        Ok(Self { generation, packages })
+    }
 }
 
 pub(super) struct InstallationChange {
     pub reference: InstallPlanRef,
     pub approved: ApprovedInstallation,
+    pub project: Option<ProjectUse>,
 }
 
 pub(super) struct LiveInstallation {
@@ -75,12 +119,54 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         snapshot: InstallationSnapshot,
         solution: InstallSolution,
     ) -> ContractResult<InstallPlanReview> {
+        self.retain_review(epoch, snapshot, Proposal::Install(Box::new(solution)), None)
+    }
+
+    /// Preview the saved graph, including disabled consumers and protected
+    /// project references. Changing either option produces a new reference.
+    pub fn plan_removal(
+        &self,
+        package: &PackageId,
+        disable_only: bool,
+        cascade: bool,
+        remove_orphans: bool,
+    ) -> ContractResult<InstallPlanReview> {
+        let (epoch, snapshot) = self.installation_snapshot()?;
+        let project = self
+            .runtime
+            .inner
+            .control
+            .call(|state| ProjectUse::capture(&state.engine, state.project_generation()))
+            .map_err(control_error)?
+            .output?;
+        let removal = snapshot.review_removal(package, disable_only, cascade, remove_orphans, &project.packages)?;
+        self.retain_review(epoch, snapshot, Proposal::Removal(project), Some(removal))
+    }
+
+    fn retain_review(
+        &self,
+        epoch: WireCounter,
+        snapshot: InstallationSnapshot,
+        proposal: Proposal,
+        removal: Option<crate::extensions::RemovalImpact>,
+    ) -> ContractResult<InstallPlanReview> {
         let state = self.state();
         let _publication = state.begin_publish()?;
         self.check_review_writable()?;
         self.check_review_epoch(epoch)?;
         state.store()?.check_snapshot(&snapshot)?;
-        let items = snapshot.review(&solution)?;
+        let (target, items, artifacts) = match &proposal {
+            Proposal::Install(solution) => (
+                solution.target().clone(),
+                snapshot.review(solution)?,
+                solution.artifacts(),
+            ),
+            Proposal::Removal(_) => (
+                removal.as_ref().expect("removal review").package.clone(),
+                Vec::new(),
+                &[][..],
+            ),
+        };
         let expires = Instant::now() + REVIEW_LIFETIME;
         let expires_at_ms = (SystemTime::now() + REVIEW_LIFETIME)
             .duration_since(UNIX_EPOCH)
@@ -92,15 +178,15 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .platform
             .iter()
             .flat_map(|platform| {
-                solution
-                    .artifacts()
+                artifacts
                     .iter()
                     .filter_map(move |artifact| NativeHelperTrust::review(artifact, platform).ok())
             })
             .collect();
         let review = InstallPlanReview {
             plan: snapshot.reference(epoch),
-            target: solution.target().clone(),
+            target,
+            removal,
             helpers,
             expires_at_ms: WireCounter::new(expires_at_ms),
             phase: InstallPlanPhase::AwaitingReview,
@@ -109,7 +195,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         };
         let pending = PendingInstall {
             snapshot,
-            solution,
+            proposal,
             review: review.clone(),
             expires,
         };
@@ -145,8 +231,13 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let pending = self.pending_installation(reference)?;
         let registry = self.runtime.extension_registry();
         let platform = native_review_platform(registry.description().platform.as_ref())?;
-        let artifact = pending
-            .solution
+        let Proposal::Install(solution) = &pending.proposal else {
+            return Err(extension_error(
+                DiagnosticCode::Rejected,
+                "Removal cannot grant native trust.",
+            ));
+        };
+        let artifact = solution
             .artifacts()
             .iter()
             .find(|a| PackageSelection::from(*a) == *selection)
@@ -183,23 +274,47 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         approvals: &[PackageApproval],
         native: &[NativeHelperTrust],
     ) -> ContractResult<PreparedExtensionChange<T>> {
-        let approved = {
+        let (approved, project) = {
             let _publication = self.state().begin_publish()?;
             let pending = self.pending_installation(reference)?;
             let registry = self.runtime.extension_registry();
             if !native.is_empty() {
                 native_review_platform(registry.description().platform.as_ref())?;
             }
-            let builtins: Vec<_> = registry.builtin_implementations().collect();
-            pending
-                .snapshot
-                .approve(&pending.solution, approvals, native, registry.description(), &builtins)?
+            match &pending.proposal {
+                Proposal::Install(solution) => {
+                    let builtins: Vec<_> = registry.builtin_implementations().collect();
+                    (
+                        pending
+                            .snapshot
+                            .approve(solution, approvals, native, registry.description(), &builtins)?,
+                        None,
+                    )
+                }
+                Proposal::Removal(project) => {
+                    if !approvals.is_empty() || !native.is_empty() {
+                        return Err(extension_error(
+                            DiagnosticCode::Rejected,
+                            "Removal cannot include grants.",
+                        ));
+                    }
+                    let impact = pending.review.removal.as_ref().expect("removal review");
+                    (
+                        pending.snapshot.approve_removal(impact, &project.packages)?,
+                        Some(project.clone()),
+                    )
+                }
+            }
         };
         self.prepare_request(
             None,
             None,
             Some(reference.epoch),
-            Some(InstallationChange { reference, approved }),
+            Some(InstallationChange {
+                reference,
+                approved,
+                project,
+            }),
         )
     }
 }

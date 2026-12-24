@@ -7,11 +7,13 @@ import type { ExtensionRegistryReport } from "./ExtensionRegistryReport";
 import type { ExtensionRepositoryUpdate } from "./ExtensionRepositoryUpdate";
 import type { ExtensionScreenshot } from "./ExtensionScreenshot";
 import type { ExtensionStatus } from "./ExtensionStatus";
+import type { InstallPlanRef } from "./InstallPlanRef";
 import type { InstallPlanReview } from "./InstallPlanReview";
 import type { OfficialRelease } from "./OfficialRelease";
+import type { PackageId } from "./PackageId";
 import type { PackageSelection } from "./PackageSelection";
 
 /**
  * Reply from a local extension management operation.
  */
-export type ExtensionManagerReply = { "kind": "officialCatalog", configured: boolean, fresh: boolean, releases: Array<OfficialRelease>, } | { "kind": "plan", review: InstallPlanReview, } | { "kind": "status", status: ExtensionStatus, development: ExtensionDevelopmentStatus | null, } | { "kind": "installed", selection: PackageSelection, status: ExtensionStatus, } | { "kind": "staged", selection: PackageSelection, status: ExtensionStatus, } | { "kind": "repositoryUpdates", updates: Array<ExtensionRepositoryUpdate>, diagnostics: Array<Diagnostic>, } | { "kind": "catalog", listings: Array<ExtensionListing>, } | { "kind": "review", review: ExtensionActivationReview, screenshots: Array<ExtensionScreenshot>, } | { "kind": "websiteOpened" } | { "kind": "registry", report: ExtensionRegistryReport, } | { "kind": "exported", directory: string, } | { "kind": "cancelled" };
+export type ExtensionManagerReply = { "kind": "sourceNeeded", plan: InstallPlanRef, package: PackageId, hasOptions: boolean, issue: Diagnostic, } | { "kind": "officialCatalog", configured: boolean, fresh: boolean, releases: Array<OfficialRelease>, } | { "kind": "plan", review: InstallPlanReview, } | { "kind": "status", status: ExtensionStatus, development: ExtensionDevelopmentStatus | null, } | { "kind": "installed", selection: PackageSelection, status: ExtensionStatus, } | { "kind": "staged", selection: PackageSelection, status: ExtensionStatus, } | { "kind": "repositoryUpdates", updates: Array<ExtensionRepositoryUpdate>, diagnostics: Array<Diagnostic>, } | { "kind": "catalog", listings: Array<ExtensionListing>, } | { "kind": "review", review: ExtensionActivationReview, screenshots: Array<ExtensionScreenshot>, } | { "kind": "websiteOpened" } | { "kind": "registry", report: ExtensionRegistryReport, } | { "kind": "exported", directory: string, } | { "kind": "cancelled" };

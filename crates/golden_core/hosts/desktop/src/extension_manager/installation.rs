@@ -4,7 +4,11 @@ use golden_engine::extensions::{
     ExtensionStatus, InstallInput, InstallPlanPhase as Phase, InstallPlanRef, PackageApproval, WireCounter,
     native_helper::NativeHelperTrust,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use golden_engine::extensions::{InstallRevision, PackageProfile};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 pub(crate) type Observer = Arc<dyn Fn(InstallProgress) + Send + Sync>;
 
@@ -19,14 +23,36 @@ fn event(plan: InstallPlanRef, phase: Phase, totals: DownloadProgress) -> Instal
 
 pub(crate) struct Installations {
     index: Option<OfficialIndex>,
-    acquiring: Mutex<Option<(InstallPlanRef, tokio::sync::watch::Sender<bool>)>>,
+    state: Mutex<Acquisition>,
+}
+
+#[derive(Default)]
+struct Acquisition {
+    active: Option<(InstallPlanRef, tokio::sync::watch::Sender<bool>)>,
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    plan: InstallPlanRef,
+    baseline: PackageProfile,
+    missing: Option<PackageId>,
+    draft: Draft,
+}
+
+struct Draft {
+    target: InstallTarget,
+    local: Option<PackageArtifact>,
+    path: Option<PathBuf>,
+    session: ReleaseSession,
+    optional: BTreeSet<(PackageId, PackageId)>,
+    expires: Instant,
 }
 
 impl Installations {
     pub fn new(index: Option<OfficialIndex>) -> Self {
         Self {
             index,
-            acquiring: Mutex::new(None),
+            state: Mutex::default(),
         }
     }
 
@@ -42,20 +68,108 @@ impl Installations {
         }
     }
 
+    pub fn official_updates(&self, current: &ExtensionStatus) -> Vec<ExtensionRepositoryUpdate> {
+        current
+            .locked
+            .iter()
+            .filter_map(|(package, locked)| {
+                if !matches!(
+                    locked.provenance,
+                    golden_engine::extensions::PackageProvenance::Official { .. }
+                ) {
+                    return None;
+                }
+                let (_, releases) = self.index.as_ref()?.lookup(package)?;
+                let latest = releases.iter().find(|r| !r.is_prerelease())?;
+                latest
+                    .version()
+                    .version()
+                    .cmp_precedence(locked.version.version())
+                    .is_gt()
+                    .then(|| ExtensionRepositoryUpdate {
+                        package: package.clone(),
+                        version: latest.version().clone(),
+                    })
+            })
+            .collect()
+    }
+
     pub fn cancel<T: ProjectLifecycle>(
         &self,
         runtime: &ProductionRuntime<T>,
         plan: InstallPlanRef,
     ) -> ContractResult<Reply> {
-        let slot = self.acquiring.lock().expect("installation acquisition poisoned");
-        if let Some((active, stop)) = &*slot
+        let mut slot = self.state.lock().expect("installation acquisition poisoned");
+        if let Some((active, stop)) = &slot.active
             && *active == plan
         {
             stop.send_replace(true);
         } else {
+            if slot.pending.as_ref().is_some_and(|p| p.plan == plan)
+                && slot.pending.take().is_some_and(|p| p.missing.is_some())
+            {
+                return Ok(Reply::Cancelled);
+            }
             runtime.extensions().cancel_installation(plan)?;
         }
         Ok(Reply::Cancelled)
+    }
+
+    pub fn discard_draft(&self) {
+        self.state.lock().expect("installation acquisition poisoned").pending = None;
+    }
+
+    pub fn revise<T: ProjectLifecycle>(
+        &self,
+        runtime: &ProductionRuntime<T>,
+        plan: InstallPlanRef,
+        revision: InstallRevision,
+        observer: Observer,
+    ) -> ContractResult<Reply> {
+        let stale = || {
+            command_error(
+                DiagnosticCode::StaleGeneration,
+                "The installation choices changed. Start a new review.",
+            )
+        };
+        let mut pending = {
+            let mut slot = self.state.lock().expect("installation acquisition poisoned");
+            slot.pending.take_if(|p| p.plan == plan).ok_or_else(stale)?
+        };
+        let manager = runtime.extensions();
+        if Instant::now() >= pending.draft.expires {
+            return Err(stale());
+        }
+        match revision {
+            InstallRevision::Source { package, url } if pending.missing.as_ref() == Some(&package) => {
+                pending.draft.session.sources.insert(package, url);
+            }
+            InstallRevision::Optional {
+                consumer,
+                package,
+                selected,
+            } if pending.missing.is_none() => {
+                let review = manager.review_installation(plan)?;
+                if !review
+                    .items
+                    .iter()
+                    .any(|item| item.selection.package == consumer && item.optional.iter().any(|e| e.id == package))
+                {
+                    return Err(stale());
+                }
+                if selected {
+                    pending.draft.optional.insert((consumer, package));
+                } else {
+                    pending.draft.optional.remove(&(consumer, package));
+                }
+                manager.cancel_installation(plan)?;
+            }
+            InstallRevision::RequiredOnly if pending.missing.is_some() && !pending.draft.optional.is_empty() => {
+                pending.draft.optional.clear();
+            }
+            _ => return Err(stale()),
+        }
+        self.resolve(runtime, pending.draft, Some((plan, pending.baseline)), observer)
     }
 
     pub fn plan<T: ProjectLifecycle>(
@@ -78,72 +192,140 @@ impl Installations {
         runtime: &ProductionRuntime<T>,
         target: InstallTarget,
         path: Option<PathBuf>,
-        mut session: ReleaseSession,
+        session: ReleaseSession,
+        observer: Observer,
+    ) -> ContractResult<Reply> {
+        self.resolve(
+            runtime,
+            Draft {
+                target,
+                path,
+                local: None,
+                session,
+                optional: BTreeSet::new(),
+                expires: Instant::now() + Duration::from_secs(900),
+            },
+            None,
+            observer,
+        )
+    }
+
+    fn resolve<T: ProjectLifecycle>(
+        &self,
+        runtime: &ProductionRuntime<T>,
+        mut draft: Draft,
+        prior: Option<(InstallPlanRef, PackageProfile)>,
         observer: Observer,
     ) -> ContractResult<Reply> {
         let manager = runtime.extensions();
         let (epoch, snapshot) = manager.installation_snapshot()?;
+        if prior.is_some_and(|(previous, profile)| previous.epoch != epoch || &profile != snapshot.profile()) {
+            return Err(command_error(
+                DiagnosticCode::StaleGeneration,
+                "The installation profile changed. Review again.",
+            ));
+        }
         let plan = snapshot.reference(epoch);
-        let stop = session.cancellation();
-        let totals = session.progress();
+        let stop = draft.session.cancellation();
+        let totals = draft.session.progress();
         {
-            let mut slot = self.acquiring.lock().expect("installation acquisition poisoned");
-            if slot.is_some() {
+            let mut slot = self.state.lock().expect("installation acquisition poisoned");
+            if slot.active.is_some() {
                 return Err(command_error(
                     DiagnosticCode::Busy,
                     "An installation is already resolving.",
                 ));
             }
-            *slot = Some((plan, stop.clone()));
+            slot.pending = None;
+            slot.active = Some((plan, stop.clone()));
         }
         let notify = |phase| {
             let progress = *totals.borrow();
             observer(event(plan, phase, progress));
         };
         let progress = observer.clone();
-        session.observe(move |phase, totals| progress(event(plan, phase, totals)));
+        draft
+            .session
+            .observe(move |phase, totals| progress(event(plan, phase, totals)));
         notify(Phase::Resolving);
-        let solve = || {
+        let mut solve = || {
             let registry = runtime.extension_registry();
-            let local = path
-                .map(|path| {
-                    notify(Phase::Verifying);
-                    let file = std::fs::File::open(path)
-                        .map_err(|error| command_error(DiagnosticCode::Unavailable, error.to_string()))?;
-                    PackageArtifact::read(file, registry.description().archive_limits)
-                })
-                .transpose()?;
+            if let Some(path) = draft.path.take() {
+                notify(Phase::Verifying);
+                let file = std::fs::File::open(path)
+                    .map_err(|error| command_error(DiagnosticCode::Unavailable, error.to_string()))?;
+                draft.local = Some(PackageArtifact::read(file, registry.description().archive_limits)?);
+            }
             let builtins: Vec<_> = registry.builtin_implementations().collect();
             let input = InstallInput {
                 host: registry.description(),
                 builtins: &builtins,
                 profile: snapshot.profile(),
                 installed: snapshot.artifacts(),
-                target: &target,
-                local: local.as_ref(),
-                optional: &Default::default(),
+                target: &draft.target,
+                local: draft.local.as_ref(),
+                optional: &draft.optional,
                 limits: Default::default(),
             };
-            tokio::runtime::Handle::current().block_on(session.solve(input, self.index.as_ref()))
+            tokio::runtime::Handle::current().block_on(draft.session.solve(input, self.index.as_ref()))
         };
         let solution = solve();
+        draft.session.detach_observer();
         // Transfer cancellation ownership under one lock so there is no gap
         // between the last network check and the engine retaining the review.
         let result = {
-            let mut slot = self.acquiring.lock().expect("installation acquisition poisoned");
-            *slot = None;
+            let mut slot = self.state.lock().expect("installation acquisition poisoned");
+            slot.active = None;
             if *stop.borrow() {
                 Ok(Reply::Cancelled)
+            } else if let Err(issue) = solution {
+                let profile = snapshot.profile();
+                if issue.code == DiagnosticCode::DependencyMissing
+                    && issue.details.recovery.is_some()
+                    && let Some(package) = issue.package.clone()
+                    && !profile.installed.contains_key(&package)
+                    && !profile.installation_lock.packages.contains_key(&package)
+                    && !profile.installation_lock.source_pins.contains_key(&package)
+                    && !draft.session.sources.contains_key(&package)
+                    && self.index.as_ref().and_then(|index| index.lookup(&package)).is_none()
+                {
+                    let has_options = !draft.optional.is_empty();
+                    slot.pending = Some(Pending {
+                        plan,
+                        baseline: profile.clone(),
+                        missing: Some(package.clone()),
+                        draft,
+                    });
+                    Ok(Reply::SourceNeeded {
+                        plan,
+                        package,
+                        has_options,
+                        issue,
+                    })
+                } else {
+                    Err(issue)
+                }
             } else {
+                let baseline = snapshot.profile().clone();
                 solution
                     .and_then(|solution| manager.plan_installation(epoch, snapshot, solution))
-                    .map(|review| Reply::Plan {
-                        review: Box::new(review),
+                    .map(|review| {
+                        if review.items.iter().any(|row| !row.optional.is_empty()) {
+                            slot.pending = Some(Pending {
+                                plan,
+                                baseline,
+                                missing: None,
+                                draft,
+                            });
+                        }
+                        Reply::Plan {
+                            review: Box::new(review),
+                        }
                     })
             }
         };
         notify(match &result {
-            Ok(Reply::Plan { .. }) => Phase::AwaitingReview,
+            Ok(Reply::Plan { .. } | Reply::SourceNeeded { .. }) => Phase::AwaitingReview,
             Ok(_) => Phase::Cancelled,
             Err(_) => Phase::Failed,
         });

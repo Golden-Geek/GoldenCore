@@ -41,7 +41,7 @@ impl PackageProvenance {
 
 /// One version per ID, including manually disabled roots. The map key supplies
 /// the ID. Each incoming edge retains its own requested range and source.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LockedPackage {
     pub version: PackageVersion,
@@ -122,6 +122,10 @@ impl InstallationLock {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum InstallTarget {
     LocalFile {},
+    Installed {
+        selection: PackageSelection,
+        promote: bool,
+    },
     Official {
         package: PackageId,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,6 +196,8 @@ pub enum InstallAction {
 #[serde(rename_all = "camelCase")]
 pub struct InstallPlanItem {
     pub name: String,
+    /// Optional edges that the user can add to this review.
+    pub optional: Vec<PackageDependency>,
     pub selection: PackageSelection,
     pub version: PackageVersion,
     pub previous_version: Option<PackageVersion>,
@@ -205,17 +211,73 @@ pub struct InstallPlanItem {
     pub approved: BTreeSet<PermissionScope>,
 }
 
+/// Amend one local acquisition without sending archives or grants through the UI.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum InstallRevision {
+    Optional {
+        consumer: PackageId,
+        package: PackageId,
+        selected: bool,
+    },
+    Source {
+        package: PackageId,
+        url: GitRepository,
+    },
+    RequiredOnly,
+}
+
 /// Read-only projection. A commit accepts only the reference and scoped approvals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallPlanReview {
     pub plan: InstallPlanRef,
     pub target: PackageId,
+    pub removal: Option<RemovalImpact>,
     pub helpers: Vec<crate::native_helper::NativeHelperTrust>,
     pub expires_at_ms: WireCounter,
     pub phase: InstallPlanPhase,
     pub items: Vec<InstallPlanItem>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// One consumer-first preview. Cascade and cleanup each require explicit consent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalImpact {
+    pub package: PackageId,
+    pub disable_only: bool,
+    pub cascade: bool,
+    pub remove_orphans: bool,
+    pub entries: Vec<RemovalEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalEntry {
+    pub package: PackageId,
+    pub version: Option<PackageVersion>,
+    pub required_by: BTreeSet<PackageId>,
+    pub enabled: bool,
+    pub direct: bool,
+    pub pinned: bool,
+    pub project: bool,
+    pub orphan: bool,
+}
+
+impl RemovalImpact {
+    pub fn needs_cascade(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| !entry.orphan && entry.package != self.package)
+    }
+
+    pub fn changes(&self) -> impl Iterator<Item = &PackageId> {
+        self.entries
+            .iter()
+            .filter(|entry| !entry.orphan || self.remove_orphans)
+            .map(|entry| &entry.package)
+    }
 }
 
 /// Sent only to the local window that requested the operation.

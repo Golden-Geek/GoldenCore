@@ -48,6 +48,10 @@ impl<T: Send> Frame<T> {
                 .max()
         });
         let repair = matches!(input.target, InstallTarget::Repair { .. });
+        let installed_digest = match target {
+            Some(InstallTarget::Installed { selection, .. }) => Some(selection.digest),
+            _ => None,
+        };
         let fixed = if lock.is_some_and(|l| l.pinned) || repair {
             preferred
         } else {
@@ -61,6 +65,11 @@ impl<T: Send> Frame<T> {
                 | InstallTarget::Update { version, .. },
             ) => version.clone(),
             Some(InstallTarget::LocalFile {}) => input.local.map(|a| a.manifest().version.clone()),
+            Some(InstallTarget::Installed { selection, .. }) => input
+                .installed
+                .iter()
+                .find(|a| a.digest() == selection.digest)
+                .map(|a| a.manifest().version.clone()),
             _ => None,
         };
         let latest = matches!(
@@ -129,6 +138,9 @@ impl<T: Send> Frame<T> {
         }
         for artifact in installed {
             let digest = artifact.digest();
+            if installed_digest.is_some_and(|selected| selected != digest) {
+                continue;
+            }
             let version = &artifact.manifest().version;
             // Only reuse bytes that a signed index has actually attested to.
             if matches!(frame.origin, Some(PackageProvenance::Official { .. }))
@@ -148,7 +160,8 @@ impl<T: Send> Frame<T> {
                 frame.push_local(artifact);
             }
         }
-        frame.remote = frame.origin.as_ref().and_then(PackageProvenance::repository).is_some()
+        frame.remote = installed_digest.is_none()
+            && frame.origin.as_ref().and_then(PackageProvenance::repository).is_some()
             && !(fixed.is_some() && !frame.remaining.is_empty());
         // Ordinary dependencies need no network lookup when installed bytes work.
         // An explicitly requested latest release competes on version first.

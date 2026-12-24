@@ -102,6 +102,18 @@ pub trait ProjectLifecycle: ProjectNode + From<Folder> + From<DashboardNode> {
         Ok(())
     }
 
+    /// Additional package references stored by an application, beyond Golden
+    /// authored types, project decisions and modifiers. Used to protect dependencies
+    /// during cleanup. Project references never grant installation authority.
+    fn project_extension_packages(
+        _engine: &Engine<Self>,
+    ) -> ContractResult<std::collections::BTreeSet<crate::extensions::PackageId>>
+    where
+        Self: Sized,
+    {
+        Ok(Default::default())
+    }
+
     /// Reads the ordered, enabled modifier choices from the application's authored Golden nodes.
     /// Called on the control actor before decision dispatch and registry publication.
     fn extension_modifier_selections(

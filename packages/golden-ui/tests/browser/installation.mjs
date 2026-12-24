@@ -58,6 +58,20 @@ try {
 	await review.locator('summary').first().click();
 	assert.equal(await review.getByRole('checkbox').count(), 0);
 	await review.locator('summary').first().click();
+	const optional = review.getByRole('checkbox', { name: /Include optional dependency lab.extra/ });
+	assert.equal(await optional.isChecked(), false);
+	await optional.click();
+	await button('Use required packages only').click();
+	await optional.waitFor();
+	assert.equal(await optional.isChecked(), false);
+	await optional.click();
+	await page.getByLabel('Git URL for lab.extra').fill('https://code.example.test/extra');
+	await button('Verify source').click();
+	await optional.waitFor();
+	assert.ok(await optional.isChecked());
+	assert.equal(await review.locator('summary').count(), 4);
+	assert.match(await review.innerText(), /code.example.test\/extra/);
+	assert.equal((await calls('reviseInstall')).at(-1).plan.id, 'missing');
 	await button('Decline').click();
 	await review.waitFor({ state: 'detached' });
 	assert.equal((await calls('commitPlan')).length, 0);
@@ -70,7 +84,7 @@ try {
 	await page.getByText('2 requests · 2.0 KiB received').waitFor();
 	assert.equal((await calls('planInstall'))[1].target.version, '2.0.0-rc.1');
 	await button('Cancel installation').click();
-	await page.getByText('Installation cancelled.').waitFor();
+	await page.getByText('Changes cancelled.').waitFor();
 	assert.equal((await calls('cancelPlan')).length, 2);
 	assert.equal((await calls('commitPlan')).length, 0);
 	await button('Install from File…').click();
@@ -110,9 +124,53 @@ try {
 			['lab.add', [], false]
 		]
 	);
+	await page.goto(page.url() + '?managed');
+	await button('Review update to 2.0.0').click();
+	await review.waitFor();
+	assert.deepEqual((await calls('planInstall'))[0].target, {
+		kind: 'update',
+		package: 'lab.add',
+		version: '2.0.0'
+	});
+	await button('Decline').click();
+	await button('Details for core').click();
+	await button('Repair missing dependencies…').click();
+	await review.waitFor();
+	assert.deepEqual((await calls('planInstall'))[1].target, { kind: 'repair', package: 'lab.core' });
+	await button('Decline').click();
+	await button('Keep as direct installation…').click();
+	await review.waitFor();
+	assert.equal((await calls('planInstall'))[2].target.promote, true);
+	await button('Decline').click();
+	await button('Disable').click();
+	assert.ok(await button('Disable 2 extensions').isDisabled());
+	await button('Cancel changes').click();
+	await button('Remove core').click();
+	const removal = page.getByRole('region', { name: 'Review affected extensions' });
+	await removal.waitFor();
+	assert.ok(await button('Remove 2 extensions').isDisabled());
+	assert.equal(await removal.getByText('Keep', { exact: true }).count(), 1);
+	await removal.getByRole('checkbox', { name: /dependent extension first/ }).check();
+	await button('Remove 2 extensions').waitFor();
+	assert.ok(await button('Remove 2 extensions').isEnabled());
+	await removal.getByRole('checkbox', { name: /unused dependencies/ }).check();
+	await button('Remove 3 extensions').waitFor();
+	assert.deepEqual(await removal.locator('li strong').allTextContents(), [
+		'lab.add',
+		'lab.core',
+		'lab.base'
+	]);
+	assert.equal((await calls('commitPlan')).length, 0);
+	if (process.env.GOLDEN_REMOVAL_SCREENSHOT)
+		await page.screenshot({ path: process.env.GOLDEN_REMOVAL_SCREENSHOT });
+	await button('Remove 3 extensions').click();
+	await page.getByText('Selected extensions removed.').waitFor();
+	assert.deepEqual(await calls('commitPlan'), [
+		{ kind: 'commitPlan', plan: { id: 'removal-4', epoch: '5' }, approvals: [], native: [] }
+	]);
 	assert.deepEqual(errors, []);
 	console.log(
-		'Installation review passed for official, Git and local requests, shared edges, cancellation and scoped consent.'
+		'Installation, update, repair, promotion, disable, cascade and orphan choices passed.'
 	);
 } finally {
 	await browser?.close();

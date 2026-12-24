@@ -18,6 +18,7 @@ pub struct InstallationSnapshot {
 /// An immutable, locally approved candidate. Only the exact reviewed archives
 /// and scopes can be carried across the publication boundary.
 pub struct ApprovedInstallation {
+    withdrawn: BTreeSet<PackageId>,
     stamp: ContentDigest,
     profile: PackageProfile,
     artifacts: Vec<PackageArtifact>,
@@ -38,6 +39,11 @@ impl Profile {
     }
 
     pub(super) fn apply_installation(&mut self, next: PackageProfile) {
+        for (id, digests) in &self.installed {
+            if !next.installed.contains_key(id) {
+                self.garbage.extend(digests);
+            }
+        }
         self.installed = next.installed;
         self.repositories = next.repositories;
         self.installation_lock = next.installation_lock;
@@ -134,6 +140,64 @@ impl InstallationSnapshot {
         &self.artifacts
     }
 
+    /// Recompute the exact affected set before deriving the next durable profile.
+    pub fn approve_removal(
+        &self,
+        impact: &crate::RemovalImpact,
+        project: &BTreeSet<PackageId>,
+    ) -> ContractResult<ApprovedInstallation> {
+        if self.review_removal(
+            &impact.package,
+            impact.disable_only,
+            impact.cascade,
+            impact.remove_orphans,
+            project,
+        )? != *impact
+        {
+            return Err(stale());
+        }
+        if !impact.cascade && impact.needs_cascade() {
+            return Err(store_error(
+                DiagnosticCode::Conflict,
+                "Review the dependent packages and approve the cascade.",
+            ));
+        }
+        let withdrawn: BTreeSet<_> = impact.changes().cloned().collect();
+        let mut next = self.profile.clone();
+        for id in &withdrawn {
+            next.enabled.remove(id);
+            if !impact.disable_only {
+                next.installed.remove(id);
+                next.repositories.remove(id);
+                next.installation_lock.packages.remove(id);
+                next.grants.remove_package(id);
+            }
+        }
+        if !impact.disable_only {
+            // Only optional links can cross the removal boundary. Keep explicit
+            // source mappings, which can outlive an installed revision.
+            for entry in next.installation_lock.packages.values_mut() {
+                entry
+                    .dependencies
+                    .retain(|edge| !edge.optional || !withdrawn.contains(&edge.id));
+            }
+            next.installation_lock.check()?;
+        }
+        let artifacts = self
+            .artifacts
+            .iter()
+            .filter(|a| next.enabled.get(&a.manifest().id) == Some(&a.digest()))
+            .cloned()
+            .collect();
+        Ok(ApprovedInstallation {
+            withdrawn,
+            profile: next,
+            artifacts,
+            stamp: self.stamp,
+            available: self.artifacts.iter().map(PackageArtifact::digest).collect(),
+        })
+    }
+
     fn disabled(&self, id: &PackageId) -> bool {
         !self.profile.enabled.contains_key(id)
             && (self.profile.installation_lock.packages.contains_key(id) || self.profile.installed.contains_key(id))
@@ -174,6 +238,16 @@ impl InstallationSnapshot {
                 };
                 InstallPlanItem {
                     name: manifest.name.clone(),
+                    optional: manifest
+                        .dependencies
+                        .iter()
+                        .filter(|edge| {
+                            edge.optional
+                                && !previous
+                                    .is_some_and(|p| p.dependencies.iter().any(|d| d.optional && d.id == edge.id))
+                        })
+                        .cloned()
+                        .collect(),
                     selection: artifact.into(),
                     version: manifest.version.clone(),
                     previous_version,
@@ -272,6 +346,7 @@ impl InstallationSnapshot {
         next.installation_lock.check()?;
         solution.admit(host, builtins, &next.grants)?;
         Ok(ApprovedInstallation {
+            withdrawn: BTreeSet::new(),
             profile: next,
             artifacts: solution.artifacts().to_vec(),
             stamp: self.stamp,
@@ -281,6 +356,10 @@ impl InstallationSnapshot {
 }
 
 impl ApprovedInstallation {
+    pub fn withdrawn(&self) -> &BTreeSet<PackageId> {
+        &self.withdrawn
+    }
+
     pub fn profile(&self) -> &PackageProfile {
         &self.profile
     }

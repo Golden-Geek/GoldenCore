@@ -237,12 +237,38 @@ impl PackageStore {
             ));
         }
         if let Some(revisions) = profile.installed.remove(package) {
+            if profile
+                .installation_lock
+                .packages
+                .values()
+                .any(|p| p.dependencies.iter().any(|edge| edge.id == *package && !edge.optional))
+            {
+                return Err(store_error(
+                    DiagnosticCode::Conflict,
+                    "Review the dependent packages before removal.",
+                ));
+            }
+            profile.installation_lock.packages.remove(package);
+            for entry in profile.installation_lock.packages.values_mut() {
+                entry.dependencies.retain(|edge| edge.id != *package);
+            }
             profile.repositories.remove(package);
             profile.grants.remove_package(package);
             profile.garbage.extend(revisions);
             self.write_profile(&profile)?;
         }
-        if profile.garbage.is_empty() {
+        self.collect_locked(&mut profile)
+    }
+
+    /// Collect unreferenced archives only after the runtime has retired their workers.
+    pub fn collect_retired_archives(&self) -> ContractResult<()> {
+        let _lock = self.lock()?;
+        let mut profile = self.read_profile()?;
+        self.collect_locked(&mut profile)
+    }
+
+    fn collect_locked(&self, profile: &mut Profile) -> ContractResult<()> {
+        if profile.garbage.is_empty() || profile.pending.is_some() {
             return Ok(());
         }
         if self.content.canonicalize().map_err(store_io)? != self.content {
@@ -267,7 +293,7 @@ impl PackageStore {
             }
         }
         profile.garbage.clear();
-        self.write_profile(&profile)
+        self.write_profile(profile)
     }
 
     pub fn profile(&self) -> ContractResult<PackageProfile> {

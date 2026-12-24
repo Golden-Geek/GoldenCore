@@ -20,6 +20,7 @@
 	import type { Diagnostic } from '../../generated/extension_contracts/Diagnostic';
 	import ExtensionRegistry from './ExtensionRegistry.svelte';
 	import ExtensionInstallReview from './ExtensionInstallReview.svelte';
+	import ExtensionRemovalReview from './ExtensionRemovalReview.svelte';
 	import OfficialExtensions from './OfficialExtensions.svelte';
 	import type { InstallTarget } from '../../generated/extension_contracts/InstallTarget';
 	import type { InstallPlanReview } from '../../generated/extension_contracts/InstallPlanReview';
@@ -75,6 +76,9 @@
 	let busy = $state(false);
 	let official = $state<Extract<ExtensionManagerReply, { kind: 'officialCatalog' }> | null>(null);
 	let plan = $state<InstallPlanReview | null>(null);
+	let sourceNeeded = $state<Extract<ExtensionManagerReply, { kind: 'sourceNeeded' }> | null>(null);
+	let sourceUrl = $state('');
+	const reviewing = $derived(!!plan || !!sourceNeeded);
 	let progress = $state<InstallProgress | null>(null);
 	let installing = $state(false);
 	let cancelling = $state(false);
@@ -108,6 +112,10 @@
 			: kind.replace(/[A-Z]/g, (letter) => ' ' + letter.toLowerCase()) + ' · ' + scope;
 
 	const duration = $derived(prefersReducedMotion.current ? 0 : 185);
+	const hasRepositories = $derived(
+		Object.keys(status?.repositories ?? {}).length > 0 ||
+			Object.values(status?.locked ?? {}).some((record) => record.provenance.kind === 'official')
+	);
 	const packages = $derived.by(() => {
 		const byPackage = new Map<string, ExtensionListing[]>();
 		for (const listing of listings) {
@@ -119,7 +127,8 @@
 		}
 		return Object.entries(status?.installed ?? {}).map(([id, digests]) => {
 			const releases = byPackage.get(id) ?? [];
-			const currentDigest = status?.desiredEnabled[id];
+			const locked = status?.locked?.[id];
+			const currentDigest = status?.desiredEnabled[id] ?? locked?.digest;
 			const current = releases.find(({ selection }) => selection.digest === currentDigest);
 			const preferred = current ?? releases[0];
 			// The host returns releases in SemVer precedence order, ignoring build metadata.
@@ -130,6 +139,8 @@
 					: undefined;
 			return {
 				id,
+				locked,
+				missing: !preferred || (!!currentDigest && !current),
 				preferred,
 				defaultDigest:
 					currentDigest && digests.includes(currentDigest)
@@ -142,14 +153,14 @@
 						.map((digest) => ({ digest, version: null }))
 				],
 				update,
-				repository: status?.repositories?.[id],
+				repository: status?.repositories?.[id] || locked?.provenance.kind === 'official',
 				repositoryUpdate: repositoryUpdates.find((release) => release.package === id),
 				words: extensionSearchIndex(id, releases),
 				state: status?.active[id]
 					? status.active[id].origin.kind === 'development'
 						? ('Development' as const)
 						: ('Active' as const)
-					: currentDigest
+					: status?.desiredEnabled[id]
 						? ('Unavailable' as const)
 						: ('Disabled' as const)
 			};
@@ -271,7 +282,7 @@
 	}
 
 	async function checkRepositoryUpdates(manual = false) {
-		if (!Object.keys(status?.repositories ?? {}).length || repositoryCheck) return;
+		if (!hasRepositories || repositoryCheck) return;
 		repositoryCheck = true;
 		repositoryMessage = '';
 		repositoryIssues = [];
@@ -346,11 +357,15 @@
 	}
 
 	async function installation(
-		request: Extract<ExtensionManagerRequest, { kind: 'planInstall' }> | Commit
+		request: Extract<ExtensionManagerRequest, { kind: 'planInstall' | 'reviseInstall' }> | Commit
 	) {
 		if (busy || cancelling) return;
 		const version = ++operationVersion;
 		busy = installing = true;
+		if (request.kind === 'reviseInstall') {
+			plan = null;
+			sourceNeeded = null;
+		}
 		failure = null;
 		message = '';
 		confirmation = null;
@@ -367,6 +382,7 @@
 			});
 			if (reply.kind === 'status') {
 				const target = plan?.target;
+				const removal = plan?.removal;
 				plan = null;
 				clearSelection();
 				showRepositoryForm = false;
@@ -374,10 +390,27 @@
 				view = 'installed';
 				keepStatus(reply.status);
 				development = reply.development;
-				message = target ? target + ' and its dependencies are active.' : 'Installation complete.';
+				message = removal
+					? removal.disableOnly
+						? 'Selected extensions disabled.'
+						: 'Selected extensions removed.'
+					: target
+						? target + ' and its dependencies are active.'
+						: 'Installation complete.';
+				catalogKey = '';
+				repositoryUpdates = repositoryUpdates.filter(
+					(r) =>
+						reply.status.installed[r.package] &&
+						reply.status.locked?.[r.package]?.version !== r.version &&
+						r.package !== target
+				);
+				repositoryIssues = repositoryIssues.filter((issue) => issue.package !== target);
 				await syncCatalog();
 			} else if (reply.kind === 'plan' && !(await cancelResult)) {
 				plan = reply.review;
+			} else if (reply.kind === 'sourceNeeded' && !(await cancelResult)) {
+				sourceUrl = '';
+				sourceNeeded = reply;
 			}
 		} catch (error) {
 			if (!(await cancelResult)) {
@@ -397,19 +430,21 @@
 	}
 
 	async function cancelInstallation() {
-		const reference = plan?.plan ?? progress?.plan;
+		const reference = progress?.plan ?? plan?.plan ?? sourceNeeded?.plan;
 		if (!reference || cancelling || progress?.phase === 'confirming') return;
 		cancelling = true;
 		cancelResult = invokeManager({ kind: 'cancelPlan', plan: reference }).then(
 			() => {
 				plan = null;
-				message = 'Installation cancelled.';
+				sourceNeeded = null;
+				message = 'Changes cancelled.';
 				return true;
 			},
 			(error) => {
 				// A concurrent cutover owns the final outcome.
 				if (!installing) {
 					plan = null;
+					sourceNeeded = null;
 					failure = diagnostic(error);
 				}
 				return false;
@@ -430,6 +465,10 @@
 		try {
 			const reply = await invokeManager(request);
 			switch (reply.kind) {
+				case 'plan':
+					plan = reply.review;
+					body.scrollTop = 0;
+					break;
 				case 'officialCatalog':
 					official = reply;
 					break;
@@ -520,8 +559,7 @@
 	}
 
 	function activate(next: PackageSelection) {
-		if (!status) return;
-		void run({ kind: 'activate', selection: next, epoch: status.epoch });
+		install({ kind: 'installed', selection: next, promote: false });
 	}
 
 	async function revealCard(id: string) {
@@ -561,11 +599,13 @@
 		confirmationTrigger?.focus();
 	}
 
-	function requestRemoval(packageId: string, name: string) {
-		void confirm({
-			request: { kind: 'remove', package: packageId },
-			label: 'Remove Extension',
-			question: `Remove all installed revisions of ${name}?`
+	function requestRemoval(packageId: string, disableOnly = false) {
+		void run({
+			kind: 'planRemove',
+			package: packageId,
+			disableOnly,
+			cascade: false,
+			removeOrphans: false
 		});
 	}
 
@@ -588,7 +628,7 @@
 		const timer = setInterval(() => void refresh(), 1200);
 		return () => {
 			clearInterval(timer);
-			if (plan || progress) void cancelInstallation();
+			if (reviewing || progress) void cancelInstallation();
 		};
 	});
 </script>
@@ -599,7 +639,7 @@
 	aria-busy={busy}
 	oncancel={(event) => {
 		event.preventDefault();
-		if (plan || installing) void cancelInstallation();
+		if (installing || (reviewing && !busy)) void cancelInstallation();
 		else if (!busy) {
 			if (confirmation) dismissConfirmation();
 			else close();
@@ -613,14 +653,15 @@
 		<button
 			type="button"
 			disabled={busy || cancelling}
-			onclick={() => (plan ? cancelInstallation() : close())}>{plan ? 'Cancel' : 'Close'}</button>
+			onclick={() => (reviewing ? cancelInstallation() : close())}
+			>{reviewing ? 'Cancel' : 'Close'}</button>
 	</header>
 	<div class="toolbar view-switch" role="group" aria-label="Extension manager view">
 		{#each views as item (item.id)}
 			<button
 				type="button"
 				aria-pressed={view === item.id}
-				disabled={busy || !!plan || cancelling}
+				disabled={busy || reviewing || cancelling}
 				onclick={() => chooseView(item.id)}>{item.label}</button>
 		{/each}
 	</div>
@@ -644,9 +685,61 @@
 						onclick={cancelInstallation}>Cancel installation</button>
 				{/if}
 			</div>
+		{:else if sourceNeeded}
+			{@const missing = sourceNeeded}
+			<h3>Choose a source for {missing.package}</h3>
+			<p class="notice">{missing.issue.message}</p>
+			<p class="notice">
+				The publisher is unverified. The host checks the package ID and saves this mapping only if
+				you approve the installation.
+			</p>
+			<form
+				class="toolbar repository-form"
+				onsubmit={(event) => {
+					event.preventDefault();
+					void installation({
+						kind: 'reviseInstall',
+						plan: missing.plan,
+						revision: { kind: 'source', package: missing.package, url: sourceUrl.trim() }
+					});
+				}}>
+				<input
+					type="url"
+					required
+					pattern="https://.+"
+					maxlength="2048"
+					placeholder="https://github.com/owner/repository"
+					aria-label={'Git URL for ' + missing.package}
+					bind:value={sourceUrl}
+					disabled={cancelling} />
+				<button type="submit" disabled={cancelling || !sourceUrl.trim()}>Verify source</button>
+				{#if missing.hasOptions}
+					<button
+						type="button"
+						disabled={cancelling}
+						onclick={() =>
+							installation({
+								kind: 'reviseInstall',
+								plan: missing.plan,
+								revision: { kind: 'requiredOnly' }
+							})}>Use required packages only</button>
+				{/if}
+				<button type="button" disabled={cancelling} onclick={cancelInstallation}
+					>Cancel changes</button>
+			</form>
+		{:else if plan?.removal}
+			<ExtensionRemovalReview
+				review={plan}
+				impact={plan.removal}
+				busy={busy || cancelling}
+				stale={!!status && status.epoch !== plan.plan.epoch}
+				revise={run}
+				commit={installation}
+				cancel={cancelInstallation} />
 		{:else if plan}
 			<ExtensionInstallReview
 				review={plan}
+				revise={installation}
 				stale={cancelling || (!!status && status.epoch !== plan.plan.epoch)}
 				commit={installation}
 				cancel={cancelInstallation}
@@ -692,7 +785,7 @@
 						disabled={busy}
 						aria-expanded={showRepositoryForm}
 						onclick={toggleRepositoryForm}>Install from Git URL…</button>
-					{#if Object.keys(status?.repositories ?? {}).length}
+					{#if hasRepositories}
 						<button
 							type="button"
 							disabled={busy || repositoryCheck}
@@ -773,13 +866,15 @@
 						{@const latest = card.update}
 						{@const remote = card.repositoryUpdate}
 						{@const version = preferred?.version}
-						{@const action = remote
-							? `Review update to ${remote.version}`
-							: latest
-								? `Update to ${latest.version}`
-								: version
-									? `${card.state === 'Disabled' ? 'Enable' : 'Manage'} ${version}`
-									: 'Review'}
+						{@const action = card.missing
+							? 'Repair'
+							: remote
+								? `Review update to ${remote.version}`
+								: latest
+									? `Update to ${latest.version}`
+									: version
+										? `${card.state === 'Disabled' ? 'Enable' : 'Manage'} ${version}`
+										: 'Review'}
 						<article
 							class="package-card"
 							data-extension-id={card.id}
@@ -795,9 +890,13 @@
 								{action}
 								toggle={() => toggleCard(card.id, card.defaultDigest)}
 								choose={() => {
+									if (card.missing) {
+										install({ kind: 'repair', package: card.id });
+										return;
+									}
 									if (remote) {
-										void run({
-											kind: 'downloadRepositoryUpdate',
+										install({
+											kind: 'update',
 											package: card.id,
 											version: remote.version
 										});
@@ -807,7 +906,7 @@
 										package: card.id,
 										digest: card.defaultDigest
 									};
-									if (!card.repository && (latest || card.state === 'Disabled')) activate(next);
+									if (latest || card.state === 'Disabled') activate(next);
 									else {
 										inspect(next);
 										void revealCard(card.id);
@@ -815,7 +914,7 @@
 								}}
 								openWebsite={() =>
 									preferred && run({ kind: 'openWebsite', selection: preferred.selection })}
-								remove={() => requestRemoval(card.id, preferred?.name ?? card.id)} />
+								remove={() => requestRemoval(card.id)} />
 							<div id={'gc-extension-details-' + card.id}>
 								{#if expanded && selection}
 									<section
@@ -843,11 +942,41 @@
 													{/each}
 												</select>
 											</label>
+											{#if card.locked}
+												<span
+													>{card.locked.root ? 'Direct installation' : 'Dependency'}{card.locked
+														.pinned
+														? ' · Pinned'
+														: ''}</span>
+												{#if !card.locked.root && !card.missing}
+													<button
+														type="button"
+														disabled={busy}
+														onclick={() =>
+															install({
+																kind: 'installed',
+																selection: { package: card.id, digest: card.locked!.digest },
+																promote: true
+															})}>Keep as direct installation…</button>
+												{/if}
+											{/if}
+											<button
+												type="button"
+												disabled={busy}
+												onclick={() => install({ kind: 'repair', package: card.id })}
+												>Repair missing dependencies…</button>
+											{#if card.repository}
+												<button
+													type="button"
+													disabled={busy}
+													onclick={() => install({ kind: 'update', package: card.id })}
+													>Find compatible update…</button>
+											{/if}
 											{#if enabled}
 												<button
 													type="button"
 													disabled={busy}
-													onclick={() => run({ kind: 'disable', package: card.id })}>
+													onclick={() => requestRemoval(card.id, true)}>
 													Disable
 												</button>
 											{/if}

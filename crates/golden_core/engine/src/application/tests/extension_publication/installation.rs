@@ -11,6 +11,8 @@ use crate::extensions::{
 
 const REPO: &str = "https://packages.example.test/team/relay";
 
+mod removal;
+
 struct Graph {
     leaf: PackageArtifact,
     relay: PackageArtifact,

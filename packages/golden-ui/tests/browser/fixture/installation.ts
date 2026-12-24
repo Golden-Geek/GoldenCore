@@ -28,6 +28,7 @@ const official = {
 };
 const item = (name: string, requiredBy: Record<string, string>): InstallPlanItem => ({
 	name,
+	optional: [],
 	selection: { package: 'lab.' + name, digest: name[0].repeat(64) },
 	version: '1.2.0',
 	previousVersion: null,
@@ -51,6 +52,7 @@ const middle = item('core', { 'lab.add': '^1' });
 middle.provenance = { kind: 'git', url: 'https://code.example.test/core' };
 middle.permissions = [{ kind: 'file', scope: 'preview', required: true }];
 const leaf = item('add', {});
+leaf.optional = [{ id: 'lab.extra', range: '^1', optional: true, source: { kind: 'official' } }];
 leaf.permissions = [
 	{ kind: 'service', scope: 'assets', required: true },
 	{ kind: 'nativeHelper', scope: 'windows-x64', required: true },
@@ -69,6 +71,32 @@ const helper = {
 	}
 };
 let stop: (() => void) | undefined;
+const installed = [leaf, middle, base];
+const managed = location.search === '?managed';
+if (managed) {
+	status.installed = Object.fromEntries(
+		installed.map(({ selection }) => [selection.package, [selection.digest]])
+	);
+	status.desiredEnabled = Object.fromEntries(
+		installed.map(({ selection }) => [selection.package, selection.digest])
+	);
+	Object.assign(status, {
+		locked: Object.fromEntries(
+			installed.map((item) => [
+				item.selection.package,
+				{
+					digest: item.selection.digest,
+					version: item.version,
+					provenance: item.provenance,
+					root: item.direct ? '*' : null,
+					pinned: false,
+					dependencies: []
+				}
+			])
+		)
+	});
+}
+let revision = 0;
 
 Object.assign(window, { calls });
 mockIPC(async (command, args) => {
@@ -81,6 +109,51 @@ mockIPC(async (command, args) => {
 	switch (request.kind) {
 		case 'status':
 			return { kind: 'status', status, development: null };
+		case 'catalog':
+			return {
+				kind: 'catalog',
+				listings: installed.map((item) => ({
+					name: item.name,
+					selection: item.selection,
+					version: item.version
+				}))
+			};
+		case 'checkRepositoryUpdates':
+			return {
+				kind: 'repositoryUpdates',
+				updates: [{ package: 'lab.add', version: '2.0.0' }],
+				diagnostics: []
+			};
+		case 'review':
+			return { kind: 'review', review: null, screenshots: [] };
+		case 'planRemove': {
+			const index = installed.findIndex((item) => item.selection.package === request.package);
+			const entries = installed
+				.slice(0, request.disableOnly ? index + 1 : undefined)
+				.map((item, i) => ({
+					package: item.selection.package,
+					version: item.version,
+					direct: item.direct,
+					orphan: i > index,
+					enabled: true,
+					requiredBy: Object.keys(item.requiredBy),
+					pinned: false,
+					project: false
+				}));
+			return {
+				kind: 'plan',
+				review: {
+					plan: { ...plan, id: 'removal-' + ++revision },
+					target: request.package,
+					expiresAtMs: String(Date.now() + 900000),
+					items: [],
+					helpers: [],
+					diagnostics: [],
+					phase: 'awaitingReview',
+					removal: { ...request, entries }
+				}
+			};
+		}
 		case 'officialCatalog':
 			return {
 				kind: 'officialCatalog',
@@ -115,6 +188,32 @@ mockIPC(async (command, args) => {
 					diagnostics: []
 				}
 			};
+		case 'reviseInstall': {
+			const revision = request.revision;
+			if (revision.kind === 'optional' && revision.selected) {
+				return {
+					kind: 'sourceNeeded',
+					plan: { ...plan, id: 'missing' },
+					package: 'lab.extra',
+					hasOptions: true,
+					issue: { message: 'No source for lab.extra' }
+				};
+			}
+			const extra = item('extra', { 'lab.add': '^1' });
+			if (revision.kind === 'source') extra.provenance = { kind: 'git', url: revision.url };
+			return {
+				kind: 'plan',
+				review: {
+					plan: { ...plan, id: 'amended' },
+					phase: 'awaitingReview',
+					expiresAtMs: String(Date.now() + 900000),
+					target: leaf.selection.package,
+					items: revision.kind === 'source' ? [extra, base, middle, leaf] : [base, middle, leaf],
+					helpers: [helper],
+					diagnostics: []
+				}
+			};
+		}
 		case 'cancelPlan':
 			stop?.();
 			stop = undefined;

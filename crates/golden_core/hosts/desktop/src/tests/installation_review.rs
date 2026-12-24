@@ -21,6 +21,10 @@ golden_engine::define_node_enum!(
 impl ProjectLifecycle for TestNode {}
 
 fn fixture() -> (Installations, Server, PackageArtifact) {
+    releases(false)
+}
+
+fn releases(updates: bool) -> (Installations, Server, PackageArtifact) {
     let pack = |id: &str, dependencies: Value, permissions: Value| {
         PackageArtifact::pack(
             serde_json::from_value(json!({"format":"golden.package/1","sdkAbi":1,"id":id,
@@ -47,10 +51,28 @@ fn fixture() -> (Installations, Server, PackageArtifact) {
     );
     let signer = Ed25519KeyPair::from_seed_unchecked(&[12; 32]).unwrap();
     let keys = [signer.public_key().as_ref().try_into().unwrap()];
-    let payload = json!({"format":"golden.catalog/1","sequence":1,"publishedAt":10,"expiresAt":4102444800u64,
+    let mut archives = BTreeMap::new();
+    let mut rows = Vec::new();
+    for version in if updates {
+        vec!["1.0.0", "1.1.0", "2.0.0"]
+    } else {
+        vec!["1.0.0"]
+    } {
+        let mut manifest = base.manifest().clone();
+        manifest.version = version.parse().unwrap();
+        let archive = PackageArtifact::pack(manifest, BTreeMap::new(), ArchiveLimits::MAXIMUM).unwrap();
+        let path = format!("/base-{version}.golden-extension");
+        rows.push(
+            json!({"manifest":archive.manifest(),"size":archive.archive_bytes().len(),
+            "url":format!("https://catalog.example.test{path}"),"sha256":archive.digest(),"withdrawn":false}),
+        );
+        archives.insert(path, archive.archive_bytes().to_vec());
+    }
+    let payload =
+        json!({"format":"golden.catalog/1","sequence":if updates {2}else{1},"publishedAt":10,"expiresAt":4102444800u64,
         "packages":[{"id":"example.base","publisher":"Studio","repository":"https://code.example.test/team/base",
-        "releases":[{"manifest":base.manifest(),"size":base.archive_bytes().len(),"url":"https://catalog.example.test/base.golden-extension",
-            "sha256":base.digest(),"withdrawn":false}]}]}).to_string();
+        "releases":rows}]})
+        .to_string();
     let envelope =
         json!({"payload":STANDARD.encode(&payload),"signature":STANDARD.encode(signer.sign(payload.as_bytes()))})
             .to_string();
@@ -62,8 +84,7 @@ fn fixture() -> (Installations, Server, PackageArtifact) {
             "/example/package/releases/download/v1.0.0/package.golden-extension" => leaf.archive_bytes().to_vec(),
             INDEX => index(&middle).to_string().into_bytes(),
             FILE => middle.archive_bytes().to_vec(),
-            "/base.golden-extension" => base.archive_bytes().to_vec(),
-            _ => return None,
+            _ => return archives.get(path).cloned(),
         })
     });
     (Installations::new(Some(official)), server, local)
@@ -76,6 +97,255 @@ fn runtime(dir: &tempfile::TempDir) -> ProductionRuntime<TestNode> {
         Some(PackageStore::open(dir.path(), ArchiveLimits::default()).unwrap()),
     )
     .unwrap()
+}
+
+#[test]
+fn optional_source_is_private_until_approved_and_reuses_the_original_local_archive() {
+    use golden_engine::extensions::{InstallPlanRef, InstallRevision as Revision};
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(dir.path(), ArchiveLimits::default()).unwrap();
+    let runtime = runtime(&dir);
+    let (plans, server, _) = fixture();
+    let local = PackageArtifact::pack(
+        serde_json::from_value(json!({
+            "format":"golden.package/1","sdkAbi":1,"id":"example.optional","version":"1.0.0","name":"Optional",
+            "dependencies":[{"id":"example.middle","range":"^1","optional":true}]
+        }))
+        .unwrap(),
+        Default::default(),
+        ArchiveLimits::MAXIMUM,
+    )
+    .unwrap();
+    let file = dir.path().join("chosen.golden-extension");
+    let middle: PackageId = "example.middle".parse().unwrap();
+    let observe: Observer = Arc::new(|_| {});
+    let start = || {
+        std::fs::write(&file, local.archive_bytes()).unwrap();
+        let Reply::Plan { review } = plans
+            .acquire(
+                &runtime,
+                InstallTarget::LocalFile {},
+                Some(file.clone()),
+                server.session(Default::default()),
+                observe.clone(),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(review.items.len(), 1);
+        assert_eq!(review.items[0].optional[0].id, middle);
+        review.plan
+    };
+    let toggle = |plan: InstallPlanRef, selected| {
+        plans
+            .revise(
+                &runtime,
+                plan,
+                Revision::Optional {
+                    consumer: local.manifest().id.clone(),
+                    package: middle.clone(),
+                    selected,
+                },
+                observe.clone(),
+            )
+            .unwrap()
+    };
+    let request = |plan| {
+        let Reply::SourceNeeded {
+            plan: next,
+            package,
+            has_options: true,
+            ..
+        } = toggle(plan, true)
+        else {
+            panic!()
+        };
+        assert_eq!(package, middle);
+        assert_ne!(plan, next);
+        assert!(runtime.extensions().review_installation(plan).is_err());
+        next
+    };
+    let source = |plan, url: &str| {
+        plans.revise(
+            &runtime,
+            plan,
+            Revision::Source {
+                package: middle.clone(),
+                url: url.parse().unwrap(),
+            },
+            observe.clone(),
+        )
+    };
+    let missing = request(start());
+    let Reply::Plan { review } = plans
+        .revise(&runtime, missing, Revision::RequiredOnly, observe.clone())
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(review.items.len(), 1);
+    let missing = request(review.plan);
+    assert!(source(missing, GITHUB).is_err());
+    assert!(store.profile().unwrap().installed.is_empty());
+    let missing = request(start());
+    let Reply::Plan { review } = source(missing, GIT).unwrap() else {
+        panic!()
+    };
+    assert_eq!(review.items.len(), 3);
+    assert_eq!(review.items.last().unwrap().selection.digest, local.digest());
+    assert!(store.profile().unwrap().installation_lock.is_empty());
+    let Reply::Plan { review } = toggle(review.plan, false) else {
+        panic!()
+    };
+    assert_eq!(review.items.len(), 1);
+    let Reply::Plan { review } = toggle(review.plan, true) else {
+        panic!()
+    };
+    assert_eq!(review.items.len(), 3);
+    let approvals = review
+        .items
+        .iter()
+        .map(|item| PackageApproval {
+            selection: item.selection.clone(),
+            reenable: false,
+            grants: item
+                .permissions
+                .iter()
+                .filter(|n| n.required)
+                .map(PermissionScope::from)
+                .collect(),
+        })
+        .collect();
+    commit(&runtime, review.plan, approvals, vec![], observe).unwrap();
+    let lock = store.profile().unwrap().installation_lock;
+    assert_eq!(lock.source_pins[&middle], GIT.parse().unwrap());
+    assert!(lock.packages[&local.manifest().id].dependencies[0].optional);
+}
+
+#[test]
+fn repair_reopens_the_lock_update_respects_consumers_and_promotion_protects_a_dependency() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(dir.path(), ArchiveLimits::default()).unwrap();
+    let current = runtime(&dir);
+    let (old, server, _) = fixture();
+    let stage = |plans: &Installations, server: &Server, target| {
+        plans.acquire(
+            &current,
+            target,
+            None,
+            server.session(Default::default()),
+            Arc::new(|_| {}),
+        )
+    };
+    let apply = |reply: Reply| {
+        let Reply::Plan { review } = reply else { panic!() };
+        let approvals = review
+            .items
+            .iter()
+            .map(|item| PackageApproval {
+                selection: item.selection.clone(),
+                reenable: false,
+                grants: item
+                    .permissions
+                    .iter()
+                    .filter(|n| n.required)
+                    .map(PermissionScope::from)
+                    .collect(),
+            })
+            .collect();
+        commit(&current, review.plan, approvals, vec![], Arc::new(|_| {})).unwrap()
+    };
+    let first = apply(
+        stage(
+            &old,
+            &server,
+            InstallTarget::Git {
+                url: GITHUB.parse().unwrap(),
+                version: None,
+            },
+        )
+        .unwrap(),
+    );
+    let base: PackageId = "example.base".parse().unwrap();
+    let leaf: PackageId = "example.leaf".parse().unwrap();
+    let before = store.profile().unwrap();
+    let archive = dir
+        .path()
+        .join("content")
+        .join(format!("{}.golden-extension", first.locked[&base].digest));
+    std::fs::remove_file(&archive).unwrap();
+    let (new, server, _) = releases(true);
+    let repair = stage(&new, &server, InstallTarget::Repair { package: leaf.clone() }).unwrap();
+    assert!(!archive.exists());
+    let restored = apply(repair);
+    assert!(archive.exists());
+    assert_eq!(store.profile().unwrap(), before);
+    let offered = new.official_updates(&restored);
+    assert_eq!(offered[0].version.to_string(), "2.0.0");
+    let issue = stage(
+        &new,
+        &server,
+        InstallTarget::Update {
+            package: base.clone(),
+            version: Some(offered[0].version.clone()),
+        },
+    )
+    .unwrap_err();
+    assert!(issue.message.contains("example.middle"), "{issue}");
+    assert!(issue.message.contains("example.leaf"), "{issue}");
+    assert_eq!(store.profile().unwrap(), before);
+    let updated = apply(
+        stage(
+            &new,
+            &server,
+            InstallTarget::Update {
+                package: base.clone(),
+                version: None,
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(updated.locked[&base].version.to_string(), "1.1.0");
+    assert!(updated.locked[&base].root.is_none());
+    let promoted = apply(
+        new.plan(
+            &current,
+            InstallTarget::Installed {
+                selection: updated.active[&base].selection.clone(),
+                promote: true,
+            },
+            None,
+            true,
+            Arc::new(|_| {}),
+        )
+        .unwrap(),
+    );
+    assert!(promoted.locked[&base].root.is_some());
+    let manager = current.extensions();
+    let review = manager.plan_removal(&leaf, false, false, true).unwrap();
+    let after = manager
+        .commit(manager.prepare_installation(review.plan, &[], &[]).unwrap())
+        .unwrap();
+    assert_eq!(after.installed.len(), 1);
+    assert!(after.locked[&base].root.is_some());
+    assert_eq!(
+        runtime(&dir).extensions().status().active[&base].selection,
+        updated.active[&base].selection
+    );
 }
 
 #[test]
