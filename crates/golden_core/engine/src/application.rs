@@ -329,6 +329,7 @@ struct ProductionRuntimeInner<T: ProjectLifecycle> {
     next_project_generation: AtomicU64,
     next_extension_command: AtomicU64,
     extension_app_requests: Arc<crate::extensions::guest::RequestQuota>,
+    generation_sessions: Arc<crate::extensions::guest::RequestQuota>,
     latest_requested_project_generation: Arc<AtomicU64>,
     project_replacement_fault_hook: ProjectReplacementFaultHook,
     project_retirements: RetirementPool,
@@ -396,6 +397,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 next_project_generation: AtomicU64::new(ProjectGeneration::INITIAL.get() + 1),
                 next_extension_command: AtomicU64::new(1),
                 extension_app_requests: Arc::new(crate::extensions::guest::RequestQuota::new(8, 2 * 1024 * 1024)),
+                generation_sessions: Arc::new(crate::extensions::guest::RequestQuota::new(16, 0)),
                 latest_requested_project_generation: Arc::new(AtomicU64::new(ProjectGeneration::INITIAL.get())),
                 project_replacement_fault_hook: ProjectReplacementFaultHook::default(),
                 project_retirements: RetirementPool::new(
@@ -414,6 +416,12 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     /// Captures the immutable extension registry for this host.
     pub fn extension_registry(&self) -> Arc<crate::extensions::RegistrySnapshot> {
         self.inner.extensions.load_full()
+    }
+
+    pub(crate) fn reserve_generation(
+        &self,
+    ) -> crate::extensions::ContractResult<crate::extensions::guest::QuotaPermit> {
+        self.inner.generation_sessions.reserve(0)
     }
 
     pub(crate) fn extension_registry_ref(

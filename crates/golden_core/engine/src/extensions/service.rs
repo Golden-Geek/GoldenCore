@@ -98,6 +98,7 @@ pub(crate) struct PreparedService {
 /// A checked service method bound to the exact calling and publishing generations.
 #[derive(Clone)]
 pub struct PublishedServiceMethod {
+    pub(super) generation: Option<Arc<ai::RouteScope>>,
     key: ContractKey,
     method: LocalId,
     consumer: ExtensionLease,
@@ -446,6 +447,9 @@ struct ServiceFrame {
 
 impl ServiceFrame {
     fn check(&self) -> ContractResult<()> {
+        if let Some(scope) = &self.handle.generation {
+            scope.check(live_registry(&self.registry, &self.handle.key)?.as_ref())?;
+        }
         self.handle.consumer.check()?;
         self.handle.publisher.check()?;
         if let Some(parent) = &self.parent {
@@ -582,6 +586,9 @@ impl BehaviorServiceHost for GuestServiceHost {
         fields: Vec<String>,
     ) -> Result<BehaviorServiceHandle, Vec<u8>> {
         self.0.check().map_err(wire_error)?;
+        if self.0.handle.generation.is_some() {
+            return Err(wire_error(ai::restricted()));
+        }
         GuestObservation::new(
             &self.0.observations,
             self.0.handle.publisher.clone(),
@@ -621,26 +628,70 @@ impl BehaviorServiceHost for GuestServiceHost {
         implementation: Option<&str>,
         input: Vec<u8>,
     ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        if self.0.handle.generation.is_some() {
+            return Err(wire_error(ai::restricted()));
+        }
         decision::start(&self.0, key, implementation, input)
             .map(|call| Box::new(call) as Box<dyn PendingBehaviorService>)
             .map_err(wire_error)
     }
 
+    fn start_approved_decision(
+        &self,
+        key: &str,
+        alias: &str,
+        input: Vec<u8>,
+    ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        let scope = self
+            .0
+            .handle
+            .generation
+            .as_ref()
+            .ok_or_else(|| wire_error(ai::restricted()))?;
+        let route = scope.approved(key, alias).map_err(wire_error)?;
+        let call = decision::start(&self.0, key, Some(&route.implementation.to_string()), input).map_err(wire_error)?;
+        scope.record(route);
+        Ok(Box::new(call))
+    }
+
     fn feature_candidates(&self, key: &str) -> BehaviorServiceReply {
         let frame = &self.0;
         frame.check().map_err(wire_error)?;
+        if frame.handle.generation.as_ref().is_some_and(|s| !s.preflight()) {
+            return Err(wire_error(ai::restricted()));
+        }
         let key = key.parse().map_err(|_| bad_selector())?;
         let registry = live_registry(&frame.registry, &key).map_err(wire_error)?;
         let keys = registry
             .resolve_decision_for(&frame.handle.publisher, &key)
             .map_err(wire_error)?
-            .map(|handle| registry.published_candidates(&handle));
+            .map(|handle| registry.published_candidates(&handle))
+            .unwrap_or_default();
         frame.check().map_err(wire_error)?;
         Ok(serde_json::to_vec(&keys).expect("serializable candidate keys"))
     }
 
+    fn feature_catalog(&self, key: &str) -> BehaviorServiceReply {
+        let frame = &self.0;
+        frame.check().map_err(wire_error)?;
+        if frame.handle.generation.as_ref().is_some_and(|s| !s.preflight()) {
+            return Err(wire_error(ai::restricted()));
+        }
+        let key = key.parse().map_err(|_| bad_selector())?;
+        let registry = live_registry(&frame.registry, &key).map_err(wire_error)?;
+        let entries = registry
+            .provider_catalog(&frame.handle.publisher, &key)
+            .map_err(wire_error)?;
+        let result = serde_json::to_vec(&entries).expect("serializable provider catalog");
+        frame.check().map_err(wire_error)?;
+        Ok(result)
+    }
+
     fn resolve(&self, key: &str, method: &str) -> Result<Option<BehaviorServiceHandle>, Vec<u8>> {
         let frame = &self.0;
+        if frame.handle.generation.is_some() {
+            return Err(wire_error(ai::restricted()));
+        }
         frame.check().map_err(wire_error)?;
         let key = key.parse().map_err(|_| bad_selector())?;
         let method = method.parse().map_err(|_| bad_selector())?;
@@ -656,6 +707,9 @@ impl BehaviorServiceHost for GuestServiceHost {
         handle: &BehaviorServiceHandle,
         input: Vec<u8>,
     ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        if self.0.handle.generation.is_some() {
+            return Err(wire_error(ai::restricted()));
+        }
         let handle = handle
             .downcast_ref::<PublishedServiceMethod>()
             .ok_or_else(bad_selector)?;
@@ -965,6 +1019,7 @@ impl RegistrySnapshot {
         };
         let publisher = self.lease(&publisher.package).ok_or_else(|| unavailable(key))?;
         let handle = PublishedServiceMethod {
+            generation: None,
             key: key.clone(),
             method: method.clone(),
             consumer: consumer.clone(),

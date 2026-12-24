@@ -34,6 +34,7 @@ pub enum DiagnosticCode {
     Busy,
     StaleProject,
     StaleGeneration,
+    StaleRoute,
     StaleTarget,
     RevisionConflict,
     Rejected,

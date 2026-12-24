@@ -92,6 +92,19 @@ pub trait BehaviorServiceHost: Send + Sync {
     }
     /// Returns the implementation keys of a published decision bound to the caller.
     fn feature_candidates(&self, key: &str) -> BehaviorServiceReply;
+    /// Returns static descriptors only for declared, available providers.
+    fn feature_catalog(&self, _key: &str) -> BehaviorServiceReply {
+        Err(br#"{"code":"unsupported","phase":"invoke","message":"provider catalogs unavailable"}"#.to_vec())
+    }
+    /// Resolve a short handle within the host's approved generation scope.
+    fn start_approved_decision(
+        &self,
+        _key: &str,
+        _handle: &str,
+        _input: Vec<u8>,
+    ) -> Result<Box<dyn PendingBehaviorService>, Vec<u8>> {
+        Err(br#"{"code":"permission_denied","phase":"invoke","message":"no approved generation"}"#.to_vec())
+    }
     /// Admits a call to a pure package decision bound to the current guest.
     fn start_decision(
         &self,
@@ -365,16 +378,33 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
             },
         )?,
     )?;
+    let approved_slot = slot.clone();
     features.set(
-        "candidates",
-        QuickJsFunction::new(ctx.clone(), move |ctx: QuickJsCtx<'js>, key: String| {
-            let host = current_host(&ctx, &slot)?;
-            match host.feature_candidates(&key) {
-                Ok(keys) => ctx.json_parse(keys),
-                Err(error) => Err(throw_diagnostic(&ctx, error)),
-            }
-        })?,
+        "invokeApproved",
+        QuickJsFunction::new(
+            ctx.clone(),
+            move |key: String, handle: String, input: QuickJsValue<'js>| {
+                start_call(input, &approved_slot, |host, bytes| {
+                    host.start_approved_decision(&key, &handle, bytes)
+                })
+            },
+        )?,
     )?;
+    for name in ["candidates", "catalog"] {
+        let slot = slot.clone();
+        features.set(
+            name,
+            QuickJsFunction::new(ctx.clone(), move |ctx: QuickJsCtx<'js>, key: String| {
+                let host = current_host(&ctx, &slot)?;
+                let data = if name == "catalog" {
+                    host.feature_catalog(&key)
+                } else {
+                    host.feature_candidates(&key)
+                };
+                ctx.json_parse(data.map_err(|error| throw_diagnostic(&ctx, error))?)
+            })?,
+        )?;
+    }
     api.set("features", features)?;
     Ok(api)
 }

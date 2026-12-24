@@ -18,6 +18,7 @@ type ActorTransaction = (
 
 struct ProjectIntentTarget {
     generation: ProjectGeneration,
+    preview: Option<crate::extensions::ai::GenerationSession>,
     node_meta: Option<(NodeId, Box<UiNodeMetaDto>)>,
 }
 
@@ -107,6 +108,27 @@ fn extension_worker_stopped() -> ApplicationError {
 }
 
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Consume a reviewed generation on the control actor, checking its exact
+    /// project, history and routes in the same turn as a synchronous edit.
+    pub fn apply_generation(
+        &self,
+        preview: crate::extensions::ai::GenerationSession,
+        intent: UiEditIntent,
+    ) -> Result<AppliedUiTransaction, ApplicationError> {
+        let target = ProjectIntentTarget {
+            generation: self.current_project_generation(),
+            node_meta: None,
+            preview: Some(preview),
+        };
+        Ok(self
+            .submit_ui_transactions(vec![intent], None, None, Some(target), true)?
+            .wait()?
+            .transactions
+            .into_iter()
+            .next()
+            .expect("single transaction"))
+    }
+
     /// Admits and waits for an ordered batch; admission/completion failures remain typed.
     pub fn apply_ui_transaction_batch(
         &self,
@@ -157,6 +179,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     ) -> Result<AppliedUiTransactionBatch, ApplicationError> {
         let target = ProjectIntentTarget {
             generation: project_generation,
+            preview: None,
             node_meta: expected_meta.map(|(id, meta)| (id, Box::new(meta))),
         };
         self.submit_ui_transactions(intents, None, None, Some(target), false)?
@@ -178,6 +201,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             Some(client.clone()),
             project_generation.map(|generation| ProjectIntentTarget {
                 generation: ProjectGeneration::new(generation),
+                preview: None,
                 node_meta: None,
             }),
             stop_after_failure,
@@ -203,11 +227,17 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .iter()
             .find_map(|intent| extension_app_operation::<T>(intent, &registry))
         {
+            if expected_project.as_ref().is_some_and(|target| target.preview.is_some()) {
+                return Err(ApplicationError::Operation(
+                    "A reviewed generation requires a synchronous edit.".into(),
+                ));
+            }
             let [intent] = <[UiEditIntent; 1]>::try_from(intents).map_err(|_| {
                 ApplicationError::Operation("submit an extension app operation as a single intent".into())
             })?;
             let expected = expected_project.unwrap_or_else(|| ProjectIntentTarget {
                 generation: self.current_project_generation(),
+                preview: None,
                 node_meta: None,
             });
             let bytes = serde_json::to_vec(&intent).map_err(|error| error.to_string())?.len();
@@ -241,6 +271,14 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .submit(move |state| {
                 let project_generation = read_model.current_project_generation();
                 if let Some(expected) = &expected_project {
+                    if let Some(preview) = &expected.preview {
+                        let history = state.engine.ui_history_state();
+                        preview.check_apply(state.engine.extension_registry().expect("runtime registry"),
+                            state.project_generation(), history.current_history_state_id).map_err(ApplicationError::Extension)?;
+                        if history.active_edit_session {
+                            return Err(ApplicationError::Operation("Finish the current edit before applying the preview.".into()));
+                        }
+                    }
                     if expected.generation != project_generation {
                         return Err(ApplicationError::Control(ControlError::cancelled()));
                     }

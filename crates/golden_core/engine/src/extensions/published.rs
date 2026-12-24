@@ -82,6 +82,11 @@ pub(crate) fn prepare_published_decisions(
 }
 
 impl<T: ProjectLifecycle> ProductionRuntime<T> {
+    /// Read static, admitted package decisions for a declared or owned contract.
+    pub fn provider_catalog(&self, caller: &ExtensionLease, key: &ContractKey) -> ContractResult<Vec<ProviderEntry>> {
+        self.extension_registry().provider_catalog(caller, key)
+    }
+
     /// Resolves an owned or explicitly required package decision. A declared optional binding
     /// without an available publisher returns `None`.
     pub fn resolve_published_decision(
@@ -305,17 +310,75 @@ impl RegistrySnapshot {
         Ok(Some(handle))
     }
 
-    pub(super) fn published_candidates(&self, handle: &PublishedDecision) -> BTreeSet<QualifiedId> {
+    // The resolution plan orders contributions by contract and qualified ID.
+    fn providers<'a>(&'a self, key: &'a ContractKey) -> impl Iterator<Item = &'a ResolvedContribution> {
         self.plan()
             .expect("live feature plan")
             .contributions
             .iter()
-            .filter(|binding| {
-                binding.key.contract == handle.key
-                    && self.guest_binding(&handle.key, &binding.key.implementation).is_some()
+            .filter(move |binding| {
+                &binding.key.contract == key
+                    && matches!(
+                        binding.declaration.kind,
+                        Participation::Provide | Participation::Replace
+                    )
+                    && self
+                        .guests
+                        .get(&binding.package.package)
+                        .is_some_and(|worker| worker.is_live())
+                    && self
+                        .leases
+                        .get(&binding.package.package)
+                        .is_some_and(ExtensionLease::is_live)
             })
+    }
+
+    pub(super) fn published_candidates(&self, handle: &PublishedDecision) -> BTreeSet<QualifiedId> {
+        self.providers(&handle.key)
             .map(|binding| binding.key.implementation.clone())
             .collect()
+    }
+
+    pub(super) fn provider_catalog(
+        &self,
+        caller: &ExtensionLease,
+        key: &ContractKey,
+    ) -> ContractResult<Vec<ProviderEntry>> {
+        let Some(handle) = self.resolve_decision_for(caller, key)? else {
+            return Ok(Vec::new());
+        };
+        let (descriptor, _) = self.published_entry(&handle)?;
+        let plan = self.plan().expect("live feature plan");
+        let mut entries = Vec::new();
+        let mut bytes = 2;
+        for binding in self.providers(key) {
+            let id = &binding.package.package;
+            let revision = serde_json::to_vec(&(
+                self.epoch(),
+                &binding.key,
+                handle.publisher.identity(),
+                self.leases[id].identity(),
+            ))
+            .expect("serializable provider revision");
+            let entry = ProviderEntry {
+                contract: key.clone(),
+                minor: descriptor.minor,
+                implementation: binding.key.implementation.clone(),
+                version: plan.active[id].version.clone(),
+                descriptor: binding.declaration.data.clone(),
+                revision: ContentDigest::hash(&revision),
+            };
+            bytes += serde_json::to_vec(&entry).expect("serializable provider entry").len() + 1;
+            if entries.len() >= 1024 || bytes > 1024 * 1024 {
+                return Err(published_error(
+                    key,
+                    DiagnosticCode::Deferred,
+                    "provider catalog exceeds its entry or byte limit",
+                ));
+            }
+            entries.push(entry);
+        }
+        Ok(entries)
     }
 
     pub(super) fn current_published_package(

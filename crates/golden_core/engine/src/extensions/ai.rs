@@ -13,6 +13,9 @@ use crate::{app::ProjectLifecycle, application::ProductionRuntime};
 
 mod provider;
 pub use provider::{Connection, Provider};
+mod session;
+pub use session::{ApprovedRoute, GenerationCancellation, GenerationSession};
+pub(super) use session::{RouteScope, restricted};
 
 pub use super::{AiGenerationReply as Generation, AiUsage as Usage};
 
@@ -108,8 +111,27 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         F: FnOnce(Request, &'a [Vec<u8>], SchemaDocument) -> R,
         R: Future<Output = ContractResult<(String, Usage)>>,
     {
+        self.dispatch_generation(lease, key, input, images, None, send).await
+    }
+
+    async fn dispatch_generation<'a, F, R>(
+        &self,
+        lease: &ExtensionLease,
+        key: &ContractKey,
+        input: &[u8],
+        images: &'a [Vec<u8>],
+        scope: Option<&std::sync::Arc<RouteScope>>,
+        send: F,
+    ) -> ContractResult<Generation>
+    where
+        F: FnOnce(Request, &'a [Vec<u8>], SchemaDocument) -> R,
+        R: Future<Output = ContractResult<(String, Usage)>>,
+    {
         let project = self.current_project_generation();
         let registry = self.extension_registry();
+        if let Some(scope) = scope {
+            scope.check(&registry)?;
+        }
         let package = registry.current_published_package(lease, key)?;
         let service = registry
             .plan()
@@ -130,6 +152,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         };
         let prepare = method("prepare")?;
         let finish = method("finish")?;
+        if method("preflight").is_ok() && scope.is_none() {
+            return Err(restricted());
+        }
         if prepare.scope != finish.scope
             || !package
                 .grants
@@ -142,8 +167,11 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             ));
         }
         let resolve = |method| {
-            self.resolve_published_service_method(lease, key, method)?
-                .ok_or_else(unsupported)
+            let mut handle = self
+                .resolve_published_service_method(lease, key, method)?
+                .ok_or_else(unsupported)?;
+            handle.generation = scope.cloned();
+            Ok::<_, Box<Diagnostic>>(handle)
         };
         let start = resolve(&prepare.id)?;
         let end = resolve(&finish.id)?;
@@ -162,6 +190,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             })
             .transpose()?;
         let check = || {
+            if let Some(scope) = scope {
+                scope.check(&self.extension_registry())?;
+            }
             lease.check()?;
             if self.current_project_generation() != project {
                 return Err(error(

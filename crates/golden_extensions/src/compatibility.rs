@@ -500,6 +500,26 @@ impl PackageArtifact {
 
         for entry in &manifest.contributes {
             let key = entry.key();
+            // Malformed static data is a package error even when the binding
+            // would currently be hidden by an optional grant or gate.
+            let provider = entry.is_decision_provider()
+                && (manifest.publishes.iter().any(|d| d.key == key)
+                    || manifest
+                        .requires
+                        .iter()
+                        .chain(&manifest.optional)
+                        .any(|r| r.owner.is_some() && r.key() == key));
+            if provider
+                && let Some(descriptor) = available.get(&key)
+                && let Err(error) = check_provider_data(entry, descriptor, host.limits)
+            {
+                let path = format!("/contributes/{}/data{}", entry.id, error.details.path);
+                let mut diagnostic = issue(manifest, DiagnosticCode::InvalidPayload, &path, error.message);
+                diagnostic.declaration = Some(entry.id.to_string());
+                report.add(diagnostic, true);
+                report.unavailable_contributions.push(entry.id.clone());
+                continue;
+            }
             if entry
                 .gated_by
                 .as_ref()
@@ -514,7 +534,7 @@ impl PackageArtifact {
                 continue;
             };
             let path = format!("/contributes/{}", entry.id);
-            if let Err(error) = check_binding(manifest, host, entry, descriptor, &path) {
+            if let Err(error) = check_binding(manifest, host, entry, descriptor, &path, provider) {
                 report.unavailable_contributions.push(entry.id.clone());
                 let blocking = entry.gated_by.is_none();
                 report.add(*error, blocking);
@@ -604,12 +624,31 @@ fn lookup<'a>(
     Ok(descriptor)
 }
 
+pub(crate) fn check_provider_data(
+    entry: &Contribution,
+    contract: &ContractDescriptor,
+    limits: crate::SchemaLimits,
+) -> ContractResult<()> {
+    match (&contract.contribution, &entry.data) {
+        (None, None) => Ok(()),
+        (Some(schema), Some(data)) => schema.clone().compile_with_limits(limits)?.validate_scoped(data, |_| {
+            Err("static descriptors cannot contain project references or resources".into())
+        }),
+        (Some(_), None) => Err(crate::diagnostic::invalid_payload("", "missing provider descriptor")),
+        (None, Some(_)) => Err(crate::diagnostic::invalid_payload(
+            "",
+            "publisher declares no descriptor schema",
+        )),
+    }
+}
+
 fn check_binding(
     manifest: &PackageManifest,
     host: &HostDescription,
     entry: &Contribution,
     descriptor: &ContractDescriptor,
     path: &str,
+    checked_provider: bool,
 ) -> ContractResult<()> {
     let reject = |code, reason: &str| {
         let mut diagnostic = issue(manifest, code, path, reason);
@@ -659,7 +698,7 @@ fn check_binding(
             "binding omits a required feature permission",
         ));
     }
-    if let Some(data) = &entry.data {
+    if !checked_provider && let Some(data) = &entry.data {
         let schema = descriptor.contribution.as_ref().ok_or_else(|| {
             reject(
                 DiagnosticCode::InvalidContract,

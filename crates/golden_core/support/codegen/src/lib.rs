@@ -336,6 +336,7 @@ fn generate_extension_author_types(out_file: &Path) -> Result<(), String> {
     declarations.visit::<Diagnostic>();
     declarations.visit::<ServiceAvailability>();
     declarations.visit::<CommandAvailability>();
+    declarations.visit::<golden_extensions::ProviderEntry>();
     declarations.visit::<GuestCommandReceipt>();
     declarations.visit::<ProjectObservationPage>();
     declarations.visit::<ProjectObservationSnapshot>();

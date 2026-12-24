@@ -2,7 +2,8 @@
 import type { LocalId } from "./LocalId";
 import type { PackageOrigin } from "./PackageOrigin";
 import type { PackageSelection } from "./PackageSelection";
+import type { PackageVersion } from "./PackageVersion";
 import type { PermissionNeed } from "./PermissionNeed";
 import type { ResolvedBinding } from "./ResolvedBinding";
 
-export type ResolvedPackage = { selection: PackageSelection, origin: PackageOrigin, bindings: Array<ResolvedBinding>, grants: Array<PermissionNeed>, deniedContributions: Array<LocalId>, };
+export type ResolvedPackage = { selection: PackageSelection, version: PackageVersion, origin: PackageOrigin, bindings: Array<ResolvedBinding>, grants: Array<PermissionNeed>, deniedContributions: Array<LocalId>, };

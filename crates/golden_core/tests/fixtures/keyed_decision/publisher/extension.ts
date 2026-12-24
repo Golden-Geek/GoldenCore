@@ -14,7 +14,8 @@ export default defineExtension({
 	permissions: [{ kind: 'service', scope: 'calculate', required: true }],
 	publishes: [{
 		owner, key, minor: 0, documentation: 'Transform one integer.',
-		input: schema.document(value), output: schema.document(result), contribution: null,
+		input: schema.document(value), output: schema.document(result),
+		contribution: schema.document(schema.record([schema.field('label', schema.string(32))])),
 		participation: ['provide'], cardinality: 'single', selection: 'none', classes: ['quickJs'],
 		permissions: [], budget, defaultImplementation: null, fallback: 'rejectInvocation',
 		preparation: 'prepare', retirement: 'cancel'
@@ -36,7 +37,11 @@ export default defineExtension({
 	}],
 	activate(ctx) {
 		ctx.services.bind('calculate', async ({ route, value }, { features }) => {
-			const candidates = [...features.candidates(key)];
+			const catalog = features.catalog(key);
+			const candidates = catalog.map(entry => entry.implementation);
+			if (catalog.some(entry => entry.contract !== key || !entry.descriptor.label ||
+				entry.version !== '1.0.0' || entry.revision.length !== 64) ||
+				candidates.join() !== features.candidates(key).join()) throw new Error('inconsistent catalog');
 			if (!route) return { candidates };
 			try {
 				return { candidates, result: await features.invoke(key, value, route) };

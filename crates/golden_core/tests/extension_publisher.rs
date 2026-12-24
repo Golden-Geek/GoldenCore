@@ -76,6 +76,34 @@ fn sdk_packages_route_exact_decisions_without_a_default() {
         package
     };
     let archive = pack("publisher", None);
+    // Author tooling must validate foreign static data against the actual
+    // publisher archive even if no provider worker can run.
+    let bad = root.join("invalid");
+    std::fs::create_dir(&bad).unwrap();
+    let source = include_str!("fixtures/keyed_decision/double/extension.ts");
+    std::fs::write(bad.join("extension.ts"), source.replace("label: 'Double'", "label: 2")).unwrap();
+    let rejected = Command::new("node")
+        .args(["../../packages/golden-extension-tool/cli.mjs", "pack"])
+        .arg(&bad)
+        .arg("--host")
+        .arg(root.join("host/sdk.json"))
+        .arg("--dependency")
+        .arg(&archive)
+        .arg("--out")
+        .arg(root.join("bad.golden-extension"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&rejected.stdout),
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert!(
+        !rejected.status.success() && report.contains("/contributes/apply/data/label"),
+        "{report}"
+    );
+    assert!(!root.join("bad.golden-extension").exists());
     let publisher = install(&archive, Some("calculate"));
     let invoke = |package: &_, key: &str, method: &str, input: serde_json::Value| {
         let lease = runtime.extension_registry().lease(package).unwrap();
@@ -102,6 +130,20 @@ fn sdk_packages_route_exact_decisions_without_a_default() {
 
     let probe = install(&pack("negate", Some(&archive)), Some("probe"));
     let removable = install(&pack("double", Some(&archive)), None);
+    let catalog = || {
+        runtime
+            .provider_catalog(
+                &runtime.extension_registry().lease(&publisher).unwrap(),
+                &"studio.arithmetic.transform@1".parse().unwrap(),
+            )
+            .unwrap()
+    };
+    let entries = catalog();
+    assert_eq!(entries, catalog());
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].descriptor, Some(json!({"label":"Double"})));
+    assert_eq!(entries[1].descriptor, Some(json!({"label":"Negate"})));
+    assert_ne!(entries[0].revision, entries[1].revision);
     {
         let registry = runtime.extension_registry();
         let plan = registry.plan().unwrap();
@@ -138,6 +180,10 @@ fn sdk_packages_route_exact_decisions_without_a_default() {
     );
 
     manager.remove(&removable).unwrap();
+    let remaining = catalog();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].implementation, entries[1].implementation);
+    assert_ne!(remaining[0].revision, entries[1].revision);
     assert_eq!(
         calculate(double),
         json!({"candidates": [negate], "error": "unavailable"})

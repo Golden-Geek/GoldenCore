@@ -11,6 +11,7 @@ import type {
 	ParamValue,
 	ProjectObservationPage,
 	ProjectObservationSnapshot,
+	ProviderEntry,
 	ServiceAvailability,
 	ServiceDescriptor,
 	ServiceRequirement
@@ -97,6 +98,11 @@ type FeatureKey<C extends AuthorContribution> = `${C['contract']}@${C['major']}`
 type SignatureAt<M, K> = K extends keyof M ? M[K] : never;
 type In<S> = S extends { input: infer T } ? T : never;
 type Out<S> = S extends { output: infer T } ? T : never;
+type Descriptor<S> = S extends { contribution: infer D } ? [D] extends [never] ? null : D : null;
+/** A checked, static provider description. Its revision carries no authority. */
+export type CatalogEntry<K extends keyof FeatureContracts & string> = ReadonlyData<
+	Omit<ProviderEntry, 'contract' | 'descriptor'> & { contract: K; descriptor: Descriptor<FeatureContracts[K]> }
+>;
 type FeatureInput<C extends AuthorContribution> = C extends { kind: 'modify'; stage: 'output' }
 	? Out<SignatureAt<FeatureContracts, FeatureKey<C>>>
 	: In<SignatureAt<FeatureContracts, FeatureKey<C>>>;
@@ -175,6 +181,12 @@ type ServiceContext<U extends readonly AuthorServiceRequirement[], M extends rea
 	};
 	readonly features: {
 		candidates(contract: keyof FeatureContracts & string): readonly string[];
+		/** Available providers in qualified-ID order. Does not call their handlers. */
+		catalog<K extends keyof FeatureContracts & string>(contract: K): readonly CatalogEntry<K>[];
+		/** Use a short handle from the reviewed preflight during generation. */
+		invokeApproved<K extends keyof FeatureContracts & string>(
+			contract: K, handle: string, input: In<FeatureContracts[K]>
+		): Promise<Out<FeatureContracts[K]>>;
 		/** Call a declared package decision with data only. An explicit provider is exact. */
 		invoke<K extends keyof FeatureContracts & string>(
 			contract: K, input: In<FeatureContracts[K]>, implementation?: string

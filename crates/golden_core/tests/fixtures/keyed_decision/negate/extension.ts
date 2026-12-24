@@ -13,7 +13,8 @@ export default defineExtension({
 	}],
 	requires: [{ owner: 'studio.arithmetic', id: 'studio.arithmetic.transform', major: 1, minMinor: 0 }],
 	contributes: [{
-		id: 'apply', contract: 'studio.arithmetic.transform', major: 1, kind: 'provide', handler: 'negate'
+		id: 'apply', contract: 'studio.arithmetic.transform', major: 1, kind: 'provide', handler: 'negate',
+		data: { label: 'Negate' }
 	}],
 	permissions: [{ kind: 'service', scope: 'probe', required: true }],
 	usesServices: [{ owner, key: service, methods: ['reenter'] }],

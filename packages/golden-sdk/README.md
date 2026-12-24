@@ -138,6 +138,28 @@ from a Float, Int or Boolean, an `rgba` takes four lanes from a Color, a `choice
 uses the package's Enum mapping, and a `constant` writes one literal lane.
 The host validates resource sizes and reserves the declared extent uniform.
 
+### Static provider catalogs
+
+For a package-published QuickJS or Wasm decision, use the contract's optional
+`contribution` schema to describe the static information each provider must
+supply in `data`. Without a schema, omit `data` and expect a null descriptor.
+Package the provider with the publisher archive as a dependency. Golden checks
+the data against that schema when packing and again at admission. Project
+references and resource handles cannot appear in these descriptions.
+
+Each description is limited to 16 KiB. Its values count against the package's
+combined field budget and all descriptions share the host payload byte limit.
+The host rejects duplicate local IDs. Treat labels and other descriptions as
+untrusted data, including when quoting them in a prompt.
+
+Inside a service, `features.catalog(key)` reads the approved providers for an
+owned or declared decision without invoking any handlers. Entries contain
+`contract`, `minor`, `implementation`, `version`, `descriptor` and `revision`.
+The generated publisher types determine the descriptor type. Entries are in
+qualified ID order. An absent optional binding returns an empty list. A catalog
+may contain up to 1,024 entries and use up to 1 MiB. Check the opaque revision
+again before relying on a choice. It conveys no permissions.
+
 ### Host-mediated AI generation
 
 On a host offering structured generation, publish a read-only QuickJS service
@@ -162,6 +184,34 @@ on that scope. Make the latter optional if local edits can work offline.
    credentials. Golden validates the result before invoking that method, which
    can convert the model's response to a different typed output. The host
    receives that result and token counts. Apply project edits separately.
+
+#### Reviewing a shortlist before generation
+
+For a generation that uses providers, publish and bind a read-only `preflight`
+method on the same service and scope. Include it in `usesServices`. Define
+its input schema for the local action and its output schema for a record with
+two required fields. The `request` field must also satisfy the `prepare` input
+schema. The `routes` field is a list of up to 32 records. For each chosen
+catalog entry, return a unique local `handle` of at most 32 bytes and copy
+its `contract`, `implementation` and `revision`. Keep the short aliases and
+approved summaries needed for generation in `request`.
+
+The host calls `preflight_generation` and reviews the local request and
+shortlist before calling `generate_approved`. Only send the intended summaries
+and aliases to the model. The route table stays local. During preflight the
+service can read catalogs. During generation it can call
+`await features.invokeApproved(key, handle, input)` for a reviewed route.
+Direct provider selection, nested services and live observations are unavailable
+in these scoped calls. The same canonical request goes to `prepare` and to
+`compose-generation` alongside the validated finish result, including on retry.
+Keep no cross-call state in JavaScript globals.
+
+Hosts may hold up to 16 sessions per runtime. A session expires after 15 minutes.
+Drop unused sessions to release their slots. A cancellation handle can stop
+pending work. The host can inspect `used_routes()` and consume the session
+with `apply_generation` for one synchronous project edit. A registry change,
+project replacement or changed history invalidates the preview. On
+`stale_route`, offer to rebuild the proposal before applying any changes.
 
 To vary the response by action or setting, keep the default `finish` and
 declare additional methods named `finish-<variant>` on the same service.

@@ -191,6 +191,11 @@ pub struct Contribution {
 }
 
 impl Contribution {
+    pub(crate) fn is_decision_provider(&self) -> bool {
+        matches!(self.kind, Participation::Provide | Participation::Replace)
+            && self.execution_class().is_some_and(ExecutionClass::uses_guest_wire)
+    }
+
     pub fn key(&self) -> ContractKey {
         ContractKey::new(self.contract.clone(), self.major)
     }
@@ -822,6 +827,7 @@ impl PackageManifest {
             }
         }
 
+        let mut metadata_bytes = limits.max_payload_bytes as usize;
         for entry in &self.contributes {
             let key = entry.key();
             let path = format!("/contributes/{}", entry.id);
@@ -862,6 +868,25 @@ impl PackageManifest {
                 }
             }
             check_contribution_binding(entry, variant, self.behavior.is_some(), &path)?;
+            // Host modules may use data as executable configuration. Only
+            // published guest decisions expose it as static catalog metadata.
+            if entry.is_decision_provider()
+                && (published.contains_key(&key) || requirements.get(&key).is_some_and(|r| r.owner.is_some()))
+            {
+                let path = format!("{path}/data");
+                if let Some(data) = &entry.data {
+                    let mut bounds = limits;
+                    bounds.max_values = bounds.max_values.min(available_fields);
+                    bounds.max_payload_bytes = (metadata_bytes.min(16 * 1024)) as u32;
+                    crate::payload::check_value(data, bounds).map_err(|error| invalid_package(&path, error.message))?;
+                    metadata_bytes -= serde_json::to_vec(data).expect("JSON descriptor").len();
+                    charge_schema(&mut available_fields, descriptor_values(data), &path)?;
+                }
+                if let Some(contract) = published.get(&key) {
+                    crate::compatibility::check_provider_data(entry, contract, limits)
+                        .map_err(|error| invalid_package(&format!("{path}{}", error.details.path), error.message))?;
+                }
+            }
         }
         Ok(())
     }
@@ -943,6 +968,14 @@ fn check_contribution_binding(
         }
     }
     Ok(())
+}
+
+fn descriptor_values(value: &Value) -> u32 {
+    1 + match value {
+        Value::Array(values) => values.iter().map(descriptor_values).sum::<u32>(),
+        Value::Object(fields) => fields.values().map(descriptor_values).sum(),
+        _ => 0,
+    }
 }
 
 fn charge_schema(remaining: &mut u32, used: u32, path: &str) -> ContractResult<()> {

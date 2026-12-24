@@ -106,6 +106,7 @@ pub struct ResolvedBinding {
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedPackage {
     pub selection: PackageSelection,
+    pub version: crate::PackageVersion,
     pub origin: PackageOrigin,
     pub bindings: Vec<ResolvedBinding>,
     pub grants: BTreeSet<PermissionNeed>,
@@ -149,6 +150,20 @@ pub struct ResolvedContribution {
     pub key: ImplementationKey,
     pub package: PackageSelection,
     pub declaration: Contribution,
+}
+
+/// Public static information for one admitted package decision. A revision
+/// identifies a choice for revalidation, never an authorization to invoke it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderEntry {
+    pub contract: ContractKey,
+    pub minor: u32,
+    pub implementation: QualifiedId,
+    pub version: crate::PackageVersion,
+    #[ts(type = "unknown")]
+    pub descriptor: Option<serde_json::Value>,
+    pub revision: ContentDigest,
 }
 
 /// A candidate's admitted graph and policy. Creating it changes no live state.
@@ -305,6 +320,7 @@ pub fn resolve_extensions(input: ResolutionInput<'_>) -> ContractResult<Resoluti
             id.clone(),
             ResolvedPackage {
                 selection,
+                version: manifest.version.clone(),
                 origin: candidate.origin.clone(),
                 bindings,
                 denied_contributions,

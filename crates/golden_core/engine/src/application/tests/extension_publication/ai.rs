@@ -1,6 +1,8 @@
 use super::*;
 use crate::extensions::{ContractKey, ExtensionLease, PermissionKind, ai::Usage};
 
+mod session;
+
 fn install(
     profile: &ServiceProfile,
     owner: &str,

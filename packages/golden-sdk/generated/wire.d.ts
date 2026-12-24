@@ -44,7 +44,7 @@ value: number,
  */
 unit: CssUnit, };
 export type Diagnostic = { phase: DiagnosticPhase, code: DiagnosticCode, owner: Namespace | null, package: PackageId | null, declaration: string | null, requestId: WireCounter | null, retryable: boolean, message: string, details: DiagnosticDetails, };
-export type DiagnosticCode = "invalid_package" | "invalid_contract" | "invalid_payload" | "dependency_missing" | "cycle" | "conflict" | "unsupported" | "permission_denied" | "unavailable" | "busy" | "stale_project" | "stale_generation" | "stale_target" | "revision_conflict" | "rejected" | "cancelled" | "timeout" | "guest_fault" | "deferred";
+export type DiagnosticCode = "invalid_package" | "invalid_contract" | "invalid_payload" | "dependency_missing" | "cycle" | "conflict" | "unsupported" | "permission_denied" | "unavailable" | "busy" | "stale_project" | "stale_generation" | "stale_route" | "stale_target" | "revision_conflict" | "rejected" | "cancelled" | "timeout" | "guest_fault" | "deferred";
 export type DiagnosticDetails = {
 /**
  * JSON Pointer to the obstructed declaration or value. Empty denotes the root.
@@ -379,6 +379,7 @@ micro: number,
  * Order within the pass.
  */
 seq: number, };
+export type ProviderEntry = { contract: ContractKey, minor: number, implementation: QualifiedId, version: PackageVersion, descriptor: unknown, revision: ContentDigest, };
 export type PublisherDescription = { sdkAbi: number, package: PackageId, name: string, version: PackageVersion, digest: ContentDigest, contracts: Array<ContractDescriptor>, services: Array<ServiceDescriptor>, };
 export type QualifiedId = string;
 export type RangeConstraint = { "kind": "uniform",
