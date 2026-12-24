@@ -284,6 +284,45 @@ Packing is offline. Pass the selected publisher archive using `--dependency`
 to supply the declarations and check the version. A source declaration does
 not approve downloads, grant permissions or change a user's local source pins.
 
+### Distributing prebuilt releases
+
+On GitHub, publish a release named by the manifest's SemVer tag (an initial
+`v` is optional) with one uploaded `.golden-extension` asset. Latest installs
+skip drafts and prereleases. The desktop manager checks the tag, size and
+any GitHub SHA-256 digest against the downloaded archive.
+
+On other public HTTPS Git servers, create a dedicated branch named
+`golden-releases-v1`. Commit `index.json` and the prebuilt archives together
+at the root of that branch. The client reads
+`<repository>/-/raw/golden-releases-v1/index.json` and sibling files with
+HTTPS GET. Configure a read-only mapping to that branch if the server uses
+a different raw-file route. The client never invokes Git or build scripts.
+
+For example, replace the size and SHA-256 below with the exact archive byte
+count and lowercase hexadecimal digest. Copy the ordered dependencies from
+the packed manifest, including optional edges and source declarations.
+
+```json
+{
+  "format": "golden.releases/1",
+  "package": "studio.palette",
+  "releases": [{
+    "version": "1.2.0",
+    "file": "palette-1.2.0.golden-extension",
+    "size": 1536,
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "dependencies": []
+  }]
+}
+```
+
+Use one entry per version and immutable, versioned filenames. Keep each
+archive name within 128 ASCII letters, digits, dots, underscores and hyphens.
+Avoid a leading dot. Paths, credentials, cross-origin redirects and private
+network destinations are rejected. Direct Git sources identify an external,
+unverified publisher. Only a trusted product index can attest to publisher
+identity.
+
 ### Publishing and using services
 
 Use `schema` constructors when publishing a feature or service. For example,

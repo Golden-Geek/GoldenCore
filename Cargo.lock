@@ -2813,6 +2813,7 @@ dependencies = [
  "reqwest",
  "rfd",
  "ring",
+ "rustls",
  "semver",
  "serde",
  "serde_json",

@@ -64,3 +64,6 @@ windows = { version = "=0.62.2", features = [
     "Win32_Security_Cryptography",
     "Win32_UI_Shell",
 ] }
+
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

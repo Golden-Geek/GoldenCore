@@ -11,6 +11,7 @@ mod displays;
 mod extension_authoring;
 mod extension_development;
 mod extension_manager;
+pub mod extension_releases;
 #[cfg(target_os = "windows")]
 mod file_drop;
 mod file_explorer;

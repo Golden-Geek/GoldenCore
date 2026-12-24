@@ -572,17 +572,21 @@
 					}}>
 					<input
 						type="url"
-						aria-label="Public GitHub repository URL"
+						aria-label="Public GitHub repository URL or other HTTPS Git repository URL"
 						placeholder="https://github.com/owner/repository"
 						bind:this={repositoryInput}
 						bind:value={repositoryUrl}
-						maxlength="300"
+						maxlength="2048"
 						required
 						disabled={busy} />
 					<button type="submit" disabled={busy || !repositoryUrl.trim()}
 						>Download for Review</button>
 					<button type="button" disabled={busy} onclick={toggleRepositoryForm}>Cancel</button>
 				</form>
+				<p class="notice">
+					Use a GitHub release or a Git server with a golden-releases-v1 branch.
+					Only prebuilt archives are downloaded. The publisher is unverified.
+				</p>
 			{/if}
 			{#if repositoryMessage}<p class="notice" role="status">{repositoryMessage}</p>{/if}
 			{#each repositoryIssues as error (error.package)}
@@ -758,6 +762,12 @@
 
 {#snippet revisionDetails(selection: PackageSelection, review: ExtensionActivationReview)}
 	<h3>{review.proposed.manifest.name} {review.proposed.manifest.version}</h3>
+	{#if review.current?.manifest.version === review.proposed.manifest.version && review.currentDigest !== review.proposed.digest}
+		<p class="notice" role="alert">
+			This archive has the same version as the enabled release but different contents.
+			Review the new digest and permissions before enabling it.
+		</p>
+	{/if}
 	<div class="revision-columns">
 		<div>
 			{#if review.proposed.manifest.presentation?.tags?.length}

@@ -914,3 +914,50 @@ renewal. CSP and the complete supported-surface matrix remain P05 work. Loopback
 Tauri capabilities are separate from request admission. The
 [security reference](https://github.com/Golden-Geek/Chataigne2/blob/3b7a4bbcbfc211903a52d43f31d3fe5e17e73ac3/docs/reference/tauri-security.md) and [current status](https://github.com/Golden-Geek/Chataigne2/blob/3b7a4bbcbfc211903a52d43f31d3fe5e17e73ac3/docs/progress/implementation-status.md)
 record the boundary and evidence.
+
+## Extension release discovery
+
+`golden_core::app::extension_releases::ReleaseSession` owns the download
+budget and inspected archives for one operation. Use `enumerate` for
+[public Git repositories](../../packages/golden-sdk/README.md#distributing-prebuilt-releases)
+and `OfficialIndex::lookup` for a registered package. Both return candidates
+newest first. Check `is_prerelease` before selecting a latest release. Pass
+the expected package ID to `fetch` even when the candidate comes from a
+trusted catalog. Keep the candidate's provenance together with the returned
+artifact digest for review. Fetching grants no authority to activate code.
+
+By default a session permits 128 requests, 256 MiB in total and 30 seconds
+per resource, including up to four redirects. Each metadata response is
+limited to 2 MiB. GitHub discovery reads at most 20 pages of 50 entries and
+fails if it cannot establish that the list is complete. A session downloads
+one resource at a time. Use `progress()` to observe byte and request totals
+and `cancellation().send_replace(true)` to stop. With zero requests, supply
+verified local artifacts through `remember` and use cached metadata or
+an existing lock. Each fetch rechecks the supplied claims on cache hits.
+
+### Product-signed index
+
+The application supplies the HTTPS endpoint, Ed25519 public keys, clock,
+seed snapshot and durable cache. Verify a seed or cached envelope with
+`OfficialIndex::verify` and check `is_fresh` separately. Call `update_index`
+with the previous snapshot and current Unix time. Replace cached bytes
+atomically with `envelope()` only on success. A stale response, lower sequence
+or changed content under an existing sequence leaves the previous snapshot
+available. A failed refresh never substitutes a Git source.
+
+The JSON envelope has two standard padded Base64 strings, `payload` and
+`signature`. Sign the exact decoded UTF-8 payload bytes with Ed25519.
+The payload contains these fields.
+
+| Field | Value |
+| --- | --- |
+| `format` | `golden.catalog/1` |
+| `sequence` | Monotonically increasing unsigned integer |
+| `publishedAt`, `expiresAt` | Unix seconds, inclusive start and exclusive end |
+| `packages` | Array of unique registrations with `id`, `publisher`, canonical HTTPS Git `repository` and `releases` |
+
+Each release contains the complete inspected `manifest` (including version,
+platform variants and host requirements), public HTTPS archive `url`, byte
+`size`, lowercase hexadecimal `sha256` and Boolean `withdrawn`. Withdrawn
+versions remain reserved. A package with no available versions still has an
+owner. Verification compares the whole advertised manifest with the archive.

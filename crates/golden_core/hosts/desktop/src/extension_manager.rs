@@ -11,8 +11,8 @@ use golden_engine::{
     extensions::{
         ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionActivationReview, ExtensionChange,
         ExtensionListing, ExtensionManagerReply as Reply, ExtensionManagerRequest as Request,
-        ExtensionRepositoryUpdate, ExtensionScreenshot, PackageArtifact, PackageId, PackagePath, PackageSelection,
-        PackageVersion, PermissionKind,
+        ExtensionRepositoryUpdate, ExtensionScreenshot, GitRepository, PackageArtifact, PackageId, PackagePath,
+        PackageSelection, PackageVersion, PermissionKind,
     },
 };
 use image::{ImageFormat, ImageReader};
@@ -20,12 +20,7 @@ use tauri::{Manager, Runtime, Url, WebviewWindow};
 
 use crate::extension_development::DevelopmentServer;
 
-mod repository;
-use repository::Repository;
-
-#[cfg(test)]
-#[path = "tests/extension_repository.rs"]
-mod repository_tests;
+use crate::extension_releases::ReleaseSession;
 
 enum Task {
     Manage(Request),
@@ -81,9 +76,14 @@ impl LocalExtensionManager {
                     ));
                 }
                 Task::Manage(Request::InstallFromRepository { url }) => {
-                    let repository = Repository::parse(&url)?;
-                    let (version, bytes) = fetch_release(&repository, None)?;
-                    let selection = manager.stage_repository(bytes, &repository.url(), &version, None)?;
+                    let repository = parse_repository(&url)?;
+                    let artifact = fetch_release(&runtime, &repository, None, None)?;
+                    let selection = manager.stage_repository(
+                        artifact.archive_bytes().to_vec(),
+                        repository.as_str(),
+                        &artifact.manifest().version,
+                        None,
+                    )?;
                     Reply::Staged {
                         selection,
                         status: Box::new(manager.status()),
@@ -94,9 +94,14 @@ impl LocalExtensionManager {
                     let url = current.repositories.get(&package).ok_or_else(|| {
                         command_error(DiagnosticCode::Unavailable, "This extension has no repository source.")
                     })?;
-                    let repository = Repository::parse(url)?;
-                    let (version, bytes) = fetch_release(&repository, Some(&version))?;
-                    let selection = manager.stage_repository(bytes, &repository.url(), &version, Some(&package))?;
+                    let repository = parse_repository(url)?;
+                    let artifact = fetch_release(&runtime, &repository, Some(&version), Some(&package))?;
+                    let selection = manager.stage_repository(
+                        artifact.archive_bytes().to_vec(),
+                        repository.as_str(),
+                        &version,
+                        Some(&package),
+                    )?;
                     Reply::Staged {
                         selection,
                         status: Box::new(manager.status()),
@@ -228,33 +233,52 @@ impl LocalExtensionManager {
     }
 }
 
-fn fetch_release(
-    repository: &Repository,
+fn parse_repository(url: &str) -> ContractResult<GitRepository> {
+    url.trim().parse().map_err(|_| {
+        command_error(
+            DiagnosticCode::Rejected,
+            "Enter a public HTTPS Git repository URL without credentials, query or fragment.",
+        )
+    })
+}
+
+fn fetch_release<T: ProjectLifecycle>(
+    runtime: &ProductionRuntime<T>,
+    repository: &GitRepository,
     version: Option<&PackageVersion>,
-) -> ContractResult<(PackageVersion, Vec<u8>)> {
+    expected: Option<&PackageId>,
+) -> ContractResult<PackageArtifact> {
+    let registry = runtime.extension_registry();
+    let manager = runtime.extensions();
+    let active = registry
+        .plan()
+        .into_iter()
+        .flat_map(|plan| &plan.active)
+        // Development attachments have no installed archive and cannot satisfy a durable install.
+        .filter(|(_, package)| matches!(package.origin, golden_engine::extensions::PackageOrigin::Installed))
+        .map(|(id, package)| Ok((id.clone(), manager.installed_artifact(&package.selection)?.revision())))
+        .collect::<ContractResult<_>>()?;
     tokio::runtime::Handle::current().block_on(async {
-        let http = repository::client()?;
-        let release = repository.release(&http, version).await?.ok_or_else(|| {
-            command_error(
-                DiagnosticCode::Unavailable,
-                "No matching stable release with a .golden-extension archive was found.",
-            )
-        })?;
-        let bytes = release.read(&http).await?;
-        Ok((release.version, bytes))
+        ReleaseSession::new(Default::default())?
+            .compatible(repository, version, expected, registry.description(), &active)
+            .await
     })
 }
 
 async fn check_repository_updates(repositories: Vec<(PackageId, String, PackageVersion)>) -> ContractResult<Reply> {
     let mut updates = Vec::new();
     let mut diagnostics = Vec::new();
-    let http = repository::client()?;
     for batch in repositories.chunks(4) {
         let mut requests = tokio::task::JoinSet::new();
         for (package, url, current) in batch.iter().cloned() {
-            let http = http.clone();
             requests.spawn(async move {
-                let result = async { Repository::parse(&url)?.release(&http, None).await }.await;
+                let result: ContractResult<_> = async {
+                    let list = ReleaseSession::new(Default::default())?
+                        .enumerate(&parse_repository(&url)?)
+                        .await?;
+                    Ok(list.into_iter().find(|candidate| !candidate.is_prerelease()))
+                }
+                .await;
                 (package, current, result)
             });
         }
@@ -266,10 +290,10 @@ async fn check_repository_updates(repositories: Vec<(PackageId, String, PackageV
                 )
             })?;
             match result {
-                Ok(Some(release)) if release.version.version().cmp_precedence(current.version()).is_gt() => {
+                Ok(Some(release)) if release.version().version().cmp_precedence(current.version()).is_gt() => {
                     updates.push(ExtensionRepositoryUpdate {
                         package,
-                        version: release.version,
+                        version: release.version().clone(),
                     });
                 }
                 Err(mut issue) => {
@@ -400,6 +424,6 @@ pub(super) async fn manage_extensions<R: Runtime>(window: WebviewWindow<R>, requ
     Ok(reply)
 }
 
-fn command_error(code: DiagnosticCode, message: impl Into<String>) -> Box<Diagnostic> {
+pub(crate) fn command_error(code: DiagnosticCode, message: impl Into<String>) -> Box<Diagnostic> {
     Box::new(Diagnostic::new(DiagnosticPhase::Inspect, code, message))
 }
