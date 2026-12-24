@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 
 enum Assignment {
     Value(ParamValue),
@@ -27,6 +28,7 @@ pub(super) fn build<T: ProjectLifecycle>(
         plan.item(handle, false)?;
     }
     let mut fields = Vec::new();
+    let mut bindings = Vec::new();
     for change in changes {
         match change {
             Change::Create {
@@ -47,6 +49,7 @@ pub(super) fn build<T: ProjectLifecycle>(
                 fields.push((path, Assignment::Value(value)));
             }
             Change::Reference(path, target) => fields.push((path, Assignment::Link(target))),
+            Change::Bind { anchor, member } => bindings.push((anchor, member)),
         }
     }
     for (path, assignment) in fields {
@@ -67,6 +70,45 @@ pub(super) fn build<T: ProjectLifecycle>(
         }
     }
     plan.summary.apply_fields(plan.engine)?;
+    let mut endpoints = HashSet::new();
+    for (anchor, member) in bindings {
+        let anchor = plan.path(&anchor, true)?;
+        let member = plan.path(&member, true)?;
+        if !endpoints.insert(anchor) || !endpoints.insert(member) {
+            return Err("A parameter can belong to only one proposed binding pair".into());
+        }
+        let value = plan
+            .engine
+            .nodes
+            .get(anchor)
+            .and_then(|node| node.engine_param_snapshot())
+            .ok_or("Expected an authored binding parameter")?
+            .value;
+        if matches!(value, ParamValue::Trigger()) {
+            return Err("Trigger parameters cannot be bound in an authored proposal".into());
+        }
+        if let ParamValue::Reference(reference) = &value
+            && !reference.is_empty()
+        {
+            let target = resolve(plan.engine, reference.uuid())?;
+            if !plan.scope.roots.iter().any(|root| {
+                plan.engine
+                    .node_id_by_uuid(root.uuid)
+                    .is_some_and(|id| target == id || plan.engine.is_descendant_of(target, id))
+            }) {
+                return Err("Binding value refers outside the authorized roots".into());
+            }
+        }
+        plan.summary.bindings.push(Binding {
+            anchor: uuid(plan.engine, anchor),
+            member: uuid(plan.engine, member),
+            reference: children(plan.engine, member)
+                .find(|child| child.node_data().meta.decl_id.0 == PARAMETER_CONTROL_REFERENCE_DECL_ID)
+                .map_or_else(|| NodeUuid(::uuid::Uuid::new_v4()), |child| child.node_data().meta.uuid),
+            value,
+        });
+    }
+    plan.summary.apply_bindings(plan.engine)?;
     for root in &plan.scope.roots {
         let id = resolve(plan.engine, root.uuid)?;
         plan.engine.authored_extension_lease(id).map_err(|e| e.to_string())?;

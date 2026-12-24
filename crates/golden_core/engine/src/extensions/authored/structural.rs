@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     app::ProjectLifecycle,
     engine::SubtreeRevision,
-    node::{NodeMetaPatch, NodeReference, NodeUuid},
+    node::{NodeMetaPatch, NodeReference, NodeUuid, PARAMETER_CONTROL_REFERENCE_DECL_ID},
     parameter::ParameterEventBehaviour,
 };
 use std::{
@@ -74,6 +74,14 @@ pub enum Change {
     Set(Path, ParamValue),
     /// Assign a typed link or clear it. No arbitrary UUID or cache hints.
     Reference(Path, Option<Path>),
+    /// Synchronize two writable authored parameters using a Golden Binding.
+    /// The anchor supplies the initial value after explicit field assignments.
+    Bind {
+        /// Parameter whose final authored value initializes the pair.
+        anchor: Path,
+        /// Parameter linked bidirectionally to the anchor.
+        member: Path,
+    },
     /// Move or reorder a row or folder. Omit the predecessor to prepend.
     Move {
         /// Row or group to move.
@@ -96,8 +104,10 @@ pub enum Change {
 pub struct Summary {
     /// IDs allocated once for the new handles.
     pub created: BTreeMap<LocalId, NodeUuid>,
-    /// Reviewed parameter assignments, including reference UUIDs without runtime IDs.
+    /// Explicit parameter assignments, including reference UUIDs without runtime IDs.
     pub values: BTreeMap<NodeUuid, ParamValue>,
+    /// Reviewed bindings and the initial value that each pair synchronizes.
+    pub bindings: Vec<Binding>,
     /// Node, destination parent and preceding sibling in command order.
     pub moved: Vec<(NodeUuid, NodeUuid, Option<NodeUuid>)>,
     /// Reviewed labels of renamed rows and folders.
@@ -106,6 +116,19 @@ pub struct Summary {
     pub enabled: BTreeMap<NodeUuid, bool>,
     /// All removed identities, including descendants.
     pub deleted: BTreeSet<NodeUuid>,
+}
+
+/// One binding installed by a reviewed authored edit.
+#[derive(Clone, Debug)]
+pub struct Binding {
+    /// Persistent identity of the parameter supplying the initial value.
+    pub anchor: NodeUuid,
+    /// Persistent identity of the parameter pointing at the anchor.
+    pub member: NodeUuid,
+    /// Persistent identity of the member's Golden control reference.
+    pub reference: NodeUuid,
+    /// The exact value of both parameters immediately after binding.
+    pub value: ParamValue,
 }
 
 /// A surviving reference to a node removed by a staged edit.
@@ -335,23 +358,36 @@ impl<T: ProjectLifecycle> Engine<T> {
             roots.as_slice()
         };
         let build = self.capture_authored_roots(capture).map_err(|e| e.to_string())?;
+        let deletes = changes.iter().any(|change| matches!(change, Change::Delete(_)));
+        let binds = changes.iter().any(|change| matches!(change, Change::Bind { .. }));
         let mut external_targets = BTreeSet::new();
-        if changes.iter().any(|change| matches!(change, Change::Delete(_))) {
+        let mut external_bindings = BTreeSet::new();
+        if deletes || binds {
             for id in self.nodes.keys() {
                 if capture.iter().any(|&r| r == id || self.is_descendant_of(id, r)) {
                     continue;
                 }
-                self.nodes
-                    .get(id)
-                    .expect("live node")
-                    .engine_visit_references(&mut |link| {
-                        external_targets.insert(link.uuid());
-                    });
+                if deletes {
+                    self.nodes
+                        .get(id)
+                        .expect("live node")
+                        .engine_visit_references(&mut |link| {
+                            external_targets.insert(link.uuid());
+                        });
+                }
+                if binds && let Some((target, _)) = self.parameter_binding_target(id) {
+                    external_bindings.insert(uuid(self, target));
+                }
             }
         }
         Ok(move || {
             let mut staged = build().map_err(|e| e.to_string())?;
             let (steps, summary) = plan::build(&mut staged, scope, changes)?;
+            if summary.bindings.iter().any(|binding| {
+                external_bindings.contains(&binding.anchor) || external_bindings.contains(&binding.member)
+            }) {
+                return Err("Binding would affect a parameter outside the authored review".into());
+            }
             let mut conflicts = summary.removal_conflicts(&staged);
             conflicts.extend(
                 external_targets

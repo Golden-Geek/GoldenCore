@@ -139,6 +139,50 @@ impl Summary {
         )
     }
 
+    pub(super) fn apply_bindings<T: Node>(&self, engine: &mut Engine<T>) -> Result<(), String> {
+        if self.bindings.is_empty() {
+            return Ok(());
+        }
+        let value = |engine: &Engine<T>, id| {
+            engine
+                .nodes
+                .get(id)
+                .and_then(|node| node.engine_param_snapshot())
+                .filter(|parameter| !parameter.read_only)
+                .map(|parameter| parameter.value)
+                .ok_or("Expected a writable authored binding parameter")
+        };
+        let mut edits = Vec::new();
+        let mut endpoints = Vec::new();
+        for binding in &self.bindings {
+            let anchor = resolve(engine, binding.anchor)?;
+            let member = resolve(engine, binding.member)?;
+            if value(engine, anchor)? != binding.value {
+                return Err("Binding anchor changed after review".into());
+            }
+            value(engine, member)?;
+            edits.extend(engine.parameter_binding_group_edits(
+                &[anchor, member],
+                anchor,
+                &[(member, binding.reference)],
+            )?);
+            endpoints.push((binding, anchor, member));
+        }
+        for edit in edits {
+            engine.edits.push(edit);
+        }
+        engine.apply_edits().map_err(|e| e.to_string())?;
+        for (binding, anchor, member) in endpoints {
+            if value(engine, anchor)? != binding.value
+                || value(engine, member)? != binding.value
+                || engine.parameter_binding_target(member) != Some((anchor, None))
+            {
+                return Err("Binding requires normalization or additional unreviewed changes".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn check_links<T: Node>(engine: &Engine<T>, root: NodeId) -> Result<(), String> {
         for id in engine.collect_subtree_node_ids(root) {
             let Some(param) = engine
@@ -209,6 +253,7 @@ impl<T: ProjectLifecycle> Engine<T> {
                 step.apply(engine).map_err(reject)?;
             }
             prepared.summary.apply_fields(engine).map_err(reject)?;
+            prepared.summary.apply_bindings(engine).map_err(reject)?;
             prepared.summary.check_removals(engine).map_err(reject)?;
             for guard in &prepared.guards {
                 engine

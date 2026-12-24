@@ -9,6 +9,9 @@ use golden_core::{
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+#[path = "structural/parameter_binding.rs"]
+mod parameter_binding;
+
 type Runtime = ProductionRuntime<CatalogNode>;
 
 fn setup(initial: usize) -> (tempfile::TempDir, Runtime, NodeUuid) {

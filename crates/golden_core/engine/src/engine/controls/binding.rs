@@ -1,5 +1,6 @@
 //! Binding components use one winning author and one traversal, never ticking echoes.
 use super::*;
+use crate::node::NodeUuid;
 use std::collections::VecDeque;
 
 impl<T: Node> Engine<T> {
@@ -66,6 +67,19 @@ impl<T: Node> Engine<T> {
     /// queued edits. Complete existing components must be supplied. External control
     /// modes and projected/dangling bindings are rejected before anything is queued.
     pub fn queue_parameter_binding_group(&mut self, members: &[NodeId], anchor: NodeId) -> Result<(), String> {
+        let edits = self.parameter_binding_group_edits(members, anchor, &[])?;
+        for edit in edits {
+            self.edits.push(edit);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn parameter_binding_group_edits(
+        &self,
+        members: &[NodeId],
+        anchor: NodeId,
+        reference_ids: &[(NodeId, NodeUuid)],
+    ) -> Result<Vec<Edit>, String> {
         let unique: HashSet<_> = members.iter().copied().collect();
         if members.len() < 2 || unique.len() != members.len() || !unique.contains(&anchor) {
             return Err("a binding group needs distinct members and an included anchor".into());
@@ -108,39 +122,50 @@ impl<T: Node> Engine<T> {
         }
         let uuid = self.nodes.get(anchor).expect("validated anchor").node_data().meta.uuid;
         let target = ParamValue::Reference(NodeReference::new(uuid));
+        let mut edits = Vec::new();
         for &param in members {
             if param == anchor {
-                self.edits.push(Edit::SetParamControlState {
+                edits.push(Edit::SetParamControlState {
                     node: param,
                     state: ParameterControlState::new(ParameterControlMode::Manual, ParameterControlSpec::Manual),
                 });
                 continue;
             }
+            let reference_uuid = reference_ids
+                .iter()
+                .find(|(node, _)| *node == param)
+                .map(|(_, uuid)| *uuid);
             if let Some(reference) = self.find_direct_child_by_decl_id(param, PARAMETER_CONTROL_REFERENCE_DECL_ID) {
-                self.edits.push(Edit::SetParam {
+                if reference_uuid.is_some_and(|uuid| self.nodes.get(reference).unwrap().node_data().meta.uuid != uuid) {
+                    return Err("The binding reference changed after review".into());
+                }
+                edits.push(Edit::SetParam {
                     node: reference,
                     value: target.clone(),
                     behaviour: ParameterEventBehaviour::Append,
                 });
             } else {
                 let mut reference = Self::make_control_reference_parameter();
+                if let Some(uuid) = reference_uuid {
+                    reference.node_data_mut().meta.uuid = uuid;
+                }
                 reference.value = target.clone();
-                self.edits.push(Edit::AddNode {
+                edits.push(Edit::AddNode {
                     node: Box::new(reference),
                     parent: param,
                     prev_sibling: None,
                 });
             }
-            self.edits.push(Edit::SetParamControlState {
+            edits.push(Edit::SetParamControlState {
                 node: param,
                 state: ParameterControlState::new(ParameterControlMode::Binding, ParameterControlSpec::Binding),
             });
         }
-        self.edits.push(Edit::SetParamsAtomic {
+        edits.push(Edit::SetParamsAtomic {
             values: members.iter().map(|&param| (param, value.clone())).collect(),
             behaviour: ParameterEventBehaviour::Append,
         });
-        Ok(())
+        Ok(edits)
     }
 
     pub(super) fn evaluate_binding_groups(
