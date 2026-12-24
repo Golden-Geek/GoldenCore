@@ -135,6 +135,29 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         prepare().map_err(ApplicationError::Operation)
     }
 
+    /// Prepare a detached edit and report surviving links to proposed removals.
+    /// The callback can describe blocked changes from the staged subtree. An
+    /// outside reference identifies only its target. A blocked review carries
+    /// no commit token, even when the callback completes successfully.
+    pub fn review_authored_edits<R: 'static>(
+        &self,
+        context: Option<crate::extensions::structural::ReviewContext>,
+        scope: crate::extensions::structural::Scope,
+        changes: Vec<crate::extensions::structural::Change>,
+        review: impl FnOnce(
+            &Engine<T>,
+            &crate::extensions::structural::Summary,
+            &std::collections::BTreeSet<crate::extensions::structural::RemovalConflict>,
+        ) -> Result<R, String>
+        + Send
+        + 'static,
+    ) -> Result<crate::extensions::structural::AuthoredEditReview<R>, ApplicationError> {
+        let prepare = self
+            .capture_app(move |engine| engine.capture_authored_review(context, scope, changes, review))?
+            .map_err(ApplicationError::Operation)?;
+        prepare().map_err(ApplicationError::Operation)
+    }
+
     /// Consume a scoped edit on the project actor and publish one observation
     /// batch. The app supplies any companion edits from its prepared review.
     /// A generation-backed proposal must include its local generation session.

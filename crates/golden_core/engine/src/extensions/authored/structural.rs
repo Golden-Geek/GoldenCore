@@ -108,6 +108,24 @@ pub struct Summary {
     pub deleted: BTreeSet<NodeUuid>,
 }
 
+/// A surviving reference to a node removed by a staged edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RemovalConflict {
+    /// Persistent identity of the referer in the reviewed subtree.
+    /// References from outside that subtree are reported without a referer.
+    pub referer: Option<NodeUuid>,
+    /// Removed node or descendant referenced by the surviving node.
+    pub target: NodeUuid,
+}
+
+/// A detached authored edit review. Only a prepared result can be committed.
+pub enum AuthoredEditReview<R> {
+    /// A valid staged change and its single-use token.
+    Prepared(PreparedEdit<R>),
+    /// Review data for a proposed removal with surviving incoming references.
+    Blocked(R),
+}
+
 #[derive(Clone)]
 struct Guard {
     id: NodeId,
@@ -246,6 +264,31 @@ impl<T: ProjectLifecycle> Engine<T> {
     where
         F: FnOnce(&Self, &Summary) -> Result<R, String>,
     {
+        let review = self.capture_authored_review(context, scope, changes, move |view, summary, conflicts| {
+            if conflicts.iter().any(|link| link.referer.is_some()) {
+                return Err("Removal leaves a dangling authored reference".into());
+            }
+            if !conflicts.is_empty() {
+                return Err("Removal leaves a reference outside the approved roots".into());
+            }
+            validate(view, summary)
+        })?;
+        Ok(move || match review()? {
+            AuthoredEditReview::Prepared(prepared) => Ok(prepared),
+            AuthoredEditReview::Blocked(_) => Err("Removal leaves a dangling authored reference".into()),
+        })
+    }
+
+    pub(crate) fn capture_authored_review<R, F>(
+        &self,
+        context: Option<ReviewContext>,
+        scope: Scope,
+        changes: Vec<Change>,
+        review: F,
+    ) -> Result<impl FnOnce() -> Result<AuthoredEditReview<R>, String> + use<T, R, F>, String>
+    where
+        F: FnOnce(&Self, &Summary, &BTreeSet<RemovalConflict>) -> Result<R, String>,
+    {
         if scope.roots.is_empty()
             || scope.roots.len() > 32
             || changes.is_empty()
@@ -309,11 +352,17 @@ impl<T: ProjectLifecycle> Engine<T> {
         Ok(move || {
             let mut staged = build().map_err(|e| e.to_string())?;
             let (steps, summary) = plan::build(&mut staged, scope, changes)?;
-            if !external_targets.is_disjoint(&summary.deleted) {
-                return Err("Removal leaves a reference outside the approved roots".into());
+            let mut conflicts = summary.removal_conflicts(&staged);
+            conflicts.extend(
+                external_targets
+                    .intersection(&summary.deleted)
+                    .map(|&target| RemovalConflict { referer: None, target }),
+            );
+            let review = review(&staged, &summary, &conflicts)?;
+            if !conflicts.is_empty() {
+                return Ok(AuthoredEditReview::Blocked(review));
             }
-            let review = validate(&staged, &summary)?;
-            Ok(PreparedEdit {
+            Ok(AuthoredEditReview::Prepared(PreparedEdit {
                 context,
                 registry,
                 history,
@@ -321,7 +370,7 @@ impl<T: ProjectLifecycle> Engine<T> {
                 steps,
                 summary,
                 review,
-            })
+            }))
         })
     }
 }

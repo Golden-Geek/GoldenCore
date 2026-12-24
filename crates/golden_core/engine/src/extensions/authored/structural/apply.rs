@@ -62,25 +62,30 @@ impl Step {
 }
 
 impl Summary {
-    // Include links from out-of-scope nodes that may have changed since capture.
-    pub(super) fn check_removals<T: Node>(&self, engine: &Engine<T>) -> Result<(), String> {
-        if self.deleted.is_empty() {
-            return Ok(());
-        }
-        for id in engine.nodes.keys() {
-            let mut dangling = false;
-            engine
-                .nodes
-                .get(id)
-                .expect("live node")
-                .engine_visit_references(&mut |link| {
-                    dangling |= self.deleted.contains(&link.uuid());
+    pub(super) fn removal_conflicts<T: Node>(&self, engine: &Engine<T>) -> BTreeSet<RemovalConflict> {
+        let mut conflicts = BTreeSet::new();
+        if !self.deleted.is_empty() {
+            for node in engine.nodes.values() {
+                node.engine_visit_references(&mut |link| {
+                    if self.deleted.contains(&link.uuid()) {
+                        conflicts.insert(RemovalConflict {
+                            referer: Some(node.node_data().meta.uuid),
+                            target: link.uuid(),
+                        });
+                    }
                 });
-            if dangling {
-                return Err("Removal leaves a dangling authored reference".into());
             }
         }
-        Ok(())
+        conflicts
+    }
+
+    // Include links from out-of-scope nodes that may have changed since capture.
+    pub(super) fn check_removals<T: Node>(&self, engine: &Engine<T>) -> Result<(), String> {
+        if self.removal_conflicts(engine).is_empty() {
+            Ok(())
+        } else {
+            Err("Removal leaves a dangling authored reference".into())
+        }
     }
 
     pub(super) fn apply_fields<T: Node>(&self, engine: &mut Engine<T>) -> Result<(), String> {

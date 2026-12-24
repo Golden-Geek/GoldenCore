@@ -3,10 +3,11 @@ use golden_core::{
     edit::Edit,
     extensions::{
         LocalId,
-        structural::{Branch, Change, Path, PreparedEdit, Root, Scope},
+        structural::{AuthoredEditReview, Branch, Change, Path, PreparedEdit, RemovalConflict, Root, Scope},
     },
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 type Runtime = ProductionRuntime<CatalogNode>;
 
@@ -707,6 +708,95 @@ fn approved_cross_root_links_respect_read_only_authority_and_external_references
     .err()
     .unwrap();
     assert!(err.contains("outside"), "{err}");
+}
+
+#[test]
+fn removal_review_returns_all_local_links_and_redacts_outside_referers() {
+    let (_dir, runtime, owner) = setup(0);
+    apply(
+        &runtime,
+        prepare(&runtime, scope(&runtime, owner), link_changes()).unwrap(),
+    );
+    let root = runtime.capture_app(|e| e.root).unwrap();
+    edit(&runtime, create(root, TYPE, "Outside"));
+    let outside = named(&runtime, "Outside");
+    let left = named(&runtime, "left");
+    let right = named(&runtime, "right");
+    let left_link = child(&runtime, left.node_id, "target");
+    let another_link = child(
+        &runtime,
+        child(&runtime, named(&runtime, "Palette").node_id, "group").node_id,
+        "target",
+    );
+    set(
+        &runtime,
+        another_link.node_id,
+        ParamValue::Reference(NodeReference::new(right.uuid)),
+    );
+    let outside_link = child(&runtime, child(&runtime, outside.node_id, "group").node_id, "target");
+    set(
+        &runtime,
+        outside_link.node_id,
+        ParamValue::Reference(NodeReference::new(right.uuid)),
+    );
+    let document_before = document(&runtime);
+    let history = runtime.history_state().unwrap();
+    let delete = Change::Delete(id("right"));
+    let handles = || bindings(&runtime, owner, &["left", "right"]);
+    let review = runtime
+        .review_authored_edits(None, handles(), vec![delete.clone()], move |view, summary, links| {
+            assert!(summary.deleted.contains(&right.uuid));
+            assert!(view.node_id_by_uuid(right.uuid).is_none());
+            assert!(view.node_id_by_uuid(outside.uuid).is_none());
+            assert_eq!(
+                links,
+                &BTreeSet::from([
+                    RemovalConflict {
+                        referer: Some(left_link.uuid),
+                        target: right.uuid
+                    },
+                    RemovalConflict {
+                        referer: Some(another_link.uuid),
+                        target: right.uuid
+                    },
+                    RemovalConflict {
+                        referer: None,
+                        target: right.uuid
+                    },
+                ])
+            );
+            Ok(links.len())
+        })
+        .unwrap();
+    assert!(matches!(review, AuthoredEditReview::Blocked(3)));
+    assert_eq!(document(&runtime), document_before);
+    assert_eq!(runtime.history_state().unwrap(), history);
+    set(
+        &runtime,
+        outside_link.node_id,
+        ParamValue::Reference(NodeReference::empty()),
+    );
+    let corrected = vec![
+        Change::Reference(path("left.target"), None),
+        Change::Reference(path("root.group.target"), None),
+        delete,
+    ];
+    let reviewed = runtime
+        .review_authored_edits(None, handles(), corrected, |_, _, links| {
+            assert!(links.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    let AuthoredEditReview::Prepared(prepared) = reviewed else {
+        panic!("Cleared links should permit the removal");
+    };
+    apply(&runtime, prepared);
+    assert!(
+        runtime
+            .capture_app(move |e| e.node_id_by_uuid(right.uuid))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

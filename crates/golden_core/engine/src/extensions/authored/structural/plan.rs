@@ -67,7 +67,6 @@ pub(super) fn build<T: ProjectLifecycle>(
         }
     }
     plan.summary.apply_fields(plan.engine)?;
-    plan.summary.check_removals(plan.engine)?;
     for root in &plan.scope.roots {
         let id = resolve(plan.engine, root.uuid)?;
         plan.engine.authored_extension_lease(id).map_err(|e| e.to_string())?;
