@@ -90,6 +90,7 @@ pub struct InstallInput<'a> {
 
 /// A complete immutable proposal. This carries no authority to activate it.
 pub struct InstallSolution {
+    pub(crate) baseline: PackageProfile,
     target: PackageId,
     artifacts: Vec<PackageArtifact>,
     lock: InstallationLock,

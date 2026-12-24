@@ -80,6 +80,7 @@ impl Problem<'_> {
             .map(|id| selected[id].artifact.clone())
             .collect();
         Ok(InstallSolution {
+            baseline: input.profile.clone(),
             target: self.target.clone(),
             artifacts,
             lock,

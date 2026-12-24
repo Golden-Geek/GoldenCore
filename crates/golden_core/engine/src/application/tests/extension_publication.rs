@@ -14,6 +14,7 @@ use serde_json::json;
 
 mod ai;
 mod churn;
+mod installation;
 
 crate::define_node_enum!(
     pub(super) enum ExtensionPublicationNode {}

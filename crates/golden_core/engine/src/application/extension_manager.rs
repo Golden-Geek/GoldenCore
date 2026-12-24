@@ -30,8 +30,10 @@ use crate::{
 };
 
 mod development;
+mod installation;
 use development::{DevelopmentEdit, DevelopmentRequest, DevelopmentRevisions, DevelopmentSessions, attachments};
 pub use development::{ExtensionDevelopmentCandidate, ExtensionDevelopmentSession};
+use installation::{InstallationChange, LiveInstallation, PendingInstall};
 mod native;
 #[cfg(all(windows, target_arch = "x86_64", feature = "native-d3d11-streams"))]
 pub use native::NativeD3d11Subscription;
@@ -81,6 +83,9 @@ pub(super) struct ManagerState {
 
 struct Progress {
     profile: PackageProfile,
+    install: Option<Arc<PendingInstall>>,
+    // Visible from the actor swap until the full profile is durable.
+    live_installation: Option<LiveInstallation>,
     development: DevelopmentSessions,
     candidate: Option<ExtensionCandidateStatus>,
     retiring: Vec<RetiringExtension>,
@@ -143,6 +148,8 @@ impl ManagerState {
             store,
             progress: Mutex::new(Progress {
                 profile,
+                install: None,
+                live_installation: None,
                 development: DevelopmentSessions::default(),
                 candidate: None,
                 retiring: Vec::new(),
@@ -211,6 +218,7 @@ impl ManagerState {
         Ok(Preparation {
             manager: self.clone(),
             serial,
+            install: None,
         })
     }
 
@@ -248,11 +256,19 @@ impl Drop for Publication<'_> {
 struct Preparation {
     manager: Arc<ManagerState>,
     serial: WireCounter,
+    install: Option<InstallationChange>,
 }
 
 impl Preparation {
     fn check(&self) -> ContractResult<()> {
         self.manager.ensure_open()?;
+        if let Some(install) = &self.install {
+            self.manager
+                .progress
+                .lock()
+                .expect("extension progress poisoned")
+                .check_install(install.reference)?;
+        }
         if self.manager.serial.load(Ordering::Acquire) != self.serial.get() {
             return Err(extension_error(
                 DiagnosticCode::StaleGeneration,
@@ -494,6 +510,17 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     /// Reopens one exact installed archive for read-only inspection.
     pub fn installed_artifact(&self, selection: &PackageSelection) -> ContractResult<PackageArtifact> {
+        if let Some(artifact) = self
+            .state()
+            .progress
+            .lock()
+            .expect("extension progress poisoned")
+            .live_installation
+            .as_ref()
+            .and_then(|live| live.artifacts.iter().find(|a| PackageSelection::from(*a) == *selection))
+        {
+            return Ok(artifact.clone());
+        }
         self.state().store()?.staged(&selection.package, selection.digest)
     }
 
@@ -681,7 +708,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
     /// Installs a checked artifact without enabling it.
     pub fn stage(&self, bytes: Vec<u8>) -> ContractResult<PackageSelection> {
         let state = self.state();
-        state.ensure_open()?;
+        let _publication = state.begin_publish()?;
+        self.check_review_writable()?;
         let store = state.store()?;
         let artifact = store.stage(bytes)?;
         Ok(self.remember_staged(&artifact, None))
@@ -697,6 +725,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
     ) -> ContractResult<PackageSelection> {
         let state = self.state();
         let _publication = state.begin_publish()?;
+        self.check_review_writable()?;
         let artifact = state.store()?.stage_repository(bytes, repository, version, update)?;
         Ok(self.remember_staged(&artifact, Some(repository)))
     }
@@ -729,8 +758,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     /// Captures the committed registrations, local selections and candidate state.
     pub fn status(&self) -> ExtensionStatus {
-        let registry = self.runtime.extension_registry();
         let mut progress = self.state().progress.lock().expect("extension progress poisoned");
+        let registry = self.runtime.extension_registry();
         progress.prune_retired();
         let desired_enabled = registry
             .plan()
@@ -761,10 +790,14 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 retiring.push(owner);
             }
         }
+        let visible = progress
+            .live_installation
+            .as_ref()
+            .map_or(&progress.profile, |live| &live.profile);
         ExtensionStatus {
             epoch: registry.epoch(),
-            installed: progress.profile.installed.clone(),
-            repositories: progress.profile.repositories.clone(),
+            installed: visible.installed.clone(),
+            repositories: visible.repositories.clone(),
             desired_enabled,
             confirmed_enabled: progress.profile.enabled.clone(),
             active: registry
@@ -829,7 +862,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         };
         let quarantine = self.quarantine_revoked(base, &roots);
         let persisted = store.revoke_grant(selection, permission)?;
-        {
+        let effective = {
             let mut progress = state.progress.lock().expect("extension progress poisoned");
             if let Some(unsaved) = progress.unsaved.as_mut() {
                 let mut expected = unsaved.expected.grants.clone();
@@ -840,7 +873,13 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             }
             progress.profile.grants = persisted.clone();
             progress.pending_revocations.remove(&revocation);
-        }
+            if let Some(live) = &mut progress.live_installation {
+                live.profile.grants.revoke(selection, permission);
+                live.profile.grants.clone()
+            } else {
+                persisted
+            }
+        };
         let mut quarantined = quarantine?;
         let base = self.runtime.extension_registry();
         if let Some(plan) = base.plan() {
@@ -851,7 +890,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 .development
                 .revisions();
             let roots = plan
-                .revoked_grants(&persisted, &attachments(&development))
+                .revoked_grants(&effective, &attachments(&development))
                 .into_iter()
                 .map(|grant| grant.package)
                 .collect();
@@ -1083,6 +1122,16 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         request: Option<DevelopmentRequest>,
         reviewed_epoch: Option<WireCounter>,
     ) -> ContractResult<PreparedExtensionChange<T>> {
+        self.prepare_request(change, request, reviewed_epoch, None)
+    }
+
+    fn prepare_request(
+        &self,
+        change: Option<ExtensionChange>,
+        request: Option<DevelopmentRequest>,
+        reviewed_epoch: Option<WireCounter>,
+        install: Option<InstallationChange>,
+    ) -> ContractResult<PreparedExtensionChange<T>> {
         let state = self.state();
         let store = state.store()?;
         if state
@@ -1097,7 +1146,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 "confirm the current registry before applying another change",
             ));
         }
-        let admission = state.begin(change.clone(), request.as_ref())?;
+        let restore = change.is_none() && install.is_none();
+        let mut admission = state.begin(change.clone(), request.as_ref())?;
+        admission.install = install;
         let result = (|| {
             let (mut development, approved) = state
                 .progress
@@ -1136,7 +1187,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     catalog,
                     expected,
                     enabled,
-                    restore: change.is_none(),
+                    restore,
                     disable: matches!(change, Some(ExtensionChange::Disable { .. })),
                     modifiers,
                     development,
@@ -1160,14 +1211,16 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         reviewed_epoch: Option<WireCounter>,
     ) -> ContractResult<PreparedParts<T>> {
         let expected = store.profile()?;
+        let batch = admission.install.as_ref().map(|install| &install.approved);
+        let proposed = batch.map_or(&expected, |approved| approved.profile());
         let (grants, mut faults) = {
             let progress = admission.manager.progress.lock().expect("extension progress poisoned");
             (
-                progress.effective_grants(expected.grants.clone()),
+                progress.effective_grants(proposed.grants.clone()),
                 progress.guest_faults.clone(),
             )
         };
-        let mut enabled = expected.enabled.clone();
+        let mut enabled = proposed.enabled.clone();
         let installed_change = match change {
             Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }) => {
                 Some(&selection.package)
@@ -1175,7 +1228,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             Some(ExtensionChange::Disable { package }) => Some(package),
             None => None,
         };
-        if installed_change.is_some_and(|id| development.contains_key(id)) {
+        if installed_change.is_some_and(|id| development.contains_key(id))
+            || (batch.is_some() && enabled.keys().any(|id| development.contains_key(id)))
+        {
             return Err(extension_error(
                 DiagnosticCode::Conflict,
                 "stop the development session before changing this installed selection",
@@ -1249,29 +1304,34 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .collect();
         let mut unreadable = Vec::new();
         let mut artifacts = Vec::new();
-        for selection in selection
-            .iter()
-            .filter(|entry| !development.contains_key(&entry.package))
-        {
-            match store.staged(&selection.package, selection.digest) {
-                Ok(artifact) => artifacts.push(artifact),
-                Err(mut error) => {
-                    error.package = Some(selection.package.clone());
-                    unreadable.push(*error);
+        if let Some(approved) = batch {
+            artifacts.extend_from_slice(approved.artifacts());
+        } else {
+            for selection in selection
+                .iter()
+                .filter(|entry| !development.contains_key(&entry.package))
+            {
+                match store.staged(&selection.package, selection.digest) {
+                    Ok(artifact) => artifacts.push(artifact),
+                    Err(mut error) => {
+                        error.package = Some(selection.package.clone());
+                        unreadable.push(*error);
+                    }
                 }
             }
         }
         artifacts.extend(development.values().map(|revision| revision.artifact.clone()));
-        let activating = match (change, development_edit) {
+        let activating: BTreeSet<_> = match (change, development_edit) {
             (Some(ExtensionChange::Enable { selection } | ExtensionChange::Update { selection }), _) => {
-                Some(&selection.package)
+                BTreeSet::from([selection.package.clone()])
             }
-            (_, Some(edit @ DevelopmentEdit::Replace(_))) => Some(edit.package()),
-            _ => None,
+            (_, Some(edit @ DevelopmentEdit::Replace(_))) => BTreeSet::from([edit.package().clone()]),
+            _ if batch.is_some() => enabled.keys().cloned().collect(),
+            _ => BTreeSet::new(),
         };
         let mut development_attachments = attachments(development);
         faults.retain(|id, (owner, _)| {
-            activating != Some(id)
+            !activating.contains(id)
                 && match owner.origin {
                     PackageOrigin::Installed => {
                         !development.contains_key(id) && enabled.get(id) == Some(&owner.selection.digest)
@@ -1313,7 +1373,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 plan.blocked.insert(id.clone());
                 plan.diagnostics.push(issue.clone());
             }
-            if let Some(package) = activating {
+            for package in &activating {
                 if !plan.active.contains_key(package) {
                     return Err(Box::new(
                         plan.diagnostics
@@ -1324,13 +1384,16 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                             .unwrap_or_else(|| *extension_error(DiagnosticCode::Rejected, "package cannot activate")),
                     ));
                 }
-                if let Some(previous) = base.plan() {
-                    plan.check_update_from(previous, &[package.clone()].into())?;
-                }
+            }
+            if !activating.is_empty()
+                && let Some(previous) = base.plan()
+            {
+                plan.check_update_from(previous, &activating)?;
             }
             let failed_before = |package: &PackageId| {
-                !base.leases.contains_key(package)
-                    && activating != Some(package)
+                batch.is_none()
+                    && !base.leases.contains_key(package)
+                    && !activating.contains(package)
                     && !development.contains_key(package)
                     && artifacts.iter().any(|artifact| &artifact.manifest().id == package)
             };
@@ -1340,7 +1403,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     base.plan(),
                     &modifiers,
                     matches!(change, Some(ExtensionChange::Disable { .. }))
-                        || (change.is_none() && development_edit.is_none_or(DevelopmentEdit::closing)),
+                        || (batch.is_none()
+                            && change.is_none()
+                            && development_edit.is_none_or(DevelopmentEdit::closing)),
                 )?;
                 let published = PublishedRoutes {
                     commands: prepare_package_commands(&base, &plan, &artifacts)?,
@@ -1399,14 +1464,14 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     &development_attachments,
                     &prepare,
                 )?;
-                let mut leases = prepare_leases(&base, &plan, &guests, &prepare, admission.serial, activating);
+                let mut leases = prepare_leases(&base, &plan, &guests, &prepare, admission.serial, &activating);
                 let native = prepare_native_owners(
                     store,
                     &expected,
                     admission,
                     &base,
                     &plan,
-                    activating,
+                    &activating,
                     &mut leases,
                     &mut guests,
                     &mut prepared_native,
@@ -1496,11 +1561,13 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         } = prepared;
         let store = state.store()?;
         admission.check()?;
+        let install = admission.install.as_ref();
+        let proposed = install.map_or(&expected, |change| change.approved.profile());
         let grants = state
             .progress
             .lock()
             .expect("extension progress poisoned")
-            .effective_grants(expected.grants.clone());
+            .effective_grants(proposed.grants.clone());
         if next
             .plan()
             .is_some_and(|plan| !plan.revoked_grants(&grants, &attachments(&development)).is_empty())
@@ -1517,7 +1584,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 }
                 error
             })?;
-            if !restore {
+            if let Some(change) = install {
+                journal.record_installation(&change.approved)?;
+            } else if !restore {
                 journal.record(enabled.clone(), disable)?;
             }
             Ok(journal)
@@ -1531,6 +1600,11 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         };
         let manager = state.clone();
         let serial = admission.serial;
+        let reference = install.map(|change| change.reference);
+        let live_installation = install.map(|change| LiveInstallation {
+            profile: change.approved.profile().clone(),
+            artifacts: change.approved.artifacts().to_vec(),
+        });
         let read_model = self.runtime.inner.read_model.clone();
         let project_document = self.runtime.inner.project_document.clone();
         let publication_hook = self.runtime.inner.read_model_publication_hook.clone();
@@ -1563,6 +1637,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 // newer preparation. Release before dispatching notifications.
                 let mut cutover = manager.progress.lock().expect("extension progress poisoned");
                 manager.ensure_open()?;
+                if let Some(reference) = reference {
+                    cutover.check_install(reference)?;
+                }
                 if manager.serial.load(Ordering::Acquire) != serial.get()
                     || !state
                         .engine
@@ -1628,6 +1705,8 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     }
                 }
                 cutover.development.publish(development_edit, development);
+                let retired_review = cutover.install.take();
+                cutover.live_installation = live_installation;
                 cutover
                     .guest_faults
                     .retain(|id, _| next.plan().is_some_and(|plan| plan.blocked.contains(id)));
@@ -1653,7 +1732,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                     &mut state.engine,
                     capture,
                 );
-                Ok((retired, base))
+                Ok((retired, base, retired_review))
             })
             .map_err(control_error)
             .and_then(|receipt| receipt.output);
@@ -1669,6 +1748,9 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let confirmation = journal.confirm();
         drop(retired);
         if let Err(error) = confirmation {
+            let mut error = error;
+            error.details.recovery =
+                Some("The new registry is active but unsaved. Retry confirmation before making another change.".into());
             state.progress.lock().expect("extension progress poisoned").unsaved = Some(Unconfirmed {
                 expected,
                 enabled,
@@ -1681,8 +1763,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .progress
             .lock()
             .expect("extension progress poisoned")
-            .profile
-            .enabled = enabled;
+            .finish_confirmation(enabled);
         if let Some(error) = after_cutover {
             admission.phase(ExtensionCandidatePhase::Failed, Some((*error).clone()));
             return Err(error);
@@ -1698,15 +1779,28 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
         let store = state.store()?;
         let pending = {
             let progress = state.progress.lock().expect("extension progress poisoned");
-            progress
-                .unsaved
-                .as_ref()
-                .map(|pending| (pending.expected.clone(), pending.enabled.clone()))
+            if progress.unsaved.is_some() && !progress.pending_revocations.is_empty() {
+                return Err(extension_error(
+                    DiagnosticCode::Deferred,
+                    "Persist outstanding permission revocations before retrying confirmation.",
+                ));
+            }
+            progress.unsaved.as_ref().map(|pending| {
+                (
+                    pending.expected.clone(),
+                    pending.enabled.clone(),
+                    progress.live_installation.as_ref().map(|live| live.profile.clone()),
+                )
+            })
         };
-        if let Some((expected, enabled)) = pending {
-            store.retry_publication(&expected, &enabled)?;
+        if let Some((expected, enabled, installation)) = pending {
+            if let Some(next) = installation {
+                store.retry_installation(&expected, &next)?;
+            } else {
+                store.retry_publication(&expected, &enabled)?;
+            }
             let mut progress = state.progress.lock().expect("extension progress poisoned");
-            progress.profile.enabled = enabled;
+            progress.finish_confirmation(enabled);
             progress.unsaved = None;
             if progress
                 .candidate
@@ -1870,7 +1964,7 @@ fn prepare_leases(
     guests: &BTreeMap<PackageId, Arc<GuestWorker>>,
     prepare: &BTreeSet<PackageId>,
     generation: WireCounter,
-    activating: Option<&PackageId>,
+    activating: &BTreeSet<PackageId>,
 ) -> BTreeMap<PackageId, ExtensionLease> {
     plan.active
         .iter()
@@ -1882,7 +1976,7 @@ fn prepare_leases(
                     .grants
                     .iter()
                     .any(|need| need.kind == PermissionKind::NativeHelper);
-            let retry = failed_native && activating == Some(id);
+            let retry = failed_native && activating.contains(id);
             let lease = if prepare.contains(id) || retry {
                 let requests = guests
                     .get(id)
@@ -1913,7 +2007,7 @@ fn prepare_native_owners(
     admission: &Preparation,
     base: &RegistrySnapshot,
     plan: &ResolutionPlan,
-    activating: Option<&PackageId>,
+    activating: &BTreeSet<PackageId>,
     leases: &mut BTreeMap<PackageId, ExtensionLease>,
     guests: &mut BTreeMap<PackageId, Arc<GuestWorker>>,
     prepared: &mut BTreeMap<PackageId, PreparedNative>,
@@ -1929,7 +2023,7 @@ fn prepare_native_owners(
         {
             continue;
         }
-        if activating != Some(id)
+        if !activating.contains(id)
             && let Some(previous) = base.plan()
             && previous.desired.get(id) == Some(&package.selection)
             && let Some(issue) = previous
@@ -1981,7 +2075,11 @@ fn prepare_native_owners(
                 ));
             }
             let publication = store.publication(expected)?;
-            let launch = publication.admit_native_helper(&package.selection, platform)?;
+            let launch = if let Some(install) = &admission.install {
+                publication.admit_installation_helper(&install.approved, &package.selection, platform)?
+            } else {
+                publication.admit_native_helper(&package.selection, platform)?
+            };
             manager.native_owners.start(
                 lease.clone(),
                 &launch,

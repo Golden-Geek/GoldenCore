@@ -28,7 +28,8 @@ pub struct NativeHelperTarget {
 }
 
 impl NativeHelperTrust {
-    pub(crate) fn review(artifact: &PackageArtifact, platform: &HostPlatform) -> ContractResult<Self> {
+    /// Describe the exact checked payload for a separate, local native trust decision.
+    pub fn review(artifact: &PackageArtifact, platform: &HostPlatform) -> ContractResult<Self> {
         let manifest = artifact.manifest();
         let variant = manifest
             .variants

@@ -961,6 +961,38 @@ with the actual grants and current host capabilities. Every selected package
 must pass together. The manager owns the publication fence and must reject a
 stale snapshot before it changes the profile.
 
+### Publishing a reviewed graph
+
+The local host obtains the registry epoch and a checked store snapshot from
+`ExtensionManager::installation_snapshot`. After solving, pass both and the
+solution to `plan_installation`. The manager retains one private review for
+15 minutes. A replacement review, cancellation, registry change or profile
+change invalidates the previous proposal.
+
+Send one `PackageApproval` per selected archive to `prepare_installation`.
+Scope grants apply to that exact digest. Existing approvals are reused and
+disabled selections require explicit consent to re-enable. Review native
+executables separately through `review_installation_helper`. The manager
+rechecks the executable, private dependencies, privileges and platform.
+Preparation builds the providers and consumers privately. A rejected
+dependency prevents the entire candidate from publishing.
+
+`commit` verifies the original profile, journal and archive contents under
+the writer lock. The journal includes the proposed installed set, repositories,
+dependency lock, grants and enablement. The control actor checks cancellation
+and freshness before swapping the registry once. Confirmation then replaces
+the profile atomically.
+
+| Interruption | Observable result |
+| --- | --- |
+| Before publication | The old registry and profile remain authoritative. Aborting discards the journal and newly written archives. |
+| After the swap, before durable confirmation | The complete new graph stays live. Status reports `active_but_unsaved` and the last confirmed selections. Retry with `retry_confirmation` without repeating activation. |
+| Restart with a pending installation | Startup uses the last complete confirmed profile. Unconfirmed bytes in the content cache carry no approval or installed status. |
+
+During an unsaved publication, permission revocation remains available.
+Revoking a scope also removes it from the pending proposal so confirmation
+cannot restore that authority.
+
 ### Product-signed index
 
 The application supplies the HTTPS endpoint, Ed25519 public keys, clock,

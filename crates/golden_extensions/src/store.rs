@@ -20,6 +20,9 @@ use crate::{
 const PROFILE_BYTES: usize = 4 * 1024 * 1024;
 const PROFILE_VERSION: u32 = 1;
 
+mod installation;
+pub use installation::{ApprovedInstallation, InstallationSnapshot};
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Profile {
@@ -43,6 +46,8 @@ struct Profile {
 struct SelectionJournal {
     enabled: BTreeMap<PackageId, ContentDigest>,
     disable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation: Option<Box<PackageProfile>>,
 }
 
 impl Default for Profile {
@@ -74,7 +79,8 @@ impl Profile {
 }
 
 /// One profile read taken under the store's writer lock.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PackageProfile {
     pub installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
     pub repositories: BTreeMap<PackageId, String>,
@@ -97,6 +103,8 @@ pub struct PackagePublication<'a> {
     store: &'a PackageStore,
     _lock: File,
     profile: Profile,
+    stamp: ContentDigest,
+    created: Vec<PathBuf>,
 }
 
 impl PackageStore {
@@ -179,6 +187,19 @@ impl PackageStore {
                 profile.repositories.insert(package.clone(), source.to_owned());
             }
         }
+        self.store_archive(&artifact)?;
+        let installed = profile
+            .installed
+            .entry(package.clone())
+            .or_default()
+            .insert(artifact.digest());
+        if profile.garbage.remove(&artifact.digest()) || installed || source_changed {
+            self.write_profile(&profile)?;
+        }
+        Ok(artifact)
+    }
+
+    fn store_archive(&self, artifact: &PackageArtifact) -> ContractResult<bool> {
         let path = self.content_path(artifact.digest());
         match read_regular(&path) {
             Ok(file) => {
@@ -192,18 +213,11 @@ impl PackageStore {
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 write_atomic(&path, artifact.archive_bytes(), false).map_err(store_io)?;
+                return Ok(true);
             }
             Err(error) => return Err(store_io(error)),
         }
-        let installed = profile
-            .installed
-            .entry(package.clone())
-            .or_default()
-            .insert(artifact.digest());
-        if profile.garbage.remove(&artifact.digest()) || installed || source_changed {
-            self.write_profile(&profile)?;
-        }
-        Ok(artifact)
+        Ok(false)
     }
 
     /// Removes a durably disabled package after the host verifies worker retirement.
@@ -273,12 +287,15 @@ impl PackageStore {
     pub fn publication(&self, expected: &PackageProfile) -> ContractResult<PackagePublication<'_>> {
         let lock = self.lock()?;
         let mut profile = self.read_profile()?;
+        let stamp = profile.stamp()?;
         profile.recover();
         check_publication_base(&profile, expected)?;
         Ok(PackagePublication {
             store: self,
             _lock: lock,
             profile,
+            stamp,
+            created: Vec::new(),
         })
     }
 
@@ -301,7 +318,7 @@ impl PackageStore {
         let journal = profile
             .pending
             .take()
-            .filter(|journal| &journal.enabled == enabled)
+            .filter(|journal| journal.installation.is_none() && &journal.enabled == enabled)
             .ok_or_else(|| store_error(DiagnosticCode::Conflict, "the pending extension selection changed"))?;
         self.check_selections(&profile, &journal.enabled)?;
         profile.confirmed = journal.enabled;
@@ -362,7 +379,12 @@ impl PackageStore {
     pub fn revoke_grant(&self, selection: &PackageSelection, permission: &PermissionScope) -> ContractResult<GrantSet> {
         let _lock = self.lock()?;
         let mut profile = self.read_profile()?;
-        if profile.grants.revoke(selection, permission) {
+        let pending = profile
+            .pending
+            .as_mut()
+            .and_then(|journal| journal.installation.as_mut())
+            .is_some_and(|next| next.grants.revoke(selection, permission));
+        if profile.grants.revoke(selection, permission) || pending {
             self.write_profile(&profile)?;
         }
         Ok(profile.grants)
@@ -597,7 +619,11 @@ impl PackagePublication<'_> {
             ));
         }
         self.store.check_selections(&self.profile, &enabled)?;
-        self.profile.pending = Some(SelectionJournal { enabled, disable });
+        self.profile.pending = Some(SelectionJournal {
+            enabled,
+            disable,
+            installation: None,
+        });
         if let Err(mut error) = self.store.write_profile(&self.profile) {
             self.profile.pending = None;
             if self.store.write_profile(&self.profile).is_err() {
@@ -612,7 +638,11 @@ impl PackagePublication<'_> {
     /// Confirms a journal after the new selection is authoritative in memory.
     pub fn confirm(mut self) -> ContractResult<()> {
         if let Some(journal) = self.profile.pending.take() {
-            self.profile.confirmed = journal.enabled;
+            if let Some(next) = journal.installation {
+                self.profile.apply_installation(*next);
+            } else {
+                self.profile.confirmed = journal.enabled;
+            }
             self.store.write_profile(&self.profile)?;
         }
         Ok(())
@@ -623,6 +653,7 @@ impl PackagePublication<'_> {
         if self.profile.pending.take().is_some() {
             self.store.write_profile(&self.profile)?;
         }
+        self.discard_created()?;
         Ok(())
     }
 }

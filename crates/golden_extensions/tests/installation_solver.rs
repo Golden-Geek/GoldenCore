@@ -133,9 +133,17 @@ impl Fixture {
         self.installed.push(artifact);
     }
     fn solve(&self, request: InstallTarget, catalog: &mut Catalog) -> ContractResult<InstallSolution> {
-        let host = host();
+        self.solve_on(&host(), request, catalog)
+    }
+
+    fn solve_on(
+        &self,
+        host: &HostDescription,
+        request: InstallTarget,
+        catalog: &mut Catalog,
+    ) -> ContractResult<InstallSolution> {
         let input = InstallInput {
-            host: &host,
+            host,
             builtins: &[],
             installed: &self.installed,
             profile: &self.profile,
@@ -602,4 +610,171 @@ fn repair_only_recovers_exact_locked_bytes_and_does_not_upgrade_or_relabel() {
     let issue = fixture.solve(repair, &mut catalog).err().unwrap();
     assert!(issue.message.contains(&old.digest().to_string()));
     assert_eq!(catalog.fetched.len(), 1);
+}
+
+#[test]
+fn graph_journal_before_cutover_is_private_abortable_and_does_not_promote_on_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || PackageStore::open(dir.path(), ArchiveLimits::default()).unwrap();
+    let store = open();
+    let snapshot = store.installation_snapshot().unwrap();
+    let solution = Fixture::default()
+        .solve(official("demo.root"), &mut Catalog::new(diamond()))
+        .unwrap();
+    let approvals: Vec<_> = solution
+        .artifacts()
+        .iter()
+        .map(|a| PackageApproval {
+            selection: a.into(),
+            grants: BTreeSet::new(),
+            reenable: false,
+        })
+        .collect();
+    let installation = snapshot.approve(&solution, &approvals, &[], &host(), &[]).unwrap();
+    let content = dir.path().join("content");
+    assert_eq!(std::fs::read_dir(&content).unwrap().count(), 0);
+    let mut transaction = store.publication(snapshot.profile()).unwrap();
+    transaction.record_installation(&installation).unwrap();
+    assert_eq!(std::fs::read_dir(&content).unwrap().count(), 4);
+    transaction.abort().unwrap();
+    assert_eq!(std::fs::read_dir(&content).unwrap().count(), 0);
+    assert_eq!(store.profile().unwrap(), PackageProfile::default());
+    let mut interrupted = store.publication(snapshot.profile()).unwrap();
+    interrupted.record_installation(&installation).unwrap();
+    drop(interrupted);
+    assert_eq!(open().profile().unwrap(), PackageProfile::default());
+    for a in installation.artifacts() {
+        assert!(open().staged(&a.manifest().id, a.digest()).is_err());
+    }
+    assert_eq!(
+        store.check_snapshot(&snapshot).unwrap_err().code,
+        DiagnosticCode::StaleGeneration
+    );
+    assert_eq!(
+        store
+            .publication(snapshot.profile())
+            .unwrap()
+            .record_installation(&installation)
+            .unwrap_err()
+            .code,
+        DiagnosticCode::StaleGeneration
+    );
+    // A new plan may reuse the immutable bytes left by the interrupted publication.
+    let current = store.installation_snapshot().unwrap();
+    let approved = current.approve(&solution, &approvals, &[], &host(), &[]).unwrap();
+    let mut publication = store.publication(current.profile()).unwrap();
+    publication.record_installation(&approved).unwrap();
+    publication.confirm().unwrap();
+    assert_eq!(open().profile().unwrap(), *approved.profile());
+}
+
+#[test]
+fn a_changed_archive_aborts_the_whole_transaction_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(dir.path(), ArchiveLimits::default()).unwrap();
+    let local = depends("demo.local", "1.0.0", &[("demo.shared", "^1")]);
+    store.stage(local.archive_bytes().to_vec()).unwrap();
+    let snapshot = store.installation_snapshot().unwrap();
+    let fixture = Fixture {
+        profile: snapshot.profile().clone(),
+        installed: snapshot.artifacts().to_vec(),
+        file: Some(local.clone()),
+        ..Default::default()
+    };
+    let solution = fixture
+        .solve(InstallTarget::LocalFile {}, &mut Catalog::new(diamond()))
+        .unwrap();
+    let approvals: Vec<_> = solution
+        .artifacts()
+        .iter()
+        .map(|a| PackageApproval {
+            selection: a.into(),
+            grants: BTreeSet::new(),
+            reenable: true,
+        })
+        .collect();
+    let batch = snapshot.approve(&solution, &approvals, &[], &host(), &[]).unwrap();
+    let content = dir.path().join("content");
+    let path = content.join(format!("{}.golden-extension", local.digest()));
+    std::fs::write(&path, depends("demo.local", "2.0.0", &[]).archive_bytes()).unwrap();
+    let mut transaction = store.publication(snapshot.profile()).unwrap();
+    assert_eq!(
+        transaction.record_installation(&batch).unwrap_err().code,
+        DiagnosticCode::Conflict
+    );
+    drop(transaction);
+    assert_eq!(store.profile().unwrap(), *snapshot.profile());
+    assert_eq!(std::fs::read_dir(&content).unwrap().count(), 1);
+    assert!(path.exists());
+}
+
+#[test]
+fn private_native_payload_needs_separate_exact_trust_before_launch_admission() {
+    use golden_extensions::native_helper::NativeHelperTrust;
+    let dir = tempfile::tempdir().unwrap();
+    let store = PackageStore::open(dir.path(), ArchiveLimits::default()).unwrap();
+    let snapshot = store.installation_snapshot().unwrap();
+    let platform = HostPlatform {
+        os: "windows".parse().unwrap(),
+        arch: "x86_64".parse().unwrap(),
+    };
+    let mut host = host();
+    host.platform = Some(platform.clone());
+    host.classes.insert(ExecutionClass::NativeHelper);
+    let native=PackageArtifact::pack(serde_json::from_value(json!({
+        "format":"golden.package/1","sdkAbi":1,"id":"demo.native","name":"Native fixture","version":"1.0.0",
+        "variants":[{"id":"windows-x64","os":"windows","arch":"x86_64","execution":"nativeHelper","path":"native/helper.exe"}],
+        "permissions":[{"kind":"nativeHelper","scope":"windows-x64","required":true}]
+    })).unwrap(),[("native/helper.exe".parse().unwrap(),b"fixture only".to_vec())].into(),ArchiveLimits::default()).unwrap();
+    let fixture = Fixture {
+        file: Some(native.clone()),
+        ..Default::default()
+    };
+    let solution = fixture
+        .solve_on(&host, InstallTarget::LocalFile {}, &mut Catalog::default())
+        .unwrap();
+    let trust = NativeHelperTrust::review(&native, &platform).unwrap();
+    let mut decisions = [PackageApproval {
+        selection: (&native).into(),
+        grants: [trust.permission()].into(),
+        reenable: false,
+    }];
+    assert_eq!(
+        snapshot
+            .approve(&solution, &decisions, &[], &host, &[])
+            .err()
+            .unwrap()
+            .code,
+        DiagnosticCode::PermissionDenied
+    );
+    decisions[0].grants.clear();
+    assert_eq!(
+        snapshot
+            .approve(&solution, &decisions, &[], &host, &[])
+            .err()
+            .unwrap()
+            .code,
+        DiagnosticCode::PermissionDenied
+    );
+    let mut changed = trust.clone();
+    changed.target.executable.sha256 = ContentDigest::hash(b"different");
+    assert_eq!(
+        snapshot
+            .approve(&solution, &decisions, &[changed], &host, &[])
+            .err()
+            .unwrap()
+            .code,
+        DiagnosticCode::StaleGeneration
+    );
+    let installation = snapshot
+        .approve(&solution, &decisions, std::slice::from_ref(&trust), &host, &[])
+        .unwrap();
+    {
+        let journal = store.publication(snapshot.profile()).unwrap();
+        let launch = journal
+            .admit_installation_helper(&installation, &trust.selection, &platform)
+            .unwrap();
+        assert_eq!(launch.executable(), b"fixture only");
+    }
+    assert_eq!(store.profile().unwrap(), PackageProfile::default());
 }

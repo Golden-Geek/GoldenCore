@@ -47,5 +47,5 @@ pub use schema::*;
 pub use sdk::{PublisherDescription, SdkExport};
 pub use service::*;
 pub use source::*;
-pub use store::{PackageProfile, PackagePublication, PackageStore};
+pub use store::{ApprovedInstallation, InstallationSnapshot, PackageProfile, PackagePublication, PackageStore};
 pub use view::*;
