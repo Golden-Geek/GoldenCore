@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// Exact installed revision and payloads presented for separate local approval.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeHelperTrust {
     pub selection: PackageSelection,
@@ -16,7 +16,7 @@ pub struct NativeHelperTrust {
 }
 
 /// Native payload and privilege identity stored in the user's local profile.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeHelperTarget {
     pub os: LocalId,

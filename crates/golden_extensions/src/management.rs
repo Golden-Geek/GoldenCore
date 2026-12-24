@@ -216,6 +216,7 @@ pub struct ExtensionItemCommand {
 pub enum ExtensionManagerRequest {
     Status,
     Catalog,
+    OfficialCatalog,
     Registry,
     PlanInstall {
         target: InstallTarget,
@@ -234,6 +235,8 @@ pub enum ExtensionManagerRequest {
     CommitPlan {
         plan: InstallPlanRef,
         approvals: Vec<PackageApproval>,
+        #[serde(default)]
+        native: Vec<crate::native_helper::NativeHelperTrust>,
     },
     CancelPlan {
         plan: InstallPlanRef,
@@ -312,6 +315,11 @@ pub struct ExtensionRepositoryUpdate {
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ExtensionManagerReply {
+    OfficialCatalog {
+        configured: bool,
+        fresh: bool,
+        releases: Vec<crate::OfficialRelease>,
+    },
     Plan {
         review: Box<InstallPlanReview>,
     },

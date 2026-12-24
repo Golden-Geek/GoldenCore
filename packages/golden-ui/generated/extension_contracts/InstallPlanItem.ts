@@ -11,4 +11,4 @@ import type { VersionRange } from "./VersionRange";
 /**
  * A review lists each package once, even when multiple roots need it.
  */
-export type InstallPlanItem = { selection: PackageSelection, version: PackageVersion, previousVersion: PackageVersion | null, provenance: PackageProvenance, action: InstallAction, direct: boolean, manuallyDisabled: boolean, requiredBy: { [key in PackageId]: VersionRange }, archiveBytes: number, permissions: Array<PermissionNeed>, approved: Array<PermissionScope>, };
+export type InstallPlanItem = { name: string, selection: PackageSelection, version: PackageVersion, previousVersion: PackageVersion | null, provenance: PackageProvenance, action: InstallAction, direct: boolean, manuallyDisabled: boolean, requiredBy: { [key in PackageId]: VersionRange }, archiveBytes: number, permissions: Array<PermissionNeed>, approved: Array<PermissionScope>, };

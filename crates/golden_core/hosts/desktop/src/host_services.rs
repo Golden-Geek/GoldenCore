@@ -16,6 +16,7 @@ pub struct HostServices<T: ProjectLifecycle, R: Runtime> {
     pub(crate) background: Option<HeadlessFactory<T>>,
     pub(crate) desktop_plugins: Vec<tauri::plugin::TauriPlugin<R>>,
     pub(crate) desktop_updates: Option<DesktopUpdateConfig>,
+    pub(crate) extension_index: Option<crate::extension_releases::OfficialIndex>,
 }
 impl<T: ProjectLifecycle, R: Runtime> Default for HostServices<T, R> {
     fn default() -> Self {
@@ -25,10 +26,17 @@ impl<T: ProjectLifecycle, R: Runtime> Default for HostServices<T, R> {
             background: None,
             desktop_plugins: Vec::new(),
             desktop_updates: None,
+            extension_index: None,
         }
     }
 }
 impl<T: ProjectLifecycle, R: Runtime> HostServices<T, R> {
+    /// Supply the product's verified catalog for discovery and source resolution.
+    pub fn with_extension_index(mut self, index: crate::extension_releases::OfficialIndex) -> Self {
+        self.extension_index = Some(index);
+        self
+    }
+
     /// Enable release checks and signed updates for the bundled desktop workbench.
     pub fn with_desktop_updates(mut self, config: DesktopUpdateConfig) -> Self {
         self.desktop_updates = Some(config);

@@ -58,6 +58,32 @@ pub struct OfficialIndex {
 }
 
 impl OfficialIndex {
+    pub(crate) fn listings(&self) -> Vec<golden_engine::extensions::OfficialRelease> {
+        let mut releases = Vec::new();
+        for (origin, candidates) in self.packages.values() {
+            let PackageProvenance::Official { publisher, .. } = origin else {
+                continue;
+            };
+            for candidate in candidates {
+                let Some(manifest) = candidate.manifest() else { continue };
+                releases.push(golden_engine::extensions::OfficialRelease {
+                    package: manifest.id.clone(),
+                    name: manifest.name.clone(),
+                    description: manifest.description.clone(),
+                    tags: manifest
+                        .presentation
+                        .as_ref()
+                        .map(|details| details.tags.clone())
+                        .unwrap_or_default(),
+                    publisher: publisher.clone(),
+                    version: manifest.version.clone(),
+                    prerelease: candidate.is_prerelease(),
+                });
+            }
+        }
+        releases
+    }
+
     /// Verify a seed or cached snapshot with product-provided Ed25519 public keys.
     /// Callers can inspect freshness separately for offline operation.
     pub fn verify(bytes: &[u8], trusted_keys: &[[u8; 32]]) -> ContractResult<Self> {

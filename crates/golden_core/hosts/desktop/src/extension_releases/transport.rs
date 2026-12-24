@@ -1,6 +1,6 @@
 use std::{io, net::IpAddr, sync::Arc, time::Duration};
 
-use golden_engine::extensions::{ContractResult, DiagnosticCode};
+use golden_engine::extensions::{ContractResult, DiagnosticCode, InstallPlanPhase};
 use reqwest::{
     Client, Url,
     dns::{Addrs, Name, Resolve, Resolving},
@@ -133,6 +133,7 @@ pub(super) struct Transport {
     limits: DownloadLimits,
     pub(super) progress: watch::Sender<DownloadProgress>,
     pub(super) cancel: watch::Sender<bool>,
+    pub(super) observer: Option<Box<dyn Fn(InstallPlanPhase, DownloadProgress) + Send + Sync>>,
 }
 
 impl Transport {
@@ -142,6 +143,7 @@ impl Transport {
             limits,
             progress: watch::channel(DownloadProgress::default()).0,
             cancel: watch::channel(false).0,
+            observer: None,
         })
     }
 
@@ -150,6 +152,13 @@ impl Transport {
             return Err(cancelled());
         }
         Ok(())
+    }
+
+    pub(super) fn report(&self, phase: InstallPlanPhase) {
+        if let Some(observer) = &self.observer {
+            let totals = *self.progress.borrow();
+            observer(phase, totals);
+        }
     }
 
     pub(super) fn offline(&self) -> bool {
@@ -187,6 +196,8 @@ impl Transport {
                 ));
             }
             self.progress.send_modify(|progress| progress.requests += 1);
+            self.report(InstallPlanPhase::Fetching);
+            self.check()?;
             let mut request = self.http.get(url.clone());
             if url.host_str() == Some("api.github.com") {
                 request = request
@@ -245,6 +256,10 @@ impl Transport {
             check_size((bytes.len() + chunk.len()) as u64, prior)?;
             bytes.extend_from_slice(&chunk);
             self.progress.send_modify(|progress| progress.bytes += chunk.len());
+            // Bound IPC volume even for a server sending single-byte chunks.
+            if self.progress.borrow().bytes % (256 * 1024) < chunk.len() {
+                self.report(InstallPlanPhase::Fetching);
+            }
         }
         Ok(bytes)
     }

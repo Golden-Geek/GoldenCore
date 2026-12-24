@@ -11,8 +11,8 @@ use golden_engine::{
     extensions::{
         ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionActivationReview, ExtensionChange,
         ExtensionListing, ExtensionManagerReply as Reply, ExtensionManagerRequest as Request,
-        ExtensionRepositoryUpdate, ExtensionScreenshot, GitRepository, PackageArtifact, PackageId, PackagePath,
-        PackageSelection, PackageVersion, PermissionKind,
+        ExtensionRepositoryUpdate, ExtensionScreenshot, GitRepository, InstallProgress, InstallTarget, PackageArtifact,
+        PackageId, PackagePath, PackageSelection, PackageVersion, PermissionKind,
     },
 };
 use image::{ImageFormat, ImageReader};
@@ -20,21 +20,32 @@ use tauri::{Manager, Runtime, Url, WebviewWindow};
 
 use crate::extension_development::DevelopmentServer;
 
-use crate::extension_releases::ReleaseSession;
+use crate::extension_releases::{OfficialIndex, ReleaseSession};
+pub(crate) mod installation;
+
+#[cfg(test)]
+#[path = "tests/installation_commands.rs"]
+mod installation_commands;
+use installation::{Installations, Observer};
 
 enum Task {
     Manage(Request),
-    Install(PathBuf),
+    Install(PathBuf, bool),
     Export(PathBuf),
 }
 
 #[derive(Clone)]
-pub(super) struct LocalExtensionManager(Arc<dyn Fn(Task) -> ContractResult<Reply> + Send + Sync>);
+pub(super) struct LocalExtensionManager(Arc<dyn Fn(Task, Observer) -> ContractResult<Reply> + Send + Sync>);
 
 impl LocalExtensionManager {
-    pub fn new<T: ProjectLifecycle>(runtime: ProductionRuntime<T>, development: Option<DevelopmentServer>) -> Self {
+    pub fn new<T: ProjectLifecycle>(
+        runtime: ProductionRuntime<T>,
+        development: Option<DevelopmentServer>,
+        index: Option<OfficialIndex>,
+    ) -> Self {
         let development = Mutex::new(development);
-        Self(Arc::new(move |task| {
+        let plans = Installations::new(index);
+        Self(Arc::new(move |task, observer| {
             let manager = runtime.extensions();
             let status = |status| Reply::Status {
                 status: Box::new(status),
@@ -45,10 +56,9 @@ impl LocalExtensionManager {
                     .map(|listener| Box::new(listener.status())),
             };
             Ok(match task {
-                Task::Install(path) => Reply::Installed {
-                    selection: manager.install_local_file(&path)?,
-                    status: Box::new(manager.status()),
-                },
+                Task::Install(path, offline) => {
+                    plans.plan(&runtime, InstallTarget::LocalFile {}, Some(path), offline, observer)?
+                }
                 Task::Export(directory) => {
                     let destination = directory.join("golden-host-sdk");
                     manager.host_sdk()?.write_to(&destination).map_err(|error| {
@@ -62,33 +72,35 @@ impl LocalExtensionManager {
                     }
                 }
                 Task::Manage(Request::Status) => status(manager.status()),
-                // Never downgrade a request for a reviewed graph to immediate single-package activation.
-                Task::Manage(
-                    Request::PlanInstall { .. }
-                    | Request::PlanRemove { .. }
-                    | Request::ReviewPlan { .. }
-                    | Request::CommitPlan { .. }
-                    | Request::CancelPlan { .. },
-                ) => {
+                Task::Manage(Request::OfficialCatalog) => plans.catalog(),
+                Task::Manage(Request::PlanInstall { target, offline }) => {
+                    plans.plan(&runtime, target, None, offline, observer)?
+                }
+                Task::Manage(Request::ReviewPlan { plan }) => Reply::Plan {
+                    review: Box::new(manager.review_installation(plan)?),
+                },
+                Task::Manage(Request::CancelPlan { plan }) => plans.cancel(&runtime, plan)?,
+                Task::Manage(Request::CommitPlan {
+                    plan,
+                    approvals,
+                    native,
+                }) => status(installation::commit(&runtime, plan, approvals, native, observer)?),
+                Task::Manage(Request::PlanRemove { .. }) => {
                     return Err(command_error(
                         DiagnosticCode::Unsupported,
-                        "This host does not support install plans.",
+                        "This host does not support removal plans.",
                     ));
                 }
-                Task::Manage(Request::InstallFromRepository { url }) => {
-                    let repository = parse_repository(&url)?;
-                    let artifact = fetch_release(&runtime, &repository, None, None)?;
-                    let selection = manager.stage_repository(
-                        artifact.archive_bytes().to_vec(),
-                        repository.as_str(),
-                        &artifact.manifest().version,
-                        None,
-                    )?;
-                    Reply::Staged {
-                        selection,
-                        status: Box::new(manager.status()),
-                    }
-                }
+                Task::Manage(Request::InstallFromRepository { url }) => plans.plan(
+                    &runtime,
+                    InstallTarget::Git {
+                        url: parse_repository(&url)?,
+                        version: None,
+                    },
+                    None,
+                    false,
+                    observer,
+                )?,
                 Task::Manage(Request::DownloadRepositoryUpdate { package, version }) => {
                     let current = manager.status();
                     let url = current.repositories.get(&package).ok_or_else(|| {
@@ -355,7 +367,11 @@ pub(super) struct ExtensionManagerWindow {
 }
 
 #[tauri::command]
-pub(super) async fn manage_extensions<R: Runtime>(window: WebviewWindow<R>, request: Request) -> ContractResult<Reply> {
+pub(super) async fn manage_extensions<R: Runtime>(
+    window: WebviewWindow<R>,
+    request: Request,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> ContractResult<Reply> {
     let state = window
         .try_state::<ExtensionManagerWindow>()
         .filter(|state| {
@@ -370,7 +386,11 @@ pub(super) async fn manage_extensions<R: Runtime>(window: WebviewWindow<R>, requ
 
     let _operation = if matches!(
         request,
-        Request::Status | Request::Catalog | Request::CheckRepositoryUpdates
+        Request::Status
+            | Request::Catalog
+            | Request::OfficialCatalog
+            | Request::CheckRepositoryUpdates
+            | Request::CancelPlan { .. }
     ) {
         None
     } else {
@@ -389,17 +409,24 @@ pub(super) async fn manage_extensions<R: Runtime>(window: WebviewWindow<R>, requ
         ));
     }
     let task = match request {
-        Request::Install => {
+        Request::Install
+        | Request::PlanInstall {
+            target: InstallTarget::LocalFile {},
+            ..
+        } => {
             let Some(file) = rfd::AsyncFileDialog::new()
                 .set_parent(&window)
-                .set_title("Install and enable Golden extension")
+                .set_title("Review Golden extension")
                 .add_filter("Golden Extension", &["golden-extension"])
                 .pick_file()
                 .await
             else {
                 return Ok(Reply::Cancelled);
             };
-            Task::Install(file.path().to_owned())
+            Task::Install(
+                file.path().to_owned(),
+                matches!(request, Request::PlanInstall { offline: true, .. }),
+            )
         }
         Request::ExportHostSdk => {
             let Some(folder) = rfd::AsyncFileDialog::new()
@@ -415,7 +442,13 @@ pub(super) async fn manage_extensions<R: Runtime>(window: WebviewWindow<R>, requ
         request => Task::Manage(request),
     };
     let manager = state.manager.clone();
-    let mut reply = tokio::task::spawn_blocking(move || (manager.0)(task))
+    let progress = progress.map(|id| id.channel_on::<R, InstallProgress>(window.as_ref().clone()));
+    let observer: Observer = Arc::new(move |event| {
+        if let Some(channel) = &progress {
+            let _ = channel.send(event);
+        }
+    });
+    let mut reply = tokio::task::spawn_blocking(move || (manager.0)(task, observer))
         .await
         .map_err(|error| command_error(DiagnosticCode::Unavailable, error.to_string()))??;
     if !local_development && let Reply::Status { development, .. } = &mut reply {

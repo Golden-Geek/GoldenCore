@@ -86,11 +86,22 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| extension_error(DiagnosticCode::Unavailable, "System clock is unavailable."))?
             .as_millis() as u64;
+        let registry = self.runtime.extension_registry();
+        let helpers = registry
+            .description()
+            .platform
+            .iter()
+            .flat_map(|platform| {
+                solution
+                    .artifacts()
+                    .iter()
+                    .filter_map(move |artifact| NativeHelperTrust::review(artifact, platform).ok())
+            })
+            .collect();
         let review = InstallPlanReview {
-            plan: InstallPlanRef {
-                id: uuid::Uuid::new_v4(),
-                epoch,
-            },
+            plan: snapshot.reference(epoch),
+            target: solution.target().clone(),
+            helpers,
             expires_at_ms: WireCounter::new(expires_at_ms),
             phase: InstallPlanPhase::AwaitingReview,
             items,

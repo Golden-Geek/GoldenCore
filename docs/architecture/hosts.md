@@ -993,6 +993,29 @@ During an unsaved publication, permission revocation remains available.
 Revoking a scope also removes it from the pending proposal so confirmation
 cannot restore that authority.
 
+### Desktop installation review
+
+Pass the verified product snapshot to `HostServices::with_extension_index`.
+The local manager uses that same snapshot for the Available list and dependency
+resolution. The list includes freshness and published versions, including
+explicitly selectable prereleases. An unconfigured host can still open local
+archives and public HTTPS Git releases.
+
+The main workbench sends `planInstall` with an official package, Git URL or
+local file target. The desktop file picker owns the path. Set `offline` to
+disable requests for this installation. A Tauri progress channel carries
+the opaque plan reference, phase, request count and byte count. The window
+can send `cancelPlan` while a download or preparation is in progress. The
+same reference identifies the private acquisition and the retained review.
+
+`reviewPlan` reopens the exact selection until expiry. The UI shows the
+requested root first, lists each dependency once and preserves every incoming
+range for shared dependencies. `commitPlan` accepts per-revision grants and
+explicit re-enablement. A separate native approval covers the exact executable,
+private libraries and platform. Unchecked optional permissions stay ungranted.
+Cancellation after the registry swap is rejected. An unsaved installation
+requires confirmation through `retryConfirmation`.
+
 ### Product-signed index
 
 The application supplies the HTTPS endpoint, Ed25519 public keys, clock,

@@ -277,6 +277,7 @@ pub fn generate_extension_contract_bindings(out_dir: &Path) {
     export_binding::<ExtensionViewportInput>(&config, "ExtensionViewportInput");
     export_binding::<ExtensionManagerRequest>(&config, "ExtensionManagerRequest");
     export_binding::<ExtensionManagerReply>(&config, "ExtensionManagerReply");
+    export_binding::<golden_extensions::InstallProgress>(&config, "InstallProgress");
     export_binding::<golden_extensions::AiGenerationRequest>(&config, "AiGenerationRequest");
     export_binding::<golden_extensions::AiGenerationReply>(&config, "AiGenerationReply");
     export_binding::<golden_extensions::LocalAiModel>(&config, "LocalAiModel");

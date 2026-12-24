@@ -191,6 +191,7 @@ pub enum InstallAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallPlanItem {
+    pub name: String,
     pub selection: PackageSelection,
     pub version: PackageVersion,
     pub previous_version: Option<PackageVersion>,
@@ -209,8 +210,34 @@ pub struct InstallPlanItem {
 #[serde(rename_all = "camelCase")]
 pub struct InstallPlanReview {
     pub plan: InstallPlanRef,
+    pub target: PackageId,
+    pub helpers: Vec<crate::native_helper::NativeHelperTrust>,
     pub expires_at_ms: WireCounter,
     pub phase: InstallPlanPhase,
     pub items: Vec<InstallPlanItem>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Sent only to the local window that requested the operation.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallProgress {
+    pub plan: InstallPlanRef,
+    pub phase: InstallPlanPhase,
+    pub requests: u32,
+    pub bytes: WireCounter,
+}
+
+/// Signed listing metadata for one non-withdrawn release. The desktop retains
+/// the actual download URL and the authoritative release record.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficialRelease {
+    pub package: PackageId,
+    pub name: String,
+    pub description: Option<String>,
+    pub publisher: String,
+    pub tags: Vec<String>,
+    pub version: PackageVersion,
+    pub prerelease: bool,
 }

@@ -9,6 +9,7 @@ use crate::{
 /// Exact inputs read under a single profile lock. The stamp includes pending
 /// publication state even when startup would use the previous confirmed graph.
 pub struct InstallationSnapshot {
+    id: uuid::Uuid,
     profile: PackageProfile,
     stamp: ContentDigest,
     artifacts: Vec<PackageArtifact>,
@@ -73,6 +74,7 @@ impl PackageStore {
             grants: profile.grants,
         };
         Ok(InstallationSnapshot {
+            id: uuid::Uuid::new_v4(),
             profile,
             stamp,
             artifacts,
@@ -120,6 +122,11 @@ fn stale() -> Box<Diagnostic> {
 }
 
 impl InstallationSnapshot {
+    /// Stable from private acquisition through cancellation or publication.
+    pub fn reference(&self, epoch: crate::WireCounter) -> crate::InstallPlanRef {
+        crate::InstallPlanRef { id: self.id, epoch }
+    }
+
     pub fn profile(&self) -> &PackageProfile {
         &self.profile
     }
@@ -166,6 +173,7 @@ impl InstallationSnapshot {
                     InstallAction::Install
                 };
                 InstallPlanItem {
+                    name: manifest.name.clone(),
                     selection: artifact.into(),
                     version: manifest.version.clone(),
                     previous_version,

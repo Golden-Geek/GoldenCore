@@ -609,6 +609,7 @@ where
     }
 
     let HostServices {
+        extension_index,
         presentation,
         headless,
         background,
@@ -724,7 +725,8 @@ where
         listener.print_address()?;
     }
     let ai = crate::ai::GenerationHost::new(runtime.clone());
-    let extension_manager = crate::extension_manager::LocalExtensionManager::new(runtime.clone(), development);
+    let extension_manager =
+        crate::extension_manager::LocalExtensionManager::new(runtime.clone(), development, extension_index);
     let background = background.map(|factory| factory(runtime.clone())).transpose()?;
     let presentation = presentation.map(|factory| factory(runtime)).transpose()?;
 

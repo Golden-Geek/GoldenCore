@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { invoke } from '@tauri-apps/api/core';
+	import { Channel, invoke } from '@tauri-apps/api/core';
 	import { onMount, tick } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import { fade, slide } from 'svelte/transition';
@@ -19,6 +19,12 @@
 	import type { PermissionScope } from '../../generated/extension_contracts/PermissionScope';
 	import type { Diagnostic } from '../../generated/extension_contracts/Diagnostic';
 	import ExtensionRegistry from './ExtensionRegistry.svelte';
+	import ExtensionInstallReview from './ExtensionInstallReview.svelte';
+	import OfficialExtensions from './OfficialExtensions.svelte';
+	import type { InstallTarget } from '../../generated/extension_contracts/InstallTarget';
+	import type { InstallPlanReview } from '../../generated/extension_contracts/InstallPlanReview';
+	import type { InstallProgress } from '../../generated/extension_contracts/InstallProgress';
+	import { formatSize, type Commit } from './installation-review';
 	import ExtensionDevelopment from './ExtensionDevelopment.svelte';
 	import ExtensionPackageDetails from './ExtensionPackageDetails.svelte';
 	import ExtensionPackageCard from './ExtensionPackageCard.svelte';
@@ -49,6 +55,7 @@
 	let query = $state('');
 	let showRepositoryForm = $state(false);
 	let repositoryUrl = $state('');
+	let repositoryVersion = $state('');
 	let repositoryInput = $state<HTMLInputElement>();
 	let repositoryUpdates = $state<ExtensionRepositoryUpdate[]>([]);
 	let repositoryIssues = $state<Diagnostic[]>([]);
@@ -66,6 +73,25 @@
 	let failure = $state<Diagnostic | string | null>(null);
 	let message = $state('');
 	let busy = $state(false);
+	let official = $state<Extract<ExtensionManagerReply, { kind: 'officialCatalog' }> | null>(null);
+	let plan = $state<InstallPlanReview | null>(null);
+	let progress = $state<InstallProgress | null>(null);
+	let installing = $state(false);
+	let cancelling = $state(false);
+	let cancelResult: Promise<boolean> | null = null;
+	let offline = $state(false);
+	let body: HTMLDivElement;
+	const phaseLabels = {
+		resolving: 'Resolving dependencies',
+		fetching: 'Downloading releases',
+		verifying: 'Verifying archives',
+		awaitingReview: 'Opening review',
+		preparing: 'Preparing extensions',
+		activating: 'Activating extensions',
+		confirming: 'Saving installation',
+		failed: 'Installation failed',
+		cancelled: 'Cancelled'
+	};
 	let catalogFailure = $state<Diagnostic | string | null>(null);
 	let catalogKey = '{}';
 	let confirmationTrigger: HTMLElement | null = null;
@@ -315,6 +341,84 @@
 		return error instanceof Error ? error.message : String(error);
 	}
 
+	function install(target: InstallTarget) {
+		void installation({ kind: 'planInstall', target, offline });
+	}
+
+	async function installation(
+		request: Extract<ExtensionManagerRequest, { kind: 'planInstall' }> | Commit
+	) {
+		if (busy || cancelling) return;
+		const version = ++operationVersion;
+		busy = installing = true;
+		failure = null;
+		message = '';
+		confirmation = null;
+		cancelResult = null;
+		progress = null;
+		body.scrollTop = 0;
+		try {
+			const channel = new Channel<InstallProgress>((event) => {
+				if (installing && version === operationVersion) progress = event;
+			});
+			const reply = await invoke<ExtensionManagerReply>('manage_extensions', {
+				request,
+				progress: channel
+			});
+			if (reply.kind === 'status') {
+				const target = plan?.target;
+				plan = null;
+				clearSelection();
+				showRepositoryForm = false;
+				repositoryUrl = repositoryVersion = query = '';
+				view = 'installed';
+				keepStatus(reply.status);
+				development = reply.development;
+				message = target ? target + ' and its dependencies are active.' : 'Installation complete.';
+				await syncCatalog();
+			} else if (reply.kind === 'plan' && !(await cancelResult)) {
+				plan = reply.review;
+			}
+		} catch (error) {
+			if (!(await cancelResult)) {
+				failure = diagnostic(error);
+				if (plan) {
+					// A failed confirmation can already have published. Never imply rollback.
+					await invokeManager({ kind: 'cancelPlan', plan: plan.plan }).catch(() => undefined);
+					plan = null;
+				}
+			}
+		} finally {
+			await cancelResult;
+			progress = null;
+			busy = installing = false;
+			await refresh();
+		}
+	}
+
+	async function cancelInstallation() {
+		const reference = plan?.plan ?? progress?.plan;
+		if (!reference || cancelling || progress?.phase === 'confirming') return;
+		cancelling = true;
+		cancelResult = invokeManager({ kind: 'cancelPlan', plan: reference }).then(
+			() => {
+				plan = null;
+				message = 'Installation cancelled.';
+				return true;
+			},
+			(error) => {
+				// A concurrent cutover owns the final outcome.
+				if (!installing) {
+					plan = null;
+					failure = diagnostic(error);
+				}
+				return false;
+			}
+		);
+		await cancelResult;
+		cancelling = false;
+	}
+
 	async function run(request: ExtensionManagerRequest) {
 		if (busy) return;
 		operationVersion += 1;
@@ -326,6 +430,9 @@
 		try {
 			const reply = await invokeManager(request);
 			switch (reply.kind) {
+				case 'officialCatalog':
+					official = reply;
+					break;
 				case 'status':
 					keepStatus(reply.status);
 					development = reply.development;
@@ -437,6 +544,7 @@
 	function chooseView(next: View) {
 		view = next;
 		if (next === 'registry') void run({ kind: 'registry' });
+		else if (next === 'available') void run({ kind: 'officialCatalog' });
 		else void refresh();
 	}
 
@@ -478,7 +586,10 @@
 		search?.focus();
 		void refresh().then(() => checkRepositoryUpdates());
 		const timer = setInterval(() => void refresh(), 1200);
-		return () => clearInterval(timer);
+		return () => {
+			clearInterval(timer);
+			if (plan || progress) void cancelInstallation();
+		};
 	});
 </script>
 
@@ -488,7 +599,8 @@
 	aria-busy={busy}
 	oncancel={(event) => {
 		event.preventDefault();
-		if (!busy) {
+		if (plan || installing) void cancelInstallation();
+		else if (!busy) {
 			if (confirmation) dismissConfirmation();
 			else close();
 		}
@@ -498,19 +610,48 @@
 			<span class="title-icon" aria-hidden="true">{@html extensionIcon}</span>
 			<h2 id="gc-extension-manager-title">Extensions</h2>
 		</div>
-		<button type="button" disabled={busy} onclick={close}>Close</button>
+		<button
+			type="button"
+			disabled={busy || cancelling}
+			onclick={() => (plan ? cancelInstallation() : close())}>{plan ? 'Cancel' : 'Close'}</button>
 	</header>
 	<div class="toolbar view-switch" role="group" aria-label="Extension manager view">
 		{#each views as item (item.id)}
 			<button
 				type="button"
 				aria-pressed={view === item.id}
-				disabled={busy}
+				disabled={busy || !!plan || cancelling}
 				onclick={() => chooseView(item.id)}>{item.label}</button>
 		{/each}
 	</div>
-	<div class="body">
-		{#if view === 'registry'}
+	<div class="body" bind:this={body}>
+		{#if installing}
+			<div class="empty">
+				<h3 role="status">
+					{cancelling
+						? 'Cancelling…'
+						: progress
+							? phaseLabels[progress.phase]
+							: 'Starting installation…'}
+				</h3>
+				{#if progress?.requests}
+					<p>{progress.requests} requests · {formatSize(Number(progress.bytes))} received</p>
+				{/if}
+				{#if progress?.phase !== 'confirming'}
+					<button
+						type="button"
+						disabled={cancelling || (!progress && !plan)}
+						onclick={cancelInstallation}>Cancel installation</button>
+				{/if}
+			</div>
+		{:else if plan}
+			<ExtensionInstallReview
+				review={plan}
+				stale={cancelling || (!!status && status.epoch !== plan.plan.epoch)}
+				commit={installation}
+				cancel={cancelInstallation}
+				{permissionLabel} />
+		{:else if view === 'registry'}
 			{#if registry}<ExtensionRegistry report={registry} {busy} choose={chooseProvider} />{:else}<p>
 					Loading registry…
 				</p>{/if}
@@ -536,14 +677,13 @@
 					spellcheck={false}
 					maxlength="160" />
 				<div class="toolbar package-tools">
+					<label
+						><input type="checkbox" bind:checked={offline} disabled={busy} /> Offline install</label>
 					<button
 						class="extension-action primary"
 						type="button"
 						disabled={busy}
-						onclick={() => {
-							view = 'installed';
-							void run({ kind: 'install' });
-						}}>
+						onclick={() => install({ kind: 'localFile' })}>
 						<span class="action-glyph" aria-hidden="true">{@html installIcon}</span>
 						Install from File…
 					</button>
@@ -568,7 +708,11 @@
 					class="toolbar repository-form"
 					onsubmit={(event) => {
 						event.preventDefault();
-						void run({ kind: 'installFromRepository', url: repositoryUrl.trim() });
+						install({
+							kind: 'git',
+							url: repositoryUrl.trim(),
+							version: repositoryVersion.trim() || undefined
+						});
 					}}>
 					<input
 						type="url"
@@ -579,25 +723,32 @@
 						maxlength="2048"
 						required
 						disabled={busy} />
+					<input
+						type="text"
+						aria-label="Exact release version"
+						placeholder="Latest compatible"
+						bind:value={repositoryVersion}
+						maxlength="128"
+						disabled={busy} />
 					<button type="submit" disabled={busy || !repositoryUrl.trim()}
 						>Download for Review</button>
 					<button type="button" disabled={busy} onclick={toggleRepositoryForm}>Cancel</button>
 				</form>
 				<p class="notice">
-					Use a GitHub release or a Git server with a golden-releases-v1 branch.
-					Only prebuilt archives are downloaded. The publisher is unverified.
+					Use a GitHub release or a Git server with a golden-releases-v1 branch. Enter an exact
+					version to select a prerelease. Check the publisher and digest before approving.
 				</p>
 			{/if}
 			{#if repositoryMessage}<p class="notice" role="status">{repositoryMessage}</p>{/if}
 			{#each repositoryIssues as error (error.package)}
 				<p class="notice error" role="status">{error.package} · {error.message}</p>
 			{/each}
-			{#if view === 'available' || !matches.length}
+			{#if view === 'available'}
+				<OfficialExtensions catalog={official} {query} {busy} {install} />
+			{:else if !matches.length}
 				<div class="empty" role="status" in:fade={{ duration }}>
 					<span class="empty-icon" aria-hidden="true">{@html extensionIcon}</span>
-					{#if view === 'available'}
-						<h3>No community library connected</h3>
-					{:else if !status}
+					{#if !status}
 						<h3>Loading extensions…</h3>
 					{:else if packages.length}
 						<h3>No matching extensions</h3>
@@ -736,6 +887,9 @@
 				</div>
 			{/if}
 			{#if status?.activeButUnsaved}
+				<p class="notice" role="alert">
+					Extensions are active but unsaved. Retry saving before making another change.
+				</p>
 				<button type="button" disabled={busy} onclick={() => run({ kind: 'retryConfirmation' })}
 					>Retry Saving</button>
 			{/if}
@@ -745,6 +899,9 @@
 			{#if issue}
 				<div class="notice error" role="alert">
 					{typeof issue === 'string' ? issue : issue.message}
+					{#if typeof issue !== 'string' && issue.details.dependencyChain?.length}
+						<small>{issue.details.dependencyChain.join(' → ')}</small>
+					{/if}
 					{#if typeof issue !== 'string' && issue.details.source}
 						<small
 							>{issue.details.source.file}:{issue.details.source.line}:{issue.details.source
@@ -764,8 +921,8 @@
 	<h3>{review.proposed.manifest.name} {review.proposed.manifest.version}</h3>
 	{#if review.current?.manifest.version === review.proposed.manifest.version && review.currentDigest !== review.proposed.digest}
 		<p class="notice" role="alert">
-			This archive has the same version as the enabled release but different contents.
-			Review the new digest and permissions before enabling it.
+			This archive has the same version as the enabled release but different contents. Review the
+			new digest and permissions before enabling it.
 		</p>
 	{/if}
 	<div class="revision-columns">
@@ -998,7 +1155,7 @@
 	.repository-form {
 		margin-block-start: 0.65rem;
 	}
-	.repository-form input {
+	.repository-form input[type='url'] {
 		flex: 1 1 20rem;
 		min-inline-size: 0;
 	}
@@ -1163,6 +1320,7 @@
 	select,
 	input[type='search'],
 	input[type='url'],
+	.repository-form input[type='text'],
 	dialog :global(.extension-action) {
 		min-block-size: 1.8rem;
 		box-sizing: border-box;

@@ -2,6 +2,8 @@ use super::*;
 use golden_engine::extensions::PackageStore;
 use serde_json::{Value, json};
 
+#[path = "installation_review.rs"]
+mod installation_review;
 #[path = "release_server.rs"]
 mod release_server;
 use release_server::Server;

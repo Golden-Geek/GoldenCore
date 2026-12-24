@@ -137,6 +137,13 @@ pub struct ReleaseSession {
 }
 
 impl ReleaseSession {
+    pub(crate) fn observe(
+        &mut self,
+        observer: impl Fn(golden_engine::extensions::InstallPlanPhase, DownloadProgress) + Send + Sync + 'static,
+    ) {
+        self.transport.observer = Some(Box::new(observer));
+    }
+
     /// Create an isolated cache with its own cancellation and progress channels.
     pub fn new(limits: DownloadLimits) -> ContractResult<Self> {
         Ok(Self {
@@ -172,6 +179,8 @@ impl ReleaseSession {
         self.transport.check()?;
         let known = candidate.digest.or_else(|| self.observed.get(&candidate.url).copied());
         if let Some(artifact) = known.and_then(|digest| self.artifacts.get(&digest)) {
+            self.transport
+                .report(golden_engine::extensions::InstallPlanPhase::Verifying);
             candidate.verify(artifact, expected)?;
             return Ok(artifact.clone());
         }
@@ -183,6 +192,8 @@ impl ReleaseSession {
                 "Missing prebuilt .golden-extension archive.",
             )
             .await?;
+        self.transport
+            .report(golden_engine::extensions::InstallPlanPhase::Verifying);
         if bytes.len() != candidate.size {
             return Err(invalid("Release archive size changed."));
         }

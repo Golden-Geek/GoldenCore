@@ -121,11 +121,13 @@ fn only_the_local_manager_holds_the_proposed_graph() {
     let ExtensionManagerRequest::CommitPlan {
         plan: reference,
         approvals,
+        native,
     } = parse(commit.clone()).unwrap()
     else {
         panic!()
     };
     assert_eq!(json!(reference), plan);
+    assert!(native.is_empty());
     assert_eq!(json!(approvals), json!([approval]));
     for pointer in ["/plan/epoch", "/plan/id", "/approvals/0/selection/digest"] {
         let mut bad = commit.clone();

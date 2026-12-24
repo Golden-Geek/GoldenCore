@@ -1523,6 +1523,16 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
 
     /// Publishes one prepared change on the control actor, then confirms it on disk.
     pub fn commit(&self, prepared: PreparedExtensionChange<T>) -> ContractResult<ExtensionStatus> {
+        self.commit_with_confirmation_notice(prepared, || {})
+    }
+
+    /// Notify a local progress observer after cutover and before disk confirmation.
+    /// The observer runs under the publication fence and must not reenter the manager.
+    pub fn commit_with_confirmation_notice(
+        &self,
+        prepared: PreparedExtensionChange<T>,
+        confirming: impl FnOnce(),
+    ) -> ContractResult<ExtensionStatus> {
         let state = self.state();
         if !Arc::ptr_eq(state, &prepared.admission.manager) {
             return Err(extension_error(
@@ -1745,6 +1755,7 @@ impl<T: ProjectLifecycle> ExtensionManager<T> {
                 return Err(error);
             }
         };
+        confirming();
         let confirmation = journal.confirm();
         drop(retired);
         if let Err(error) = confirmation {
