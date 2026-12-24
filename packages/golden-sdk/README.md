@@ -259,6 +259,31 @@ and `unstable`. A script error can include one-based `line` and `column`.
 Return diagnostics through the package's declared result schema when a
 caller needs to offer a repair. Persist validated values for later use.
 
+### Declaring package dependencies
+
+Use a package dependency for a publisher and identify its feature in `requires`.
+The publisher's ID must match a required dependency and own the feature namespace.
+An ownerless requirement refers to a host capability. The manager never looks up
+a package to provide it.
+
+```ts
+dependencies: [{
+  id: 'studio.palette', range: '^1.2.0',
+  source: { kind: 'git', url: 'https://code.example.org/studio/palette' }
+}],
+requires: [{ owner: 'studio.palette', id: 'studio.palette.mix', major: 1 }]
+```
+
+Omitting `source` selects `{ kind: 'official' }`, the application's official
+list. Use an HTTPS Git repository URL for an external source. Leave out
+credentials, query strings and fragments. The packer normalizes a trailing
+`.git` and preserves case-sensitive paths outside GitHub. Set `optional: true`
+only for an optional dependency. Each package ID has one source declaration.
+
+Packing is offline. Pass the selected publisher archive using `--dependency`
+to supply the declarations and check the version. A source declaration does
+not approve downloads, grant permissions or change a user's local source pins.
+
 ### Publishing and using services
 
 Use `schema` constructors when publishing a feature or service. For example,

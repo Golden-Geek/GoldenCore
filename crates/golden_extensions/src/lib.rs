@@ -9,6 +9,7 @@ mod compatibility;
 mod descriptor;
 mod diagnostic;
 mod identity;
+mod installation;
 mod management;
 pub mod native_helper;
 mod observation;
@@ -20,6 +21,7 @@ mod resolution;
 mod schema;
 mod sdk;
 mod service;
+mod source;
 mod store;
 mod view;
 
@@ -31,6 +33,7 @@ pub use compatibility::*;
 pub use descriptor::*;
 pub use diagnostic::*;
 pub use identity::*;
+pub use installation::*;
 pub use management::*;
 pub use observation::{
     ProjectFieldChange, ProjectObservationPage, ProjectObservationSnapshot, ProjectObservationSource,
@@ -43,5 +46,6 @@ pub use resolution::*;
 pub use schema::*;
 pub use sdk::{PublisherDescription, SdkExport};
 pub use service::*;
+pub use source::*;
 pub use store::{PackageProfile, PackagePublication, PackageStore};
 pub use view::*;

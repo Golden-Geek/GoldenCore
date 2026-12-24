@@ -7,8 +7,8 @@ use uuid::Uuid;
 use crate::{
     ContentDigest, ContractAvailability, ContractDescriptor, ContractKey, ContractResult, Contribution, Diagnostic,
     DiagnosticCode, DiagnosticPhase, GrantSet, HostDescription, ImplementationKey, LocalId, Namespace, PackageArtifact,
-    PackageId, PackageManifest, PackageRevision, Participation, PermissionNeed, QualifiedId, ServiceDescriptor,
-    ServiceRequirement, VersionRange, compatibility::issue, sort_diagnostics,
+    PackageId, PackageManifest, PackageRevision, PackageSource, Participation, PermissionNeed, QualifiedId,
+    ServiceDescriptor, ServiceRequirement, VersionRange, compatibility::issue, sort_diagnostics,
 };
 
 mod graph;
@@ -70,6 +70,7 @@ pub enum BindingRequirement {
     Package {
         id: PackageId,
         range: VersionRange,
+        source: PackageSource,
     },
     Feature {
         key: ContractKey,
@@ -672,6 +673,7 @@ fn bind_requirements(
             requirement: BindingRequirement::Package {
                 id: need.id.clone(),
                 range: need.range.clone(),
+                source: need.source.clone(),
             },
             required: !need.optional,
             target: neighbors

@@ -22,6 +22,7 @@ export type {
 	CommandAvailability,
 	ContractDescriptor,
 	Diagnostic,
+	GitRepository,
 	HostDescription,
 	GuestCommandReceipt,
 	NativeAccept,
@@ -39,7 +40,9 @@ export type {
 	NativeRouteKind,
 	NativeVersion,
 	NativeVersionRange,
+	PackageDependency,
 	PackageManifest,
+	PackageSource,
 	PackageCommandRequirement,
 	ProjectObservationPage,
 	ProjectObservationSnapshot,
@@ -70,7 +73,7 @@ export type { ExtensionViewportFrame, ExtensionViewportInput } from './generated
 type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type WithDefaults<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 type AuthorRequirement = WithDefaults<FeatureRequirement, 'minMinor' | 'owner'>;
-type AuthorDependency = WithDefaults<PackageDependency, 'optional'>;
+type AuthorDependency = WithDefaults<PackageDependency, 'optional' | 'source'>;
 type AuthorServiceRequirement = ReadonlyData<WithDefaults<ServiceRequirement, 'minMinor' | 'optional'>>;
 type AuthorJson = null | boolean | number | string | readonly AuthorJson[] | { readonly [key: string]: AuthorJson };
 type AuthorContribution = ReadonlyData<

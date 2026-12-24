@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use golden_engine::extensions::{ArchiveLimits, ContractResult, DiagnosticCode, PackageVersion};
+use golden_engine::extensions::{ArchiveLimits, ContractResult, DiagnosticCode, GitRepository, PackageVersion};
 use reqwest::{Client, Url, redirect};
 use serde::Deserialize;
 
@@ -26,27 +26,11 @@ impl Repository {
         if input.len() > 300 {
             return Err(invalid());
         }
-        let url = Url::parse(input.trim()).map_err(|_| invalid())?;
-        if !is_https_host(&url, &["github.com"]) || url.query().is_some() || url.fragment().is_some() {
-            return Err(invalid());
-        }
-        let (owner, name) = url
-            .path()
-            .trim_end_matches('/')
-            .strip_prefix('/')
-            .and_then(|path| path.split_once('/'))
-            .ok_or_else(invalid)?;
-        let name = name.strip_suffix(".git").unwrap_or(name);
-        if owner.is_empty()
-            || owner.len() > 39
-            || !owner.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            || !safe_name(name)
-        {
-            return Err(invalid());
-        }
+        let repository = input.trim().parse::<GitRepository>().map_err(|_| invalid())?;
+        let (owner, name) = repository.github().ok_or_else(invalid)?;
         Ok(Self {
-            owner: owner.to_ascii_lowercase(),
-            name: name.to_ascii_lowercase(),
+            owner: owner.to_owned(),
+            name: name.to_owned(),
         })
     }
 

@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ContentDigest, ContractKey, DecisionChoice, Diagnostic, HostContract, ImplementationKey, PackageId,
-    PackageInspection, PackageOrigin, PackagePresentation, PackageSelection, PackageVersion, PermissionScope,
-    QualifiedId, ResolutionPlan, WireCounter,
+    ContentDigest, ContractKey, DecisionChoice, Diagnostic, HostContract, ImplementationKey, InstallPlanRef,
+    InstallPlanReview, InstallTarget, PackageApproval, PackageId, PackageInspection, PackageOrigin,
+    PackagePresentation, PackageSelection, PackageVersion, PermissionScope, QualifiedId, ResolutionPlan, WireCounter,
 };
 
 /// Authoritative identity for an active package generation.
@@ -217,6 +217,27 @@ pub enum ExtensionManagerRequest {
     Status,
     Catalog,
     Registry,
+    PlanInstall {
+        target: InstallTarget,
+        #[serde(default)]
+        offline: bool,
+    },
+    PlanRemove {
+        package: PackageId,
+        cascade: bool,
+        #[serde(rename = "removeOrphans")]
+        remove_orphans: bool,
+    },
+    ReviewPlan {
+        plan: InstallPlanRef,
+    },
+    CommitPlan {
+        plan: InstallPlanRef,
+        approvals: Vec<PackageApproval>,
+    },
+    CancelPlan {
+        plan: InstallPlanRef,
+    },
     Install,
     InstallFromRepository {
         url: String,
@@ -291,6 +312,9 @@ pub struct ExtensionRepositoryUpdate {
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ExtensionManagerReply {
+    Plan {
+        review: Box<InstallPlanReview>,
+    },
     Status {
         status: Box<ExtensionStatus>,
         development: Option<Box<ExtensionDevelopmentStatus>>,

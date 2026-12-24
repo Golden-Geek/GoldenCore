@@ -194,13 +194,31 @@ try {
 	await browser.close();
 }
 
-const consumer = await project('consumer', { 'extension.ts': spec
+const consumerSource = spec
 	.replace('fixture.level.transform', 'studio.portable.mix')
 	.replace('minMinor: 0', 'minMinor: 2, owner: "studio.portable"')
-	.replace('permissions: [],', 'permissions: [], dependencies: [{ id: "studio.portable", range: "^1" }],')
-	.replace('fixture.level.transform', 'studio.portable.mix') });
+	.replace('fixture.level.transform', 'studio.portable.mix');
+const withDependency = (extra) => consumerSource.replace('permissions: [],',
+	'permissions: [], dependencies: [{ id: "studio.portable", range: "^1"' + extra + ' }],');
+const consumer = await project('consumer', { 'extension.ts': withDependency('') });
 const peer = command(['validate', consumer, '--host', host, '--dependency', publisherArchive]);
 assert.equal(peer.compatibility.compatible, true);
+assert.deepEqual(peer.inspection.manifest.dependencies[0].source, { kind: 'official' });
+for (const source of [{ kind: 'official' }, { kind: 'git', url: 'https://code.example.org/studio/Portable' }]) {
+	const root = await project('consumer-' + source.kind, {
+		'extension.ts': withDependency(', source: ' + JSON.stringify(source))
+	});
+	const archive = target(source.kind + '.golden-extension');
+	const built = command(['pack', root, '--host', host, '--dependency', publisherArchive, '--out', archive]);
+	assert.equal(built.build.typecheck, 'valid');
+	assert.deepEqual(command(['inspect', archive]).inspection.manifest.dependencies[0].source, source);
+	if (source.kind === 'official') assert.equal(built.inspection.digest, peer.inspection.digest);
+}
+for (const [name, text] of [['missing', consumerSource], ['optional', withDependency(', optional: true')]]) {
+	const root = await project('consumer-' + name, { 'extension.ts': text });
+	const rejected = command(['validate', root, '--host', host, '--dependency', publisherArchive], 2);
+	assert.ok(rejected.diagnostics.some(issue => issue.code === 'invalid_package' && /dependency/.test(issue.message)));
+}
 assert.deepEqual(peer.selectedDependencies, [{ id: 'studio.portable', version: '1.0.0', digest: publisherReport.inspection.digest }]);
 assert.deepEqual(peer.compatibility.featureProviders, [{
 	key: 'studio.portable.mix@1', owner: 'studio.portable', minor: 2, defaultImplementation: 'studio.portable:original'

@@ -17,8 +17,8 @@ use crate::{
     ArchiveLimits, AuthoredDefinition, AuthoredType, ContentDigest, ContractDescriptor, ContractId, ContractKey,
     ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExecutionClass, ExtensionViewDeclaration,
     HostPlatform, InvalidIdentity, LocalId, MAX_REGISTRATIONS, MAX_VIEW_FIELDS, MAX_VIEW_SOURCE_BYTES, Namespace,
-    PackageId, PackagePath, PackagePresentation, PackageVersion, Participation, PermissionKind, PermissionNeed,
-    SchemaLimits, ServiceDescriptor, ServiceExecution, ServiceRequirement,
+    PackageId, PackagePath, PackagePresentation, PackageSource, PackageVersion, Participation, PermissionKind,
+    PermissionNeed, SchemaLimits, ServiceDescriptor, ServiceExecution, ServiceRequirement,
     archive::{self, MANIFEST_PATH},
     canonical::canonical_serialized,
     payload::decode_bounded_json,
@@ -84,6 +84,8 @@ pub struct PackageDependency {
     pub range: VersionRange,
     #[serde(default)]
     pub optional: bool,
+    #[serde(default)]
+    pub source: PackageSource,
 }
 
 /// A feature dependency on the host or on an explicitly named publishing package.

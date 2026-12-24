@@ -67,6 +67,19 @@ impl LocalExtensionManager {
                     }
                 }
                 Task::Manage(Request::Status) => status(manager.status()),
+                // Never downgrade a request for a reviewed graph to immediate single-package activation.
+                Task::Manage(
+                    Request::PlanInstall { .. }
+                    | Request::PlanRemove { .. }
+                    | Request::ReviewPlan { .. }
+                    | Request::CommitPlan { .. }
+                    | Request::CancelPlan { .. },
+                ) => {
+                    return Err(command_error(
+                        DiagnosticCode::Unsupported,
+                        "This host does not support install plans.",
+                    ));
+                }
                 Task::Manage(Request::InstallFromRepository { url }) => {
                     let repository = Repository::parse(&url)?;
                     let (version, bytes) = fetch_release(&repository, None)?;

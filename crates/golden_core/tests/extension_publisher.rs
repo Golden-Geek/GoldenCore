@@ -19,7 +19,9 @@ impl ProjectLifecycle for PublisherApp {}
 #[test]
 #[ignore = "requires npm ci and GOLDEN_EXTENSION_ARCHIVE pointing to the built archive tool"]
 fn sdk_packages_route_exact_decisions_without_a_default() {
-    use golden_core::extensions::{PermissionKind, SdkExport, describe_host};
+    use golden_core::extensions::{
+        BindingRequirement, BindingTarget, PackageSource, PermissionKind, SdkExport, describe_host,
+    };
     use std::{path::Path, process::Command};
 
     let directory = tempfile::tempdir().unwrap();
@@ -100,6 +102,34 @@ fn sdk_packages_route_exact_decisions_without_a_default() {
 
     let probe = install(&pack("negate", Some(&archive)), Some("probe"));
     let removable = install(&pack("double", Some(&archive)), None);
+    {
+        let registry = runtime.extension_registry();
+        let plan = registry.plan().unwrap();
+        for (provider, expected) in [
+            (&removable, PackageSource::Official {}),
+            (
+                &probe,
+                PackageSource::Git {
+                    url: "https://code.example.org/studio/Arithmetic".parse().unwrap(),
+                },
+            ),
+        ] {
+            let binding = plan.active[provider]
+                .bindings
+                .iter()
+                .find(|binding| {
+                    matches!(&binding.requirement, BindingRequirement::Package { id, source, .. }
+                    if id == &publisher && source == &expected)
+                })
+                .unwrap();
+            assert_eq!(
+                binding.target,
+                Some(BindingTarget::Package {
+                    selection: plan.active[&publisher].selection.clone()
+                })
+            );
+        }
+    }
     assert_eq!(calculate(double), json!({"candidates": [double, negate], "result": 14}));
     assert_eq!(calculate(negate), json!({"candidates": [double, negate], "result": -7}));
     assert_eq!(

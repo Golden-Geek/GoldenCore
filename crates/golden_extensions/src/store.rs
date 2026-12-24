@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ArchiveLimits, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, GrantSet,
-    HostDescription, HostPlatform, PackageArtifact, PackageId, PackageSelection, PackageVersion, PermissionScope,
+    HostDescription, HostPlatform, InstallationLock, PackageArtifact, PackageId, PackageSelection, PackageVersion,
+    PermissionScope,
     canonical::canonical_serialized,
     compatibility::issue,
     native_helper::{NativeHelperLaunch, NativeHelperTrust},
@@ -27,6 +28,8 @@ struct Profile {
     installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     repositories: BTreeMap<PackageId, String>,
+    #[serde(default, skip_serializing_if = "InstallationLock::is_empty")]
+    installation_lock: InstallationLock,
     confirmed: BTreeMap<PackageId, ContentDigest>,
     grants: GrantSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +51,7 @@ impl Default for Profile {
             format: PROFILE_VERSION,
             installed: BTreeMap::new(),
             repositories: BTreeMap::new(),
+            installation_lock: InstallationLock::default(),
             confirmed: BTreeMap::new(),
             grants: GrantSet::default(),
             pending: None,
@@ -74,6 +78,7 @@ impl Profile {
 pub struct PackageProfile {
     pub installed: BTreeMap<PackageId, BTreeSet<ContentDigest>>,
     pub repositories: BTreeMap<PackageId, String>,
+    pub installation_lock: InstallationLock,
     pub enabled: BTreeMap<PackageId, ContentDigest>,
     pub grants: GrantSet,
 }
@@ -258,6 +263,7 @@ impl PackageStore {
         Ok(PackageProfile {
             installed: profile.installed,
             repositories: profile.repositories,
+            installation_lock: profile.installation_lock,
             enabled: profile.confirmed,
             grants: profile.grants,
         })
@@ -284,7 +290,11 @@ impl PackageStore {
     ) -> ContractResult<()> {
         let _lock = self.lock()?;
         let mut profile = self.read_profile()?;
-        if profile.pending.is_none() && &profile.confirmed == enabled && profile.grants == expected.grants {
+        if profile.pending.is_none()
+            && &profile.confirmed == enabled
+            && profile.grants == expected.grants
+            && profile.installation_lock == expected.installation_lock
+        {
             return Ok(());
         }
         check_publication_base(&profile, expected)?;
@@ -519,6 +529,7 @@ impl PackageStore {
                 "unsupported local profile state version",
             ));
         }
+        profile.installation_lock.check()?;
         for (package, digest) in &profile.confirmed {
             profile.installed.entry(package.clone()).or_default().insert(*digest);
         }
@@ -526,6 +537,7 @@ impl PackageStore {
     }
 
     fn write_profile(&self, profile: &Profile) -> ContractResult<()> {
+        profile.installation_lock.check()?;
         let bytes = canonical_serialized(profile)?;
         self.check_profile_size(bytes.len())?;
         // Keep the written profile within the same depth and value limits as reopen.
@@ -616,10 +628,13 @@ impl PackagePublication<'_> {
 }
 
 fn check_publication_base(profile: &Profile, expected: &PackageProfile) -> ContractResult<()> {
-    if profile.confirmed != expected.enabled || profile.grants != expected.grants {
+    if profile.confirmed != expected.enabled
+        || profile.grants != expected.grants
+        || profile.installation_lock != expected.installation_lock
+    {
         return Err(store_error(
             DiagnosticCode::Conflict,
-            "local enablement or approvals changed during preparation",
+            "local enablement, source lock or approvals changed during preparation",
         ));
     }
     Ok(())

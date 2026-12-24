@@ -7,7 +7,10 @@ export default defineExtension({
 	id: owner,
 	name: 'Negate',
 	version: '1.0.0',
-	dependencies: [{ id: 'studio.arithmetic', range: '^1.0.0' }],
+	dependencies: [{
+		id: 'studio.arithmetic', range: '^1.0.0',
+		source: { kind: 'git', url: 'https://code.example.org/studio/Arithmetic.git' }
+	}],
 	requires: [{ owner: 'studio.arithmetic', id: 'studio.arithmetic.transform', major: 1, minMinor: 0 }],
 	contributes: [{
 		id: 'apply', contract: 'studio.arithmetic.transform', major: 1, kind: 'provide', handler: 'negate'

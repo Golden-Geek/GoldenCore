@@ -103,6 +103,7 @@ allowed_types?: Array<FileTypeGroup>,
  */
 allowed_extensions?: Array<string>, };
 export type FileTypeGroup = "audio" | "video" | "script";
+export type GitRepository = string;
 export type GuestCommandReceipt = { command: QualifiedId, origin: PackageId, projectGeneration: WireCounter, implementation: QualifiedId, output: { [key in LocalId]: ParamValue }, };
 export type HostContract = { descriptor: ContractDescriptor, availability: ContractAvailability, };
 export type HostDescription = { sdkAbi: number, id: Namespace, build: string, classes: Array<ExecutionClass>, platform: HostPlatform | null, limits: SchemaLimits, archiveLimits: ArchiveLimits, contracts: Array<HostContract>, };
@@ -185,7 +186,7 @@ id: QualifiedId,
  * Local Command grant that permits use of this route.
  */
 scope: LocalId, };
-export type PackageDependency = { id: PackageId, range: VersionRange, optional: boolean, };
+export type PackageDependency = { id: PackageId, range: VersionRange, optional: boolean, source: PackageSource, };
 export type PackageFile = { path: PackagePath, bytes: number, sha256: ContentDigest, };
 export type PackageFormat = "golden.package/1";
 export type PackageId = string;
@@ -234,6 +235,7 @@ usesCommands?: Array<PackageCommandRequirement>, contributes: Array<Contribution
 export type PackagePath = string;
 export type PackagePresentation = { author?: string, summary?: string, tags?: Array<string>, website?: string, icon?: PackagePath, screenshots?: Array<PackageScreenshot>, };
 export type PackageScreenshot = { path: PackagePath, caption: string, };
+export type PackageSource = { "kind": "official", } | { "kind": "git", url: GitRepository, };
 export type PackageVersion = string;
 export type PackedScalar = "i32" | "u32" | "f64";
 export type ParamValue = { "Trigger": never[] } | { "Int": number } | { "Float": number } | { "Str": string } | { "Bytes": Array<number> } | { "File": string } | { "Enum": string } | { "Bool": boolean } | { "CssValue": CssValue } | { "Vec2": [number, number] } | { "Vec3": [number, number, number] } | { "Color": [number, number, number, number] } | { "Reference": NodeReference };

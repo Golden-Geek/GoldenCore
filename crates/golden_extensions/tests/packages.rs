@@ -686,6 +686,7 @@ fn offline_resolution_uses_the_named_publishers_exact_selected_revision() {
         id: owner.clone(),
         range: "^1.0".parse().unwrap(),
         optional: false,
+        source: PackageSource::default(),
     });
     let consumer = pack(consumes, files());
     let grants = GrantSet::default();
