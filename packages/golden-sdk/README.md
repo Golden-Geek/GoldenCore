@@ -98,6 +98,13 @@ fingerprint intact so persisted collection identities remain valid. A host can
 call `prepare_authored_row_additions` to append the missing parameters from the
 active declaration, supplying converted values where needed.
 
+The same flag supports parameters in an authored settings root or its usual
+folders. Opening a project with an active compatible package fills in missing
+settings from the declaration defaults. Existing settings keep their values,
+addresses and order. The host can also obtain the required edits through
+`Engine::prepare_authored_settings_additions`. Collection rows use the
+separate row preparation API.
+
 A viewport can record gestures as ordinary authored collection rows. Declare
 the stroke tool ID and sample limit in `actions`, then match that ID in the
 editor's stroke-delivery tool. Use `append.collection` to name the collection

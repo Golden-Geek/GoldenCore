@@ -513,6 +513,7 @@ pub fn prepare_engine_candidate_for_runtime<T: Node>(engine: &mut Engine<T>) -> 
     engine
         .apply_project_load_edits()
         .map_err(|err| Error::other(format!("initial apply_edits failed: {err}")))?;
+    engine.prepare_project_authored_settings().map_err(Error::other)?;
     let apply = apply_started.elapsed();
     let resolve_started = Instant::now();
     engine
@@ -567,6 +568,10 @@ pub fn prepare_engine_candidate_for_runtime_recovering<T: Node>(engine: &mut Eng
 
     if let Err(err) = engine.apply_project_load_edits() {
         recovery.push_runtime_startup_error(format!("initial apply_edits failed: {err}"));
+        engine.edits.pending.clear();
+    }
+    if let Err(err) = engine.prepare_project_authored_settings() {
+        recovery.push_runtime_startup_error(format!("authored settings preparation failed: {err}"));
         engine.edits.pending.clear();
     }
     if let Err(err) = engine.resolve_if_needed() {

@@ -284,10 +284,19 @@ fn fields_match<T: Node>(
     owner: &AuthoredTypeIdentity,
     path: &mut Vec<LocalId>,
 ) -> bool {
-    let mut declared = fields.iter();
+    let (base, additions) = fields.split_at(fields.partition_point(|field| field.compatible_addition != Some(true)));
+    let mut declared = base.iter();
+    let mut added = std::collections::BTreeSet::new();
     for node in children(engine, parent) {
         let id = node.node_data().meta.decl_id.0.as_str();
-        let Some(field) = declared.find(|field| field.required || field.id.as_str() == id) else {
+        let Some(field) = declared
+            .find(|field| field.required || field.id.as_str() == id)
+            .or_else(|| {
+                additions
+                    .iter()
+                    .find(|field| field.id.as_str() == id && added.insert(&field.id))
+            })
+        else {
             return false;
         };
         path.push(field.id.clone());
@@ -390,6 +399,71 @@ fn ordinary_group(node: &dyn Node, can_be_disabled: bool) -> Option<&Folder> {
 }
 
 impl<T: Node> Engine<T> {
+    /// Prepare the active declaration's compatible optional settings on an existing authored
+    /// root and its settings folders. Existing nodes and collection rows are left intact.
+    pub fn prepare_authored_settings_additions(&self, root: NodeId) -> Result<Vec<Edit>, String> {
+        self.authored_extension_lease(root).map_err(|error| error.to_string())?;
+        let (definition, fields) = self
+            .live_authored_settings(root)
+            .ok_or("Missing authored settings definition")?;
+        let mut edits = Vec::new();
+        self.collect_setting_additions(root, definition, fields, &mut edits);
+        Ok(edits)
+    }
+
+    fn collect_setting_additions(
+        &self,
+        root: NodeId,
+        definition: &PreparedAuthoredType,
+        fields: &[AuthoredField],
+        edits: &mut Vec<Edit>,
+    ) {
+        let mut pending = vec![(root, fields)];
+        while let Some((parent, fields)) = pending.pop() {
+            for field in fields {
+                let existing =
+                    children(self, parent).find(|node| node.node_data().meta.decl_id.0.as_str() == field.id.as_str());
+                if let (Some(folder), AuthoredDefinition::Folder { fields, .. }) = (existing, &field.definition) {
+                    pending.push((folder.id(), fields));
+                } else if field.compatible_addition == Some(true) && existing.is_none() {
+                    edits.push(Edit::AddNodeTree {
+                        parent,
+                        tree: definition.field_tree(field, &mut Vec::new()),
+                        prev_sibling: None,
+                    });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn prepare_project_authored_settings(&mut self) -> Result<(), String> {
+        let Some(registry) = self
+            .extension_registry()
+            .filter(|registry| !registry.authored.is_empty())
+        else {
+            return Ok(());
+        };
+        let mut edits = Vec::new();
+        for (root, _) in self.nodes.iter() {
+            let Some(identity) = self.authored_extension_type(root) else {
+                continue;
+            };
+            if let Some(definition) = registry.authored.get(&identity.id)
+                && has_setting_additions(&definition.definition.fields)
+                && self.authored_extension_lease_in(root, Some(registry)).is_ok()
+            {
+                self.collect_setting_additions(root, definition, &definition.definition.fields, &mut edits);
+            }
+        }
+        if edits.is_empty() {
+            return Ok(());
+        }
+        for edit in edits {
+            self.edits.push(edit);
+        }
+        self.apply_project_load_edits().map_err(|error| error.to_string())
+    }
+
     /// Gets the declared default of a compatible optional parameter on a collection row.
     pub fn authored_row_addition_default(&self, row: NodeId, id: &LocalId) -> Option<&ParamValue> {
         let collection = self.row_additions(row)?;
@@ -453,6 +527,41 @@ impl<T: Node> Engine<T> {
 
     fn authored_folder(&self, node: NodeId) -> Option<&Folder> {
         self.nodes.get(node)?.as_any().downcast_ref::<Folder>()
+    }
+
+    fn live_authored_settings(&self, mut parent: NodeId) -> Option<(&PreparedAuthoredType, &[AuthoredField])> {
+        let registry = self.extension_registry()?;
+        let mut path = Vec::new();
+        let identity = loop {
+            let folder = self.authored_folder(parent)?;
+            if !folder.is_schema_owned() || folder.authored_rows().is_some() {
+                return None;
+            }
+            if let Some(identity) = folder.authored_type() {
+                break identity;
+            }
+            if path.len() == usize::from(SchemaLimits::MAXIMUM.max_schema_depth) {
+                return None;
+            }
+            path.push(folder.node_data().meta.decl_id.0.as_str());
+            parent = folder.node_data().parent?;
+        };
+        let definition = registry.authored.get(&identity.id)?;
+        let package = identity.id.owner().as_str().parse::<PackageId>().ok()?;
+        if definition.identity != *identity || registry.lease(&package)?.check().is_err() {
+            return None;
+        }
+        let fields = path
+            .into_iter()
+            .rev()
+            .try_fold(definition.definition.fields.as_slice(), |fields, id| {
+                let field = fields.iter().find(|field| field.id.as_str() == id)?;
+                match &field.definition {
+                    AuthoredDefinition::Folder { fields, .. } => Some(fields.as_slice()),
+                    _ => None,
+                }
+            })?;
+        Some((definition, fields))
     }
 
     fn live_collection<'a>(&self, parent: NodeId, registry: &'a RegistrySnapshot) -> Option<LiveCollection<'a>> {
@@ -635,21 +744,22 @@ impl<T: Node> Engine<T> {
         let policy = self.authored_collection_policy(parent);
         match (policy, row) {
             (None, _)
-                if !is_row
-                    && self.row_additions(parent).is_some_and(|collection| {
-                        let id = child.node_data().meta.decl_id.0.as_str();
-                        collection.fields.iter().any(|field| {
-                            field.compatible_addition == Some(true)
-                                && field.id.as_str() == id
-                                && field_matches(
-                                    self,
-                                    child,
-                                    &field.definition,
-                                    &collection.scope.owner,
-                                    &mut Vec::new(),
-                                )
-                        }) && children(self, parent).all(|node| node.node_data().meta.decl_id.0.as_str() != id)
-                    }) =>
+                if child.as_any().is::<Parameter>()
+                    && self
+                        .row_additions(parent)
+                        .map(|collection| (&collection.definition.identity, collection.fields))
+                        .or_else(|| {
+                            self.live_authored_settings(parent)
+                                .map(|(definition, fields)| (&definition.identity, fields))
+                        })
+                        .is_some_and(|(owner, fields)| {
+                            let id = child.node_data().meta.decl_id.0.as_str();
+                            fields.iter().any(|field| {
+                                field.compatible_addition == Some(true)
+                                    && field.id.as_str() == id
+                                    && field_matches(self, child, &field.definition, owner, &mut Vec::new())
+                            }) && children(self, parent).all(|node| node.node_data().meta.decl_id.0.as_str() != id)
+                        }) =>
             {
                 Ok(())
             }
@@ -803,6 +913,13 @@ impl<T: Node> Engine<T> {
         lease.check()?;
         Ok(lease)
     }
+}
+
+fn has_setting_additions(fields: &[AuthoredField]) -> bool {
+    fields.iter().any(|field| {
+        field.compatible_addition == Some(true)
+            || matches!(&field.definition, AuthoredDefinition::Folder { fields, .. } if has_setting_additions(fields))
+    })
 }
 
 fn collection_error(edit_index: usize, operation: &'static str, parent: NodeId, message: &str) -> EngineEditError {

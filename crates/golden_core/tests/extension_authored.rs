@@ -121,6 +121,135 @@ fn value(node: UiNodeDto) -> ParamValue {
 }
 
 #[test]
+fn installed_packages_complete_compatible_settings_when_reopening_a_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path(), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let root = runtime.capture_app(|engine| engine.root).unwrap();
+    let packages = [
+        ("fixture.monitor", "Monitor", false),
+        ("fixture.canvas", "Canvas", true),
+    ];
+    let package = |id: &str, label: &str, nested: bool, upgrade: bool| {
+        let mut fields = vec![json!({
+            "id": "level", "label": "Level", "definition": {"kind": "parameter", "default": {"Int": 3}}
+        })];
+        if upgrade {
+            fields.push(json!({
+                "id": "input", "label": "Input", "required": false, "compatibleAddition": true,
+                "definition": {"kind": "parameter", "default": ParamValue::Reference(NodeReference::empty())}
+            }));
+        }
+        fields.push(json!({
+            "id": "monitor", "label": "Monitoring", "required": false, "compatibleAddition": true,
+            "definition": {"kind": "parameter", "default": {"Bool": false}}
+        }));
+        if nested {
+            fields = vec![json!({
+                "id": "surface", "label": "Surface", "definition": {"kind": "folder", "fields": fields}
+            })];
+        }
+        let manifest = serde_json::from_value(json!({
+            "format": "golden.package/1", "sdkAbi": 1, "id": id, "name": label,
+            "version": if upgrade { "1.1.0" } else { "1.0.0" },
+            "authoredTypes": [{"id": format!("{id}:settings"), "schema": 1, "label": label, "fields": fields}]
+        }))
+        .unwrap();
+        PackageArtifact::pack(manifest, BTreeMap::new(), ArchiveLimits::default()).unwrap()
+    };
+    let parent = |label, nested| {
+        let authored = named(&runtime, label);
+        if nested {
+            child(&runtime, authored.node_id, "surface")
+        } else {
+            authored
+        }
+    };
+    let mut identities = Vec::new();
+    for (id, label, nested) in packages {
+        let old = package(id, label, nested, false);
+        let selection = manager.stage(old.archive_bytes().to_vec()).unwrap();
+        manager.apply(ExtensionChange::Enable { selection }).unwrap();
+        edit(
+            &runtime,
+            create(root, &format!("blueprint::extensions::authored::{id}:settings"), label),
+        );
+        let folder = parent(label, nested);
+        let level = child(&runtime, folder.node_id, "level");
+        let monitor = child(&runtime, folder.node_id, "monitor");
+        set(&runtime, level.node_id, ParamValue::Int(17));
+        set(&runtime, monitor.node_id, ParamValue::Bool(true));
+        identities.push([folder.uuid, level.uuid, monitor.uuid]);
+    }
+
+    let reload = |path| {
+        runtime
+            .replace_project(ProjectReplacement {
+                engine: load_sparse_project_file::<CatalogNode, _>(path).unwrap(),
+                project_file: UiProjectFileSpec::default(),
+                reason: "reopen settings".into(),
+                recover: false,
+            })
+            .unwrap();
+    };
+    let save = |path: &std::path::Path| {
+        runtime
+            .save_project(ProjectSaveRequest {
+                path: path.to_string_lossy().into(),
+                ui_state: None,
+            })
+            .unwrap();
+    };
+    let original = directory.path().join("original.json");
+    save(&original);
+    for (id, label, nested) in packages {
+        let update = package(id, label, nested, true);
+        let selection = manager.stage(update.archive_bytes().to_vec()).unwrap();
+        manager.apply(ExtensionChange::Enable { selection }).unwrap();
+    }
+    reload(&original);
+    let inspect = || {
+        packages
+            .into_iter()
+            .zip(&identities)
+            .map(|((_, label, nested), &[folder_id, level_id, monitor_id])| {
+                let folder = parent(label, nested);
+                let level = child(&runtime, folder.node_id, "level");
+                let monitor = child(&runtime, folder.node_id, "monitor");
+                let input = child(&runtime, folder.node_id, "input");
+                assert_eq!(folder.children, [level.node_id, monitor.node_id, input.node_id]);
+                assert_eq!(
+                    [folder.uuid, level.uuid, monitor.uuid],
+                    [folder_id, level_id, monitor_id]
+                );
+                assert_eq!(value(level), ParamValue::Int(17));
+                assert_eq!(value(monitor), ParamValue::Bool(true));
+                let uuid = input.uuid;
+                assert_eq!(value(input), ParamValue::Reference(NodeReference::empty()));
+                let node_id = named(&runtime, label).node_id;
+                runtime
+                    .capture_app(move |engine| {
+                        engine.authored_extension_lease(node_id).unwrap();
+                        assert!(engine.prepare_authored_settings_additions(node_id).unwrap().is_empty());
+                    })
+                    .unwrap();
+                uuid
+            })
+            .collect::<Vec<_>>()
+    };
+    let added = inspect();
+    let upgraded = directory.path().join("upgraded.json");
+    save(&upgraded);
+    reload(&upgraded);
+    assert_eq!(inspect(), added);
+}
+
+#[test]
 fn ordinary_folder_authored_item_admission_survives_reload() {
     let mut folder = Folder::new("Package Items");
     let legacy = folder.project_encode_data().unwrap();
