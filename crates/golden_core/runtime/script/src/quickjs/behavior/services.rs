@@ -218,6 +218,18 @@ struct PendingPromise {
     reject: Handler,
 }
 
+struct ServiceCheckpoint;
+
+impl PendingBehaviorService for ServiceCheckpoint {
+    fn receive(&mut self, _timeout: Duration) -> Option<BehaviorServiceReply> {
+        Some(Ok(b"null".to_vec()))
+    }
+
+    fn validate_reply(&self) -> Result<(), Vec<u8>> {
+        Ok(())
+    }
+}
+
 impl QuickJsBehavior {
     pub(super) fn run_service(
         &self,
@@ -388,6 +400,15 @@ fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<Quic
                 ));
             }
             Ok(ContentDigest::hash(text.as_bytes()).to_string())
+        })?,
+    )?;
+    let checkpoint_slot = slot.clone();
+    data.set(
+        "checkpoint",
+        QuickJsFunction::new(ctx.clone(), move |ctx: QuickJsCtx<'js>| {
+            start_call(QuickJsValue::new_null(ctx), &checkpoint_slot, |_, _| {
+                Ok(Box::new(ServiceCheckpoint))
+            })
         })?,
     )?;
     api.set("data", data)?;

@@ -163,11 +163,19 @@ pub struct ChildChoice {
     pub children: Vec<ChildChoice>,
 }
 
-/// Only these fields cross a composite provider's boundary during preflight.
+/// A checked child option. Only the calling service receives the picker fields.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildOption {
     pub handle: ContentDigest,
+    /// Opaque identity for selecting the same implementation in a later catalog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "ContentDigest", optional)]
+    pub choice: Option<ContentDigest>,
+    /// Opaque catalog revision for a selection being reviewed locally.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(type = "ContentDigest", optional)]
+    pub catalog_revision: Option<ContentDigest>,
     pub version: crate::PackageVersion,
     pub child_inputs: Vec<LocalId>,
     #[ts(type = "unknown")]

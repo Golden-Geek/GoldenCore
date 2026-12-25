@@ -194,6 +194,8 @@ type ServiceContext<U extends readonly AuthorServiceRequirement[], M extends rea
 	readonly data?: {
 		/** Fingerprint up to 256 KiB of UTF-8 as lowercase SHA-256. The caller chooses the text representation. */
 		fingerprint(text: string): string;
+		/** Resume in another bounded JavaScript slice of this service call. */
+		checkpoint?(): Promise<null>;
 	};
 	readonly scripts: {
 		/** Run a synchronous function body twice in fresh isolated runtimes. Validate the returned JSON before use. */

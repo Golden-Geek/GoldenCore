@@ -73,7 +73,12 @@ impl BehaviorServiceHost for Children {
         self.0
             .parent
             .budget
-            .catalog(&registry, &self.0.exact, &input, choice.map(|c| &c.handle))
+            .catalog(
+                &registry,
+                &self.0.exact,
+                &input,
+                options::ChildCatalog::Provider(choice.map(|c| &c.handle)),
+            )
             .map_err(|error| self.reject(error))
     }
 

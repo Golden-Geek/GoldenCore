@@ -47,6 +47,28 @@ fn service_fingerprint_is_deterministic_and_bounds_utf8_bytes() {
 }
 
 #[test]
+fn service_checkpoint_resumes_and_observes_request_cancellation() {
+    let behavior = QuickJsBehavior::activate_with_services(
+        br#"export default {activate(ctx) {
+            ctx.services.bind("run", async (cancel, {data,services}) => {
+                if (cancel) services.resolve("cancel","request");
+                return (await data.checkpoint()) === null;
+            });
+        }}"#,
+        BTreeSet::new(),
+        BTreeSet::from(["run".into()]),
+        WorkerCancellation::default(),
+    )
+    .unwrap();
+    let (_, host) = bake_fixture();
+    let run = |input| behavior.invoke_service("run", input, 8, Instant::now() + DEADLINE, host.clone());
+    assert_eq!(run(b"false").unwrap(), b"true");
+    assert_eq!(run(b"true"), Err(BehaviorError::RequestCancelled));
+    host.cancelled.store(false, Ordering::Release);
+    assert_eq!(run(b"false").unwrap(), b"true");
+}
+
+#[test]
 fn feature_binding_mode_must_match_the_manifest_exactly() {
     for (bindings, composite) in [
         ("f.bind('run',x=>x)", true),
@@ -313,7 +335,10 @@ impl BehaviorServiceHost for AwaitHost {
         unreachable!("fixture only calls a service")
     }
 
-    fn resolve(&self, _: &str, _: &str) -> Result<Option<BehaviorServiceHandle>, Vec<u8>> {
+    fn resolve(&self, key: &str, _: &str) -> Result<Option<BehaviorServiceHandle>, Vec<u8>> {
+        if key == "cancel" {
+            self.cancelled.store(true, Ordering::Release);
+        }
         Ok(Some(Box::new(())))
     }
 

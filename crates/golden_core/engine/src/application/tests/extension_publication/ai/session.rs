@@ -9,15 +9,25 @@ const SCRIPT: &[u8] = br#"export default {activate(ctx) {
   ctx.features.bind("back",x=>x);
   const key = "studio.paint.rule@1";
   let retained;
+  let retainedChoice;
   ctx.services.bind("probe", async (input,{features})=>{
     const [entry]=features.catalog(key);
     const options=features.childOptions(key,entry.implementation,"scale");
     if(options.some(o=>"implementation" in o || "revision" in o)) throw Error("leaked child identity");
+    if(options.some(o=>!(/^[a-f0-9]{64}$/.test(o.choice) && /^[a-f0-9]{64}$/.test(o.catalogRevision))) ||
+        new Set(options.map(o=>o.choice)).size !== options.length) throw Error("invalid child picker identity");
     const index=input==="second" ? 1 : 0;
     const choices=[{input:"scale",handle:options[index].handle}];
     if(input==="cross") choices[0].handle=entry.revision;
-    if(input==="retain") retained=choices[0].handle;
-    if(input==="replay") choices[0].handle=retained;
+    if(input==="retain") {
+      retained=choices[0].handle;
+      retainedChoice=options[index].choice;
+    }
+    if(input==="replay") {
+      if(options[index].choice !== retainedChoice || choices[0].handle === retained)
+        throw Error("picker choice must survive the handle changing");
+      choices[0].handle=retained;
+    }
     if(input==="duplicate") choices.push(choices[0]);
     const value=await features.invokeComposite(key,entry.implementation,
         ({fanout:9,ignore:8,unknown:6,substitute:5})[input] ?? 7,choices);

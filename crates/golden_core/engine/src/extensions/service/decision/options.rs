@@ -176,17 +176,22 @@ impl DecisionBudget {
         Ok(entries
             .into_iter()
             .map(|entry| {
+                let key = ImplementationKey {
+                    contract: entry.contract,
+                    implementation: entry.implementation,
+                };
                 let handle = ContentDigest::hash(
                     &serde_json::to_vec(&(self.nonce, parent, provider.identity(), input, &entry.revision))
                         .expect("child identity"),
                 );
+                let choice =
+                    ContentDigest::hash(&serde_json::to_vec(&(parent, input, &key)).expect("child picker identity"));
                 (
-                    ImplementationKey {
-                        contract: entry.contract,
-                        implementation: entry.implementation,
-                    },
+                    key,
                     ChildOption {
                         handle,
+                        choice: Some(choice),
+                        catalog_revision: Some(entry.revision),
                         version: entry.version,
                         child_inputs: entry.child_inputs,
                         descriptor: entry.descriptor,
@@ -201,18 +206,30 @@ impl DecisionBudget {
         registry: &RegistrySnapshot,
         parent: &ImplementationKey,
         input: &LocalId,
-        only: Option<&ContentDigest>,
+        selection: ChildCatalog<'_>,
     ) -> ContractResult<Vec<u8>> {
         let options: Vec<_> = self
             .list(registry, parent, input)?
             .into_iter()
-            .map(|(_, entry)| entry)
-            .filter(|entry| only.is_none_or(|id| id == &entry.handle))
+            .filter_map(|(_, mut entry)| match selection {
+                ChildCatalog::Picker => Some(entry),
+                ChildCatalog::Provider(only) if only.is_none_or(|id| id == &entry.handle) => {
+                    entry.choice = None;
+                    entry.catalog_revision = None;
+                    Some(entry)
+                }
+                ChildCatalog::Provider(_) => None,
+            })
             .collect();
         let data = serde_json::to_vec(&options).expect("serializable child catalog");
         self.charge(&parent.contract, true, &data)?;
         Ok(data)
     }
+}
+
+pub(super) enum ChildCatalog<'a> {
+    Picker,
+    Provider(Option<&'a ContentDigest>),
 }
 
 pub(super) fn declared<'a>(binding: &'a ResolvedContribution, input: &str) -> ContractResult<&'a ChildDecision> {
@@ -260,9 +277,12 @@ pub(in crate::extensions::service) fn options(
     for step in path {
         parent = frame.budget.lookup(&registry, &parent, &step.input, &step.handle)?;
     }
-    let bytes = frame
-        .budget
-        .catalog(&registry, &parent, &input.parse().map_err(|_| invalid())?, None)?;
+    let bytes = frame.budget.catalog(
+        &registry,
+        &parent,
+        &input.parse().map_err(|_| invalid())?,
+        ChildCatalog::Picker,
+    )?;
     frame.check()?;
     Ok(bytes)
 }

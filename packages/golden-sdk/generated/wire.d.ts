@@ -23,7 +23,15 @@ export type AuthoredType = { id: QualifiedId, schema: number, label: string, hel
 export type Cardinality = "single" | "multiple";
 export type ChildChoice = { input: LocalId, handle: ContentDigest, children?: Array<ChildChoice>, };
 export type ChildDecision = { input: LocalId, contract: ContractKey, };
-export type ChildOption = { handle: ContentDigest, version: PackageVersion, childInputs: Array<LocalId>, descriptor: unknown, };
+export type ChildOption = { handle: ContentDigest,
+/**
+ * Opaque identity for selecting the same implementation in a later catalog.
+ */
+choice?: ContentDigest,
+/**
+ * Opaque catalog revision for a selection being reviewed locally.
+ */
+catalogRevision?: ContentDigest, version: PackageVersion, childInputs: Array<LocalId>, descriptor: unknown, };
 export type CommandAvailability = { id: QualifiedId, status: ServiceAvailabilityStatus, };
 export type CommandPlacement = "menu" | "toolbar" | "nodeContext";
 export type ContentDigest = string;

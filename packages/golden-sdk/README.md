@@ -192,6 +192,13 @@ Pass the chosen inputs as `[{ input, handle }]` to the fourth argument of
 Handles expire with the call or generation session. Keep them out of saved
 documents and model prompts.
 
+The calling service's picker may receive a stable, opaque `choice` and an
+opaque `catalogRevision`. To carry a local selection to a new preflight, resolve
+that pair in the current child options and submit the newly scoped handle.
+Persist only the stable choice when saving authoring provenance. The stable
+choice identifies an implementation but grants no access. The composite
+provider's child catalog continues to contain only its scoped choices.
+
 The provider receives only `selected`, `catalog` and `invoke`. An explicit
 choice must succeed. In an approved generation the catalog is restricted to
 that choice. With no selection, use a documented local baseline. The isolated
@@ -329,6 +336,11 @@ text as lowercase hexadecimal. For structured data, choose a stable text
 representation before calling it. Continue to verify the current reviewed
 provider route when invoking a provider. The fingerprint identifies data, and a
 reviewed handle authorizes the call.
+
+Use `await context.data?.checkpoint?.()` between bounded batches of local
+service work. It suspends JavaScript for the host to check the request before
+resuming. Each checkpoint consumes a service call and resumes under the same
+end-to-end deadline, cancellation, and request quotas.
 
 ### Baking generated JavaScript
 
