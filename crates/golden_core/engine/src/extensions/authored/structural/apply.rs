@@ -261,6 +261,10 @@ impl<T: ProjectLifecycle> Engine<T> {
                     .map_err(|e| reject(e.to_string()))?;
                 Summary::check_links(engine, guard.id).map_err(reject)?;
             }
+            for root in &prepared.inserted_roots {
+                let id = check_root(engine, root).map_err(reject)?;
+                Summary::check_links(engine, id).map_err(reject)?;
+            }
             companion(engine, &prepared.summary, prepared.review).map_err(reject)?;
             prepared.summary.check_removals(engine).map_err(reject)?;
             Ok(())

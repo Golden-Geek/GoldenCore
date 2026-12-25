@@ -54,6 +54,15 @@ Use `Engine::check_authored_review_context` before displaying cached results. Pr
 and commit both check the context's identity, revision, effective enablement, registry and
 history.
 
+When a review creates native user items, the application prepares the detached items and
+passes them to `ProductionRuntime::review_authored_edits_with_insertions` with that enclosing
+context. Each insertion targets an existing parent in the context. To let a proposal edit a
+new item's authored payload, include its exact identity and a handle in the scope. Review
+inserts the items privately before applying the scoped changes. The prepared token retains
+the reviewed items, generated children and identities for one atomic history step.
+`golden_timeline::extensions::prepare_layer_append` supplies these insertions for a bound
+sequence's new layers and clips.
+
 Drop the returned `PreparedEdit` to discard the proposal. To commit, pass it once to
 `ProductionRuntime::apply_authored_edits` with the generation session if applicable.
 The host checks the live registry, history, subtree revisions and enabled state before

@@ -153,7 +153,32 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         + 'static,
     ) -> Result<crate::extensions::structural::AuthoredEditReview<R>, ApplicationError> {
         let prepare = self
-            .capture_app(move |engine| engine.capture_authored_review(context, scope, changes, review))?
+            .capture_app(move |engine| engine.capture_authored_review(context, Vec::new(), scope, changes, review))?
+            .map_err(ApplicationError::Operation)?;
+        prepare().map_err(ApplicationError::Operation)
+    }
+
+    /// Append trusted native items to the detached context before applying
+    /// the package's scoped changes. The same items and their identities
+    /// commit with those changes in one history step.
+    pub fn review_authored_edits_with_insertions<R: 'static>(
+        &self,
+        context: crate::extensions::structural::ReviewContext,
+        insertions: Vec<crate::extensions::structural::ReviewInsertion>,
+        scope: crate::extensions::structural::Scope,
+        changes: Vec<crate::extensions::structural::Change>,
+        review: impl FnOnce(
+            &Engine<T>,
+            &crate::extensions::structural::Summary,
+            &std::collections::BTreeSet<crate::extensions::structural::RemovalConflict>,
+        ) -> Result<R, String>
+        + Send
+        + 'static,
+    ) -> Result<crate::extensions::structural::AuthoredEditReview<R>, ApplicationError> {
+        let prepare = self
+            .capture_app(move |engine| {
+                engine.capture_authored_review(Some(context), insertions, scope, changes, review)
+            })?
             .map_err(ApplicationError::Operation)?;
         prepare().map_err(ApplicationError::Operation)
     }

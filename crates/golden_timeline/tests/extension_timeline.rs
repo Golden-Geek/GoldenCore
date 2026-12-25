@@ -19,6 +19,9 @@ use golden_timeline::{
 };
 use serde_json::json;
 
+#[path = "extension_timeline/reviewed_append.rs"]
+mod reviewed_append;
+
 #[golden_core::node("score_root")]
 struct Root {}
 #[golden_core::node("score_root", from_struct)]

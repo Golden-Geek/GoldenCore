@@ -5,7 +5,7 @@ use crate::nodes::{CLIP, CLIP_LAYER, ClipLayerNode, ClipNode, SequenceNode};
 use golden_core::{
     edit::{Edit, NodeTree, UserItemTreeInsertion},
     engine::Engine,
-    extensions::AuthoredRowValues,
+    extensions::{AuthoredRowValues, structural::ReviewInsertion},
     node::{DeclId, Node, NodeId, NodeUserPermissions},
 };
 
@@ -32,11 +32,56 @@ pub fn prepare_layer_replacement<T: Node>(
     sequence: NodeId,
     layers: Vec<LayerDraft>,
 ) -> Result<Vec<Edit>, String> {
-    let seq = engine
+    let seq = sequence_node(engine, sequence)?;
+    let trees = prepare_layers(engine, seq, layers)?;
+    let binding = seq.timeline_binding().ok_or("Expected a package-bound sequence")?;
+    let mut edits = Vec::new();
+    let mut next = seq.node_data().first_child;
+    while let Some(node) = next.and_then(|id| engine.nodes.get(id)) {
+        if node.as_any().is::<ClipLayerNode>() {
+            binding.fields(engine, node.id())?;
+            edits.push(Edit::RemoveNode { node: node.id() });
+        }
+        next = node.node_data().next_sibling;
+    }
+    if !trees.is_empty() {
+        edits.push(Edit::AddUserItemTrees {
+            items: trees
+                .into_iter()
+                .map(|tree| UserItemTreeInsertion::new(sequence, tree))
+                .collect(),
+        });
+    }
+    Ok(edits)
+}
+
+/// Prepare new native layers and clips on the bound sequence. The returned
+/// trees already contain their package-owned payloads. The app can scope
+/// those payloads in the same authored review that inserts the layers.
+pub fn prepare_layer_append<T: Node>(
+    engine: &Engine<T>,
+    sequence: NodeId,
+    layers: Vec<LayerDraft>,
+) -> Result<Vec<ReviewInsertion>, String> {
+    let seq = sequence_node(engine, sequence)?;
+    let parent = seq.node_data().meta.uuid;
+    let trees = prepare_layers(engine, seq, layers)?;
+    Ok(trees.into_iter().map(|tree| ReviewInsertion { parent, tree }).collect())
+}
+
+fn sequence_node<T: Node>(engine: &Engine<T>, sequence: NodeId) -> Result<&SequenceNode, String> {
+    engine
         .nodes
         .get(sequence)
         .and_then(|n| n.as_any().downcast_ref::<SequenceNode>())
-        .ok_or("Expected a sequence")?;
+        .ok_or_else(|| "Expected a sequence".into())
+}
+
+fn prepare_layers<T: Node>(
+    engine: &Engine<T>,
+    seq: &SequenceNode,
+    layers: Vec<LayerDraft>,
+) -> Result<Vec<NodeTree>, String> {
     let binding = seq.timeline_binding().ok_or("Expected a package-bound sequence")?;
     let fps = f64::from(seq.fps());
     let last_frame = (seq.compile(Vec::new())?.duration() as f64 * fps / 1e9).round() as u64;
@@ -66,20 +111,11 @@ pub fn prepare_layer_replacement<T: Node>(
         tree.node.node_data_mut().meta.label = label;
         Ok(())
     };
-    // A clear must also verify that the exact package is installed.
+    // An empty request still verifies that the exact package is installed.
     if layers.is_empty() {
         fields(CLIP_LAYER.node_type, AuthoredRowValues::new())?;
     }
-    let mut edits = Vec::new();
-    let mut next = seq.node_data().first_child;
-    while let Some(node) = next.and_then(|id| engine.nodes.get(id)) {
-        if node.as_any().is::<ClipLayerNode>() {
-            binding.fields(engine, node.id())?;
-            edits.push(Edit::RemoveNode { node: node.id() });
-        }
-        next = node.node_data().next_sibling;
-    }
-    let mut items = Vec::with_capacity(layers.len());
+    let mut trees = Vec::with_capacity(layers.len());
     for layer in layers {
         let mut tree = NodeTree::new(ClipLayerNode::new()).as_user_item();
         label(&mut tree, layer.label)?;
@@ -95,10 +131,7 @@ pub fn prepare_layer_replacement<T: Node>(
             item.push_child(fields(CLIP, clip.fields)?);
             tree.push_child(item);
         }
-        items.push(UserItemTreeInsertion::new(sequence, tree));
+        trees.push(tree);
     }
-    if !items.is_empty() {
-        edits.push(Edit::AddUserItemTrees { items });
-    }
-    Ok(edits)
+    Ok(trees)
 }

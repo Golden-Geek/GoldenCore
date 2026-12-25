@@ -20,6 +20,7 @@ mod apply;
 mod plan;
 
 /// Authority for one exact installed type in the current project.
+#[derive(Clone)]
 pub struct Root {
     /// Persistent identity of the authored instance.
     pub uuid: NodeUuid,
@@ -149,6 +150,16 @@ pub enum AuthoredEditReview<R> {
     Blocked(R),
 }
 
+/// A trusted application-owned user item to append inside a review context.
+/// Package data may describe an item, but the application constructs this tree
+/// and chooses its parent. Authored roots inside it still need explicit scope.
+pub struct ReviewInsertion {
+    /// Persistent identity of the existing parent within the review context.
+    pub parent: NodeUuid,
+    /// Complete detached user item and its authored payloads.
+    pub tree: NodeTree,
+}
+
 #[derive(Clone)]
 struct Guard {
     id: NodeId,
@@ -181,6 +192,7 @@ pub struct PreparedEdit<R> {
     history: u64,
     guards: Vec<Guard>,
     context: Option<ReviewContext>,
+    inserted_roots: Vec<Root>,
     steps: Vec<Step>,
     summary: Summary,
     review: R,
@@ -217,6 +229,55 @@ fn uuid<T: Node>(engine: &Engine<T>, id: NodeId) -> NodeUuid {
 fn apply<T: Node>(engine: &mut Engine<T>, edit: Edit) -> Result<(), String> {
     engine.edits.push(edit);
     engine.apply_edits().map_err(|e| e.to_string())
+}
+
+fn check_root<T: ProjectLifecycle>(engine: &Engine<T>, root: &Root) -> Result<NodeId, String> {
+    let id = resolve(engine, root.uuid)?;
+    engine.authored_extension_lease(id).map_err(|error| error.to_string())?;
+    if engine.authored_extension_type(id) != Some(&root.identity) {
+        return Err("Wrong type for authored root".into());
+    }
+    Ok(id)
+}
+
+fn check_overlap<T: Node>(engine: &Engine<T>, nodes: &[NodeId], id: NodeId) -> Result<(), String> {
+    if nodes
+        .iter()
+        .any(|&node| node == id || engine.is_descendant_of(id, node) || engine.is_descendant_of(node, id))
+    {
+        return Err("Overlapping authored roots".into());
+    }
+    Ok(())
+}
+
+fn insertion_identities<T: Node>(
+    engine: &Engine<T>,
+    context: Option<&ReviewContext>,
+    insertions: &[ReviewInsertion],
+) -> Result<BTreeSet<NodeUuid>, String> {
+    let mut ids = BTreeSet::new();
+    for insertion in insertions {
+        if insertion.tree.user_role != UserNodeRole::ItemRoot {
+            return Err("Review insertion must be a user item".into());
+        }
+        let owner = context.ok_or("Insertions require an authored review context")?.owner.id;
+        let parent = resolve(engine, insertion.parent)?;
+        if parent != owner && !engine.is_descendant_of(parent, owner) {
+            return Err("Insertion parent is outside the review context".into());
+        }
+        let mut pending = vec![&insertion.tree];
+        while let Some(tree) = pending.pop() {
+            let id = tree.node.node_data().meta.uuid;
+            if id.is_nil() || engine.node_id_by_uuid(id).is_some() || !ids.insert(id) {
+                return Err("Missing or repeated insertion identity".into());
+            }
+            if ids.len() > 32_768 {
+                return Err("Too many inserted nodes in authored review".into());
+            }
+            pending.extend(&tree.children);
+        }
+    }
+    Ok(ids)
 }
 
 impl<T: ProjectLifecycle> Engine<T> {
@@ -287,15 +348,16 @@ impl<T: ProjectLifecycle> Engine<T> {
     where
         F: FnOnce(&Self, &Summary) -> Result<R, String>,
     {
-        let review = self.capture_authored_review(context, scope, changes, move |view, summary, conflicts| {
-            if conflicts.iter().any(|link| link.referer.is_some()) {
-                return Err("Removal leaves a dangling authored reference".into());
-            }
-            if !conflicts.is_empty() {
-                return Err("Removal leaves a reference outside the approved roots".into());
-            }
-            validate(view, summary)
-        })?;
+        let review =
+            self.capture_authored_review(context, Vec::new(), scope, changes, move |view, summary, conflicts| {
+                if conflicts.iter().any(|link| link.referer.is_some()) {
+                    return Err("Removal leaves a dangling authored reference".into());
+                }
+                if !conflicts.is_empty() {
+                    return Err("Removal leaves a reference outside the approved roots".into());
+                }
+                validate(view, summary)
+            })?;
         Ok(move || match review()? {
             AuthoredEditReview::Prepared(prepared) => Ok(prepared),
             AuthoredEditReview::Blocked(_) => Err("Removal leaves a dangling authored reference".into()),
@@ -305,6 +367,7 @@ impl<T: ProjectLifecycle> Engine<T> {
     pub(crate) fn capture_authored_review<R, F>(
         &self,
         context: Option<ReviewContext>,
+        insertions: Vec<ReviewInsertion>,
         scope: Scope,
         changes: Vec<Change>,
         review: F,
@@ -312,9 +375,11 @@ impl<T: ProjectLifecycle> Engine<T> {
     where
         F: FnOnce(&Self, &Summary, &BTreeSet<RemovalConflict>) -> Result<R, String>,
     {
-        if scope.roots.is_empty()
-            || scope.roots.len() > 32
-            || changes.is_empty()
+        let inserting = !insertions.is_empty();
+        let max_roots = if inserting { 256 } else { 32 };
+        if (!inserting && (scope.roots.is_empty() || changes.is_empty()))
+            || scope.roots.len() > max_roots
+            || insertions.len() > 256
             || changes.len() > 4096
             || scope.handles.len() > 4096
         {
@@ -327,18 +392,20 @@ impl<T: ProjectLifecycle> Engine<T> {
         );
         let history = self.current_history_state_id();
         let snapshot = self.process_tree_snapshot();
+        if let Some(context) = &context {
+            self.check_authored_review_context(context)?;
+        }
+        let introduced = insertion_identities(self, context.as_ref(), &insertions)?;
         let mut roots = Vec::new();
         let mut guards = Vec::new();
+        let mut inserted_roots = Vec::new();
         for root in &scope.roots {
-            let id = resolve(self, root.uuid)?;
-            self.authored_extension_lease(id).map_err(|e| e.to_string())?;
-            if self.authored_extension_type(id) != Some(&root.identity)
-                || roots
-                    .iter()
-                    .any(|&r| r == id || self.is_descendant_of(id, r) || self.is_descendant_of(r, id))
-            {
-                return Err("Wrong type or overlapping authored roots".into());
+            if introduced.contains(&root.uuid) {
+                inserted_roots.push(root.clone());
+                continue;
             }
+            let id = check_root(self, root)?;
+            check_overlap(self, &roots, id)?;
             guards.push(Guard {
                 id,
                 uuid: root.uuid,
@@ -348,7 +415,6 @@ impl<T: ProjectLifecycle> Engine<T> {
             roots.push(id);
         }
         let capture = if let Some(context) = &context {
-            self.check_authored_review_context(context)?;
             let owner = context.owner.id;
             if roots.iter().any(|&id| id != owner && !self.is_descendant_of(id, owner)) {
                 return Err("Authorized root is outside the review context".into());
@@ -382,7 +448,39 @@ impl<T: ProjectLifecycle> Engine<T> {
         }
         Ok(move || {
             let mut staged = build().map_err(|e| e.to_string())?;
-            let (steps, summary) = plan::build(&mut staged, scope, changes)?;
+            let mut steps = Vec::with_capacity(insertions.len());
+            for insertion in insertions {
+                let id = insertion.tree.node.node_data().meta.uuid;
+                let parent = resolve(&staged, insertion.parent)?;
+                let edit = self::apply::insert(&staged, parent, insertion.tree);
+                apply(&mut staged, edit)?;
+                staged
+                    .settle_edit_notifications(16)
+                    .map_err(|error| error.to_string())?;
+                let tree = staged
+                    .prepared_node_tree(resolve(&staged, id)?)
+                    .map_err(|error| error.to_string())?;
+                steps.push(Step::Create(insertion.parent, tree));
+            }
+            let mut created = BTreeMap::new();
+            if inserting {
+                let mut roots = Vec::new();
+                for root in &scope.roots {
+                    let id = check_root(&staged, root)?;
+                    check_overlap(&staged, &roots, id)?;
+                    roots.push(id);
+                }
+                created.extend(
+                    scope
+                        .handles
+                        .iter()
+                        .filter(|(_, uuid)| introduced.contains(uuid))
+                        .map(|(handle, &uuid)| (handle.clone(), uuid)),
+                );
+            }
+            let (scoped_steps, mut summary) = plan::build(&mut staged, scope, changes)?;
+            steps.extend(scoped_steps);
+            summary.created.extend(created);
             if summary.bindings.iter().any(|binding| {
                 external_bindings.contains(&binding.anchor) || external_bindings.contains(&binding.member)
             }) {
@@ -403,6 +501,7 @@ impl<T: ProjectLifecycle> Engine<T> {
                 registry,
                 history,
                 guards,
+                inserted_roots,
                 steps,
                 summary,
                 review,
