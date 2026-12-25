@@ -32,6 +32,7 @@ describes the program. Here is `draw.json` for the [two planes shader](tests/fix
 | parameters | 0–256 vec4f values after the two host registers. The pool and uniform buffer together must fit the host's per-program budget. |
 | inputs | 0–16 consecutive compute texture slots. Defaults to zero. |
 | resolve | Optional Boolean. When true, the raster shader declares one `texture_2d<f32>` at binding 19. Requires triangle contract minor 1. |
+| rasterInputs | 0–15 consecutive raster image slots beginning at binding 20. Defaults to zero. Requires triangle contract minor 2. |
 
 Use group 0. Binding 0 is an array of `2 + parameters` vec4f uniforms. Register 0
 contains width, height, step seconds and the reset flag. Register 1 contains active
@@ -60,15 +61,24 @@ actual extent. Submit through the video runtime to retain the package guard
 through installation and device recovery. Revocation stops dispatch and drawing
 on subsequent frames.
 
+For a program with `rasterInputs`, request `"minMinor": 2` in the package manifest.
+Declare one `texture_2d<f32>` in group 0 per input, at consecutive bindings
+starting at 20. Use `view_with_inputs` with that number of texture IDs. Each ID
+must identify an available linear premultiplied RGBA image in the render plan.
+Images keep their own extents and can be queried with `textureDimensions`.
+
 A host can call `PreparedTriangleProgram::resolve` with that same owner and an
 earlier raster target drawn from it at the same extent. The shader receives the target at binding
 19 and `frame[1].w = -3`. In this phase the vertex entry emits a fullscreen
 triangle from vertex IDs 0 through 2 and the pixel entry returns the final
 premultiplied color. The host selects the pass and owns the intermediate texture.
+Use `resolve_with_inputs` with the same image IDs in the same order when the
+program declares raster inputs.
 
-The [qualification test](src/runtime/core/tests/triangles.rs) checks two packages
-and synchronized readbacks for two different views. On Windows, after software
-tests pass, use the following command from the Golden workspace.
+The [qualification test](src/runtime/core/tests/triangles.rs) checks synchronized
+readbacks, depth, direct image inputs and fullscreen resolve across four independent
+packages. On Windows, after software tests pass, use the following command from
+the Golden workspace.
 
 ```text
 cargo test-fast --locked -p golden_video --features extensions,d3d11,wgpu-backend --lib triangles:: -- --include-ignored --test-threads=1

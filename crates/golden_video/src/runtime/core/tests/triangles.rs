@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     extension::{PreparedTriangleProgram, VideoProgramError},
-    plan::RasterParameters,
+    plan::{ExternalTexture, RasterParameters},
     readback::{ReadbackFrame, ReadbackSink, readback_channel},
     runtime::PlanSubmission,
 };
@@ -63,6 +63,17 @@ fn rejects_unapproved_oversized_and_incompatible_packages() {
     data["capacity"] = json!(1_048_576);
     data["vertices"] = json!(1536);
     assert!(prepare(&archive("studio.bad", data, PLANES), u64::MAX).is_err());
+    for (count, shader) in [
+        (0, IMAGE.to_owned()),
+        (2, IMAGE.to_owned()),
+        (16, IMAGE.to_owned()),
+        (1, IMAGE.replace("@binding(20)", "@binding(19)")),
+        (1, IMAGE.replace("@binding(20)", "@binding(21)")),
+    ] {
+        let mut data = image();
+        data["rasterInputs"] = json!(count);
+        assert!(prepare(&archive("studio.bad", data, &shader), 1024).is_err());
+    }
     for shader in [
         PLANES.replace("@location(0) vec4f", "@location(1) vec4f"),
         PLANES.replace(
@@ -172,13 +183,124 @@ fn submission(lease: &RevisionSource, tiled: bool) -> PlanSubmission {
 
 fn limits() -> PlanLimits {
     PlanLimits {
-        max_passes: 4,
-        max_external_textures: 0,
+        max_passes: 7,
+        max_external_textures: 1,
         max_outputs: 2,
         max_dependencies: 16,
         max_texture_dimension: 64,
         max_texture_bytes: 1024 * 1024,
     }
+}
+
+fn image_submission(leases: &[RevisionSource; 2]) -> PlanSubmission {
+    let texture = |n| TextureId::new(n).unwrap();
+    let pass = |n, extent, operation| RenderPass {
+        id: PassId::new(n).unwrap(),
+        output: texture(n),
+        descriptor: TextureDescriptor {
+            extent,
+            format: PixelFormat::Rgba8Unorm,
+            color_encoding: ColorEncoding::Linear,
+            alpha_mode: AlphaMode::Premultiplied,
+        },
+        operation,
+    };
+    let mut render = RenderPlan::default();
+    render.passes.extend([
+        pass(
+            1,
+            Extent2D::new(7, 5).unwrap(),
+            RenderOperation::Clear(LinearColor::from_straight(1., 0., 0., 1.).unwrap()),
+        ),
+        pass(
+            2,
+            Extent2D::new(13, 3).unwrap(),
+            RenderOperation::Clear(LinearColor::from_straight(0., 0., 1., 1.).unwrap()),
+        ),
+    ]);
+    let picture = archive("studio.image", image(), IMAGE);
+    let composite = archive("studio.image-composite", image_composite(), IMAGE_COMPOSITE);
+    for (i, (archive, inputs, parameters)) in [
+        (picture, vec![texture(2)], vec![]),
+        (composite, vec![texture(1), texture(2)], vec![[0.5, 0., 0., 0.]]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let program = prepare(&archive, 1024).unwrap();
+        let owner = 3 + 2 * i as u64;
+        let view = owner + 1;
+        let invocation = program
+            .bind(
+                &active(&archive, i as u64 + 1),
+                leases[i].reader().guard_at(0),
+                1,
+                parameters.into(),
+                &[],
+            )
+            .unwrap();
+        render
+            .passes
+            .push(pass(owner, extent(), RenderOperation::Procedure(invocation)));
+        let prefix = RasterParameters::new(&[]).unwrap();
+        assert!(program.view(texture(owner), prefix.clone()).is_err());
+        let raster = program
+            .view_with_inputs(texture(owner), prefix.clone(), &inputs)
+            .unwrap();
+        render
+            .passes
+            .push(pass(view, extent(), RenderOperation::ProcedureRaster(raster)));
+        let mut output = view;
+        if program.definition().resolve == Some(true) {
+            assert!(program.resolve(texture(owner), texture(view), prefix.clone()).is_err());
+            let resolve = program
+                .resolve_with_inputs(texture(owner), texture(view), prefix, &inputs)
+                .unwrap();
+            output += 1;
+            render
+                .passes
+                .push(pass(output, extent(), RenderOperation::ProcedureRaster(resolve)));
+        }
+        render.outputs.push(PlanOutput {
+            id: OutputId::new(i as u64 + 1).unwrap(),
+            source: texture(output),
+        });
+    }
+    let mut submission = PlanSubmission::new(render);
+    submission.attach_source_guards(2).unwrap();
+    submission
+}
+
+#[test]
+fn plan_requires_complete_color_images_and_preserves_resolve_inputs() {
+    let leases = std::array::from_fn(|_| RevisionSource::default());
+    image_submission(&leases).compile(&limits()).unwrap();
+
+    for (index, swap) in [(3, (0, 1)), (3, (1, 2)), (6, (1, 2))] {
+        let mut submission = image_submission(&leases);
+        let RenderOperation::ProcedureRaster(draw) = &mut submission.plan.passes[index].operation else {
+            panic!()
+        };
+        draw.textures.swap(swap.0, swap.1);
+        assert!(matches!(
+            submission.compile(&limits()),
+            Err(crate::plan::PlanError::InvalidProcedureView { .. })
+        ));
+    }
+    let mut submission = image_submission(&leases);
+    let image = submission.plan.passes.remove(1);
+    submission.plan.external_textures.push(ExternalTexture {
+        id: image.output,
+        descriptor: TextureDescriptor {
+            alpha_mode: AlphaMode::Straight,
+            ..image.descriptor
+        },
+        source: None,
+    });
+    assert!(matches!(
+        submission.compile(&limits()),
+        Err(crate::plan::PlanError::InvalidProcedureView { .. })
+    ));
 }
 
 fn plan(lease: &RevisionSource, tiled: bool) -> CompiledPlan {
@@ -287,6 +409,37 @@ fn verify<B: Backend>(start: impl FnOnce(DeviceGeneration, [ReadbackSink; 2]) ->
             );
         }
     }
+    let leases = std::array::from_fn(|_| RevisionSource::default());
+    let identity = PlanIdentity {
+        project: ProjectEpoch::new(runtime, 1),
+        revision: PlanRevision::new(3),
+    };
+    let prepared = core
+        .prepare(identity, image_submission(&leases).compile(&limits()).unwrap())
+        .unwrap();
+    core.install(prepared).unwrap();
+    let mut sample = || {
+        let time = clock.sample().unwrap();
+        core.reset_output_cadence(time);
+        let token = core.submit(time).unwrap().unwrap().token;
+        [&color, &depth].map(|receiver| {
+            let frame = read(&mut core, receiver);
+            assert_eq!(frame.submission, token);
+            assert_eq!(frame.plan, identity);
+            let offset = (11 * 37 + 18) * 4;
+            [frame.pixels[offset + 2], frame.pixels[offset + 1], frame.pixels[offset]]
+        })
+    };
+    let [single, mixed] = sample();
+    assert_eq!(single, [0, 0, 255]);
+    assert!(
+        mixed[0].abs_diff(188) <= 1 && mixed[1] == 0 && mixed[2].abs_diff(188) <= 1,
+        "{mixed:?}"
+    );
+    leases[0].advance();
+    assert_eq!(sample(), [[0; 3], mixed]);
+    leases[1].advance();
+    assert_eq!(sample(), [[0; 3]; 2]);
 }
 
 #[cfg(all(windows, feature = "d3d11"))]

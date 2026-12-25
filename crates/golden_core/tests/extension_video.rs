@@ -230,6 +230,12 @@ fn independent_triangle_archives_require_distinct_approvals_and_keep_separate_le
     for (id, description, shader) in [
         ("studio.planes", triangles::planes(), triangles::PLANES),
         ("studio.tiles", triangles::tiles(), triangles::TILES),
+        ("studio.image", triangles::image(), triangles::IMAGE),
+        (
+            "studio.image-composite",
+            triangles::image_composite(),
+            triangles::IMAGE_COMPOSITE,
+        ),
     ] {
         let selection = stage(&runtime, triangles::archive(id, description, shader));
         let denied = manager
@@ -259,6 +265,11 @@ fn independent_triangle_archives_require_distinct_approvals_and_keep_separate_le
     manager.revoke_grant(&live[0].0, &gpu).unwrap();
     assert!(live[0].1.value().is_err());
     assert!(live[1].1.value().is_ok());
+    assert_eq!(live[2].1.value().unwrap().definition().raster_inputs, Some(1));
+    assert_eq!(live[3].1.value().unwrap().definition().raster_inputs, Some(2));
+    manager.revoke_grant(&live[2].0, &gpu).unwrap();
+    assert!(live[2].1.value().is_err());
+    assert!(live[3].1.value().is_ok());
 }
 
 fn render_config() -> RuntimeConfig {

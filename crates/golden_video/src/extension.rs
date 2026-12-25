@@ -50,6 +50,10 @@ pub struct TriangleProgram {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub resolve: Option<bool>,
+    /// Dense raster image inputs beginning at binding 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub raster_inputs: Option<u32>,
 }
 
 /// Ordered persistent compute program. The published texture must use linear,

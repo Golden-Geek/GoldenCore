@@ -116,6 +116,7 @@ pub(crate) struct PackageOwner {
     pub guard: golden_io::RevisionGuard,
     pub vertices: u32,
     pub resolve: bool,
+    pub raster_inputs: usize,
 }
 
 /// Render-plan invocation. Buffer ownership is scoped to the current project, pass and device.

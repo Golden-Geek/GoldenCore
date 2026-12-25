@@ -305,18 +305,23 @@ fn valid_package_view(
     if draw.mode != super::ProcedureRasterMode::DepthTriangles || draw.deferred {
         return false;
     }
-    if !draw.fullscreen {
-        return draw.vertices == package.vertices && draw.textures.iter().all(Option::is_none);
+    let [surface, images @ ..] = &draw.textures;
+    let (bound, unused) = images.split_at(package.raster_inputs);
+    if unused.iter().any(Option::is_some)
+        || !bound.iter().all(|id| {
+            id.and_then(|id| resources.get(&id))
+                .is_some_and(|resource| resource.compositing_contract)
+        })
+    {
+        return false;
     }
-    let [Some(surface), rest @ ..] = &draw.textures else {
+    if !draw.fullscreen {
+        return draw.vertices == package.vertices && surface.is_none();
+    }
+    let Some(surface) = surface else {
         return false;
     };
-    if !package.resolve
-        || draw.vertices != 3
-        || draw.sources.as_ref() != [source]
-        || draw.tile_count() != 1
-        || rest.iter().any(Option::is_some)
-    {
+    if !package.resolve || draw.vertices != 3 || draw.sources.as_ref() != [source] || draw.tile_count() != 1 {
         return false;
     }
     let Some(Writer::Pass(index)) = resources.get(surface).map(|resource| resource.writer) else {
@@ -325,7 +330,8 @@ fn valid_package_view(
     let producer = &plan.passes[index];
     producer.descriptor.extent == pass.descriptor.extent
         && matches!(&producer.operation, RenderOperation::ProcedureRaster(view)
-            if !view.fullscreen && view.tile_count() == 1 && view.sources.as_ref() == [source])
+            if !view.fullscreen && view.tile_count() == 1 && view.sources.as_ref() == [source]
+                && view.textures[1..] == draw.textures[1..])
 }
 
 #[cfg(all(windows, feature = "d3d11"))]

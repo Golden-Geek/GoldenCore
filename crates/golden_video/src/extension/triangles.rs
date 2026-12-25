@@ -34,6 +34,7 @@ impl TriangleProgram {
             || u64::from(program.capacity) * u64::from(program.vertices) > 12 * 1024 * 1024
             || program.parameters as usize > MAX_PROCEDURE_PARAMETERS
             || program.inputs as usize > MAX_PROCEDURE_TEXTURES
+            || program.raster_inputs.unwrap_or_default() as usize >= MAX_PROCEDURE_TEXTURES
         {
             return Err(invalid("Invalid or excessive triangle program layout"));
         }
@@ -85,10 +86,11 @@ impl PreparedTriangleProgram {
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .ok_or_else(|| invalid("Triangle program requires a declared UTF-8 WGSL file"))?;
         let shader = ProcedureProgram::compile_checked(source, |module, stride, parameters, inputs, raster| {
+            let image_mask = ((1u32 << definition.raster_inputs.unwrap_or_default()) - 1) << 1;
             if stride != definition.stride
                 || parameters != definition.parameters as usize
                 || u32::from(inputs) != (1u32 << definition.inputs) - 1
-                || raster != u16::from(definition.resolve.unwrap_or_default())
+                || u32::from(raster) != (image_mask | u32::from(definition.resolve.unwrap_or_default()))
             {
                 return Err("Triangle shader bindings must match its declared layout".into());
             }
@@ -136,6 +138,7 @@ impl PreparedTriangleProgram {
             guard,
             vertices: self.definition.vertices,
             resolve: self.definition.resolve.unwrap_or_default(),
+            raster_inputs: self.definition.raster_inputs.unwrap_or_default() as usize,
         });
         Ok(invocation)
     }
@@ -143,6 +146,16 @@ impl PreparedTriangleProgram {
     /// Draw a depth-tested view from the given owner pass. A view can override leading
     /// uniforms for its camera or pass selector without recomputing the shared geometry.
     pub fn view(&self, source: TextureId, prefix: RasterParameters) -> Result<ProcedureRaster, VideoProgramError> {
+        self.view_with_inputs(source, prefix, &[])
+    }
+
+    /// Draw a view with the declared linear premultiplied images from this render plan.
+    pub fn view_with_inputs(
+        &self,
+        source: TextureId,
+        prefix: RasterParameters,
+        inputs: &[TextureId],
+    ) -> Result<ProcedureRaster, VideoProgramError> {
         if prefix.len() > self.definition.parameters as usize {
             return Err(invalid("Triangle view overrides exceed the parameter block"));
         }
@@ -150,7 +163,7 @@ impl PreparedTriangleProgram {
             &[source],
             prefix,
             self.definition.vertices,
-            [None; MAX_PROCEDURE_TEXTURES],
+            self.raster_textures(None, inputs)?,
         )
         .ok_or_else(|| invalid("Invalid triangle view"))
     }
@@ -162,12 +175,43 @@ impl PreparedTriangleProgram {
         surface: TextureId,
         prefix: RasterParameters,
     ) -> Result<ProcedureRaster, VideoProgramError> {
+        self.resolve_with_inputs(source, surface, prefix, &[])
+    }
+
+    /// Resolve a view with the same image bindings as its earlier raster target.
+    pub fn resolve_with_inputs(
+        &self,
+        source: TextureId,
+        surface: TextureId,
+        prefix: RasterParameters,
+        inputs: &[TextureId],
+    ) -> Result<ProcedureRaster, VideoProgramError> {
         if !self.definition.resolve.unwrap_or_default() || prefix.len() > self.definition.parameters as usize {
             return Err(invalid("Invalid triangle resolve"));
         }
+        Ok(ProcedureRaster::fullscreen(
+            source,
+            prefix,
+            self.raster_textures(Some(surface), inputs)?,
+        ))
+    }
+
+    fn raster_textures(
+        &self,
+        surface: Option<TextureId>,
+        inputs: &[TextureId],
+    ) -> Result<[Option<TextureId>; MAX_PROCEDURE_TEXTURES], VideoProgramError> {
+        if inputs.len() != self.definition.raster_inputs.unwrap_or_default() as usize {
+            return Err(invalid(
+                "Triangle raster texture binding count must match the declaration",
+            ));
+        }
         let mut textures = [None; MAX_PROCEDURE_TEXTURES];
-        textures[0] = Some(surface);
-        Ok(ProcedureRaster::fullscreen(source, prefix, textures))
+        textures[0] = surface;
+        for (slot, &id) in textures[1..].iter_mut().zip(inputs) {
+            *slot = Some(id);
+        }
+        Ok(textures)
     }
 }
 

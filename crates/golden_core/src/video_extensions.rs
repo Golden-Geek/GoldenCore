@@ -32,8 +32,8 @@ pub fn register_video_extensions(modules: &mut ModuleExtensions<'_>, program_byt
     })?;
     let triangles = descriptor(
         "triangles",
-        1,
-        "Prepare a bounded WGSL geometry producer with depth-tested triangle views. A program declares capacity, stride, vertices per instance, parameters and compute texture inputs. An optional fullscreen resolve samples one earlier raster target. The host supplies each output extent.",
+        2,
+        "Prepare a bounded WGSL geometry producer with depth-tested triangle views. A program declares capacity, stride, vertices per instance, parameters and compute texture inputs. The host supplies each output extent and declared raster image inputs. An optional fullscreen resolve samples one earlier raster target and retains the view's image inputs.",
     );
     modules.prepared_contribution(triangles, move |input| {
         PreparedTriangleProgram::prepare(

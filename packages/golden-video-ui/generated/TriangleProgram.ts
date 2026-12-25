@@ -32,4 +32,8 @@ inputs: number,
 /**
  * Opt in to a fullscreen resolve that samples one earlier raster target.
  */
-resolve?: boolean, };
+resolve?: boolean,
+/**
+ * Dense raster image inputs beginning at binding 20.
+ */
+rasterInputs?: number, };
