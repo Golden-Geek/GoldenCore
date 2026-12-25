@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 base64.workspace = true
+golden_extensions.workspace = true
 golden_io.workspace = true
 golden_model.workspace = true
 golden_parameters.workspace = true

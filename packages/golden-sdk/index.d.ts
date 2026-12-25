@@ -191,6 +191,10 @@ export interface ProjectObservation {
 }
 
 type ServiceContext<U extends readonly AuthorServiceRequirement[], M extends readonly PackageCommandRequirement[]> = {
+	readonly data?: {
+		/** Fingerprint up to 256 KiB of UTF-8 as lowercase SHA-256. The caller chooses the text representation. */
+		fingerprint(text: string): string;
+	};
 	readonly scripts: {
 		/** Run a synchronous function body twice in fresh isolated runtimes. Validate the returned JSON before use. */
 		bake(source: string, input: unknown): Promise<unknown>;

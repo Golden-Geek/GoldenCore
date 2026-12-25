@@ -1,11 +1,13 @@
 use std::any::Any;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use golden_extensions::ContentDigest;
 use rquickjs::{Promise, TypedArray, function::Opt};
 
 use super::*;
 
 const MAX_CALLS: usize = 64;
+const MAX_FINGERPRINT_BYTES: usize = 256 * 1024;
 const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 const FILE_API: &str = r#"
@@ -375,6 +377,20 @@ fn selection_json<'js>(ctx: &QuickJsCtx<'js>, selection: Opt<QuickJsValue<'js>>)
 
 fn service_context<'js>(ctx: &QuickJsCtx<'js>, slot: ServiceSlot) -> Result<QuickJsObject<'js>, QuickJsError> {
     let api = QuickJsObject::new(ctx.clone())?;
+    let data = QuickJsObject::new(ctx.clone())?;
+    data.set(
+        "fingerprint",
+        QuickJsFunction::new(ctx.clone(), |ctx: QuickJsCtx<'js>, text: String| {
+            if text.len() > MAX_FINGERPRINT_BYTES {
+                return Err(Exception::throw_type(
+                    &ctx,
+                    "fingerprint input exceeds 256 KiB of UTF-8",
+                ));
+            }
+            Ok(ContentDigest::hash(text.as_bytes()).to_string())
+        })?,
+    )?;
+    api.set("data", data)?;
     api.set("scripts", bake::api(ctx, slot.clone())?)?;
     let services = QuickJsObject::new(ctx.clone())?;
     let resolve_slot = slot.clone();

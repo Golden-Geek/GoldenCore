@@ -19,6 +19,34 @@ const DOUBLE: &[u8] = include_bytes!("../../../../golden_extensions/tests/fixtur
 const DEADLINE: Duration = Duration::from_secs(2);
 
 #[test]
+fn service_fingerprint_is_deterministic_and_bounds_utf8_bytes() {
+    let behavior = QuickJsBehavior::activate_with_services(
+        br#"export default {activate(ctx) {
+            ctx.services.bind("run", ({large}, {data}) => {
+                if (!large) return [data.fingerprint('abc'), data.fingerprint('abc')];
+                try { data.fingerprint(String.fromCodePoint(0x20ac).repeat(100000)); }
+                catch (error) { return error instanceof TypeError; }
+                return false;
+            });
+        }}"#,
+        BTreeSet::new(),
+        BTreeSet::from(["run".into()]),
+        WorkerCancellation::default(),
+    )
+    .unwrap();
+    let (_, host) = bake_fixture();
+    let run = |input: &[u8]| {
+        let output = behavior
+            .invoke_service("run", input, 2048, Instant::now() + DEADLINE, host.clone())
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output).unwrap()
+    };
+    let known = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(run(br#"{"large":false}"#), serde_json::json!([known, known]));
+    assert_eq!(run(br#"{"large":true}"#), serde_json::json!(true));
+}
+
+#[test]
 fn feature_binding_mode_must_match_the_manifest_exactly() {
     for (bindings, composite) in [
         ("f.bind('run',x=>x)", true),

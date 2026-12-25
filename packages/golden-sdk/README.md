@@ -323,6 +323,13 @@ observations to `inspect_reviewed_service`. It can then pass the completed
 session to `apply_authored_edits`. Golden rechecks the exact routes and project
 history before Apply. An inspection must complete before the session can commit.
 
+Service handlers can use `context.data?.fingerprint(text)` to identify generated
+data across sessions. It returns the SHA-256 digest of up to 256 KiB of UTF-8
+text as lowercase hexadecimal. For structured data, choose a stable text
+representation before calling it. Continue to verify the current reviewed
+provider route when invoking a provider. The fingerprint identifies data, and a
+reviewed handle authorizes the call.
+
 ### Baking generated JavaScript
 
 Service handlers can use `await context.scripts.bake(source, input)` to turn a
