@@ -458,6 +458,49 @@ fn only_explicit_prereleases_are_selected_and_bad_bytes_block_every_alternative(
 }
 
 #[test]
+fn dependency_ranges_can_explicitly_request_a_prerelease_chain() {
+    let mut catalog = Catalog::new(vec![
+        depends("demo.publisher", "0.29.0", &[]),
+        depends("demo.publisher", "0.30.0-alpha.22", &[]),
+        depends("demo.kit", "1.0.0-alpha.1", &[("demo.publisher", "^0.30.0-alpha.21")]),
+        depends("demo.leaf", "1.0.0-alpha.1", &[("demo.kit", "^1.0.0-alpha.1")]),
+        depends("demo.stable-kit", "1.0.0", &[("demo.publisher", "^0.30.0")]),
+    ]);
+    let fixture = Fixture::default();
+    let leaf = fixture
+        .solve(
+            InstallTarget::Official {
+                package: id("demo.leaf"),
+                version: Some("1.0.0-alpha.1".parse().unwrap()),
+            },
+            &mut catalog,
+        )
+        .unwrap();
+    let versions: BTreeMap<_, _> = leaf
+        .artifacts()
+        .iter()
+        .map(|artifact| {
+            let manifest = artifact.manifest();
+            (manifest.id.clone(), manifest.version.to_string())
+        })
+        .collect();
+    assert_eq!(
+        versions,
+        [
+            (id("demo.publisher"), "0.30.0-alpha.22".to_owned()),
+            (id("demo.kit"), "1.0.0-alpha.1".to_owned()),
+            (id("demo.leaf"), "1.0.0-alpha.1".to_owned()),
+        ]
+        .into(),
+    );
+    assert!(fixture.solve(official("demo.stable-kit"), &mut catalog).is_err());
+    let publisher = fixture.solve(official("demo.publisher"), &mut catalog).unwrap();
+    assert_eq!(publisher.artifacts().len(), 1);
+    assert_eq!(publisher.artifacts()[0].manifest().version.to_string(), "0.29.0");
+    assert!(fixture.solve(official("demo.leaf"), &mut catalog).is_err());
+}
+
+#[test]
 fn bounds_name_the_exhausted_resource_including_longer_shared_paths() {
     for (limits, label) in [
         (

@@ -16,6 +16,7 @@ pub(super) struct Frame<T> {
     pub exhausted: Box<Diagnostic>,
     origin: Option<PackageProvenance>,
     ranges: Vec<VersionRange>,
+    dependency_prerelease: bool,
     exact: Option<PackageVersion>,
     fixed: Option<ContentDigest>,
     preferred: Option<ContentDigest>,
@@ -83,6 +84,7 @@ impl<T: Send> Frame<T> {
             .flatten()
             .map(|r| r.dependency.range.clone())
             .collect();
+        let dependency_prerelease = target.is_none() && !ranges.is_empty();
         if let Some(range) = lock.and_then(|l| l.root.as_ref()) {
             ranges.push(range.clone());
         }
@@ -116,6 +118,7 @@ impl<T: Send> Frame<T> {
             id: id.clone(),
             origin,
             ranges,
+            dependency_prerelease,
             exact,
             fixed,
             preferred,
@@ -184,7 +187,12 @@ impl<T: Send> Frame<T> {
                 return false;
             }
         } else if (prerelease || !version.version().pre.is_empty()) && (digest.is_none() || digest != self.preferred) {
-            return false;
+            // A dependency range matches a SemVer prerelease only when it
+            // explicitly names that release series. A latest root request
+            // or a stable version flagged as prerelease still needs an exact selection.
+            if !self.dependency_prerelease || version.version().pre.is_empty() {
+                return false;
+            }
         }
         self.ranges.iter().all(|range| range.matches(version))
             && self
