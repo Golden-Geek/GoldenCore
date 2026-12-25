@@ -16,7 +16,10 @@ struct Resource {
     writer: Writer,
     bytes: u64,
     raw: bool,
-    #[cfg(all(windows, feature = "d3d11"))]
+    #[cfg(any(
+        all(windows, feature = "d3d11"),
+        all(feature = "extensions", feature = "wgpu-backend")
+    ))]
     compositing_contract: bool,
 }
 
@@ -434,7 +437,10 @@ fn insert_resource(
         writer,
         bytes,
         raw,
-        #[cfg(all(windows, feature = "d3d11"))]
+        #[cfg(any(
+            all(windows, feature = "d3d11"),
+            all(feature = "extensions", feature = "wgpu-backend")
+        ))]
         compositing_contract: _descriptor.is_compositing_target(),
     };
     if resources.insert(id, resource).is_some() {
