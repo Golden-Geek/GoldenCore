@@ -215,7 +215,7 @@ type ServiceContext<U extends readonly AuthorServiceRequirement[], M extends rea
 			contract: K, implementation: string, input: In<FeatureContracts[K]>,
 			children?: readonly ReadonlyData<ChildChoice>[]
 		): Promise<Out<FeatureContracts[K]>>;
-		/** Use a short handle from the reviewed preflight during generation. */
+		/** Use a short handle from the preflight of a reviewed local action or generation. */
 		invokeApproved<K extends keyof FeatureContracts & string>(
 			contract: K, handle: string, input: In<FeatureContracts[K]>
 		): Promise<Out<FeatureContracts[K]>>;

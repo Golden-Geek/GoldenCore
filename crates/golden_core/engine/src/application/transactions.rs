@@ -18,7 +18,7 @@ type ActorTransaction = (
 
 struct ProjectIntentTarget {
     generation: ProjectGeneration,
-    preview: Option<crate::extensions::ai::GenerationSession>,
+    preview: Option<crate::extensions::ReviewedServiceSession>,
     node_meta: Option<(NodeId, Box<UiNodeMetaDto>)>,
 }
 
@@ -189,7 +189,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
     pub fn apply_authored_edits<R: Send + 'static>(
         &self,
         prepared: crate::extensions::structural::PreparedEdit<R>,
-        preview: Option<crate::extensions::ai::GenerationSession>,
+        preview: Option<crate::extensions::ReviewedServiceSession>,
         companion: impl FnOnce(
             &Engine<T>,
             &crate::extensions::structural::Summary,

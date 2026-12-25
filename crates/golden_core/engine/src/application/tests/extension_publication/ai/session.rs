@@ -1,5 +1,5 @@
 use super::*;
-use crate::extensions::{ContentDigest, ai::GenerationSession};
+use crate::extensions::{ContentDigest, ReviewedServiceMethods, ai::GenerationSession};
 
 mod children;
 use children::install_child;
@@ -39,9 +39,27 @@ const SCRIPT: &[u8] = br#"export default {activate(ctx) {
     if (request.alias !== result) throw new Error("alias mismatch");
     return request.summary + ":" + await features.invokeApproved(key,result,7);
   });
+  ctx.services.bind("compose-local", async ({alias,summary},{features})=>{
+    return summary + ":" + await features.invokeApproved(key,alias,7);
+  });
+  ctx.services.bind("inspect-local", async (alias,{features})=>{
+    return "sample:" + await features.invokeApproved(key,alias,9);
+  });
 }}"#;
 
 fn setup() -> (
+    ServiceProfile,
+    ExtensionLease,
+    ContractKey,
+    PackageSelection,
+    PermissionScope,
+) {
+    setup_with_ai(true)
+}
+
+fn setup_with_ai(
+    grant_ai: bool,
+) -> (
     ServiceProfile,
     ExtensionLease,
     ContractKey,
@@ -52,7 +70,7 @@ fn setup() -> (
     let (_, key) = install_configured(
         &profile,
         "studio.paint",
-        true,
+        grant_ai,
         json!({"kind":"record","fields":[{"name":"alias","schema":{"kind":"string","maxBytes":16}}]}),
         SCRIPT,
         |manifest| {
@@ -94,6 +112,8 @@ fn setup() -> (
                     {"name":"request","schema":request},{"name":"result","schema":text}
                 ]}),
             );
+            add_method(manifest, "compose-local", request);
+            add_method(manifest, "inspect-local", text);
         },
     );
     let (selection, scope) = stage_provider(&profile, 2);
@@ -252,6 +272,81 @@ async fn generate(profile: &ServiceProfile, session: &mut GenerationSession) {
         .await
         .unwrap();
     assert_eq!(result.output, "Double:14");
+}
+
+fn local_methods(inspect: bool) -> ReviewedServiceMethods {
+    ReviewedServiceMethods {
+        action: "compose-local".parse().unwrap(),
+        inspection: inspect.then(|| "inspect-local".parse().unwrap()),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn local_review_uses_exact_routes_without_ai_and_waits_for_inspection() {
+    let (profile, lease, key, selection, _) = setup_with_ai(false);
+    let runtime = &profile.runtime;
+    let start = || runtime.preflight_reviewed_service(&lease, &key, local_methods(true), br#""choose""#);
+    let mut skipped = start().await.unwrap();
+    assert_eq!(runtime.run_reviewed_service(&mut skipped).await.unwrap(), "Double:14");
+    assert!(matches!(runtime.apply_generation(skipped, edit(&profile, "too soon")),
+        Err(ApplicationError::Extension(issue)) if issue.code == DiagnosticCode::StaleRoute));
+    assert_eq!(runtime.history_state().unwrap().undo_len, 0);
+
+    let mut review = start().await.unwrap();
+    assert_eq!(
+        review.routes().next().unwrap().implementation.owner().as_str(),
+        selection.package.as_str()
+    );
+    assert_eq!(
+        runtime
+            .inspect_reviewed_service(&mut review, br#""r1""#)
+            .await
+            .unwrap_err()
+            .code,
+        DiagnosticCode::StaleRoute
+    );
+    assert_eq!(runtime.run_reviewed_service(&mut review).await.unwrap(), "Double:14");
+    assert_eq!(
+        runtime
+            .inspect_reviewed_service(&mut review, b"{}")
+            .await
+            .unwrap_err()
+            .code,
+        DiagnosticCode::InvalidPayload
+    );
+    assert_eq!(
+        runtime.inspect_reviewed_service(&mut review, br#""r1""#).await.unwrap(),
+        "sample:18"
+    );
+    assert_eq!(review.used_routes(), review.routes().cloned().collect::<Vec<_>>());
+    assert_eq!(review.decision_trace().len(), 2);
+    let receipt = runtime
+        .apply_generation(review, edit(&profile, "local result"))
+        .unwrap();
+    assert!(receipt.acknowledgement.success);
+    assert_eq!(runtime.history_state().unwrap().undo_len, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_completed_local_review_rejects_a_same_version_replacement() {
+    let (profile, lease, key, selection, _) = setup_with_ai(false);
+    let runtime = &profile.runtime;
+    let mut review = runtime
+        .preflight_reviewed_service(&lease, &key, local_methods(false), br#""choose""#)
+        .await
+        .unwrap();
+    assert_eq!(runtime.run_reviewed_service(&mut review).await.unwrap(), "Double:14");
+    let (replacement, _) = stage_provider(&profile, 3);
+    assert_ne!(replacement.digest, selection.digest);
+    runtime
+        .extensions()
+        .apply(ExtensionChange::Update { selection: replacement })
+        .unwrap();
+    assert!(
+        matches!(runtime.apply_generation(review, edit(&profile, "retired result")),
+        Err(ApplicationError::Extension(issue)) if issue.code == DiagnosticCode::StaleRoute)
+    );
+    assert_eq!(runtime.history_state().unwrap().undo_len, 0);
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -307,6 +307,22 @@ Account tokens and API keys stay outside projects and preferences files.
 Applications using the desktop host must allow `lm_studio_models`, `ai_credentials`,
 `chatgpt_account`, `generate_ai` and `cancel_ai` for their trusted main window.
 
+### Reviewing a local service action
+
+A local action can use the same `preflight` response and provider handles.
+Declare the action and optional inspection as read-only QuickJS methods with
+the same scope as `preflight`. Include all three methods that you use in
+`usesServices`. The `request` returned by `preflight` must match the action's
+input schema. The methods run with the approved service scope.
+
+A host calls `preflight_reviewed_service` with the declared method IDs, then
+`run_reviewed_service` with the returned session. The action can call
+`features.invokeApproved` for any selected handle. If the host selected an
+inspection method, it stages the action result and passes only the approved
+observations to `inspect_reviewed_service`. It can then pass the completed
+session to `apply_authored_edits`. Golden rechecks the exact routes and project
+history before Apply. An inspection must complete before the session can commit.
+
 ### Baking generated JavaScript
 
 Service handlers can use `await context.scripts.bake(source, input)` to turn a

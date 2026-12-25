@@ -14,8 +14,13 @@ use crate::{app::ProjectLifecycle, application::ProductionRuntime};
 mod provider;
 pub use provider::{Connection, Provider};
 mod session;
-pub use session::{ApprovedRoute, GenerationCancellation, GenerationSession};
+pub use session::{ApprovedRoute, ReviewedServiceCancellation, ReviewedServiceMethods, ReviewedServiceSession};
 pub(super) use session::{RouteScope, restricted};
+
+/// A reviewed route session used by structured generation.
+pub type GenerationSession = ReviewedServiceSession;
+/// Cancels a structured generation and expires its review.
+pub type GenerationCancellation = ReviewedServiceCancellation;
 
 pub use super::{AiGenerationReply as Generation, AiUsage as Usage};
 

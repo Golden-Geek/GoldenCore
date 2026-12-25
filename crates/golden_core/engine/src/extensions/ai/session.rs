@@ -39,23 +39,46 @@ struct Selection {
     request: Value,
 }
 
-/// Local, single-use guard. The host can inspect the shortlist before approving
-/// a dispatch. Retaining it never keeps the registry or retired workers alive.
-pub struct GenerationSession {
+/// Local, single-use guard for a reviewed action. The host can inspect the
+/// shortlist before dispatch. Retaining it never keeps retired workers alive.
+pub struct ReviewedServiceSession {
     pub(super) scope: Arc<RouteScope>,
     key: ContractKey,
     request: Vec<u8>,
     input_digest: ContentDigest,
-    completed: bool,
+    dispatch: Dispatch,
+    state: ReviewState,
     _permit: QuotaPermit,
+}
+
+/// The declared read-only methods for a local review. Both must use the
+/// same service scope as `preflight`.
+#[derive(Clone, Debug)]
+pub struct ReviewedServiceMethods {
+    /// Produces the proposal from the frozen preflight request.
+    pub action: LocalId,
+    /// Optionally inspects the staged result before Apply is permitted.
+    pub inspection: Option<LocalId>,
+}
+
+enum Dispatch {
+    Generation,
+    Local(ReviewedServiceMethods),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewState {
+    Pending,
+    AwaitingInspection,
+    Complete,
 }
 
 /// Cancels transport, worker admission and Apply without granting dispatch.
 #[derive(Clone)]
-pub struct GenerationCancellation(Weak<RouteScope>);
+pub struct ReviewedServiceCancellation(Weak<RouteScope>);
 
-impl GenerationCancellation {
-    /// Stop this generation, including any pending transport.
+impl ReviewedServiceCancellation {
+    /// Stop this review, including any pending transport.
     pub fn cancel(&self) {
         if let Some(scope) = self.0.upgrade() {
             scope.cancelled.store(true, Ordering::Release);
@@ -63,7 +86,7 @@ impl GenerationCancellation {
     }
 }
 
-impl GenerationSession {
+impl ReviewedServiceSession {
     /// Project generation and history state captured before preflight. Compare
     /// both when joining this session to previously captured application data.
     pub fn origin(&self) -> (ProjectGeneration, u64) {
@@ -76,8 +99,8 @@ impl GenerationSession {
     }
 
     /// A cancellation handle that can be shared with a local review window.
-    pub fn cancellation(&self) -> GenerationCancellation {
-        GenerationCancellation(Arc::downgrade(&self.scope))
+    pub fn cancellation(&self) -> ReviewedServiceCancellation {
+        ReviewedServiceCancellation(Arc::downgrade(&self.scope))
     }
 
     /// Validated shortlist in alias order.
@@ -108,14 +131,14 @@ impl GenerationSession {
         history: u64,
     ) -> ContractResult<()> {
         self.scope.check(registry)?;
-        if !self.completed || self.scope.project != project || self.scope.history != history {
+        if self.state != ReviewState::Complete || self.scope.project != project || self.scope.history != history {
             return Err(stale());
         }
         Ok(())
     }
 }
 
-impl Drop for GenerationSession {
+impl Drop for ReviewedServiceSession {
     fn drop(&mut self) {
         self.scope.cancelled.store(true, Ordering::Release);
     }
@@ -136,7 +159,7 @@ pub(in crate::extensions) struct RouteScope {
 pub(in crate::extensions) fn restricted() -> Box<Diagnostic> {
     error(
         DiagnosticCode::PermissionDenied,
-        "Generation requires a reviewed handle for this contract.",
+        "This action requires a reviewed handle for this contract.",
     )
 }
 
@@ -172,7 +195,7 @@ impl RouteScope {
 
     pub(in crate::extensions) fn check(&self, registry: &RegistrySnapshot) -> ContractResult<()> {
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(error(DiagnosticCode::Cancelled, "Generation cancelled."));
+            return Err(error(DiagnosticCode::Cancelled, "Review cancelled."));
         }
         // Snapshot identity fences the actual bindings, contract schemas, all
         // effective grants and every artifact, including same-version rebuilds.
@@ -199,6 +222,42 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         key: &ContractKey,
         input: &[u8],
     ) -> ContractResult<GenerationSession> {
+        self.preflight_route_session(lease, key, input, Dispatch::Generation)
+            .await
+    }
+
+    /// Freeze a package-authored shortlist for a local action. The request
+    /// stays in the host and the session requires no AI generation scope.
+    pub async fn preflight_reviewed_service(
+        &self,
+        lease: &ExtensionLease,
+        key: &ContractKey,
+        methods: ReviewedServiceMethods,
+        input: &[u8],
+    ) -> ContractResult<ReviewedServiceSession> {
+        if methods.action.as_str() == "preflight"
+            || methods
+                .inspection
+                .as_ref()
+                .is_some_and(|inspection| *inspection == methods.action || inspection.as_str() == "preflight")
+        {
+            return Err(reviewed_service_required());
+        }
+        self.preflight_route_session(lease, key, input, Dispatch::Local(methods))
+            .await
+    }
+
+    async fn preflight_route_session(
+        &self,
+        lease: &ExtensionLease,
+        key: &ContractKey,
+        input: &[u8],
+        dispatch: Dispatch,
+    ) -> ContractResult<ReviewedServiceSession> {
+        let invalid: fn() -> Box<Diagnostic> = match &dispatch {
+            Dispatch::Generation => unsupported,
+            Dispatch::Local(_) => reviewed_service_required,
+        };
         let permit = self.reserve_generation()?;
         let registry = self.extension_registry();
         let package = registry.current_published_package(lease, key)?;
@@ -210,23 +269,37 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     && service.descriptor.execution == ServiceExecution::QuickJs
                     && service.descriptor.effect == ServiceEffect::ReadOnly
             })
-            .ok_or_else(unsupported)?;
+            .ok_or_else(invalid)?;
         let method = |name| {
             service
                 .descriptor
                 .methods
                 .iter()
                 .find(|m| m.id.as_str() == name)
-                .ok_or_else(unsupported)
+                .ok_or_else(invalid)
         };
         let preflight = method("preflight")?;
-        let prepare = method("prepare")?;
-        if preflight.scope != prepare.scope {
-            return Err(unsupported());
+        let action = method(match &dispatch {
+            Dispatch::Generation => "prepare",
+            Dispatch::Local(methods) => methods.action.as_str(),
+        })?;
+        if preflight.scope != action.scope {
+            return Err(invalid());
+        }
+        if let Dispatch::Local(methods) = &dispatch {
+            self.resolve_published_service_method(lease, key, &action.id)?
+                .ok_or_else(invalid)?;
+            if let Some(inspection) = &methods.inspection {
+                if method(inspection.as_str())?.scope != action.scope {
+                    return Err(invalid());
+                }
+                self.resolve_published_service_method(lease, key, inspection)?
+                    .ok_or_else(invalid)?;
+            }
         }
         let mut start = self
             .resolve_published_service_method(lease, key, &preflight.id)?
-            .ok_or_else(unsupported)?;
+            .ok_or_else(invalid)?;
         let project = self.current_project_generation();
         let history = self.history_state().map_err(|_| stale())?;
         if history.active_edit_session || input.len() > preflight.budget.max_input_bytes as usize {
@@ -290,32 +363,38 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             }
         }
         let request = canonical_bytes(&selection.request)?;
-        if request.len() > prepare.budget.max_input_bytes as usize {
+        if request.len() > action.budget.max_input_bytes as usize {
             return Err(error(
                 DiagnosticCode::InvalidPayload,
-                "Preflight request exceeds the prepare budget.",
+                "Preflight request exceeds the action budget.",
             ));
         }
-        prepare
+        action
             .input
             .clone()
             .compile_with_limits(limits)?
-            .decode_scoped(&request, |_| Err("Generation context accepts data only.".into()))?;
+            .decode_scoped(&request, |_| Err("The reviewed context accepts data only.".into()))?;
         scope.routes.set(routes).expect("one preflight per scope");
-        let session = GenerationSession {
+        let session = ReviewedServiceSession {
             scope,
             key: key.clone(),
             input_digest: ContentDigest::hash(&input),
             request,
-            completed: false,
+            dispatch,
+            state: ReviewState::Pending,
             _permit: permit,
         };
-        self.check_generation(&session)?;
+        self.check_reviewed_service(&session)?;
         Ok(session)
     }
 
     /// Recheck a preview without consuming its single commit.
     pub fn check_generation(&self, session: &GenerationSession) -> ContractResult<()> {
+        self.check_reviewed_service(session)
+    }
+
+    /// Recheck the project capture and the exact installed routes without committing.
+    pub fn check_reviewed_service(&self, session: &ReviewedServiceSession) -> ContractResult<()> {
         let history = self.history_state().map_err(|_| stale())?;
         if history.active_edit_session
             || history.current_history_state_id != session.scope.history
@@ -324,6 +403,64 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             return Err(stale());
         }
         session.scope.check(&self.extension_registry())
+    }
+
+    /// Run the approved local action with its frozen request and feature handles.
+    /// A declared inspection must succeed before the session can be applied.
+    pub async fn run_reviewed_service(&self, session: &mut ReviewedServiceSession) -> ContractResult<Value> {
+        let Dispatch::Local(methods) = &session.dispatch else {
+            return Err(reviewed_service_required());
+        };
+        if session.state != ReviewState::Pending {
+            return Err(stale());
+        }
+        let output = self
+            .call_reviewed_service(session, &methods.action, session.request())
+            .await?;
+        session.state = if methods.inspection.is_some() {
+            ReviewState::AwaitingInspection
+        } else {
+            ReviewState::Complete
+        };
+        Ok(output)
+    }
+
+    /// Inspect host-supplied observations after staging the local action.
+    /// The inspection has the same frozen routes and accepts schema-checked data.
+    pub async fn inspect_reviewed_service(
+        &self,
+        session: &mut ReviewedServiceSession,
+        input: &[u8],
+    ) -> ContractResult<Value> {
+        let Dispatch::Local(ReviewedServiceMethods {
+            inspection: Some(method),
+            ..
+        }) = &session.dispatch
+        else {
+            return Err(reviewed_service_required());
+        };
+        if session.state != ReviewState::AwaitingInspection {
+            return Err(stale());
+        }
+        let output = self.call_reviewed_service(session, method, input).await?;
+        session.state = ReviewState::Complete;
+        Ok(output)
+    }
+
+    async fn call_reviewed_service(
+        &self,
+        session: &ReviewedServiceSession,
+        method: &LocalId,
+        input: &[u8],
+    ) -> ContractResult<Value> {
+        self.check_reviewed_service(session)?;
+        let mut action = self
+            .resolve_published_service_method(&session.scope.caller, &session.key, method)?
+            .ok_or_else(reviewed_service_required)?;
+        action.generation = Some(session.scope.clone());
+        let result = self.start_published_service_method(&action, input)?.receive().await?;
+        self.check_reviewed_service(session)?;
+        Ok(result)
     }
 
     /// Authorize dispatch or retry against the same reviewed context.
@@ -337,7 +474,10 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         F: FnOnce(Request, &'a [Vec<u8>], SchemaDocument) -> R,
         R: Future<Output = ContractResult<(String, Usage)>>,
     {
-        session.completed = false;
+        if !matches!(session.dispatch, Dispatch::Generation) {
+            return Err(unsupported());
+        }
+        session.state = ReviewState::Pending;
         self.check_generation(session)?;
         let output = self
             .dispatch_generation(
@@ -350,7 +490,14 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             )
             .await?;
         self.check_generation(session)?;
-        session.completed = true;
+        session.state = ReviewState::Complete;
         Ok(output)
     }
+}
+
+fn reviewed_service_required() -> Box<Diagnostic> {
+    error(
+        DiagnosticCode::InvalidContract,
+        "Expected distinct methods of a package-owned read-only reviewed service with a shared scope.",
+    )
 }

@@ -10,6 +10,7 @@ pub use golden_extensions::*;
 
 /// Host-mediated structured generation for package-owned services.
 pub mod ai;
+pub use ai::{ReviewedServiceCancellation, ReviewedServiceMethods, ReviewedServiceSession};
 
 use crate::{app::ProjectLifecycle, engine::Engine, node::Node};
 use serde::{Serialize, de::DeserializeOwned};
