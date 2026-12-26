@@ -290,6 +290,15 @@ value becomes the action output. This extra QuickJS invocation stays local
 and has its own byte and time budgets. The model still only receives the
 prepared prompt and the selected response schema.
 
+For a host that reviews staged drafts, publish the optional read-only
+`inspect-generation` method on the same service and scope as `prepare`.
+Declare its input and output schemas and list the method in `usesServices`.
+After staging, the host calls `inspect_generation` with local observations.
+It validates both schemas and keeps the approved feature routes from
+preflight. The observation data stays local. A declared inspection must
+succeed before the session can be used to apply the draft. The host decides
+whether the returned findings block Apply.
+
 Dropping the host future cancels the request. Revoking approval or replacing
 the project invalidates pending work. A declined or truncated response never
 reaches the selected finish method.

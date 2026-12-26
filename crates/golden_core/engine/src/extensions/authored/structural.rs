@@ -150,6 +150,16 @@ pub enum AuthoredEditReview<R> {
     Blocked(R),
 }
 
+impl<R> AuthoredEditReview<R> {
+    /// Add app-specific findings after staging without changing the prepared edits.
+    pub fn review_mut(&mut self) -> &mut R {
+        match self {
+            Self::Prepared(edit) => &mut edit.review,
+            Self::Blocked(review) => review,
+        }
+    }
+}
+
 /// A trusted application-owned user item to append inside a review context.
 /// Package data may describe an item, but the application constructs this tree
 /// and chooses its parent. Authored roots inside it still need explicit scope.

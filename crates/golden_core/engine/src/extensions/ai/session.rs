@@ -14,6 +14,7 @@ use std::{
 
 const MAX_ROUTES: usize = 32;
 const SESSION_LIFETIME: Duration = Duration::from_secs(15 * 60);
+pub(super) const GENERATION_INSPECTION_METHOD: &str = "inspect-generation";
 
 /// A package-selected handle checked against one exact catalog entry.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -62,7 +63,7 @@ pub struct ReviewedServiceMethods {
 }
 
 enum Dispatch {
-    Generation,
+    Generation { inspection: Option<LocalId> },
     Local(ReviewedServiceMethods),
 }
 
@@ -222,7 +223,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         key: &ContractKey,
         input: &[u8],
     ) -> ContractResult<GenerationSession> {
-        self.preflight_route_session(lease, key, input, Dispatch::Generation)
+        self.preflight_route_session(lease, key, input, Dispatch::Generation { inspection: None })
             .await
     }
 
@@ -252,10 +253,10 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         lease: &ExtensionLease,
         key: &ContractKey,
         input: &[u8],
-        dispatch: Dispatch,
+        mut dispatch: Dispatch,
     ) -> ContractResult<ReviewedServiceSession> {
         let invalid: fn() -> Box<Diagnostic> = match &dispatch {
-            Dispatch::Generation => unsupported,
+            Dispatch::Generation { .. } => unsupported,
             Dispatch::Local(_) => reviewed_service_required,
         };
         let permit = self.reserve_generation()?;
@@ -270,7 +271,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                     && service.descriptor.effect == ServiceEffect::ReadOnly
             })
             .ok_or_else(invalid)?;
-        let method = |name| {
+        let method = |name: &str| {
             service
                 .descriptor
                 .methods
@@ -280,22 +281,34 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         };
         let preflight = method("preflight")?;
         let action = method(match &dispatch {
-            Dispatch::Generation => "prepare",
+            Dispatch::Generation { .. } => "prepare",
             Dispatch::Local(methods) => methods.action.as_str(),
         })?;
         if preflight.scope != action.scope {
             return Err(invalid());
         }
-        if let Dispatch::Local(methods) = &dispatch {
-            self.resolve_published_service_method(lease, key, &action.id)?
-                .ok_or_else(invalid)?;
-            if let Some(inspection) = &methods.inspection {
-                if method(inspection.as_str())?.scope != action.scope {
-                    return Err(invalid());
-                }
-                self.resolve_published_service_method(lease, key, inspection)?
-                    .ok_or_else(invalid)?;
+        let inspection = match &mut dispatch {
+            Dispatch::Generation { inspection } => {
+                *inspection = service
+                    .descriptor
+                    .methods
+                    .iter()
+                    .find(|method| method.id.as_str() == GENERATION_INSPECTION_METHOD)
+                    .map(|method| method.id.clone());
+                inspection.as_ref()
             }
+            Dispatch::Local(methods) => {
+                self.resolve_published_service_method(lease, key, &action.id)?
+                    .ok_or_else(invalid)?;
+                methods.inspection.as_ref()
+            }
+        };
+        if let Some(inspection) = inspection {
+            if method(inspection.as_str())?.scope != action.scope {
+                return Err(invalid());
+            }
+            self.resolve_published_service_method(lease, key, inspection)?
+                .ok_or_else(invalid)?;
         }
         let mut start = self
             .resolve_published_service_method(lease, key, &preflight.id)?
@@ -439,10 +452,32 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         else {
             return Err(reviewed_service_required());
         };
+        self.finish_inspection(session, method.clone(), input).await
+    }
+
+    /// Inspect local observations of a generated draft with the exact service,
+    /// granted scope and provider shortlist captured by preflight.
+    /// A declared inspection must succeed before the generation can be applied.
+    pub async fn inspect_generation(&self, session: &mut GenerationSession, input: &[u8]) -> ContractResult<Value> {
+        let Dispatch::Generation {
+            inspection: Some(method),
+        } = &session.dispatch
+        else {
+            return Err(unsupported());
+        };
+        self.finish_inspection(session, method.clone(), input).await
+    }
+
+    async fn finish_inspection(
+        &self,
+        session: &mut ReviewedServiceSession,
+        method: LocalId,
+        input: &[u8],
+    ) -> ContractResult<Value> {
         if session.state != ReviewState::AwaitingInspection {
             return Err(stale());
         }
-        let output = self.call_reviewed_service(session, method, input).await?;
+        let output = self.call_reviewed_service(session, &method, input).await?;
         session.state = ReviewState::Complete;
         Ok(output)
     }
@@ -474,9 +509,10 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         F: FnOnce(Request, &'a [Vec<u8>], SchemaDocument) -> R,
         R: Future<Output = ContractResult<(String, Usage)>>,
     {
-        if !matches!(session.dispatch, Dispatch::Generation) {
+        let Dispatch::Generation { inspection } = &session.dispatch else {
             return Err(unsupported());
-        }
+        };
+        let inspect = inspection.is_some();
         session.state = ReviewState::Pending;
         self.check_generation(session)?;
         let output = self
@@ -490,7 +526,11 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             )
             .await?;
         self.check_generation(session)?;
-        session.state = ReviewState::Complete;
+        session.state = if inspect {
+            ReviewState::AwaitingInspection
+        } else {
+            ReviewState::Complete
+        };
         Ok(output)
     }
 }

@@ -5,7 +5,7 @@ mod children;
 use children::install_child;
 
 const RULE: &str = "studio.paint.rule@1";
-const SCRIPT: &[u8] = br#"export default {activate(ctx) {
+const SCRIPT: &str = r#"export default {activate(ctx) {
   ctx.features.bind("back",x=>x);
   const key = "studio.paint.rule@1";
   let retained;
@@ -55,7 +55,13 @@ const SCRIPT: &[u8] = br#"export default {activate(ctx) {
   ctx.services.bind("inspect-local", async (alias,{features})=>{
     return "sample:" + await features.invokeApproved(key,alias,9);
   });
-}}"#;
+"#;
+
+const GENERATION_INSPECTOR: &str = r#"
+  ctx.services.bind("inspect-generation", async (alias,{features})=>{
+    return "generated sample:" + await features.invokeApproved(key,alias,9);
+  });
+"#;
 
 fn setup() -> (
     ServiceProfile,
@@ -76,13 +82,28 @@ fn setup_with_ai(
     PackageSelection,
     PermissionScope,
 ) {
+    setup_with_inspection(grant_ai, false)
+}
+
+fn setup_with_inspection(
+    grant_ai: bool,
+    inspect: bool,
+) -> (
+    ServiceProfile,
+    ExtensionLease,
+    ContractKey,
+    PackageSelection,
+    PermissionScope,
+) {
     let profile = ServiceProfile::new();
+    let inspector = if inspect { GENERATION_INSPECTOR } else { "" };
+    let behavior = [SCRIPT, inspector, "}}"].concat();
     let (_, key) = install_configured(
         &profile,
         "studio.paint",
         grant_ai,
         json!({"kind":"record","fields":[{"name":"alias","schema":{"kind":"string","maxBytes":16}}]}),
-        SCRIPT,
+        behavior.as_bytes(),
         |manifest| {
             let text = json!({"kind":"string","maxBytes":128});
             let number = json!({"root":{"kind":"integer","min":0,"max":100}});
@@ -123,7 +144,10 @@ fn setup_with_ai(
                 ]}),
             );
             add_method(manifest, "compose-local", request);
-            add_method(manifest, "inspect-local", text);
+            add_method(manifest, "inspect-local", text.clone());
+            if inspect {
+                add_method(manifest, "inspect-generation", text);
+            }
         },
     );
     let (selection, scope) = stage_provider(&profile, 2);
@@ -210,7 +234,7 @@ fn malformed_metadata_is_rejected_at_the_contributor_even_when_its_grant_is_miss
         .unwrap();
     assert_eq!(entries[0].descriptor, Some(json!({"label":"Double"})));
     let mut manifest = invalid.manifest().clone();
-    for data in [json!({"label":"a".repeat(16 * 1024)}), json!({"label":vec![1;4096]})] {
+    for data in [json!({"label":"a".repeat(16 * 1024)}), json!({"label":vec![1;8192]})] {
         manifest.contributes[0].data = Some(data);
         let issue = manifest.check(Default::default()).unwrap_err();
         assert_eq!(issue.details.path, "/contributes/bright/data");
@@ -334,6 +358,68 @@ async fn local_review_uses_exact_routes_without_ai_and_waits_for_inspection() {
         .apply_generation(review, edit(&profile, "local result"))
         .unwrap();
     assert!(receipt.acknowledgement.success);
+    assert_eq!(runtime.history_state().unwrap().undo_len, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn generated_review_requires_a_successful_inspection_on_its_frozen_routes() {
+    let (profile, lease, key, selection, _) = setup_with_inspection(true, true);
+    let runtime = &profile.runtime;
+    let start = || runtime.preflight_generation(&lease, &key, br#""choose""#);
+    let mut skipped = start().await.unwrap();
+    generate(&profile, &mut skipped).await;
+    assert!(matches!(runtime.apply_generation(skipped, edit(&profile, "too soon")),
+        Err(ApplicationError::Extension(issue)) if issue.code == DiagnosticCode::StaleRoute));
+    assert_eq!(runtime.history_state().unwrap().undo_len, 0);
+
+    let mut review = start().await.unwrap();
+    assert_eq!(
+        runtime
+            .inspect_generation(&mut review, br#""r1""#)
+            .await
+            .unwrap_err()
+            .code,
+        DiagnosticCode::StaleRoute
+    );
+    generate(&profile, &mut review).await;
+    assert!(runtime.inspect_reviewed_service(&mut review, br#""r1""#).await.is_err());
+    assert_eq!(
+        runtime.inspect_generation(&mut review, b"{}").await.unwrap_err().code,
+        DiagnosticCode::InvalidPayload
+    );
+    assert_eq!(
+        runtime.inspect_generation(&mut review, br#""r1""#).await.unwrap(),
+        "generated sample:18"
+    );
+    assert_eq!(review.decision_trace().len(), 2);
+    assert_eq!(
+        review.routes().next().unwrap().implementation.owner().as_str(),
+        selection.package.as_str()
+    );
+    assert_eq!(
+        runtime
+            .inspect_generation(&mut review, br#""r1""#)
+            .await
+            .unwrap_err()
+            .code,
+        DiagnosticCode::StaleRoute
+    );
+    let receipt = runtime.apply_generation(review, edit(&profile, "inspected")).unwrap();
+    assert!(receipt.acknowledgement.success);
+    assert_eq!(runtime.history_state().unwrap().undo_len, 1);
+
+    let mut unapproved = start().await.unwrap();
+    generate(&profile, &mut unapproved).await;
+    assert!(
+        runtime
+            .inspect_generation(&mut unapproved, br#""other""#)
+            .await
+            .is_err()
+    );
+    assert!(
+        matches!(runtime.apply_generation(unapproved, edit(&profile, "unapproved inspection")),
+        Err(ApplicationError::Extension(issue)) if issue.code == DiagnosticCode::StaleRoute)
+    );
     assert_eq!(runtime.history_state().unwrap().undo_len, 1);
 }
 
