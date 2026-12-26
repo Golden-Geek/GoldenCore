@@ -99,7 +99,10 @@ call `prepare_authored_row_additions` to append the missing parameters from the
 active declaration, supplying converted values where needed.
 
 The same flag supports parameters in an authored settings root or its usual
-folders. Opening a project with an active compatible package fills in missing
+folders. Place a new organizational folder of typed parameters after existing
+required settings, and mark the folder as optional with `compatibleAddition: true`.
+Only ordinary folders and parameters can be part of an added folder. Opening a
+project with an active compatible package fills in missing
 settings from the declaration defaults. Existing settings keep their values,
 addresses and order. The host can also obtain the required edits through
 `Engine::prepare_authored_settings_additions`. Collection rows use the

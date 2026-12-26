@@ -32,7 +32,7 @@ pub struct AuthoredField {
     pub help: String,
     #[serde(default = "required_default")]
     pub required: bool,
-    /// An optional parameter that can be added to previously saved instances.
+    /// An optional parameter or organizational parameter folder for previously saved instances.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub compatible_addition: Option<bool>,
@@ -207,12 +207,10 @@ fn structural_fields<'a>(
         .map(|field| {
             let path = child_path(path, field.id.as_str());
             let addition = field.compatible_addition == Some(true);
-            if addition && (field.required || !matches!(field.definition, AuthoredDefinition::Parameter { .. }))
-                || additions && !addition
-            {
+            if addition && (field.required || !compatible_settings_tree(&field.definition)) || additions && !addition {
                 return Err(invalid_contract(
                     &path,
-                    "compatible additions must be trailing optional parameters",
+                    "compatible additions must be trailing optional parameters or organizational parameter folders",
                 ));
             }
             additions |= addition;
@@ -299,6 +297,17 @@ fn structural_fields<'a>(
         })
         .filter_map(Result::transpose)
         .collect()
+}
+
+fn compatible_settings_tree(definition: &AuthoredDefinition) -> bool {
+    match definition {
+        AuthoredDefinition::Parameter { .. } => true,
+        AuthoredDefinition::Folder {
+            can_be_disabled: false,
+            fields,
+        } => !fields.is_empty() && fields.iter().all(|field| compatible_settings_tree(&field.definition)),
+        _ => false,
+    }
 }
 
 fn charge(path: &str, remaining: &mut u32, count: usize) -> ContractResult<()> {

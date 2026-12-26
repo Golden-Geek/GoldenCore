@@ -4,6 +4,6 @@ import type { LocalId } from "./LocalId";
 
 export type AuthoredField = { id: LocalId, label: string, help: string, required: boolean,
 /**
- * An optional parameter that can be added to previously saved instances.
+ * An optional parameter or organizational parameter folder for previously saved instances.
  */
 compatibleAddition?: boolean, definition: AuthoredDefinition, };

@@ -131,6 +131,9 @@ impl<T: Node> Engine<T> {
             tree.node.as_any().downcast_ref::<Folder>()?.authored_rows()
         }
         if !matches!(role(tree), Some(AuthoredRows::Group { .. })) {
+            if self.is_compatible_folder_insertion(parent, tree) {
+                return Ok(());
+            }
             return self.validate_authored_child(index, op, parent, &*tree.node, 1);
         }
         let reject = || collection_error(index, op, parent, "invalid or over-capacity authored row folder");

@@ -149,6 +149,14 @@ fn installed_packages_complete_compatible_settings_when_reopening_a_project() {
             "id": "monitor", "label": "Monitoring", "required": false, "compatibleAddition": true,
             "definition": {"kind": "parameter", "default": {"Bool": false}}
         }));
+        if upgrade {
+            fields.push(json!({
+                "id": "quality", "label": "Quality", "required": false, "compatibleAddition": true,
+                "definition": {"kind": "folder", "fields": [{
+                    "id": "samples", "label": "Samples", "definition": {"kind": "parameter", "default": {"Int": 4}}
+                }]}
+            }));
+        }
         if nested {
             fields = vec![json!({
                 "id": "surface", "label": "Surface", "definition": {"kind": "folder", "fields": fields}
@@ -222,15 +230,22 @@ fn installed_packages_complete_compatible_settings_when_reopening_a_project() {
                 let level = child(&runtime, folder.node_id, "level");
                 let monitor = child(&runtime, folder.node_id, "monitor");
                 let input = child(&runtime, folder.node_id, "input");
-                assert_eq!(folder.children, [level.node_id, monitor.node_id, input.node_id]);
+                let quality = child(&runtime, folder.node_id, "quality");
+                let samples = child(&runtime, quality.node_id, "samples");
+                assert_eq!(
+                    folder.children,
+                    [level.node_id, monitor.node_id, input.node_id, quality.node_id]
+                );
+                assert!(!quality.meta.can_be_disabled);
                 assert_eq!(
                     [folder.uuid, level.uuid, monitor.uuid],
                     [folder_id, level_id, monitor_id]
                 );
                 assert_eq!(value(level), ParamValue::Int(17));
                 assert_eq!(value(monitor), ParamValue::Bool(true));
-                let uuid = input.uuid;
+                let added = [input.uuid, quality.uuid, samples.uuid];
                 assert_eq!(value(input), ParamValue::Reference(NodeReference::empty()));
+                assert_eq!(value(samples), ParamValue::Int(4));
                 let node_id = named(&runtime, label).node_id;
                 runtime
                     .capture_app(move |engine| {
@@ -238,7 +253,7 @@ fn installed_packages_complete_compatible_settings_when_reopening_a_project() {
                         assert!(engine.prepare_authored_settings_additions(node_id).unwrap().is_empty());
                     })
                     .unwrap();
-                uuid
+                added
             })
             .collect::<Vec<_>>()
     };

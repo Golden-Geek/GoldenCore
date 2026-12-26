@@ -16,7 +16,7 @@ rowCanBeDisabled?: boolean,
 folderDepth?: number, fields: Array<AuthoredField>, };
 export type AuthoredField = { id: LocalId, label: string, help: string, required: boolean,
 /**
- * An optional parameter that can be added to previously saved instances.
+ * An optional parameter or organizational parameter folder for previously saved instances.
  */
 compatibleAddition?: boolean, definition: AuthoredDefinition, };
 export type AuthoredType = { id: QualifiedId, schema: number, label: string, help: string, fields: Array<AuthoredField>, };

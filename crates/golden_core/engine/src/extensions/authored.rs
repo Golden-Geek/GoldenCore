@@ -321,12 +321,7 @@ fn field_matches<T: Node>(
         AuthoredDefinition::Curve { can_be_disabled, .. } => {
             node.as_any().is::<CurveNode>() && data.meta.can_be_disabled == *can_be_disabled
         }
-        AuthoredDefinition::Parameter { default, constraints } => {
-            node.as_any().downcast_ref::<Parameter>().is_some_and(|parameter| {
-                discriminant(&parameter.value) == discriminant(default)
-                    && authored_constraints_match(&parameter.constraints, constraints)
-            })
-        }
+        AuthoredDefinition::Parameter { default, constraints } => parameter_matches(node, default, constraints),
         AuthoredDefinition::Folder {
             can_be_disabled,
             fields,
@@ -398,7 +393,60 @@ fn ordinary_group(node: &dyn Node, can_be_disabled: bool) -> Option<&Folder> {
         .filter(|folder| folder.authored_type().is_none() && node.node_data().meta.can_be_disabled == can_be_disabled)
 }
 
+fn parameter_matches(
+    node: &dyn Node,
+    default: &ParamValue,
+    constraints: &crate::parameter::ParameterConstraints,
+) -> bool {
+    node.as_any().downcast_ref::<Parameter>().is_some_and(|parameter| {
+        discriminant(&parameter.value) == discriminant(default)
+            && authored_constraints_match(&parameter.constraints, constraints)
+    })
+}
+
+fn compatible_tree_matches(tree: &NodeTree, field: &AuthoredField) -> bool {
+    if tree.user_role != UserNodeRole::Regular || tree.node.node_data().meta.decl_id.0.as_str() != field.id.as_str() {
+        return false;
+    }
+    match &field.definition {
+        AuthoredDefinition::Parameter { default, constraints } => {
+            tree.children.is_empty() && parameter_matches(&*tree.node, default, constraints)
+        }
+        AuthoredDefinition::Folder {
+            can_be_disabled: false,
+            fields,
+        } => {
+            ordinary_group(&*tree.node, false)
+                .is_some_and(|folder| folder.is_schema_owned() && folder.authored_rows().is_none())
+                && tree.children.len() == fields.len()
+                && tree
+                    .children
+                    .iter()
+                    .zip(fields)
+                    .all(|(child, field)| compatible_tree_matches(child, field))
+        }
+        _ => false,
+    }
+}
+
 impl<T: Node> Engine<T> {
+    fn is_compatible_folder_insertion(&self, parent: NodeId, tree: &NodeTree) -> bool {
+        if !tree.node.as_any().is::<Folder>() {
+            return false;
+        }
+        let fields = self
+            .row_additions(parent)
+            .map(|row| row.fields)
+            .or_else(|| self.live_authored_settings(parent).map(|(_, fields)| fields));
+        let id = tree.node.node_data().meta.decl_id.0.as_str();
+        fields.is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|field| field.compatible_addition == Some(true) && compatible_tree_matches(tree, field))
+                && children(self, parent).all(|node| node.node_data().meta.decl_id.0.as_str() != id)
+        })
+    }
+
     /// Prepare the active declaration's compatible optional settings on an existing authored
     /// root and its settings folders. Existing nodes and collection rows are left intact.
     pub fn prepare_authored_settings_additions(&self, root: NodeId) -> Result<Vec<Edit>, String> {
