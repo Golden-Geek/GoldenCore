@@ -299,6 +299,11 @@ preflight. The observation data stays local. A declared inspection must
 succeed before the session can be used to apply the draft. The host decides
 whether the returned findings block Apply.
 
+An application that supports another sampling pass can call a declared
+`refine-generation` method once before final inspection. Bind it under the
+same service and scope. It receives the initial observations. Its result
+guides additional local sampling and leaves the draft awaiting inspection.
+
 Dropping the host future cancels the request. Revoking approval or replacing
 the project invalidates pending work. A declined or truncated response never
 reaches the selected finish method.

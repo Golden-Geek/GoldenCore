@@ -157,7 +157,15 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
         };
         let prepare = method("prepare")?;
         let finish = method("finish")?;
-        if scope.is_none() && (method("preflight").is_ok() || method(session::GENERATION_INSPECTION_METHOD).is_ok()) {
+        if scope.is_none()
+            && [
+                "preflight",
+                session::GENERATION_INSPECTION_METHOD,
+                session::GENERATION_REFINEMENT_METHOD,
+            ]
+            .iter()
+            .any(|id| method(id).is_ok())
+        {
             return Err(restricted());
         }
         if prepare.scope != finish.scope

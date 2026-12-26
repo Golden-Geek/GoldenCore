@@ -58,6 +58,7 @@ const SCRIPT: &str = r#"export default {activate(ctx) {
 "#;
 
 const GENERATION_INSPECTOR: &str = r#"
+  ctx.services.bind("refine-generation", alias => "refine:" + alias);
   ctx.services.bind("inspect-generation", async (alias,{features})=>{
     return "generated sample:" + await features.invokeApproved(key,alias,9);
   });
@@ -146,7 +147,8 @@ fn setup_with_inspection(
             add_method(manifest, "compose-local", request);
             add_method(manifest, "inspect-local", text.clone());
             if inspect {
-                add_method(manifest, "inspect-generation", text);
+                add_method(manifest, "inspect-generation", text.clone());
+                add_method(manifest, "refine-generation", text);
             }
         },
     );
@@ -368,6 +370,7 @@ async fn generated_review_requires_a_successful_inspection_on_its_frozen_routes(
     let start = || runtime.preflight_generation(&lease, &key, br#""choose""#);
     let mut skipped = start().await.unwrap();
     generate(&profile, &mut skipped).await;
+    assert!(runtime.refine_generation(&mut skipped, br#""r1""#).await.is_ok());
     assert!(matches!(runtime.apply_generation(skipped, edit(&profile, "too soon")),
         Err(ApplicationError::Extension(issue)) if issue.code == DiagnosticCode::StaleRoute));
     assert_eq!(runtime.history_state().unwrap().undo_len, 0);
@@ -383,6 +386,13 @@ async fn generated_review_requires_a_successful_inspection_on_its_frozen_routes(
     );
     generate(&profile, &mut review).await;
     assert!(runtime.inspect_reviewed_service(&mut review, br#""r1""#).await.is_err());
+    assert!(review.can_refine_generation());
+    assert_eq!(
+        runtime.refine_generation(&mut review, br#""r1""#).await.unwrap(),
+        "refine:r1"
+    );
+    assert!(!review.can_refine_generation());
+    assert!(runtime.refine_generation(&mut review, br#""r1""#).await.is_err());
     assert_eq!(
         runtime.inspect_generation(&mut review, b"{}").await.unwrap_err().code,
         DiagnosticCode::InvalidPayload
