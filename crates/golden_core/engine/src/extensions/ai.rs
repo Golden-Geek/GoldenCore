@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{app::ProjectLifecycle, application::ProductionRuntime};
 
+mod constraints;
 mod provider;
 pub use provider::{Connection, Provider};
 mod session;
@@ -102,7 +103,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             .await
     }
 
-    /// Also provide the trusted transport with the original output contract. This
+    /// Also provide the trusted transport with the selected result contract. This
     /// allows bounded local recovery before an invalid reply reaches a worker.
     pub async fn generate_with_schema<'a, F, R>(
         &self,
@@ -250,9 +251,19 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
                 ));
             }
         };
-        // Transport, local constrained decoding and guest validation all
-        // use the same selected input contract, including during repairs.
-        let schema = provider_schema::<false>(&finish.input)?;
+        let mut document = finish.input.clone();
+        let constrained = if let Some(value) = prepared
+            .as_object_mut()
+            .and_then(|record| record.remove("finishConstraints"))
+        {
+            constraints::narrow(&mut document, value)?;
+            Some(document.clone().compile_with_limits(registry.description().limits)?)
+        } else {
+            None
+        };
+        // Transport and local decoding see the same narrowed contract as the
+        // host. Service dispatch still validates the published method input.
+        let schema = provider_schema::<false>(&document)?;
         let prompt: Prompt = serde_json::from_value(prepared).map_err(|_| {
             error(
                 DiagnosticCode::InvalidPayload,
@@ -266,7 +277,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             ));
         }
         check()?;
-        let pending = send(Request { prompt, schema }, images, finish.input.clone());
+        let pending = send(Request { prompt, schema }, images, document);
         tokio::pin!(pending);
         let (text, usage) = loop {
             tokio::select! {
@@ -275,6 +286,9 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
             }
         };
         check()?;
+        if let Some(contract) = constrained {
+            contract.decode(text.as_bytes())?;
+        }
         // The standard guest wire decoder enforces the full Golden schema (including all limits)
         // before any model output can enter a package worker.
         let output = self
@@ -303,7 +317,7 @@ impl<T: ProjectLifecycle> ProductionRuntime<T> {
 // Use the common strict JSON schema subset. Keep Golden's byte, count and numeric bounds
 // authoritative locally. No capability-bearing input can be synthesized by a provider.
 impl Request {
-    /// Add compact fixed-vector bounds for local constrained decoding. Keep the
+    /// Add small array bounds for local constrained decoding. Keep the
     /// common cloud schema independent of backend-specific grammar support.
     pub fn with_local_bounds(mut self, document: &SchemaDocument) -> ContractResult<Self> {
         self.schema = provider_schema::<true>(document)?;
@@ -346,9 +360,13 @@ fn provider_schema<const LOCAL: bool>(document: &SchemaDocument) -> ContractResu
                 max_items,
             } => {
                 let mut array = json!({"type":"array","items":encode::<LOCAL>(item)?});
-                if LOCAL && min_items == max_items && (1..=16).contains(min_items) {
-                    array["minItems"] = json!(min_items);
-                    array["maxItems"] = json!(max_items);
+                if LOCAL {
+                    if *max_items <= 32 || (1..=32).contains(min_items) {
+                        array["minItems"] = json!(min_items);
+                    }
+                    if *max_items <= 32 {
+                        array["maxItems"] = json!(max_items);
+                    }
                 }
                 array
             }

@@ -282,6 +282,26 @@ schema governs the provider response, local decoding and validation.
 Unknown, undeclared or differently scoped methods fail before transport.
 Hosts without selector support reject the extra field in the prepared result.
 
+`prepare` can also declare and return an optional `finishConstraints` list
+to narrow choices or collections in the selected input schema. Use up to
+16 rules. Each rule has a `path` of 1–12 strings, up to 64 bytes each. A
+path names record fields, uses `"[]"` to enter list items, and names a tagged
+variant before its field. Paths address inline schema nodes.
+
+- `{ kind: "choices", path: ["operations", "[]"], allow: ["camera"] }`
+  keeps the listed enum keys or tagged variants. Supply 1–64 unique declared
+  keys from the choices still available at that path. For a bounded string,
+  the entries can be local identifiers that fit its declared byte limit.
+- `{ kind: "max-items", path: ["outline"], max: 0 }` reduces a list's
+  maximum within its declared bounds. A maximum of zero permits only an
+  empty list when the list's minimum is zero.
+
+Rules apply in order to the current call. Invalid rules fail before the
+provider request. Golden enforces the narrowed schema before invoking the
+finish handler, which still receives input under its published contract.
+The host keeps the rules local and derives the provider schema from them.
+Hosts without constraint support reject prepared results that include the field.
+
 For local conversion that also needs the original input, declare the optional
 method `compose-generation` on the same service and scope. Its input schema
 must accept a record with `request` (the original action input) and `result`

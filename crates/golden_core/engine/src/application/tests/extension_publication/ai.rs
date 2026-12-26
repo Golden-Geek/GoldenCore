@@ -92,12 +92,15 @@ async fn ai_prepared_finish_selects_the_transport_and_decoder_for_each_package()
         br#"export default {activate(ctx) {
             ctx.services.bind("prepare", input=>({instructions:"Pick ink",input,...(input==="pair"?{finishMethod:"finish-pair",imageCount:1}:{})}));
             ctx.services.bind("finish", value=>"ink "+value.color);
-            ctx.services.bind("finish-pair", value=>value.pair.join("+"));
+            ctx.services.bind("finish-pair", value=>value.pair.join("+")+value.tag.join(""));
             ctx.services.bind("compose-generation", ({request,result})=>request+":"+result);
         }}"#,
         |manifest| {
             add_method(manifest, "finish-pair", json!({"kind":"record","fields":[
-                {"name":"pair","schema":{"kind":"list","minItems":2,"maxItems":2,"item":{"kind":"integer","min":0,"max":255}}}
+                {"name":"pair","schema":{"kind":"list","minItems":2,"maxItems":2,"item":{"kind":"integer","min":0,"max":255}}},
+                {"name":"tag","schema":{"kind":"list","minItems":0,"maxItems":1,"item":{"kind":"string","maxBytes":16}}},
+                {"name":"parts","schema":{"kind":"list","minItems":1,"maxItems":32,"item":{"kind":"boolean"}}},
+                {"name":"samples","schema":{"kind":"list","minItems":1,"maxItems":8192,"item":{"kind":"boolean"}}}
             ]}));
             let text = json!({"kind":"string","maxBytes":256});
             add_method(manifest, "compose-generation", json!({"kind":"record","fields":[
@@ -132,13 +135,23 @@ async fn ai_prepared_finish_selects_the_transport_and_decoder_for_each_package()
                 assert_eq!(request.prompt.instructions, "Pick ink");
                 assert_eq!(request.prompt.input, "pair");
                 assert_eq!(approved, &[vec![1, 2, 3]]);
-                assert_eq!(request.schema["required"], json!(["pair"]));
+                assert_eq!(request.schema["required"], json!(["pair", "parts", "samples", "tag"]));
                 assert_eq!(request.schema["additionalProperties"], false);
                 assert!(request.schema["properties"].get("color").is_none());
+                assert!(request.schema["properties"]["tag"].get("maxItems").is_none());
                 let local = request.with_local_bounds(&document).unwrap();
                 assert_eq!(local.schema["properties"]["pair"]["minItems"], 2);
                 assert_eq!(local.schema["properties"]["pair"]["maxItems"], 2);
-                Ok((r#"{"pair":[32,90]}"#.into(), Usage::default()))
+                assert_eq!(local.schema["properties"]["tag"]["minItems"], 0);
+                assert_eq!(local.schema["properties"]["tag"]["maxItems"], 1);
+                assert_eq!(local.schema["properties"]["parts"]["minItems"], 1);
+                assert_eq!(local.schema["properties"]["parts"]["maxItems"], 32);
+                assert_eq!(local.schema["properties"]["samples"]["minItems"], 1);
+                assert!(local.schema["properties"]["samples"].get("maxItems").is_none());
+                Ok((
+                    r#"{"pair":[32,90],"parts":[true],"samples":[true],"tag":[]}"#.into(),
+                    Usage::default(),
+                ))
             },
         )
         .await
@@ -183,6 +196,138 @@ async fn ai_prepared_finish_selects_the_transport_and_decoder_for_each_package()
         .await
         .unwrap_err();
     assert_eq!(denied.code, DiagnosticCode::PermissionDenied);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ai_prepared_constraints_narrow_only_the_selected_package_and_call() {
+    let profile = ServiceProfile::new();
+    let variants = json!({"kind":"taggedUnion","tag":"kind","variants":[
+        {"id":"ink","fields":[
+            {"name":"color","schema":{"kind":"enum","keys":["blue","red"]}},
+            {"name":"label","schema":{"kind":"string","maxBytes":16}}
+        ]},
+        {"id":"paper","fields":[]}
+    ]});
+    let input = json!({"kind":"record","fields":[
+        {"name":"choices","schema":{"kind":"list","minItems":1,"maxItems":4,"item":variants}}
+    ]});
+    let (a, key_a) = install_configured(
+        &profile,
+        "studio.ink",
+        true,
+        input.clone(),
+        br#"export default {activate(ctx) {
+            ctx.services.bind("prepare", input=> {
+                const kind = input === "unbounded" ? "max-items" : "choices";
+                const path = input === "bad-path" ? ["choices", "ink"] : ["choices", "[]"];
+                const rule = kind === "max-items"
+                    ? {kind, path:["choices"], max:5}
+                    : {kind, path, allow:input === "unknown" ? ["ink","missing"] : ["ink"]};
+                const label = input === "overlong" ? "overlong-swatches-id"
+                    : input === "invalid-label" ? "invalid label" : "sample-1";
+                return {instructions:"Pick ink", input, finishConstraints:[
+                    rule,
+                    {kind:"choices",path:["choices","[]","ink","color"],allow:["blue"]},
+                    {kind:"choices",path:["choices","[]","ink","label"],allow:[label]},
+                    {kind:"max-items",path:["choices"],max:1}
+                ]};
+            });
+            ctx.services.bind("finish", value=>value.choices[0].color + ":" + value.choices[0].label);
+        }}"#,
+        |manifest| {
+            let limits = json!({
+                "kind":"list","maxItems":16,"item":{"kind":"taggedUnion","tag":"kind","variants":[
+                    {"id":"choices","fields":[
+                        {"name":"path","schema":{"kind":"list","maxItems":12,"item":{"kind":"string","maxBytes":64}}},
+                        {"name":"allow","schema":{"kind":"list","maxItems":64,"item":{"kind":"string","maxBytes":64}}}
+                    ]},
+                    {"id":"max-items","fields":[
+                        {"name":"path","schema":{"kind":"list","maxItems":12,"item":{"kind":"string","maxBytes":64}}},
+                        {"name":"max","schema":{"kind":"integer","min":0,"max":256}}
+                    ]}
+                ]}
+            });
+            manifest["publishesServices"][0]["methods"][0]["output"]["root"]["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name":"finishConstraints","schema":limits}));
+        },
+    );
+    let (b, key_b) = install(
+        &profile,
+        "studio.swatches",
+        true,
+        input,
+        br#"export default {activate(ctx) {
+            ctx.services.bind("prepare", input=>({instructions:"Pick swatches",input}));
+            ctx.services.bind("finish", value=>value.choices.map(row=>row.kind).join("+"));
+        }}"#,
+    );
+    let runtime = &profile.runtime;
+    let ink = runtime
+        .generate_with_schema(&a, &key_a, br#""blue""#, &[], |request, _, document| async move {
+            let local = request.with_local_bounds(&document).unwrap();
+            let choices = &local.schema["properties"]["choices"];
+            assert_eq!(choices["minItems"], 1);
+            assert_eq!(choices["maxItems"], 1);
+            let variants = choices["items"]["anyOf"].as_array().unwrap();
+            assert_eq!(variants.len(), 1);
+            assert_eq!(variants[0]["properties"]["kind"]["enum"], json!(["ink"]));
+            assert_eq!(variants[0]["properties"]["color"]["enum"], json!(["blue"]));
+            assert_eq!(variants[0]["properties"]["label"]["enum"], json!(["sample-1"]));
+            Ok((
+                r#"{"choices":[{"kind":"ink","color":"blue","label":"sample-1"}]}"#.into(),
+                Usage::default(),
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(ink.output, "blue:sample-1");
+    for reply in [
+        r#"{"choices":[{"kind":"paper"}]}"#,
+        r#"{"choices":[{"kind":"ink","color":"red","label":"sample-1"}]}"#,
+        r#"{"choices":[{"kind":"ink","color":"blue","label":"foreign"}]}"#,
+        r#"{"choices":[{"kind":"ink","color":"blue","label":"sample-1"},{"kind":"ink","color":"blue","label":"sample-1"}]}"#,
+    ] {
+        let error = runtime
+            .generate_with(&a, &key_a, br#""blue""#, |_| async move {
+                Ok((reply.into(), Usage::default()))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, DiagnosticCode::InvalidPayload);
+    }
+    for request in [
+        br#""bad-path""#.as_slice(),
+        br#""unbounded""#,
+        br#""unknown""#,
+        br#""overlong""#,
+        br#""invalid-label""#,
+    ] {
+        let error = runtime
+            .generate_with(&a, &key_a, request, |_| async {
+                panic!("invalid constraint reached transport")
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, DiagnosticCode::InvalidPayload);
+    }
+    let swatches = runtime
+        .generate_with(&b, &key_b, br#""both""#, |request| async move {
+            let variants = request.schema["properties"]["choices"]["items"]["anyOf"]
+                .as_array()
+                .unwrap();
+            assert_eq!(variants.len(), 2);
+            assert_eq!(variants[0]["properties"]["label"]["type"], "string");
+            assert!(variants[0]["properties"]["label"].get("enum").is_none());
+            Ok((
+                r#"{"choices":[{"kind":"paper"},{"kind":"ink","color":"red","label":"allowed text"}]}"#.into(),
+                Usage::default(),
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(swatches.output, "paper+ink");
 }
 
 #[tokio::test(flavor = "current_thread")]
