@@ -4,7 +4,7 @@ import { BuildFailure, diagnostic, fail, sourceLocation } from './diagnostics.mj
 
 const DERIVED = new Set(['format', 'sdkAbi', 'behavior', 'files']);
 const LITERAL_FORM = 'Use a literal, a local const initialized with literal data, or a call to an SDK schema constructor.';
-const MAX_VALUES = 16384;
+const MAX_VALUES = 32_768;
 const MAX_DEPTH = 64;
 
 /** Evaluates only the supported declarations. Handler bodies and module imports stay as syntax. */

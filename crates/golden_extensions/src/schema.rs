@@ -28,7 +28,7 @@ pub struct SchemaLimits {
 impl SchemaLimits {
     pub const MAXIMUM: Self = Self {
         max_schema_depth: 12,
-        max_schema_fields: 4096,
+        max_schema_fields: 8_192,
         max_authored_nodes: 65_536,
         max_value_depth: 16,
         // Every JSON value takes at least one byte. By default the byte budget

@@ -23,6 +23,68 @@ fn pack(manifest: PackageManifest, files: BTreeMap<PackagePath, Vec<u8>>) -> Pac
 }
 
 #[test]
+fn archive_round_trips_larger_service_declarations_within_the_host_limit() {
+    let mut definition = manifest();
+    let input = SchemaDocument {
+        root: Schema::Record {
+            fields: (0..2_200)
+                .map(|index| Field {
+                    name: format!("setting{index}"),
+                    required: false,
+                    schema: Schema::Boolean,
+                })
+                .collect(),
+        },
+        definitions: vec![],
+    };
+    for index in 0..2 {
+        definition.publishes_services.push(ServiceDescriptor {
+            owner: definition.id.clone(),
+            key: format!("studio.levels.settings-{index}@1").parse().unwrap(),
+            minor: 0,
+            effect: ServiceEffect::ReadOnly,
+            cancellation: ServiceCancellation::Cancel,
+            methods: vec![ServiceMethod {
+                id: "read".parse().unwrap(),
+                handler: Some("read".parse().unwrap()),
+                input: input.clone(),
+                output: SchemaDocument {
+                    root: Schema::Boolean,
+                    definitions: vec![],
+                },
+                budget: FeatureBudget {
+                    max_input_bytes: 32_768,
+                    max_output_bytes: 1024,
+                    timeout_ms: 100,
+                },
+                scope: "read".parse().unwrap(),
+            }],
+            execution: ServiceExecution::QuickJs,
+            events: vec![],
+        });
+    }
+    let previous_limits = SchemaLimits {
+        max_schema_fields: 4_096,
+        ..SchemaLimits::default()
+    };
+    input.check(previous_limits).unwrap();
+    let error = definition.check(previous_limits).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("package exceeds its combined schema declaration limit")
+    );
+
+    let artifact = pack(definition, files());
+    let opened =
+        PackageArtifact::read(std::io::Cursor::new(artifact.archive_bytes()), ArchiveLimits::default()).unwrap();
+    assert_eq!(
+        opened.manifest().publishes_services,
+        artifact.manifest().publishes_services
+    );
+}
+
+#[test]
 fn plan_fixture_packs_and_reopens_as_identical_immutable_bytes() {
     assert_eq!(SCRIPT.len(), 89);
     assert_eq!(
