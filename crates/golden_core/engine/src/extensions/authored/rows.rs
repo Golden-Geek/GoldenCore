@@ -120,6 +120,7 @@ impl<T: Node> Engine<T> {
                             collection.fields,
                             &mut path,
                             collection.row_can_be_disabled,
+                            collection.row_depth.is_some(),
                         );
                         initialize(collection.definition, &mut row, collection.fields, &mut path, values)?;
                         insert_row(&mut branches, &collection.scope, collection.folder_depth, names, row)?;
@@ -159,6 +160,7 @@ impl<T: Node> Engine<T> {
                             collection.fields,
                             &mut path,
                             collection.row_can_be_disabled,
+                            collection.row_depth.is_some(),
                         );
                         initialize(collection.definition, &mut row, collection.fields, &mut path, values)?;
                         rows.push(UserItemTreeInsertion::new(parent, row));
@@ -231,6 +233,7 @@ impl<T: Node> Engine<T> {
             collection.fields,
             &mut path,
             collection.row_can_be_disabled,
+            collection.row_depth.is_some(),
         );
         initialize(collection.definition, &mut tree, collection.fields, &mut path, values)
             .map_err(|message| collection_error(0, operation, parent, &message))?;
@@ -372,6 +375,7 @@ fn initialize(
                     max_rows,
                     row_can_be_disabled,
                     folder_depth,
+                    row_depth,
                     fields,
                     ..
                 },
@@ -396,6 +400,7 @@ fn initialize(
                         fields,
                         path,
                         row_can_be_disabled.unwrap_or(false),
+                        row_depth.is_some(),
                     );
                     initialize(definition, &mut row, fields, path, values)?;
                     insert_row(&mut rows, &scope, folder_depth.unwrap_or_default(), names, row)?;

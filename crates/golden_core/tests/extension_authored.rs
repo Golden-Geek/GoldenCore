@@ -1334,3 +1334,99 @@ fn grouped_rows_use_one_collection_scope_through_history_and_reopen() {
     edit(&runtime, UiEditIntent::Undo);
     assert_eq!(rows().len(), 3);
 }
+
+#[test]
+fn parented_rows_use_the_native_tree_through_history_and_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = ProductionRuntime::with_extension_store(
+        create_new_project_engine::<CatalogNode>().unwrap(),
+        UiProjectFileSpec::default(),
+        Some(PackageStore::open(directory.path().join("extensions"), ArchiveLimits::default()).unwrap()),
+    )
+    .unwrap();
+    let mut definition = serde_json::to_value(artifact("1.0.0", 1).manifest()).unwrap();
+    let taps = &mut definition["authoredTypes"][0]["fields"][3]["definition"];
+    taps["minRows"] = json!(0);
+    taps["maxRows"] = json!(4);
+    taps["rowDepth"] = json!(2);
+    taps["rowCanBeDisabled"] = json!(true);
+    let package = PackageArtifact::pack(
+        serde_json::from_value::<PackageManifest>(definition).unwrap(),
+        BTreeMap::new(),
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    let manager = runtime.extensions();
+    let selection = manager.stage(package.archive_bytes().to_vec()).unwrap();
+    manager.apply(ExtensionChange::Enable { selection }).unwrap();
+    let root = runtime.capture_app(|engine| engine.root).unwrap();
+    edit(&runtime, create(root, TYPE, "Drawing"));
+    let owner = || named(&runtime, "Drawing");
+    let taps = || child(&runtime, owner().node_id, "taps");
+    let row = |label| named(&runtime, label);
+    edit(&runtime, create(taps().node_id, ROW, "Carrier"));
+    edit(&runtime, create(row("Carrier").node_id, ROW, "Arm"));
+    edit(&runtime, create(row("Arm").node_id, ROW, "Joint"));
+    assert!(availability(&runtime, owner().uuid).is_ok());
+    assert!(row("Carrier").children.contains(&row("Arm").node_id));
+    assert!(row("Arm").children.contains(&row("Joint").node_id));
+    reject_without_edit(&runtime, create(row("Joint").node_id, ROW, "Too deep"));
+    reject_without_edit(
+        &runtime,
+        UiEditIntent::DuplicateNode {
+            source: row("Carrier").node_id,
+            new_parent: taps().node_id,
+            new_prev_sibling: None,
+            initial_params: vec![],
+        },
+    );
+    edit(&runtime, create(taps().node_id, ROW, "Second root"));
+    reject_without_edit(&runtime, create(taps().node_id, ROW, "Over capacity"));
+    let move_row = |source, parent| UiEditIntent::MoveNode {
+        node: source,
+        new_parent: parent,
+        new_prev_sibling: None,
+    };
+    reject_without_edit(&runtime, move_row(row("Carrier").node_id, row("Second root").node_id));
+    reject_without_edit(&runtime, move_row(row("Carrier").node_id, row("Joint").node_id));
+    let ids = [row("Arm").uuid, row("Joint").uuid];
+    edit(&runtime, move_row(row("Arm").node_id, row("Second root").node_id));
+    assert!(row("Second root").children.contains(&row("Arm").node_id));
+    assert!(availability(&runtime, owner().uuid).is_ok());
+    edit(&runtime, UiEditIntent::Undo);
+    assert!(row("Carrier").children.contains(&row("Arm").node_id));
+    edit(&runtime, UiEditIntent::Redo);
+    assert!(row("Second root").children.contains(&row("Arm").node_id));
+    let path = directory.path().join("parented-rows.json");
+    runtime
+        .save_project(ProjectSaveRequest {
+            path: path.to_string_lossy().into(),
+            ui_state: None,
+        })
+        .unwrap();
+    runtime
+        .replace_project(ProjectReplacement {
+            engine: load_sparse_project_file::<CatalogNode, _>(&path).unwrap(),
+            project_file: UiProjectFileSpec::default(),
+            reason: "parented collection".into(),
+            recover: false,
+        })
+        .unwrap();
+    assert_eq!([row("Arm").uuid, row("Joint").uuid], ids);
+    assert!(row("Second root").children.contains(&row("Arm").node_id));
+    assert!(row("Arm").children.contains(&row("Joint").node_id));
+    assert!(availability(&runtime, owner().uuid).is_ok());
+    let collection = taps().node_id;
+    let members = runtime
+        .capture_app(move |engine| {
+            engine
+                .authored_collection_rows(collection)
+                .map(|row| row.node_data().meta.uuid)
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(
+        members,
+        vec![row("Carrier").uuid, row("Second root").uuid, ids[0], ids[1]]
+    );
+}

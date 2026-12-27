@@ -15,4 +15,8 @@ rowCanBeDisabled?: boolean,
 /**
  * Allow rows under this many organizational folders, sharing one collection budget.
  */
-folderDepth?: number, fields: Array<AuthoredField>, };
+folderDepth?: number,
+/**
+ * Allow authored rows to parent other rows from this collection.
+ */
+rowDepth?: number, fields: Array<AuthoredField>, };

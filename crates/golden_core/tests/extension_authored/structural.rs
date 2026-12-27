@@ -19,6 +19,10 @@ fn setup(initial: usize) -> (tempfile::TempDir, Runtime, NodeUuid) {
 }
 
 fn setup_in(initial: usize, nested: bool) -> (tempfile::TempDir, Runtime, NodeUuid) {
+    setup_collection(initial, nested, "folderDepth")
+}
+
+fn setup_collection(initial: usize, nested: bool, hierarchy: &str) -> (tempfile::TempDir, Runtime, NodeUuid) {
     let directory = tempfile::tempdir().unwrap();
     let mut engine = create_new_project_engine::<CatalogNode>().unwrap();
     if nested {
@@ -35,13 +39,14 @@ fn setup_in(initial: usize, nested: bool) -> (tempfile::TempDir, Runtime, NodeUu
     .unwrap();
     let mut definition = serde_json::to_value(artifact("1.0.0", 1).manifest()).unwrap();
     let fields = definition["authoredTypes"][0]["fields"].as_array_mut().unwrap();
-    fields[3]["definition"] = json!({"kind":"collection","minRows":0,"maxRows":67,"initialRows":initial,"rowCanBeDisabled":true,"folderDepth":2,"fields":[
+    fields[3]["definition"] = json!({"kind":"collection","minRows":0,"maxRows":67,"initialRows":initial,"rowCanBeDisabled":true,"fields":[
         {"id":"color","label":"Color","definition":{"kind":"parameter","default":ParamValue::Color(0.1,0.2,0.3,1.)}},
         {"id":"target","label":"Link","definition":{"kind":"parameter","default":ParamValue::Reference(NodeReference::empty()),"constraints":{"reference":{"allowed_node_types":["folder"]}}}},
         {"id":"points","label":"Points","definition":{"kind":"collection","maxRows":2,"fields":[
             {"id":"amount","label":"Amount","definition":{"kind":"parameter","default":{"Int":3}}}
         ]}}
     ]});
+    fields[3]["definition"][hierarchy] = json!(2);
     fields.push(
         json!({"id":"tracks","label":"Tracks","definition":{"kind":"collection","maxRows":4,"initialRows":1,"fields":[
             {"id":"response","label":"Response","definition":{"kind":"curve","canBeDisabled":true,"enabled":true}}
@@ -132,6 +137,44 @@ fn link_changes() -> Vec<Change> {
         Change::Enable(path("right"), false),
         Change::Set(path("left.color"), ParamValue::Color(0.4, 0.5, 0.6, 1.)),
     ]
+}
+
+#[test]
+fn reviewed_edits_create_and_reparent_native_rows_in_one_step() {
+    let (_dir, runtime, owner) = setup_collection(0, false, "rowDepth");
+    let before = document(&runtime);
+    let prepared = prepare(
+        &runtime,
+        scope(&runtime, owner),
+        vec![
+            add("carrier", "root.taps", Branch::Row),
+            add("panel", "carrier", Branch::Row),
+            add("hinge", "panel", Branch::Row),
+            add("anchor", "root.taps", Branch::Row),
+            Change::Move {
+                handle: id("panel"),
+                parent: path("anchor"),
+                after: None,
+            },
+            Change::Reference(path("carrier.target"), Some(path("panel"))),
+            Change::Set(path("panel.color"), ParamValue::Color(0.7, 0.3, 0.1, 1.)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(document(&runtime), before);
+    let created = prepared.summary().created.clone();
+    apply(&runtime, prepared);
+    let panel = named(&runtime, "panel");
+    assert_eq!(panel.uuid, created[&id("panel")]);
+    assert!(named(&runtime, "anchor").children.contains(&panel.node_id));
+    assert!(panel.children.contains(&named(&runtime, "hinge").node_id));
+    let link = value(child(&runtime, named(&runtime, "carrier").node_id, "target"));
+    assert!(matches!(link, ParamValue::Reference(reference) if reference.uuid() == panel.uuid));
+    let after = document(&runtime);
+    edit(&runtime, UiEditIntent::Undo);
+    assert_eq!(document(&runtime), before);
+    edit(&runtime, UiEditIntent::Redo);
+    assert_eq!(document(&runtime), after);
 }
 
 #[test]

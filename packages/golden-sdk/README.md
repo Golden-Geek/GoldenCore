@@ -85,6 +85,15 @@ depth-first order including disabled rows. Apply effective enablement
 when rendering. In the UI, descend through regular folders and stop at
 item roots. Nested fields inside a row belong to that row.
 
+Set `rowDepth` when rows themselves can be parents. For example, `rowDepth: 2`
+allows a root row, its children and their children. Use a value from 1 to 32
+with `minRows: 0`. The collection shares one `maxRows` budget across the tree
+and omits `folderDepth`. This option participates in schema identity.
+Create or move a row under another row using the parent's handle with an
+empty field path. The row, its declared fields and its descendants keep their
+node IDs when moved. `Engine::authored_collection_rows` visits the tree in
+authored order. A collection consumer can read each row's actual Golden parent.
+
 Use `rowCanBeDisabled: true` when switching off a whole item makes sense.
 Each item gets Golden's native enabled state and the collection folder
 remains organizational. Consumers should check effective enablement.

@@ -91,7 +91,7 @@ impl Folder {
 
 impl Node for Folder {
     fn user_container_rules(&self) -> Option<UserContainerRules> {
-        if matches!(self.authored_rows, Some(AuthoredRows::Collection { .. })) {
+        if matches!(self.authored_rows, Some(AuthoredRows::Collection { .. })) || self.can_parent_authored_rows() {
             return Some(UserContainerRules::new(&[AUTHORED_ROW_KIND]));
         }
         self.preset_collection

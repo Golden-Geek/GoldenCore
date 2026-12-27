@@ -12,6 +12,9 @@ use crate::{
     diagnostic::{child_path, invalid_contract},
 };
 
+/// Maximum number of parent row edges in an authored collection.
+pub const MAX_AUTHORED_ROW_DEPTH: u8 = 32;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthoredType {
@@ -83,6 +86,10 @@ pub enum AuthoredDefinition {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         folder_depth: Option<u8>,
+        /// Allow authored rows to parent other rows from this collection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        row_depth: Option<u8>,
         fields: Vec<AuthoredField>,
     },
 }
@@ -182,6 +189,8 @@ enum StructuralDefinition<'a> {
         row_can_be_disabled: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         folder_depth: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        row_depth: Option<u8>,
         fields: Vec<StructuralField<'a>>,
     },
 }
@@ -243,6 +252,7 @@ fn structural_fields<'a>(
                     initial_rows,
                     row_can_be_disabled,
                     folder_depth,
+                    row_depth,
                     fields,
                 } => {
                     if *max_rows == 0 || min_rows > max_rows {
@@ -265,12 +275,21 @@ fn structural_fields<'a>(
                             "row folders require zero minimum and a positive depth within the schema nesting limit",
                         ));
                     }
+                    if row_depth.is_some_and(|levels| {
+                        folder_depth.is_some() || *min_rows != 0 || !(1..=MAX_AUTHORED_ROW_DEPTH).contains(&levels)
+                    }) {
+                        return Err(invalid_contract(
+                            &path,
+                            "nested rows require zero minimum, no row folders, and a depth of 1 through 32",
+                        ));
+                    }
                     // The initial count affects creation only. Existing projects keep their rows.
                     StructuralDefinition::Collection {
                         min_rows: *min_rows,
                         max_rows: *max_rows,
                         row_can_be_disabled: row_can_be_disabled.unwrap_or(false),
                         folder_depth: *folder_depth,
+                        row_depth: *row_depth,
                         fields: structural_fields(
                             fields,
                             &path,

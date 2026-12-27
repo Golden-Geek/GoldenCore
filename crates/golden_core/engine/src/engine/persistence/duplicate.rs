@@ -674,7 +674,17 @@ impl<T: Node> Engine<T> {
                 } else {
                     prev_sibling
                 };
-                self.validate_authored_child(0, operation, parent, &tree.node, 1)?;
+                let rows = self
+                    .nested_authored_row_count(
+                        0,
+                        operation,
+                        parent,
+                        &tree,
+                        |branch| (&branch.node, branch.node.node_data().user_role),
+                        |branch| &branch.children,
+                    )?
+                    .unwrap_or(1);
+                self.validate_authored_child(0, operation, parent, &tree.node, rows)?;
                 let root = self.insert_decoded_project_tree(parent, previous, tree, operation)?;
                 let effect = AddNodeEffect {
                     node: root,

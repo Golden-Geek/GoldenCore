@@ -87,7 +87,7 @@ impl<T: Node> Engine<T> {
         if reparenting {
             let same_collection =
                 self.authored_collection_owner(old_parent) == self.authored_collection_owner(new_parent);
-            if !self.validate_authored_group_move(edit_index, node, new_parent, same_collection)? {
+            if !self.validate_authored_branch_move(edit_index, node, new_parent, same_collection)? {
                 self.validate_authored_child(edit_index, OP, new_parent, item, usize::from(!same_collection))?;
             }
         }

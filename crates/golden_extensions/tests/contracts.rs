@@ -548,3 +548,22 @@ fn folder_depth_is_structural_and_charges_the_worst_case_tree() {
     schema["fields"][0]["definition"]["maxRows"] = json!(30000);
     assert!(identity(&schema).is_err());
 }
+
+#[test]
+fn row_depth_selects_bounded_native_parenting() {
+    let mut schema = json!({
+        "id":"studio.levels:meters", "schema":1,"label":"Meters","fields":[
+            {"id":"banks","label":"Banks","definition":{"kind":"collection","maxRows":128,"fields":[]}}
+        ]
+    });
+    let identity = |v: &serde_json::Value| serde_json::from_value::<AuthoredType>(v.clone()).unwrap().identity();
+    let flat = identity(&schema).unwrap();
+    for depth in [0, MAX_AUTHORED_ROW_DEPTH + 1] {
+        schema["fields"][0]["definition"]["rowDepth"] = json!(depth);
+        assert!(identity(&schema).is_err());
+    }
+    schema["fields"][0]["definition"]["rowDepth"] = json!(16);
+    assert_ne!(flat, identity(&schema).unwrap());
+    schema["fields"][0]["definition"]["folderDepth"] = json!(2);
+    assert!(identity(&schema).is_err());
+}

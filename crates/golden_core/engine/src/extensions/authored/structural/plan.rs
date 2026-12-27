@@ -166,7 +166,10 @@ impl<T: ProjectLifecycle> Planner<'_, T> {
                 return Err("Address collection items with handles".into());
             }
             id = children(self.engine, id)
-                .find(|n| n.node_data().meta.decl_id.0.as_str() == field.as_str())
+                .find(|n| {
+                    n.node_data().meta.decl_id.0.as_str() == field.as_str()
+                        && !self.engine.authored_folder(n.id()).is_some_and(Folder::is_authored_row)
+                })
                 .map(Node::id)
                 .ok_or_else(|| format!("Unknown authored field '{field}'"))?;
         }
@@ -208,6 +211,7 @@ impl<T: ProjectLifecycle> Planner<'_, T> {
                 collection.fields,
                 &mut collection.scope.path.clone(),
                 collection.row_can_be_disabled,
+                collection.row_depth.is_some(),
             ),
         };
         let key = tree.node.node_data().meta.uuid;

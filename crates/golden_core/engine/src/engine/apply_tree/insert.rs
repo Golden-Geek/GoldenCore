@@ -425,6 +425,9 @@ impl<T: Node> Engine<T> {
         }
 
         self.reserve_lifecycle_trees([&tree])?;
+        if tree.node.user_item_kind() == crate::extensions::AUTHORED_ROW_KIND {
+            self.validate_authored_tree(edit_index, OP, parent, &tree)?;
+        }
         let mut tree = self.coerce_pending_node_tree(edit_index, OP, tree)?;
         self.ensure_item_kind_allowed(edit_index, OP, parent, tree.node.get_type(), tree.node.user_item_kind())?;
         self.validate_queued_authored_row(edit_index, OP, parent, &tree.node)?;
@@ -524,6 +527,11 @@ impl<T: Node> Engine<T> {
                     parent: item.parent,
                 });
             }
+            let rows = if item.tree.node.user_item_kind() == crate::extensions::AUTHORED_ROW_KIND {
+                self.validate_authored_tree(edit_index, OP, item.parent, &item.tree)?
+            } else {
+                0
+            };
             let tree = self.coerce_pending_node_tree(edit_index, OP, item.tree)?;
             self.ensure_item_kind_allowed(
                 edit_index,
@@ -533,11 +541,11 @@ impl<T: Node> Engine<T> {
                 tree.node.user_item_kind(),
             )?;
             let mut adding = 1;
-            if tree.node.user_item_kind() == crate::extensions::AUTHORED_ROW_KIND {
+            if rows > 0 {
                 let count = row_additions
                     .entry(self.authored_collection_owner(item.parent))
                     .or_default();
-                *count += 1;
+                *count += rows;
                 adding = *count;
             }
             self.validate_authored_child(edit_index, OP, item.parent, &tree.node, adding)?;
