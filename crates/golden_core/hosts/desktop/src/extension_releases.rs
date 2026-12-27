@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use golden_engine::extensions::{
-    ArchiveLimits, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, GitRepository, PackageArtifact,
-    PackageDependency, PackageId, PackageManifest, PackageProvenance, PackageVersion,
+    ArchiveLimits, ContentDigest, ContractResult, Diagnostic, DiagnosticCode, GitRepository, HostDescription,
+    Namespace, PackageArtifact, PackageDependency, PackageId, PackageManifest, PackageProvenance, PackageVersion,
 };
 use reqwest::Url;
 use tokio::sync::watch;
@@ -42,9 +42,17 @@ pub struct Candidate {
     id: Option<PackageId>,
     dependencies: Option<Vec<PackageDependency>>,
     manifest: Option<Box<PackageManifest>>,
+    apps: Vec<Namespace>,
 }
 
 impl Candidate {
+    pub(crate) fn matches_host(&self, host: &HostDescription) -> bool {
+        (self.apps.is_empty() || self.apps.contains(&host.id))
+            && self
+                .manifest()
+                .is_none_or(|manifest| manifest.matches_catalog_host(host))
+    }
+
     /// Advertised release version, including any prerelease suffix.
     pub fn version(&self) -> &PackageVersion {
         &self.version

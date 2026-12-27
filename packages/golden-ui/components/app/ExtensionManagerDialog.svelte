@@ -14,6 +14,7 @@
 	import type { ExtensionScreenshot } from '../../generated/extension_contracts/ExtensionScreenshot';
 	import type { ExtensionRegistryReport } from '../../generated/extension_contracts/ExtensionRegistryReport';
 	import type { ExtensionRepositoryUpdate } from '../../generated/extension_contracts/ExtensionRepositoryUpdate';
+	import type { ExtensionRepositoryRelease } from '../../generated/extension_contracts/ExtensionRepositoryRelease';
 	import type { ExtensionProjectChoice } from '../../generated/extension_contracts/ExtensionProjectChoice';
 	import type { PackageSelection } from '../../generated/extension_contracts/PackageSelection';
 	import type { PermissionScope } from '../../generated/extension_contracts/PermissionScope';
@@ -45,7 +46,13 @@
 	] as const;
 	type View = (typeof views)[number]['id'];
 
-	const { close }: { close: () => void } = $props();
+	const { close, installLink, consumeInstallLink, updates, onUpdates }: {
+		close: () => void;
+		installLink?: Extract<InstallTarget, {kind: 'git'}> | null;
+		consumeInstallLink?: () => void;
+		updates?: ExtensionRepositoryUpdate[];
+		onUpdates?: (updates: ExtensionRepositoryUpdate[], diagnostics: Diagnostic[]) => void;
+	} = $props();
 	let dialog: HTMLDialogElement;
 	let search = $state<HTMLInputElement>();
 	let cancelConfirmation = $state<HTMLButtonElement>();
@@ -57,6 +64,10 @@
 	let showRepositoryForm = $state(false);
 	let repositoryUrl = $state('');
 	let repositoryVersion = $state('');
+	let repositoryReleases = $state<ExtensionRepositoryRelease[]>([]);
+	let releasesLoading = $state(false);
+	let releaseError = $state('');
+	let releaseRequest = 0;
 	let repositoryInput = $state<HTMLInputElement>();
 	let repositoryUpdates = $state<ExtensionRepositoryUpdate[]>([]);
 	let repositoryIssues = $state<Diagnostic[]>([]);
@@ -102,6 +113,13 @@
 	let refreshPending = false;
 	let operationVersion = 0;
 	let registryHistory: number | null = null;
+
+	$effect(() => {
+		if (!installLink || busy || reviewing) return;
+		const { url, version } = installLink;
+		consumeInstallLink?.();
+		openRepository(url, version);
+	});
 
 	const invokeManager = (request: ExtensionManagerRequest) =>
 		invoke<ExtensionManagerReply>('manage_extensions', { request });
@@ -154,7 +172,8 @@
 				],
 				update,
 				repository: status?.repositories?.[id] || locked?.provenance.kind === 'official',
-				repositoryUpdate: repositoryUpdates.find((release) => release.package === id),
+				repositoryUpdate: (repositoryCheck ? updates ?? repositoryUpdates : repositoryUpdates)
+					.find((release) => release.package === id),
 				words: extensionSearchIndex(id, releases),
 				state: status?.active[id]
 					? status.active[id].origin.kind === 'development'
@@ -292,6 +311,7 @@
 			if (reply.kind === 'repositoryUpdates' && key === JSON.stringify(status?.installed ?? {})) {
 				repositoryUpdates = reply.updates;
 				repositoryIssues = reply.diagnostics;
+				onUpdates?.(reply.updates, reply.diagnostics);
 				if (manual && !reply.updates.length && !reply.diagnostics.length) {
 					repositoryMessage = 'All repository extensions are up to date.';
 				}
@@ -310,6 +330,47 @@
 			await tick();
 			repositoryInput?.focus();
 		}
+	}
+
+	function resetRepositoryReleases() {
+		releaseRequest += 1;
+		releasesLoading = false;
+		repositoryReleases = [];
+		releaseError = '';
+	}
+
+	async function loadRepositoryReleases() {
+		const url = repositoryUrl.trim();
+		if (!url || offline) return;
+		const request = ++releaseRequest;
+		releasesLoading = true;
+		releaseError = '';
+		try {
+			const reply = await invokeManager({ kind: 'repositoryReleases', url });
+			if (request === releaseRequest && reply.kind === 'repositoryReleases') {
+				repositoryReleases = reply.releases;
+				if (repositoryVersion && !reply.releases.some(({ version }) => version === repositoryVersion)) {
+					releaseError = 'The requested version is not in this release list.';
+				}
+			}
+		} catch (error) {
+			if (request === releaseRequest) {
+				const issue = diagnostic(error);
+				releaseError = typeof issue === 'string' ? issue : issue.message;
+			}
+		} finally {
+			if (request === releaseRequest) releasesLoading = false;
+		}
+	}
+
+	function openRepository(url: string, version = '') {
+		resetRepositoryReleases();
+		view = 'installed';
+		repositoryUrl = url;
+		repositoryVersion = version;
+		showRepositoryForm = true;
+		void loadRepositoryReleases();
+		void tick().then(() => repositoryInput?.focus());
 	}
 
 	async function chooseProvider(selection: ExtensionProjectChoice, requested: string | null) {
@@ -387,6 +448,7 @@
 				clearSelection();
 				showRepositoryForm = false;
 				repositoryUrl = repositoryVersion = query = '';
+				resetRepositoryReleases();
 				view = 'installed';
 				keepStatus(reply.status);
 				development = reply.development;
@@ -623,6 +685,7 @@
 
 	onMount(() => {
 		dialog.showModal();
+		repositoryUpdates = updates ?? [];
 		search?.focus();
 		void refresh().then(() => checkRepositoryUpdates());
 		const timer = setInterval(() => void refresh(), 1200);
@@ -813,20 +876,39 @@
 						placeholder="https://github.com/owner/repository"
 						bind:this={repositoryInput}
 						bind:value={repositoryUrl}
+						oninput={() => {
+							repositoryVersion = '';
+							resetRepositoryReleases();
+						}}
 						maxlength="2048"
 						required
 						disabled={busy} />
-					<input
-						type="text"
-						aria-label="Exact release version"
-						placeholder="Latest compatible"
-						bind:value={repositoryVersion}
-						maxlength="128"
-						disabled={busy} />
+					{#if repositoryReleases.length}
+						<select aria-label="Published release" bind:value={repositoryVersion} disabled={busy}>
+							<option value="">Latest compatible</option>
+							{#if repositoryVersion && !repositoryReleases.some(({ version }) => version === repositoryVersion)}
+								<option value={repositoryVersion}>{repositoryVersion} · Requested</option>
+							{/if}
+							{#each repositoryReleases as release (release.version)}
+								<option value={release.version}>{release.version}{release.prerelease ? ' · Prerelease' : ''}</option>
+							{/each}
+						</select>
+					{:else}
+						<input
+							type="text"
+							aria-label="Exact release version"
+							placeholder="Latest compatible"
+							bind:value={repositoryVersion}
+							maxlength="128"
+							disabled={busy} />
+					{/if}
+					<button type="button" disabled={busy || offline || releasesLoading || !repositoryUrl.trim()}
+						onclick={loadRepositoryReleases}>{releasesLoading ? 'Loading releases…' : 'Browse releases'}</button>
 					<button type="submit" disabled={busy || !repositoryUrl.trim()}
 						>Download for Review</button>
 					<button type="button" disabled={busy} onclick={toggleRepositoryForm}>Cancel</button>
 				</form>
+				{#if releaseError}<p class="notice error" role="status">{releaseError}</p>{/if}
 				<p class="notice">
 					Use a GitHub release or a Git server with a golden-releases-v1 branch. Enter an exact
 					version to select a prerelease. Check the publisher and digest before approving.
@@ -942,6 +1024,12 @@
 													{/each}
 												</select>
 											</label>
+											{#if status?.repositories?.[card.id] && card.locked?.provenance.kind !== 'official'}
+												<button type="button" disabled={busy}
+													onclick={() => openRepository(status?.repositories?.[card.id] ?? '', version)}>
+													Browse repository versions
+												</button>
+											{/if}
 											{#if card.locked}
 												<span
 													>{card.locked.root ? 'Direct installation' : 'Dependency'}{card.locked

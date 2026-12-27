@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use golden_engine::extensions::{
-    ContractResult, DiagnosticCode, GitRepository, InstallCatalog, InstallInput, InstallOffer, InstallSolution,
-    PackageArtifact, PackageId, PackageProfile, PackageProvenance, PackageVersion, solve_install,
+    ContractResult, DiagnosticCode, GitRepository, HostDescription, InstallCatalog, InstallInput, InstallOffer,
+    InstallSolution, PackageArtifact, PackageId, PackageProfile, PackageProvenance, PackageVersion, solve_install,
 };
 
 use super::{Candidate, OfficialIndex, ReleaseSession, command_error};
@@ -22,6 +22,7 @@ impl ReleaseSession {
             session: self,
             index,
             profile: input.profile,
+            host: input.host,
         };
         solve_install(input, &mut catalog).await
     }
@@ -31,6 +32,7 @@ struct Catalog<'a> {
     session: &'a mut ReleaseSession,
     index: Option<&'a OfficialIndex>,
     profile: &'a PackageProfile,
+    host: &'a HostDescription,
 }
 
 impl InstallCatalog for Catalog<'_> {
@@ -47,7 +49,11 @@ impl InstallCatalog for Catalog<'_> {
     fn attests(&self, artifact: &PackageArtifact) -> bool {
         self.index
             .and_then(|index| index.lookup(&artifact.manifest().id))
-            .is_some_and(|(_, releases)| releases.iter().any(|entry| entry.verify(artifact, None).is_ok()))
+            .is_some_and(|(_, releases)| {
+                releases
+                    .iter()
+                    .any(|entry| entry.matches_host(self.host) && entry.verify(artifact, None).is_ok())
+            })
     }
 
     fn check_cancelled(&self) -> ContractResult<()> {
@@ -110,7 +116,9 @@ impl InstallCatalog for Catalog<'_> {
             PackageProvenance::Official { .. } => self
                 .index
                 .and_then(|index| index.lookup(id))
-                .map_or_else(Vec::new, |(_, rows)| rows.to_vec()),
+                .map_or_else(Vec::new, |(_, rows)| {
+                    rows.iter().filter(|row| row.matches_host(self.host)).cloned().collect()
+                }),
             PackageProvenance::Git { url } => {
                 if self.session.transport.offline() && !self.session.catalogs.contains_key(url) {
                     return Ok(Vec::new());

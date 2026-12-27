@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { invoke } from '@tauri-apps/api/core';
+	import { listen } from '@tauri-apps/api/event';
 	import { executeCommand, getCommandLabel, type CommandId } from '../../store/commands.svelte';
 	import HeaderMenu from './HeaderMenu.svelte';
 	import CreateExtensionDialog from './CreateExtensionDialog.svelte';
@@ -12,6 +15,11 @@
 		uploadProjectFileAndLoad
 	} from '../../store/project-files.svelte';
 	import { hasDesktopHost } from '../../host/desktop';
+	import type { ExtensionManagerReply } from '../../generated/extension_contracts/ExtensionManagerReply';
+	import type { ExtensionRepositoryUpdate } from '../../generated/extension_contracts/ExtensionRepositoryUpdate';
+	import type { Diagnostic } from '../../generated/extension_contracts/Diagnostic';
+	import type { InstallTarget } from '../../generated/extension_contracts/InstallTarget';
+	import type { WorkbenchSession } from '../../store/workbench.svelte';
 	import {
 		isProjectFileFormatReady,
 		projectFileExtensionLabel,
@@ -20,13 +28,80 @@
 
 	const {
 		hasProjectSettings = false,
-		checkUpdates
-	}: { hasProjectSettings?: boolean; checkUpdates?: () => void } = $props();
+		checkUpdates,
+		session
+	}: { hasProjectSettings?: boolean; checkUpdates?: () => void; session?: WorkbenchSession | null } = $props();
 	let uploadInputElement: HTMLInputElement | null = $state(null);
 	let createExtensionOpen = $state(false);
 	let extensionManagerOpen = $state(false);
+	let installLink = $state<Extract<InstallTarget, {kind: 'git'}> | null>(null);
+	let extensionUpdates = $state<ExtensionRepositoryUpdate[]>([]);
+	let checkingExtensions = false;
+	let disposed = false;
+	let updateCheck = 0;
 
 	const hasDesktopDialogs = hasDesktopHost();
+
+	function keepExtensionUpdates(updates: ExtensionRepositoryUpdate[], issues: Diagnostic[]) {
+		updateCheck += 1;
+		const unavailable = new Set(issues.flatMap(({ package: id }) => id ? [id] : []));
+		const next = [
+			...updates,
+			...extensionUpdates.filter(({ package: id }) =>
+				unavailable.has(id) && !updates.some((update) => update.package === id))
+		];
+		for (const { package: id, version } of next) {
+			if (!extensionUpdates.some((update) => update.package === id && update.version === version)) {
+				session?.appendUiLogRecord('info', 'Extensions', `Update available for ${id}: ${version}`);
+			}
+		}
+		extensionUpdates = next;
+	}
+
+	async function refreshExtensionUpdates() {
+		if (checkingExtensions) return;
+		checkingExtensions = true;
+		const revision = updateCheck;
+		try {
+			const reply = await invoke<ExtensionManagerReply>('manage_extensions', { request: { kind: 'status' } });
+			if (reply.kind !== 'status' || disposed || revision !== updateCheck) return;
+			const { repositories, locked, installed } = reply.status;
+			if (!Object.keys(repositories).length && !Object.values(locked).some((entry) => entry.provenance.kind === 'official')) {
+				keepExtensionUpdates([], []);
+				return;
+			}
+			const check = await invoke<ExtensionManagerReply>('manage_extensions', {
+				request: { kind: 'checkRepositoryUpdates' }
+			});
+			if (check.kind === 'repositoryUpdates' && !disposed && revision === updateCheck) {
+				keepExtensionUpdates(check.updates, check.diagnostics.filter(({ package: id }) => !id || installed[id]));
+			}
+		} catch {
+			// A temporary desktop or network failure preserves the latest known updates.
+		} finally {
+			checkingExtensions = false;
+		}
+	}
+
+	onMount(() => {
+		if (!hasDesktopDialogs) return;
+		const receive = async () => {
+			const link = await invoke<InstallTarget | null>('take_extension_install_link');
+			if (!disposed && link?.kind === 'git') {
+				installLink = link;
+				extensionManagerOpen = true;
+			}
+		};
+		const listener = listen('golden-extension-install-link', () => void receive().catch(() => {}));
+		void listener.then(() => receive()).catch(() => {});
+		void refreshExtensionUpdates();
+		const timer = setInterval(() => void refreshExtensionUpdates(), 30 * 60 * 1000);
+		return () => {
+			disposed = true;
+			clearInterval(timer);
+			void listener.then((unlisten) => unlisten()).catch(() => {});
+		};
+	});
 
 	const dispatchCommand = async (commandId: CommandId): Promise<void> => {
 		await executeCommand(commandId, { source: 'menu' });
@@ -168,6 +243,11 @@
 </script>
 
 <HeaderMenu label="File" items={menuItems} disabled={!formatReady} />
+{#if extensionUpdates.length}
+	<button class="extension-updates" type="button" onclick={() => (extensionManagerOpen = true)}>
+		{extensionUpdates.length === 1 ? '1 extension update' : `${extensionUpdates.length} extension updates`}
+	</button>
+{/if}
 {#if createExtensionOpen}
 	<CreateExtensionDialog
 		close={() => {
@@ -176,8 +256,13 @@
 {/if}
 {#if extensionManagerOpen}
 	<ExtensionManagerDialog
+		{installLink}
+		consumeInstallLink={() => (installLink = null)}
+		updates={extensionUpdates}
+		onUpdates={keepExtensionUpdates}
 		close={() => {
 			extensionManagerOpen = false;
+			void refreshExtensionUpdates();
 		}} />
 {/if}
 <input
@@ -187,3 +272,17 @@
 	disabled={fileActionsBlocked}
 	accept={browserUploadAccept}
 	onchange={handleBrowserUploadChange} />
+
+<style>
+	.extension-updates {
+		border: 1px solid var(--gc-color-focus);
+		border-radius: 0.3rem;
+		padding: 0.2rem 0.45rem;
+		color: var(--gc-color-text);
+		background: transparent;
+		white-space: nowrap;
+	}
+	.extension-updates:hover {
+		background: var(--gc-color-panel);
+	}
+</style>

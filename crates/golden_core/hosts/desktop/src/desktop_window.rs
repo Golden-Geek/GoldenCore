@@ -92,6 +92,9 @@ pub(super) fn run_tauri<R: Runtime>(
             workbench: external_url.clone(),
             operation: tokio::sync::Mutex::new(()),
         });
+    if let Some(config) = tauri_context.config().plugins.0.get("deep-link") {
+        builder = crate::extension_link::attach(builder, config, external_url.clone())?;
+    }
     if let Some(config) = updates {
         builder = desktop_update::attach(builder, config, &mut tauri_context, external_url.clone());
     }
@@ -169,6 +172,7 @@ pub(super) fn run_tauri<R: Runtime>(
             crate::desktop_commands::write_file_in_directory,
             extension_authoring::create_extension,
             extension_manager::manage_extensions,
+            crate::extension_link::take_extension_install_link,
             desktop_update::check_app_update,
             desktop_update::download_app_update,
             desktop_update::cancel_app_update_download,

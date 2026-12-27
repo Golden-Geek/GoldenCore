@@ -13,18 +13,38 @@ fn keys() -> Vec<[u8; 32]> {
 }
 
 fn envelope(sequence: u64, version: &str) -> Vec<u8> {
+    envelope_for_apps(sequence, version, None)
+}
+
+fn envelope_for_apps(sequence: u64, version: &str, apps: Option<&[&str]>) -> Vec<u8> {
     let a = package(version, true);
-    let payload = json!({
+    let mut payload = json!({
         "format":"golden.catalog/1","sequence":sequence,"publishedAt":10,"expiresAt":4102444800u64,
         "packages":[{"id":a.manifest().id,"publisher":"Studio","repository":GIT,"releases":[{
             "manifest":a.manifest(),"size":a.archive_bytes().len(),"withdrawn":false,"sha256":a.digest(),
             "url":format!("https://catalog.example.test/{version}.golden-extension")
         }]}]
-    })
-    .to_string();
+    });
+    if let Some(apps) = apps {
+        payload["packages"][0]["apps"] = json!(apps);
+    }
+    let payload = payload.to_string();
     serde_json::to_vec(&json!({"payload":STANDARD.encode(&payload),
         "signature":STANDARD.encode(signer().sign(payload.as_bytes()))}))
     .unwrap()
+}
+
+#[test]
+fn shared_catalog_discovery_filters_the_declared_application() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = runtime(&dir);
+    let registry = runtime.extension_registry();
+    let host = registry.description();
+    let mut other_host = host.clone();
+    other_host.id = "other".parse().unwrap();
+    let index = OfficialIndex::verify(&envelope_for_apps(1, "1.0.0", Some(&[host.id.as_str()])), &keys()).unwrap();
+    assert_eq!(index.listings(Some(host)).len(), 1);
+    assert!(index.listings(Some(&other_host)).is_empty());
 }
 
 #[tokio::test]
@@ -144,7 +164,7 @@ fn refreshed_catalog_serves_new_plans_but_keeps_existing_review_pinned() {
     assert_eq!(count, 1);
     *list.lock().unwrap() = envelope(3, "1.2.0");
     plans.refresh_with(&mut server.session(Default::default())).unwrap();
-    let Reply::OfficialCatalog { releases, .. } = plans.catalog() else {
+    let Reply::OfficialCatalog { releases, .. } = plans.catalog(None) else {
         panic!()
     };
     assert_eq!(releases[0].version.to_string(), "1.2.0");

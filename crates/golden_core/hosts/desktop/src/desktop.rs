@@ -193,7 +193,20 @@ where
 {
     let mut parsed = LaunchArgs::default();
 
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
+    if args
+        .peek()
+        .is_some_and(|argument| crate::extension_link::parse(argument.as_ref()).is_some())
+    {
+        args.next();
+        if args.peek().is_none() {
+            return Ok(parsed);
+        }
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "open extension links separately from command-line flags",
+        ));
+    }
     while let Some(arg) = args.next() {
         match arg.as_ref() {
             "--headless" => parsed.headless = true,

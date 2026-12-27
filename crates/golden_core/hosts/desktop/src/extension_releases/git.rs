@@ -145,6 +145,7 @@ impl ReleaseSession {
                     id: None,
                     dependencies: None,
                     manifest: None,
+                    apps: Vec::new(),
                 });
             }
             if count < PAGE_SIZE {
@@ -186,6 +187,7 @@ impl ReleaseSession {
                     id: Some(index.package.clone()),
                     dependencies: Some(row.dependencies),
                     manifest: None,
+                    apps: Vec::new(),
                 })
             })
             .collect()

@@ -10,9 +10,9 @@ use golden_engine::{
     application::ProductionRuntime,
     extensions::{
         ContractResult, Diagnostic, DiagnosticCode, DiagnosticPhase, ExtensionActivationReview, ExtensionListing,
-        ExtensionManagerReply as Reply, ExtensionManagerRequest as Request, ExtensionRepositoryUpdate,
-        ExtensionScreenshot, GitRepository, InstallProgress, InstallTarget, PackageArtifact, PackageId, PackagePath,
-        PackageSelection, PackageVersion, PermissionKind,
+        ExtensionManagerReply as Reply, ExtensionManagerRequest as Request, ExtensionRepositoryRelease,
+        ExtensionRepositoryUpdate, ExtensionScreenshot, GitRepository, InstallProgress, InstallTarget, PackageArtifact,
+        PackageId, PackagePath, PackageSelection, PackageVersion, PermissionKind,
     },
 };
 use image::{ImageFormat, ImageReader};
@@ -47,6 +47,7 @@ impl LocalExtensionManager {
         let plans = Installations::new(index);
         Self(Arc::new(move |task, observer| {
             let manager = runtime.extensions();
+            let registry = runtime.extension_registry();
             let status = |status| Reply::Status {
                 status: Box::new(status),
                 development: development
@@ -76,7 +77,7 @@ impl LocalExtensionManager {
                     if let Err(issue) = plans.refresh() {
                         eprintln!("Using the last verified extension catalog. {}", issue.message);
                     }
-                    plans.catalog()
+                    plans.catalog(Some(registry.description()))
                 }
                 Task::Manage(Request::PlanInstall { target, offline }) => {
                     plans.plan(&runtime, target, None, offline, observer)?
@@ -115,6 +116,20 @@ impl LocalExtensionManager {
                     false,
                     observer,
                 )?,
+                Task::Manage(Request::RepositoryReleases { url }) => {
+                    let url = parse_repository(&url)?;
+                    let releases = tokio::runtime::Handle::current()
+                        .block_on(async { ReleaseSession::new(Default::default())?.enumerate(&url).await })?;
+                    Reply::RepositoryReleases {
+                        releases: releases
+                            .iter()
+                            .map(|candidate| ExtensionRepositoryRelease {
+                                version: candidate.version().clone(),
+                                prerelease: candidate.is_prerelease(),
+                            })
+                            .collect(),
+                    }
+                }
                 Task::Manage(Request::DownloadRepositoryUpdate { package, version }) => plans.plan(
                     &runtime,
                     InstallTarget::Update {
@@ -128,7 +143,7 @@ impl LocalExtensionManager {
                 Task::Manage(Request::CheckRepositoryUpdates) => {
                     let issue = plans.refresh().err();
                     let current = manager.status();
-                    let official = plans.official_updates(&current);
+                    let official = plans.official_updates(&current, Some(registry.description()));
                     let repositories = current
                         .repositories
                         .into_iter()
@@ -390,6 +405,7 @@ pub(super) async fn manage_extensions<R: Runtime>(
         Request::Status
             | Request::Catalog
             | Request::OfficialCatalog
+            | Request::RepositoryReleases { .. }
             | Request::CheckRepositoryUpdates
             | Request::CancelPlan { .. }
     ) {

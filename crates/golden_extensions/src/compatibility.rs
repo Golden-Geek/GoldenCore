@@ -217,6 +217,32 @@ impl CompatibilityReport {
     }
 }
 
+impl PackageManifest {
+    /// Filters discovery using facts available before dependency resolution and archive download.
+    pub fn matches_catalog_host(&self, host: &HostDescription) -> bool {
+        self.sdk_abi == host.sdk_abi
+            && self.id.check_external(&host.id).is_ok()
+            && self
+                .requires
+                .iter()
+                .filter(|requirement| requirement.owner.is_none())
+                .all(|requirement| lookup(requirement, host, &BTreeMap::new()).is_ok())
+            && self
+                .contributes
+                .iter()
+                .filter(|contribution| contribution.gated_by.is_none())
+                .all(|contribution| {
+                    contribution
+                        .execution_class()
+                        .is_none_or(|class| host.classes.contains(&class))
+                })
+            && self
+                .publishes_services
+                .iter()
+                .all(|service| host.classes.contains(&service.execution.class()))
+    }
+}
+
 impl PackageArtifact {
     /// Compares the checked archive to offline inputs. This stage never loads
     /// behavior or helpers, and applies no changes to the store or host.

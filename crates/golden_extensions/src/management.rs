@@ -252,6 +252,9 @@ pub enum ExtensionManagerRequest {
     InstallFromRepository {
         url: String,
     },
+    RepositoryReleases {
+        url: String,
+    },
     CheckRepositoryUpdates,
     DownloadRepositoryUpdate {
         package: PackageId,
@@ -318,6 +321,14 @@ pub struct ExtensionRepositoryUpdate {
     pub version: PackageVersion,
 }
 
+/// A prebuilt release advertised by the selected repository.
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionRepositoryRelease {
+    pub version: PackageVersion,
+    pub prerelease: bool,
+}
+
 /// Reply from a local extension management operation.
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -352,6 +363,9 @@ pub enum ExtensionManagerReply {
     RepositoryUpdates {
         updates: Vec<ExtensionRepositoryUpdate>,
         diagnostics: Vec<Diagnostic>,
+    },
+    RepositoryReleases {
+        releases: Vec<ExtensionRepositoryRelease>,
     },
     Catalog {
         listings: Vec<ExtensionListing>,

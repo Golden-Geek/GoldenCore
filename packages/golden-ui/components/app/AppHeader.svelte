@@ -167,7 +167,7 @@
 	role="banner"
 	use:bindHeaderInteraction>
 	<div class="header-start">
-		<FileMenu {hasProjectSettings} checkUpdates={desktopUpdate?.openCheck} />
+		<FileMenu {hasProjectSettings} {session} checkUpdates={desktopUpdate?.openCheck} />
 		{#if session}<ExtensionCommands {session} />{/if}
 		{@render menus?.()}
 		{#if icon}<img class="app-icon" src={icon} alt="" draggable="false" />{/if}

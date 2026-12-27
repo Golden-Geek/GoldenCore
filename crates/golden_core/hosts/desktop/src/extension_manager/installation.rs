@@ -1,8 +1,8 @@
 use super::*;
 use crate::extension_releases::{DownloadLimits, DownloadProgress, OfficialIndex};
 use golden_engine::extensions::{
-    ExtensionStatus, InstallInput, InstallPlanPhase as Phase, InstallPlanRef, PackageApproval, WireCounter,
-    native_helper::NativeHelperTrust,
+    ExtensionStatus, HostDescription, InstallInput, InstallPlanPhase as Phase, InstallPlanRef, PackageApproval,
+    WireCounter, native_helper::NativeHelperTrust,
 };
 use golden_engine::extensions::{InstallRevision, PackageProfile};
 use std::{
@@ -76,16 +76,20 @@ impl Installations {
         tokio::runtime::Handle::current().block_on(catalog.refresh(session, now()))
     }
 
-    pub fn catalog(&self) -> Reply {
+    pub fn catalog(&self, host: Option<&HostDescription>) -> Reply {
         let index = self.catalog.as_ref().map(OfficialCatalog::snapshot);
         Reply::OfficialCatalog {
             configured: index.is_some(),
             fresh: index.as_ref().is_some_and(|index| index.is_fresh(now())),
-            releases: index.as_deref().map(OfficialIndex::listings).unwrap_or_default(),
+            releases: index.as_deref().map(|index| index.listings(host)).unwrap_or_default(),
         }
     }
 
-    pub fn official_updates(&self, current: &ExtensionStatus) -> Vec<ExtensionRepositoryUpdate> {
+    pub fn official_updates(
+        &self,
+        current: &ExtensionStatus,
+        host: Option<&HostDescription>,
+    ) -> Vec<ExtensionRepositoryUpdate> {
         let index = self.catalog.as_ref().map(OfficialCatalog::snapshot);
         current
             .locked
@@ -98,7 +102,9 @@ impl Installations {
                     return None;
                 }
                 let (_, releases) = index.as_ref()?.lookup(package)?;
-                let latest = releases.iter().find(|r| !r.is_prerelease())?;
+                let latest = releases
+                    .iter()
+                    .find(|r| !r.is_prerelease() && host.is_none_or(|host| r.matches_host(host)))?;
                 latest
                     .version()
                     .version()

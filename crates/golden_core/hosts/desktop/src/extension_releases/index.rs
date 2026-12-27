@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use golden_engine::extensions::{
-    ContentDigest, ContractResult, DiagnosticCode, GitRepository, PackageId, PackageManifest, PackageProvenance,
+    ContentDigest, ContractResult, DiagnosticCode, GitRepository, HostDescription, Namespace, PackageId,
+    PackageManifest, PackageProvenance,
 };
 use reqwest::Url;
 use ring::signature::{ED25519, UnparsedPublicKey};
@@ -36,6 +37,8 @@ struct Registration {
     id: PackageId,
     publisher: String,
     repository: GitRepository,
+    #[serde(default)]
+    apps: Vec<Namespace>,
     releases: Vec<Release>,
 }
 
@@ -61,13 +64,16 @@ pub struct OfficialIndex {
 }
 
 impl OfficialIndex {
-    pub(crate) fn listings(&self) -> Vec<golden_engine::extensions::OfficialRelease> {
+    pub(crate) fn listings(&self, host: Option<&HostDescription>) -> Vec<golden_engine::extensions::OfficialRelease> {
         let mut releases = Vec::new();
         for (origin, candidates) in self.packages.values() {
             let PackageProvenance::Official { publisher, .. } = origin else {
                 continue;
             };
             for candidate in candidates {
+                if host.is_some_and(|host| !candidate.matches_host(host)) {
+                    continue;
+                }
                 let Some(manifest) = candidate.manifest() else { continue };
                 releases.push(golden_engine::extensions::OfficialRelease {
                     package: manifest.id.clone(),
@@ -138,13 +144,14 @@ impl OfficialIndex {
                 candidates.push(Candidate {
                     provenance: provenance.clone(),
                     version: release.manifest.version.clone(),
-                    prerelease: false,
+                    prerelease: !release.manifest.version.version().pre.is_empty(),
                     url: Url::parse(&release.url).map_err(|_| invalid("Invalid official archive URL."))?,
                     size: release.size,
                     digest: Some(release.sha256),
                     id: Some(package.id.clone()),
                     dependencies: None,
                     manifest: Some(Box::new(release.manifest)),
+                    apps: package.apps.clone(),
                 });
             }
             order(&mut candidates)?;

@@ -297,7 +297,7 @@ fn repair_reopens_the_lock_update_respects_consumers_and_promotion_protects_a_de
     let restored = apply(repair);
     assert!(archive.exists());
     assert_eq!(store.profile().unwrap(), before);
-    let offered = new.official_updates(&restored);
+    let offered = new.official_updates(&restored, None);
     assert_eq!(offered[0].version.to_string(), "2.0.0");
     let issue = stage(
         &new,
@@ -369,7 +369,7 @@ fn three_sources_share_review_and_only_exact_consent_publishes_the_graph() {
         configured: true,
         fresh: true,
         releases,
-    } = plans.catalog()
+    } = plans.catalog(None)
     else {
         panic!()
     };
