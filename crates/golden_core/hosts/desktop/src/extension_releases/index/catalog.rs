@@ -1,4 +1,5 @@
 use super::{ContractResult, DiagnosticCode, MAX_METADATA, OfficialIndex, ReleaseSession, Url, command_error};
+use golden_engine::extensions::LocalId;
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -17,6 +18,7 @@ pub struct OfficialCatalog {
 struct Source {
     endpoint: Url,
     keys: Vec<[u8; 32]>,
+    cache_namespace: Option<LocalId>,
     cache: Option<PathBuf>,
     checked: tokio::sync::Mutex<Option<Instant>>,
 }
@@ -38,17 +40,31 @@ impl OfficialCatalog {
         catalog.source = Some(Source {
             endpoint,
             keys,
+            cache_namespace: None,
             cache: None,
             checked: Default::default(),
         });
         Ok(catalog)
     }
 
+    /// Keep a new publication stream separate from previously configured feeds.
+    /// Set this before opening the cache directory.
+    pub fn with_cache_namespace(mut self, namespace: LocalId) -> Self {
+        if let Some(source) = &mut self.source {
+            source.cache_namespace = Some(namespace);
+        }
+        self
+    }
+
     /// Reverify the local envelope against this build's trust roots and seed
     /// floor. Expired snapshots remain available for offline use.
     pub fn with_cache_dir(mut self, directory: &Path) -> Self {
         if let Some(source) = &mut self.source {
-            let path = directory.join("extension-catalog-v1.json");
+            let filename = source.cache_namespace.as_ref().map_or_else(
+                || "extension-catalog-v1.json".to_owned(),
+                |namespace| format!("extension-catalog-{namespace}-v1.json"),
+            );
+            let path = directory.join(filename);
             let current = self.current.get_mut().expect("catalog poisoned");
             if let Ok(Some(index)) = source.read(&path)
                 && current.check_successor(&index).is_ok()

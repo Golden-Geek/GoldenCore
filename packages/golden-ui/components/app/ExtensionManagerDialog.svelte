@@ -48,7 +48,7 @@
 
 	const { close, installLink, consumeInstallLink, updates, onUpdates }: {
 		close: () => void;
-		installLink?: Extract<InstallTarget, {kind: 'git'}> | null;
+		installLink?: Extract<InstallTarget, { kind: 'git' | 'official' }> | null;
 		consumeInstallLink?: () => void;
 		updates?: ExtensionRepositoryUpdate[];
 		onUpdates?: (updates: ExtensionRepositoryUpdate[], diagnostics: Diagnostic[]) => void;
@@ -116,9 +116,10 @@
 
 	$effect(() => {
 		if (!installLink || busy || reviewing) return;
-		const { url, version } = installLink;
+		const target = installLink;
 		consumeInstallLink?.();
-		openRepository(url, version);
+		if (target.kind === 'git') openRepository(target.url, target.version);
+		else install(target);
 	});
 
 	const invokeManager = (request: ExtensionManagerRequest) =>

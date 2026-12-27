@@ -47,6 +47,22 @@ fn shared_catalog_discovery_filters_the_declared_application() {
     assert!(index.listings(Some(&other_host)).is_empty());
 }
 
+#[test]
+fn publication_streams_keep_separate_sequence_floors() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("extension-catalog-v1.json"), envelope(8, "2.0.0")).unwrap();
+    fs::write(
+        dir.path().join("extension-catalog-library-v1.json"),
+        envelope(4, "1.1.0"),
+    )
+    .unwrap();
+    let catalog = OfficialCatalog::new(ENDPOINT.parse().unwrap(), keys(), &envelope(3, "1.0.0"))
+        .unwrap()
+        .with_cache_namespace("library".parse().unwrap())
+        .with_cache_dir(dir.path());
+    assert_eq!(catalog.snapshot().sequence(), 4);
+}
+
 #[tokio::test]
 async fn cache_checks_seed_disk_and_live_revisions_before_replacement() {
     let dir = tempfile::tempdir().unwrap();

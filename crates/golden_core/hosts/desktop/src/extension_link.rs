@@ -25,6 +25,7 @@ pub(crate) fn parse(text: &str) -> Option<InstallTarget> {
         return None;
     }
     let mut repository = None;
+    let mut package = None;
     let mut version = None;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
@@ -33,14 +34,16 @@ pub(crate) fn parse(text: &str) -> Option<InstallTarget> {
                 source.github()?;
                 repository = Some(source);
             }
+            "package" if package.is_none() => package = Some(value.parse().ok()?),
             "version" if version.is_none() => version = Some(value.parse().ok()?),
             _ => return None,
         }
     }
-    Some(InstallTarget::Git {
-        url: repository?,
-        version,
-    })
+    match (repository, package) {
+        (Some(url), None) => Some(InstallTarget::Git { url, version }),
+        (None, Some(package)) => Some(InstallTarget::Official { package, version }),
+        _ => None,
+    }
 }
 
 struct Requests {

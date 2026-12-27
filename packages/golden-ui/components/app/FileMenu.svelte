@@ -34,7 +34,7 @@
 	let uploadInputElement: HTMLInputElement | null = $state(null);
 	let createExtensionOpen = $state(false);
 	let extensionManagerOpen = $state(false);
-	let installLink = $state<Extract<InstallTarget, {kind: 'git'}> | null>(null);
+	let installLink = $state<Extract<InstallTarget, { kind: 'git' | 'official' }> | null>(null);
 	let extensionUpdates = $state<ExtensionRepositoryUpdate[]>([]);
 	let checkingExtensions = false;
 	let disposed = false;
@@ -87,7 +87,7 @@
 		if (!hasDesktopDialogs) return;
 		const receive = async () => {
 			const link = await invoke<InstallTarget | null>('take_extension_install_link');
-			if (!disposed && link?.kind === 'git') {
+			if (!disposed && (link?.kind === 'git' || link?.kind === 'official')) {
 				installLink = link;
 				extensionManagerOpen = true;
 			}
