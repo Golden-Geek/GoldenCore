@@ -21,6 +21,7 @@ pub struct WindowOutputs {
 #[derive(Default)]
 struct Registry {
     instance: wgpu::Instance,
+    display_bound: bool,
     outputs: Mutex<HashMap<OutputId, Arc<Endpoint>>>,
 }
 
@@ -48,6 +49,19 @@ pub(super) struct Endpoint {
 }
 
 impl WindowOutputs {
+    /// Create a registry on a desktop display connection. Every attached window must
+    /// belong to this display.
+    pub fn with_display(display: impl wgpu::rwh::HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static) -> Self {
+        let descriptor = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display));
+        Self {
+            inner: Arc::new(Registry {
+                instance: wgpu::Instance::new(descriptor),
+                display_bound: true,
+                outputs: Mutex::default(),
+            }),
+        }
+    }
+
     /// Create a surface on the desktop UI thread. The window owner must retain its native
     /// window until `on_retired`; the callback also runs on startup failure. `on_activate`
     /// makes the window visible on its first admitted frame.
@@ -66,10 +80,17 @@ impl WindowOutputs {
         let wayland = window
             .window_handle()
             .is_ok_and(|handle| matches!(handle.as_raw(), wgpu::rwh::RawWindowHandle::Wayland(_)));
+        // Use the registry's display for all its windows. On X11 a windowing library can
+        // return another connection to the same server when asked for its display handle.
+        let target = if self.inner.display_bound {
+            wgpu::SurfaceTarget::Window(Box::new(window))
+        } else {
+            wgpu::SurfaceTarget::DisplayAndWindow(Box::new(window))
+        };
         let surface = self
             .inner
             .instance
-            .create_surface(wgpu::SurfaceTarget::DisplayAndWindow(Box::new(window)))
+            .create_surface(target)
             .map_err(|error| error.to_string())?;
         let mut outputs = self.inner.outputs.lock().expect("Golden Video window outputs poisoned");
         if outputs.len() >= 32 || outputs.contains_key(&id) {
