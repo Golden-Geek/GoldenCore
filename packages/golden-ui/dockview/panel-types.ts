@@ -1,6 +1,8 @@
 import type { Component } from 'svelte';
 import type { DockviewPanelRenderer } from 'dockview-core';
 import type { PanelContentBinding } from './panel-content-binding';
+import type { ExtensionViewDescriptor } from '../generated/extension_contracts/ExtensionViewDescriptor';
+import type { UiNodeDto } from '../types';
 
 export type PanelParams = Record<string, unknown>;
 export type PanelDockDirection = 'within' | 'left' | 'right' | 'above' | 'below';
@@ -59,9 +61,9 @@ export interface UserPanelDefinition {
 
 export type UserPanelDefinitionMap = Record<string, UserPanelDefinition | PanelComponent>;
 
-/** Add-menu presentation keyed by panel type. */
+/** Add-menu presentation keyed by panel type. Hidden panels can still be opened by ID or restored. */
 export type PanelMenuOverrides = Readonly<
-	Partial<Record<string, Partial<Pick<PanelDefinition, 'title' | 'category'>>>>
+	Partial<Record<string, Partial<Pick<PanelDefinition, 'title' | 'category'> & { hidden: boolean }>>>
 >;
 
 export interface PanelSpawnPosition {
@@ -86,6 +88,12 @@ export interface PanelSpawnRequest {
 	inactive?: boolean;
 }
 
+/** Resolve a package view to an app-owned panel. An omitted request uses the standard extension panel. */
+export type ExtensionPanelResolver = (
+	view: ExtensionViewDescriptor,
+	target?: UiNodeDto
+) => PanelSpawnRequest | undefined;
+
 export interface PanelQuery {
 	panelId?: string;
 	panelType?: string;
@@ -108,4 +116,5 @@ export interface PanelController {
 	getPanelById: (panelId: string) => PanelHandle | null;
 	getPanelByType: (panelType: string) => PanelHandle | null;
 	showPanel: (request: PanelSpawnRequest) => PanelHandle | null;
+	resolveExtensionPanel?: ExtensionPanelResolver;
 }

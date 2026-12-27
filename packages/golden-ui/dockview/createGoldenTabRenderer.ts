@@ -2,8 +2,13 @@ import type { DockviewIDisposable, ITabRenderer, TabPartInitParameters } from 'd
 import { PanelContentBindings, type PanelContentBinding } from './panel-content-binding';
 import './panel-content-binding.css';
 
+export type ObserveTabIcon = (
+	panel: TabPartInitParameters,
+	update: (source: string | undefined) => void
+) => () => void;
+
 export const createGoldenTabRenderer = (
-	iconForType: (type: string) => string | undefined = () => undefined,
+	observeIcon: ObserveTabIcon,
 	bindings = new PanelContentBindings()
 ): ITabRenderer => {
 	const element = document.createElement('div');
@@ -11,6 +16,17 @@ export const createGoldenTabRenderer = (
 
 	const label = document.createElement('span');
 	label.className = 'gc-dv-tab-label';
+
+	const icon = document.createElement('img');
+	icon.className = 'gc-dv-tab-icon';
+	icon.alt = '';
+	icon.draggable = false;
+	Object.assign(icon.style, {
+		width: '1em',
+		height: '1em',
+		objectFit: 'contain',
+		flex: '0 0 auto'
+	});
 
 	const closeButton = document.createElement('button');
 	closeButton.type = 'button';
@@ -42,21 +58,14 @@ export const createGoldenTabRenderer = (
 			label.textContent = parameters.title;
 			element.dataset.contentPanelId = parameters.api.id;
 			element.dataset.panelType = parameters.api.component;
-			const source = iconForType(parameters.api.component);
-			if (source) {
-				const icon = document.createElement('img');
-				icon.className = 'gc-dv-tab-icon';
-				icon.src = source;
-				icon.alt = '';
-				icon.draggable = false;
-				Object.assign(icon.style, {
-					width: '1em',
-					height: '1em',
-					objectFit: 'contain',
-					flex: '0 0 auto'
-				});
+			const stopIcon = observeIcon(parameters, (source) => {
+				if (!source) {
+					icon.remove();
+					return;
+				}
+				if (icon.getAttribute('src') !== source) icon.src = source;
 				element.insertBefore(icon, label);
-			}
+			});
 
 			const onTitleChange = parameters.api.onDidTitleChange((event) => {
 				label.textContent = event.title;
@@ -88,6 +97,7 @@ export const createGoldenTabRenderer = (
 				{
 					dispose: () => {
 						unsubscribe();
+						stopIcon();
 						lockButton.removeEventListener('click', toggle);
 						lockButton.removeEventListener('mousedown', stopMouseDown);
 						closeButton.removeEventListener('click', onClick);

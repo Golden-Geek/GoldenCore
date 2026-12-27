@@ -67,6 +67,7 @@
 			append({
 				id: `extension-view:${view.id}`,
 				label: view.label,
+				icon: view.icon,
 				action: () => onAddExtensionView(view)
 			}, view.category?.trim() || 'Extensions');
 		}

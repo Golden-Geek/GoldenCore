@@ -6,10 +6,11 @@ use serde_json::Value;
 
 use super::TEXTURE_NAMES;
 use crate::shader::stages::{Dimension, FragmentInput, ScalarInput, Stage};
-use crate::shader::{CompileError, FragmentUniform, TEMPORARY_BUFFERS, TEXTURE_INPUTS, UniformValue};
+use crate::shader::{CompileError, FragmentUniform, MAX_SOURCE_BYTES, TEMPORARY_BUFFERS, TEXTURE_INPUTS, UniformValue};
 
 const MAX_INPUTS: usize = 64;
 const MAX_PASSES: usize = 8;
+const VERTEX_MARKER: &str = "// @isf-vertex";
 
 #[derive(Deserialize)]
 struct Header {
@@ -108,16 +109,69 @@ enum InputType {
 #[cfg_attr(not(all(windows, feature = "d3d11")), allow(dead_code))]
 pub(super) struct IsfSource<'a> {
     pub body: &'a str,
+    pub vertex: Option<&'a str>,
     pub aliases: String,
     pub stages: Vec<Stage>,
     pub uniforms: Vec<FragmentUniform>,
 }
 
+pub(in crate::shader) fn metadata(mut source: &str) -> Result<(&str, &str), CompileError> {
+    loop {
+        source = source.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if source.starts_with("//") || source.starts_with("#version ") || source.starts_with("#version\t") {
+            if let Some((_, rest)) = source.split_once('\n') {
+                source = rest;
+                continue;
+            }
+        } else if let Some((comment, rest)) = source.strip_prefix("/*").and_then(|s| s.split_once("*/")) {
+            if comment.trim_start().starts_with('{') {
+                return Ok((comment, rest));
+            }
+            source = rest;
+            continue;
+        }
+        return Err(invalid(
+            "ISF source is missing its JSON metadata comment before the shader code",
+        ));
+    }
+}
+
+fn split_vertex(source: &str) -> (&str, Option<&str>) {
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        if line.trim_end() == VERTEX_MARKER {
+            return (&source[..offset], Some(&source[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    (source, None)
+}
+
+pub(in crate::shader) fn embed_vertex(fragment: &str, vertex: &str) -> Result<String, CompileError> {
+    if fragment.len().saturating_add(vertex.len()) > MAX_SOURCE_BYTES {
+        return Err(CompileError::Size);
+    }
+    let (_, body) = metadata(fragment)?;
+    if split_vertex(body).1.is_some() {
+        return Err(invalid("ISF fragment already contains embedded vertex source"));
+    }
+    let vertex = vertex.trim();
+    let default = ["voidmain(){isf_vertShaderInit();}", "voidmain(){vv_vertShaderInit();}"]
+        .iter()
+        .any(|stub| vertex.chars().filter(|c| !c.is_whitespace()).eq(stub.chars()));
+    if vertex.is_empty() || default {
+        return Ok(fragment.to_owned());
+    }
+    let combined = format!("{fragment}\n\n{VERTEX_MARKER}\n{vertex}\n");
+    if combined.len() > MAX_SOURCE_BYTES {
+        return Err(CompileError::Size);
+    }
+    Ok(combined)
+}
+
 pub(super) fn source(source: &str) -> Result<IsfSource<'_>, CompileError> {
-    let (json, body) = source
-        .strip_prefix("/*")
-        .and_then(|comment| comment.split_once("*/"))
-        .ok_or_else(|| invalid("ISF source must begin with its JSON metadata comment"))?;
+    let (json, body) = metadata(source)?;
+    let (body, vertex) = split_vertex(body);
     let header =
         serde_json::from_str::<Header>(json).map_err(|error| invalid(format!("Invalid ISF metadata: {error}")))?;
     if header.passes.len() > MAX_PASSES {
@@ -168,6 +222,7 @@ pub(super) fn source(source: &str) -> Result<IsfSource<'_>, CompileError> {
     };
     Ok(IsfSource {
         body,
+        vertex,
         aliases: declarations,
         stages,
         uniforms,
@@ -270,8 +325,8 @@ impl Input {
                 let boolean = match raw {
                     None => false,
                     Some(Value::Bool(boolean)) => *boolean,
-                    Some(Value::Number(number)) if number.as_i64() == Some(0) => false,
-                    Some(Value::Number(number)) if number.as_i64() == Some(1) => true,
+                    Some(Value::Number(number)) if number.as_f64() == Some(0.0) => false,
+                    Some(Value::Number(number)) if number.as_f64() == Some(1.0) => true,
                     _ => return Err(self.invalid_value()),
                 };
                 UniformValue::Bool(boolean)

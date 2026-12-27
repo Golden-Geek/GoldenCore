@@ -216,6 +216,7 @@ export type {
 	PanelRenderPolicy,
 	PanelSpawnPosition,
 	PanelSpawnRequest,
+	ExtensionPanelResolver,
 	PanelState,
 	UserPanelDefinition,
 	UserPanelDefinitionMap

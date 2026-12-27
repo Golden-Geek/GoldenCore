@@ -121,6 +121,28 @@ html {
 
 /* COMMON */
 
+.gc-panel-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 0.35rem;
+	box-sizing: border-box;
+}
+
+.gc-panel-toolbar > :is(input[type='search'], select) {
+	min-inline-size: 0;
+	box-sizing: border-box;
+}
+
+.gc-panel-toolbar > input[type='search'] {
+	flex: 1 1 auto;
+	padding: 0.25rem;
+}
+
+.gc-panel-toolbar > select {
+	padding-block: 0.25rem;
+	padding-inline-start: 0.25rem;
+}
+
 button {
 	font-family: var(--gc-font-sans);
 	background: transparent;

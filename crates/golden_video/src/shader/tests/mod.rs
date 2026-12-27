@@ -123,6 +123,148 @@ fn shadertoy_json_discovers_common_and_per_pass_uniforms_once() {
 }
 
 #[test]
+fn shadertoy_frame_uniforms_and_lod_compile_with_editable_inputs() {
+    let source = r#"
+        #ifdef GL_ES
+        precision highp float;
+        #endif
+        uniform vec4 iMouse, iDate;
+        uniform float iTime, iTimeDelta, iFrameRate, iSampleRate, iChannelTime[4];
+        uniform vec3 iResolution, iChannelResolution[4];
+        uniform int iFrame;
+        #define sourceImage iTexture2
+        vec4 sampleMedia(sampler2D image, vec2 uv) { return textureLod(image, uv, 1.0); }
+        void mainImage(out vec4 c, in vec2 p) {
+            vec2 uv = (p + iMouse.xy + iMouse.zw) / iResolution.xy;
+            c = sampleMedia(sourceImage, uv) * (iChannelResolution[2].x + iDate.w
+                + iTime + iTimeDelta + iFrameRate + float(iFrame) + iChannelTime[2] + iSampleRate);
+        }
+    "#;
+    let effect = FragmentEffect::compile(FragmentFormat::ShaderToy, source).unwrap();
+    assert_eq!(
+        effect
+            .uniform_layout()
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect::<Vec<_>>(),
+        ["pointerPosition", "pointerOrigin", "pointerState"],
+    );
+    assert_eq!(
+        super::inspect_texture_inputs(FragmentFormat::ShaderToy, source).unwrap(),
+        [None, None, Some("iChannel2".into()), None],
+    );
+}
+
+#[test]
+fn fragcoord_binds_named_samplers_alongside_explicit_channels() {
+    let source = r#"// GLSL export
+        #version 300 es
+        precision mediump float;
+        uniform sampler2D inputImage, overlayImage;
+        uniform highp sampler2D iChannel0;
+        uniform vec2 u_mouse;
+        layout(location = 0) out highp vec4 resultColor;
+        vec4 sampleMedia(sampler2D image, vec2 uv) { return textureLod(image, uv, 0.0); }
+        void main() {
+            vec2 uv = (gl_FragCoord.xy + u_mouse) / u_resolution;
+            resultColor = sampleMedia(inputImage, uv) + sampleMedia(overlayImage, uv)
+                + texture(iChannel0, uv);
+        }
+    "#;
+    let program = FragmentProgram::compile(FragmentFormat::FragCoord, source).unwrap();
+    assert_eq!(program.sampled_inputs(), [true, true, true, false]);
+    assert_eq!(program.uniforms().len(), 3);
+    assert_eq!(
+        super::inspect_texture_inputs(FragmentFormat::FragCoord, source).unwrap(),
+        [
+            Some("iChannel0".into()),
+            Some("inputImage".into()),
+            Some("overlayImage".into()),
+            None
+        ],
+    );
+    let excess = "uniform sampler2D a, b, c, d, e; void main() { fragColor = vec4(0.0); }";
+    assert!(FragmentProgram::compile(FragmentFormat::FragCoord, excess).is_err());
+}
+
+#[test]
+fn editable_shadertoy_glsl_preserves_common_code_and_pass_wiring() {
+    let json = serde_json::json!({"Shader": {"renderpass": [
+        {"type": "common", "code": "vec4 shade() { return vec4(1.0); }"},
+        {"type": "buffer", "name": "Buffer A", "code": "void mainImage(out vec4 c, in vec2 p) { c = shade(); }",
+            "outputs": [{"id": 8}]},
+        {"type": "image", "code": "void mainImage(out vec4 c, in vec2 p) { c = textureLod(iChannel0, p, 0.0); }",
+            "inputs": [{"ctype": "buffer", "id": 8, "channel": 0}, {"ctype": "texture", "channel": 2}]}
+    ]}});
+    let source = super::shader_toy_glsl(&json.to_string()).unwrap();
+    assert!(source.contains("\nvec4 shade()"));
+    let effect = FragmentEffect::compile(FragmentFormat::ShaderToy, &source).unwrap();
+    let output = TextureDescriptor {
+        extent: Extent2D::new(4, 4).unwrap(),
+        format: PixelFormat::Rgba8Unorm,
+        alpha_mode: AlphaMode::Premultiplied,
+        color_encoding: ColorEncoding::Linear,
+    };
+    let stages = effect.stage_layout(output).unwrap();
+    assert_eq!(stages.len(), 2);
+    assert_eq!(stages[1].inputs[0], Some(FragmentInput::EarlierPass(0)));
+    assert_eq!(
+        super::inspect_texture_inputs(FragmentFormat::ShaderToy, &source).unwrap(),
+        [None, None, Some("iChannel2".into()), None],
+    );
+}
+
+#[test]
+fn shadertoy_links_renamed_and_unnamed_buffers_by_output_id() {
+    let document = serde_json::json!({"renderpass": [
+        {"type": "buffer", "name": "Second simulation", "outputs": [{"id": 258}],
+         "inputs": [{"ctype": "buffer", "channel": 1, "id": 257}],
+         "code": "void mainImage(out vec4 c, in vec2 p) { c = inspectBuffer(iChannel1); }"},
+        {"type": "common",
+         "code": "vec4 inspectBuffer(sampler2D image) { return textureLod(image, vec2(0.5), 1.0); }"},
+        {"type": "buffer", "outputs": [{"id": 257}],
+         "inputs": [{"ctype": "buffer", "channel": 2, "id": 258}],
+         "code": "void mainImage(out vec4 c, in vec2 p) { c = inspectBuffer(iChannel2); }"},
+        {"type": "buffer", "name": "Local-only buffer", "outputs": [{"id": "aux"}],
+         "code": "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0); }"},
+        {"type": "image", "inputs": [
+            {"ctype": "buffer", "channel": 0, "id": 258}, {"ctype": "buffer", "channel": 3, "id": "aux"}
+         ], "code": "void mainImage(out vec4 c, in vec2 p) { c = inspectBuffer(iChannel0) + inspectBuffer(iChannel3); }"}
+    ]})
+    .to_string();
+    let texture = TextureDescriptor {
+        extent: Extent2D::new(4, 4).unwrap(),
+        format: PixelFormat::Rgba8Unorm,
+        color_encoding: ColorEncoding::Linear,
+        alpha_mode: AlphaMode::Premultiplied,
+    };
+    for source in [&document, &super::shader_toy_glsl(&document).unwrap()] {
+        let effect = FragmentEffect::compile(FragmentFormat::ShaderToy, source).unwrap();
+        let stages = effect.stage_layout(texture).unwrap();
+        assert_eq!(stages.len(), 4);
+        assert_eq!(stages[0].inputs[2], Some(FragmentInput::PreviousFrame(1)));
+        assert_eq!(stages[1].inputs[1], Some(FragmentInput::EarlierPass(0)));
+        assert_eq!(stages[3].inputs[0], Some(FragmentInput::EarlierPass(1)));
+        assert_eq!(stages[3].inputs[3], Some(FragmentInput::EarlierPass(2)));
+        assert_eq!(stages[3].program.sampled_inputs(), [true, false, false, true]);
+    }
+}
+
+#[test]
+fn shadertoy_compiles_constant_mix_and_runtime_inverse_without_replacing_runtime_mix() {
+    let source = r#"
+        #define COLOR(t) mix(vec2(0.0, 0.25), vec2(1.0, 0.75), (t))
+        const vec2 color = COLOR(0.5);
+        void mainImage(out vec4 c, in vec2 p) {
+            mat2 transform = mat2(1.0, 0.25, 0.0, 1.0 + p.x);
+            vec2 result = inverse(transform) * color;
+            c = vec4(mix(result, color, bvec2(false, true)), 0.0, 1.0);
+        }
+    "#;
+    FragmentProgram::compile(FragmentFormat::ShaderToy, source).unwrap();
+}
+
+#[test]
 fn rejects_unsupported_isf_passes_and_resources_explicitly() {
     for (header, diagnostic) in [
         (r#"{"PASSES":[{"PERSISTENT":true}]}"#, "requires a TARGET"),
@@ -348,5 +490,75 @@ fn glsl_functions_emit_resource_free_hlsl_and_keep_the_wrapper_callable() {
     );
     assert!(
         crate::shader::lower_glsl_functions_hlsl("float f(float x) { while (x > 0) { x -= 1; } return x; }").is_err()
+    );
+}
+#[test]
+fn isf_accepts_a_commented_preamble_and_keeps_real_metadata_errors() {
+    let source = "\u{feff}\n// Shader name\r\n/* license */\n#version 120\n\
+                  /*{\"INPUTS\":[{\"NAME\":\"amount\",\"TYPE\":\"float\",\"DEFAULT\":0.75}]}*/\n\
+                  void main() { gl_FragColor = vec4(amount); }";
+    let program = FragmentProgram::compile(FragmentFormat::Isf, source).unwrap();
+    assert_eq!(program.uniforms()[0].default, super::UniformValue::Float(0.75));
+    assert!(
+        inspect_uniforms(FragmentFormat::Isf, "// Only a comment\nvoid main() {}")
+            .unwrap_err()
+            .to_string()
+            .contains("missing its JSON metadata")
+    );
+    assert!(
+        inspect_uniforms(FragmentFormat::Isf, "/* license */\n/*{broken}*/\nvoid main() {}")
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid ISF metadata")
+    );
+}
+
+#[test]
+fn isf_accepts_numeric_boolean_defaults_and_shader_macros_over_authored_inputs() {
+    let source = r#"
+        /*{"INPUTS":[{"NAME":"speed","TYPE":"float","DEFAULT":0.5},
+                     {"NAME":"invert","TYPE":"bool","DEFAULT":1.0}]}*/
+        #define speed speed*1.1
+        void main() { gl_FragColor = vec4(invert ? speed : 0.0); }
+    "#;
+    let program = FragmentProgram::compile(FragmentFormat::Isf, source).unwrap();
+    assert_eq!(program.uniforms()[1].default, super::UniformValue::Bool(true));
+    assert!(inspect_uniforms(FragmentFormat::Isf, &source.replace("1.0", "0.5")).is_err());
+}
+
+#[test]
+fn isf_vertex_is_optional_and_reports_mismatched_varyings() {
+    let fragment = "/*{}*/\nvoid main() { gl_FragColor = vec4(1.0); }";
+    for default in [
+        "",
+        "void main() { isf_vertShaderInit(); }",
+        "void main() { vv_vertShaderInit(); }",
+    ] {
+        assert_eq!(super::embed_isf_vertex(fragment, default).unwrap(), fragment);
+    }
+
+    let fragment = "/*{}*/\nvarying vec2 position;\nvoid main() { gl_FragColor = vec4(position, 0.0, 1.0); }";
+    let linked = super::embed_isf_vertex(
+        fragment,
+        "varying vec2 position;\nvoid main() { isf_vertShaderInit(); position = isf_FragNormCoord; }",
+    )
+    .unwrap();
+    assert!(
+        FragmentProgram::compile(FragmentFormat::Isf, &linked)
+            .unwrap()
+            .vertex_bytecode()
+            .unwrap()
+            .starts_with(b"DXBC")
+    );
+    let code = super::embed_isf_vertex(
+        fragment,
+        "varying vec3 position;\nvoid main() { isf_vertShaderInit(); position = vec3(1.0); }",
+    )
+    .unwrap();
+    assert!(
+        FragmentProgram::compile(FragmentFormat::Isf, &code)
+            .unwrap_err()
+            .to_string()
+            .contains("varying 'position' must match")
     );
 }

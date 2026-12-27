@@ -22,12 +22,13 @@ impl FragmentEffect {
             return Err(CompileError::Size);
         }
         let effect = uuid::Uuid::new_v4();
-        let stages: Box<[_]> = if format == FragmentFormat::ShaderToy && source.starts_with(['{', '[']) {
+        let stages: Box<[_]> = if format == FragmentFormat::ShaderToy && adapter::shadertoy::structured(source) {
             adapter::shadertoy::parse(source)?
                 .into_iter()
                 .map(|(code, layout)| {
                     let buffers = adapter::ShaderToyBuffers {
                         raw_output: layout.float,
+                        timed_inputs: layout.timed_inputs,
                         raw_inputs: std::array::from_fn(|index| {
                             matches!(
                                 layout.inputs[index],
@@ -37,14 +38,20 @@ impl FragmentEffect {
                     };
                     let adapted = adapter::fragment_source_with_buffers(format, &code, buffers)?;
                     Ok((
-                        FragmentProgram::compile_source(&adapted.glsl, effect, buffers, adapted.uniforms)?,
+                        FragmentProgram::compile_source(&adapted.glsl, None, effect, buffers, adapted.uniforms)?,
                         layout,
                     ))
                 })
                 .collect::<Result<_, CompileError>>()?
         } else {
             let adapted = adapter::fragment_source(format, source)?;
-            let program = FragmentProgram::compile_source(&adapted.glsl, effect, Default::default(), adapted.uniforms)?;
+            let program = FragmentProgram::compile_source(
+                &adapted.glsl,
+                adapted.vertex.as_deref(),
+                effect,
+                Default::default(),
+                adapted.uniforms,
+            )?;
             adapted
                 .stages
                 .into_iter()

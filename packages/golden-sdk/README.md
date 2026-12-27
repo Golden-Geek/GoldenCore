@@ -23,6 +23,10 @@ value and return a proposal. The host checks and applies any resulting edits.
 Set `description` to plain text explaining what the package does and where to
 use it. Manage Extensions shows it alongside the package's declared capabilities.
 For a searchable card, add optional `presentation` metadata to `defineExtension`.
+Published views also use the package's `presentation.icon` in the workbench.
+Set a distinct view `label` and use `category` to place it in the panel picker.
+An optional `hostPanel` requests an application-owned panel capability. Follow
+the application's authoring guide for supported values.
 The card uses a short summary and author name, with the description and package
 ID as fallbacks. The manager searches names, IDs, authors, tags, summaries, and
 full descriptions together.

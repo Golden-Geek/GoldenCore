@@ -36,6 +36,8 @@ pub(super) struct Stage {
     pub(super) size: [Option<Dimension>; 2],
     pub(super) float: bool,
     pub(super) inputs: [Option<FragmentInput>; TEXTURE_BINDINGS],
+    pub(super) timed_inputs: [bool; TEXTURE_INPUTS],
+    pub(super) external_inputs: [bool; TEXTURE_INPUTS],
 }
 
 impl Default for Stage {
@@ -44,6 +46,8 @@ impl Default for Stage {
             size: [None, None],
             float: false,
             inputs: std::array::from_fn(|index| (index < TEXTURE_INPUTS).then_some(FragmentInput::Media(index as u8))),
+            timed_inputs: [false; TEXTURE_INPUTS],
+            external_inputs: [false; TEXTURE_INPUTS],
         }
     }
 }

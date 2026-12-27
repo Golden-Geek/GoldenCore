@@ -7,6 +7,7 @@
 	import { appState } from '../../store/workbench.svelte';
 	import AppFooter from './AppFooter.svelte';
 	import type {
+		ExtensionPanelResolver,
 		PanelMenuOverrides,
 		PanelSpawnRequest,
 		UserPanelDefinitionMap
@@ -25,6 +26,7 @@
 		bootstrapRetryMs?: number;
 		userPanels?: UserPanelDefinitionMap;
 		panelMenu?: PanelMenuOverrides;
+		resolveExtensionPanel?: ExtensionPanelResolver;
 		initialPanels?: PanelSpawnRequest[];
 		nodeIcons?: NodeIconSet;
 		/** App-owned controls in the shared top bar. */
@@ -57,6 +59,7 @@
 			<MainComponent
 				userPanels={props.userPanels}
 				panelMenu={props.panelMenu}
+				resolveExtensionPanel={props.resolveExtensionPanel}
 				initialPanels={props.initialPanels}
 				nodeIcons={props.nodeIcons} />
 			<WorkbenchOverlayHost />

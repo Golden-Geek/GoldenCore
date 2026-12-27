@@ -4,7 +4,97 @@ use golden_time::{PlaybackRate, ShowPosition, SystemClock, TimeAuthority};
 
 use super::*;
 use crate::native::tests::pixels::readback;
-use crate::shader::{FragmentFormat, FragmentProgram, TEXTURE_BINDINGS};
+use crate::shader::{FragmentFormat, FragmentProgram, TEXTURE_BINDINGS, UniformValue};
+
+#[test]
+#[ignore = "requires an explicitly available Windows hardware D3D11 adapter"]
+fn hardware_isf_custom_vertex_and_legacy_sampling() {
+    let adapter = adapters()
+        .unwrap()
+        .into_iter()
+        .find(|adapter| !adapter.software)
+        .unwrap();
+    let gpu = Device::new(adapter.id).unwrap();
+    let pipeline = Pipeline::new(&gpu.device).unwrap();
+    let descriptor = TextureDescriptor {
+        extent: Extent2D::new(2, 2).unwrap(),
+        format: PixelFormat::Rgba8Unorm,
+        color_encoding: ColorEncoding::Linear,
+        alpha_mode: AlphaMode::Premultiplied,
+    };
+    let input = Texture::new(&gpu.device, descriptor).unwrap();
+    let target = Texture::new(&gpu.device, descriptor).unwrap();
+    let pass = |program| {
+        ShaderPass::new(
+            Rc::new(ShaderDraw::new(&gpu.device, program).unwrap()),
+            Default::default(),
+            program,
+        )
+    };
+    let producer = FragmentProgram::compile_glsl("void main() { fragColor = vec4(0.25, 0.5, 0.0, 1.0); }").unwrap();
+    let mut time = TimeAuthority::new(SystemClock::new(), ShowPosition::from_nanos(0), PlaybackRate::PAUSED).unwrap();
+    let frame = time.sample().unwrap();
+    pipeline.draw_shader(
+        &gpu.context,
+        &input,
+        &pass(&producer),
+        [None; TEXTURE_BINDINGS],
+        0,
+        frame,
+        None,
+    );
+
+    let fragment = r#"
+        // Fragment preamble
+        /*{"INPUTS":[{"NAME":"image","TYPE":"image"},{"NAME":"scale","TYPE":"float","DEFAULT":0.0}]}*/
+        varying vec2 shifted[2];
+        varying float gain;
+        void main() {
+            int i = int(step(0.5, isf_FragNormCoord.x));
+            gl_FragColor = vec4(shifted[i].x, gain, float(DATE.x >= 2020.0
+                && DATE.z >= 1.0 && DATE.w >= 0.0 && DATE.w < 86400.0), 1.0);
+        }
+    "#;
+    let vertex = r#"
+        varying float gain;
+        varying vec2 shifted[2];
+        void main() {
+            vv_vertShaderInit();
+            vec2 rg = texture2D(image, vec2(0.5), -100.0).yx;
+            gain = rg.y;
+            shifted[0] = vec2(vv_FragNormCoord.y * scale, 0.0);
+            shifted[1] = vec2(vv_FragNormCoord.y * scale + rg.x * 0.5, 0.0);
+        }
+    "#;
+    let code = crate::shader::embed_isf_vertex(fragment, vertex).unwrap();
+    let program = FragmentProgram::compile(FragmentFormat::Isf, &code)
+        .unwrap()
+        .with_uniform_values(|_| Some(UniformValue::Float(1.0)));
+    assert_eq!(program.sampled_inputs(), [true, false, false, false]);
+    let inputs = std::array::from_fn(|i| (i == 0).then_some(&input));
+    pipeline.draw_shader(&gpu.context, &target, &pass(&program), inputs, 0, frame, None);
+    assert_eq!(
+        readback(&gpu, &target),
+        [
+            [191, 64, 255, 255],
+            [255, 64, 255, 255],
+            [64, 64, 255, 255],
+            [128, 64, 255, 255]
+        ]
+    );
+
+    let plain = FragmentProgram::compile(
+        FragmentFormat::Isf,
+        r#"/*{"INPUTS":[{"NAME":"image","TYPE":"image"}]}*/
+        void main() {
+            vec2 rg = texture2D(image, isf_FragNormCoord, -100.0).yx;
+            gl_FragColor = vec4(rg, texture2D(image, isf_FragNormCoord).a, 1.0);
+        }"#,
+    )
+    .unwrap();
+    pipeline.draw_shader(&gpu.context, &target, &pass(&plain), inputs, 0, frame, None);
+    assert_eq!(readback(&gpu, &target), [[128, 64, 255, 255]; 4]);
+}
 
 #[test]
 #[ignore = "requires an explicitly available Windows hardware D3D11 adapter"]
@@ -158,6 +248,61 @@ fn hardware_shadertoy_and_isf_use_bottom_left_coordinates_and_per_pass_frames() 
 
 #[test]
 #[ignore = "requires an explicitly available Windows hardware D3D11 adapter"]
+fn hardware_shadertoy_mouse_tracks_a_press_after_a_buffer_render() {
+    let adapter = adapters()
+        .unwrap()
+        .into_iter()
+        .find(|adapter| !adapter.software)
+        .unwrap();
+    let gpu = Device::new(adapter.id).unwrap();
+    let pipeline = Pipeline::new(&gpu.device).unwrap();
+    let target = Texture::new(
+        &gpu.device,
+        TextureDescriptor {
+            extent: Extent2D::new(1, 1).unwrap(),
+            format: PixelFormat::Rgba8Unorm,
+            color_encoding: ColorEncoding::Linear,
+            alpha_mode: AlphaMode::Premultiplied,
+        },
+    )
+    .unwrap();
+    let buffer = FragmentProgram::compile(
+        FragmentFormat::ShaderToy,
+        "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.0); }",
+    )
+    .unwrap();
+    let image = FragmentProgram::compile(
+        FragmentFormat::ShaderToy,
+        r#"
+        void mainImage(out vec4 c, in vec2 p) {
+            c = vec4(iMouse.x, float(iMouse.z > 0.0 && abs(iMouse.z) == 0.75),
+                float(iMouse.w > 0.0 && iDate.x > 0.0), 1.0);
+        }
+    "#,
+    )
+    .unwrap();
+    let clock = Rc::new(ShaderClock::default());
+    let draw = |program| Rc::new(ShaderDraw::new(&gpu.device, program).unwrap());
+    let buffer = ShaderPass::new(draw(&buffer), clock.clone(), &buffer);
+    let image_draw = draw(&image);
+    let mut time = TimeAuthority::new(SystemClock::new(), ShowPosition::from_nanos(0), PlaybackRate::PAUSED).unwrap();
+    for (state, expected) in [(1, [64, 255, 255, 255]), (1, [64, 255, 0, 255]), (0, [64, 0, 0, 255])] {
+        let frame = time.sample().unwrap();
+        let program = image.with_uniform_values(|field| match field.name.as_str() {
+            "pointerPosition" => Some(UniformValue::Point([0.25, 0.5])),
+            "pointerOrigin" => Some(UniformValue::Point([0.75, 0.5])),
+            "pointerState" => Some(UniformValue::Int(state)),
+            _ => None,
+        });
+        let image = ShaderPass::new(image_draw.clone(), clock.clone(), &program);
+        pipeline.draw_shader(&gpu.context, &target, &buffer, [None; TEXTURE_BINDINGS], 0, frame, None);
+        pipeline.draw_shader(&gpu.context, &target, &image, [None; TEXTURE_BINDINGS], 1, frame, None);
+        assert_eq!(readback(&gpu, &target), [expected]);
+    }
+}
+
+#[test]
+#[ignore = "requires an explicitly available Windows hardware D3D11 adapter"]
 fn hardware_shader_inputs_preserve_orientation_and_alpha_and_clear_when_unbound() {
     let adapter = adapters()
         .unwrap()
@@ -203,8 +348,13 @@ fn hardware_shader_inputs_preserve_orientation_and_alpha_and_clear_when_unbound(
         ),
         (
             FragmentFormat::ShaderToy,
-            "void mainImage(out vec4 color, in vec2 p) { color = texture(iChannel3, p / iResolution.xy); }",
+            "void mainImage(out vec4 color, in vec2 p) { color = textureLod(iTexture3, p / iResolution.xy, 1.0); }",
             3,
+        ),
+        (
+            FragmentFormat::FragCoord,
+            "uniform sampler2D cameraImage; void main() { fragColor = texture(cameraImage, gl_FragCoord.xy / u_resolution); }",
+            0,
         ),
         (
             FragmentFormat::Isf,

@@ -1,7 +1,37 @@
+use std::io::Cursor;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use image::{ImageFormat, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ContractResult, PackageFile, PackagePath, package::invalid_package};
+use crate::{ContractResult, PackageArtifact, PackageFile, PackagePath, package::invalid_package};
+
+impl PackageArtifact {
+    /// A bounded raster icon for trusted host UI surfaces.
+    pub fn presentation_icon_url(&self) -> Option<String> {
+        let path = self.manifest().presentation.as_ref()?.icon.as_ref()?.as_str();
+        let bytes = self.file(path)?;
+        let format = ImageFormat::from_path(path).ok()?;
+        if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+            || image::guess_format(bytes).ok()? != format
+        {
+            return None;
+        }
+        let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(512);
+        limits.max_image_height = Some(512);
+        limits.max_alloc = Some(4 * 1024 * 1024);
+        reader.limits(limits);
+        reader.decode().ok()?;
+        Some(format!(
+            "data:{};base64,{}",
+            format.to_mime_type(),
+            STANDARD.encode(bytes)
+        ))
+    }
+}
 
 /// Optional information shown in extension listings and release details.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

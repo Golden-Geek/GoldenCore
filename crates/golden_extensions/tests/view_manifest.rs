@@ -24,7 +24,7 @@ fn pack(manifest: Value, bytes: Vec<u8>) -> golden_extensions::ContractResult<Pa
 }
 
 #[test]
-fn editors_can_declare_a_panel_picker_category() {
+fn editors_can_declare_a_panel_picker_category_and_host_panel() {
     let source = b"export default () => 'Meter';".to_vec();
     let mut categorized = manifest();
     assert!(
@@ -33,8 +33,15 @@ fn editors_can_declare_a_panel_picker_category() {
             .is_none()
     );
     categorized["views"][0]["category"] = json!("Media");
+    categorized["views"][0]["hostPanel"] = json!("fixture.app:meter");
     let artifact = pack(categorized.clone(), source.clone()).unwrap();
-    assert_eq!(artifact.manifest().views[0].category.as_deref(), Some("Media"));
+    let view = &artifact.manifest().views[0];
+    assert_eq!(view.category.as_deref(), Some("Media"));
+    assert_eq!(view.host_panel, Some("fixture.app:meter".parse().unwrap()));
+    assert_eq!(
+        serde_json::to_value(view).unwrap()["hostPanel"],
+        json!("fixture.app:meter")
+    );
 
     for category in ["\nMedia", "  "] {
         categorized["views"][0]["category"] = json!(category);

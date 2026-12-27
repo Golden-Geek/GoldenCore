@@ -22,6 +22,7 @@ const UNIFORM_BINDING: ResourceBinding = ResourceBinding {
 #[derive(Clone)]
 pub struct FragmentProgram {
     bytecode: Arc<[u8]>,
+    vertex: Option<Arc<[u8]>>,
     sampled_bindings: [bool; TEXTURE_BINDINGS],
     effect: uuid::Uuid,
     buffers: adapter::ShaderToyBuffers,
@@ -61,6 +62,7 @@ impl FragmentProgram {
         }
         Self::compile_source(
             &adapted.glsl,
+            adapted.vertex.as_deref(),
             uuid::Uuid::new_v4(),
             Default::default(),
             adapted.uniforms,
@@ -69,25 +71,47 @@ impl FragmentProgram {
 
     pub(super) fn compile_source(
         glsl: &str,
+        vertex_glsl: Option<&str>,
         effect: uuid::Uuid,
         buffers: adapter::ShaderToyBuffers,
         uniforms: Vec<FragmentUniform>,
     ) -> Result<Self, CompileError> {
+        let (bytecode, mut sampled_bindings) =
+            Self::compile_stage(glsl, ShaderStage::Fragment, !uniforms.is_empty(), vertex_glsl.is_some())?;
+        let vertex = if let Some(glsl) = vertex_glsl {
+            let (bytecode, used) = Self::compile_stage(glsl, ShaderStage::Vertex, !uniforms.is_empty(), true)
+                .map_err(|error| CompileError::Invalid(format!("ISF vertex shader:\n{error}")))?;
+            for (fragment, vertex) in sampled_bindings.iter_mut().zip(used) {
+                *fragment |= vertex;
+            }
+            Some(bytecode)
+        } else {
+            None
+        };
+        Ok(Self {
+            bytecode,
+            vertex,
+            sampled_bindings,
+            effect,
+            buffers,
+            values: uniforms.iter().map(|uniform| uniform.default.pack()).collect(),
+            uniforms: uniforms.into(),
+        })
+    }
+
+    fn compile_stage(
+        glsl: &str,
+        stage: ShaderStage,
+        has_uniforms: bool,
+        linked: bool,
+    ) -> Result<(Arc<[u8]>, [bool; TEXTURE_BINDINGS]), CompileError> {
         let module = glsl::Frontend::default()
-            .parse(&glsl::Options::from(ShaderStage::Fragment), glsl)
+            .parse(&glsl::Options::from(stage), glsl)
             .map_err(|error| CompileError::Invalid(error.emit_to_string(glsl)))?;
         let entry = &module.entry_points[0].function;
-        if entry.arguments.iter().any(|argument| {
-            !matches!(
-                argument.binding,
-                Some(Binding::BuiltIn(BuiltIn::Position { .. } | BuiltIn::FrontFacing))
-            )
-        }) || !entry.result.as_ref().is_some_and(|result| {
-            matches!(&module.types[result.ty].inner, TypeInner::Struct { members, .. }
-                if members.len() == 1 && matches!(members[0].binding, Some(Binding::Location { location: 0, .. })))
-        }) {
+        if !valid_interface(&module, entry, stage, linked) {
             return Err(CompileError::Invalid(
-                "Expected a single color output and no custom stage inputs".into(),
+                "Unexpected shader stage inputs or outputs".into(),
             ));
         }
         let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
@@ -99,7 +123,7 @@ impl FragmentProgram {
             ..Default::default()
         };
         options.binding_map.insert(FRAME_BINDING, hlsl::BindTarget::default());
-        if !uniforms.is_empty() {
+        if has_uniforms {
             options.binding_map.insert(
                 UNIFORM_BINDING,
                 hlsl::BindTarget {
@@ -113,7 +137,7 @@ impl FragmentProgram {
             if global.space == AddressSpace::Private
                 || (global.space == AddressSpace::Uniform
                     && (global.name.as_deref() == Some("goldenFrame") && global.binding == Some(FRAME_BINDING)
-                        || !uniforms.is_empty()
+                        || has_uniforms
                             && global.name.as_deref() == Some("goldenInputs")
                             && global.binding == Some(UNIFORM_BINDING)))
             {
@@ -140,18 +164,16 @@ impl FragmentProgram {
             .entry_point_names
             .first()
             .and_then(|name| name.as_ref().ok())
-            .ok_or_else(|| CompileError::Invalid("Missing fragment entry point".into()))?;
-        Ok(Self {
-            bytecode: Self::compile_hlsl(&hlsl, entry)?,
-            sampled_bindings,
-            effect,
-            buffers,
-            values: uniforms.iter().map(|uniform| uniform.default.pack()).collect(),
-            uniforms: uniforms.into(),
-        })
+            .ok_or_else(|| CompileError::Invalid("Missing shader entry point".into()))?;
+        let target = if stage == ShaderStage::Vertex {
+            s!("vs_5_0")
+        } else {
+            s!("ps_5_0")
+        };
+        Ok((Self::compile_hlsl(&hlsl, entry, target)?, sampled_bindings))
     }
 
-    fn compile_hlsl(source: &str, entry: &str) -> Result<Arc<[u8]>, CompileError> {
+    fn compile_hlsl(source: &str, entry: &str, target: PCSTR) -> Result<Arc<[u8]>, CompileError> {
         let entry = CString::new(entry).map_err(|error| CompileError::Invalid(error.to_string()))?;
         let mut code = None;
         let mut diagnostics = None;
@@ -165,7 +187,7 @@ impl FragmentProgram {
                 None,
                 None,
                 PCSTR(entry.as_ptr().cast()),
-                s!("ps_5_0"),
+                target,
                 0,
                 0,
                 &mut code,
@@ -241,6 +263,16 @@ impl FragmentProgram {
         &self.values
     }
 
+    pub(crate) fn pointer_pressed(&self) -> Option<bool> {
+        self.uniforms
+            .iter()
+            .zip(self.values.iter())
+            .find_map(|(uniform, value)| {
+                (uniform.name == "pointerState" && matches!(uniform.default, UniformValue::Int(_)))
+                    .then(|| value[0] & 1 != 0)
+            })
+    }
+
     pub(crate) fn effect(&self) -> uuid::Uuid {
         self.effect
     }
@@ -255,6 +287,7 @@ impl FragmentProgram {
 
     pub(crate) fn retained_bytes(&self) -> usize {
         self.bytecode.len()
+            + self.vertex.as_ref().map_or(0, |code| code.len())
             + size_of_val(self.uniform_values())
             + size_of_val(self.uniforms())
             + self
@@ -268,6 +301,40 @@ impl FragmentProgram {
     pub(crate) fn bytecode(&self) -> &[u8] {
         &self.bytecode
     }
+
+    pub(crate) fn vertex_bytecode(&self) -> Option<&[u8]> {
+        self.vertex.as_deref()
+    }
+}
+
+fn valid_interface(module: &naga::Module, entry: &naga::Function, stage: ShaderStage, linked: bool) -> bool {
+    let varying = |name: Option<&str>| {
+        name.is_some_and(|name| name == "isf_FragNormCoord" || name.starts_with("goldenIsfVarying"))
+    };
+    let args_valid = entry.arguments.iter().all(|arg| match (&arg.binding, stage) {
+        (Some(Binding::BuiltIn(BuiltIn::Position { .. } | BuiltIn::FrontFacing)), ShaderStage::Fragment)
+        | (Some(Binding::BuiltIn(BuiltIn::VertexIndex)), ShaderStage::Vertex) => true,
+        (Some(Binding::Location { .. }), ShaderStage::Fragment) => linked && varying(arg.name.as_deref()),
+        _ => false,
+    });
+    args_valid
+        && entry.result.as_ref().is_some_and(|result| {
+            let TypeInner::Struct { members, .. } = &module.types[result.ty].inner else {
+                return false;
+            };
+            if stage == ShaderStage::Vertex {
+                members
+                    .iter()
+                    .any(|member| matches!(member.binding, Some(Binding::BuiltIn(BuiltIn::Position { .. }))))
+                    && members.iter().all(|member| match member.binding {
+                        Some(Binding::BuiltIn(BuiltIn::Position { .. })) => true,
+                        Some(Binding::Location { .. }) => varying(member.name.as_deref()),
+                        _ => false,
+                    })
+            } else {
+                members.len() == 1 && matches!(members[0].binding, Some(Binding::Location { location: 0, .. }))
+            }
+        })
 }
 
 fn texture_slot(module: &naga::Module, global: &naga::GlobalVariable) -> Option<usize> {

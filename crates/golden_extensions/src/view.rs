@@ -16,6 +16,10 @@ pub struct ExtensionViewDeclaration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub category: Option<String>,
+    /// Optional application-owned panel capability used to open this view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host_panel: Option<QualifiedId>,
     pub target: QualifiedId,
     pub module: PackagePath,
     #[serde(default, skip_serializing_if = "ExtensionViewSurface::is_text")]
@@ -372,6 +376,12 @@ pub struct ExtensionViewDescriptor {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host_panel: Option<QualifiedId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub icon: Option<String>,
     pub target: QualifiedId,
     pub generation: WireCounter,
     pub fields: Vec<LocalId>,

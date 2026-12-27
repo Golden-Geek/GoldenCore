@@ -21,8 +21,7 @@
 	import FileExplorerEntryIcon from './FileExplorerEntryIcon.svelte';
 	import FileExplorerThumbnail from './FileExplorerThumbnail.svelte';
 	import folderIcon from '../../../style/icons/node/folder.svg';
-	import treeIcon from '../../../style/icons/panels/outliner.svg';
-	import tilesIcon from '../../../style/icons/node/dashboard.svg';
+	import gridIcon from '../../../style/icons/grid.svg';
 	import arrowIcon from '../../../style/icons/arrow.svg';
 	import refreshIcon from '../../../style/icons/reset.svg';
 
@@ -177,8 +176,8 @@
 		if (!pages.has(path)) void list(path);
 	}
 
-	function chooseView(next: ExplorerView) {
-		view = next;
+	function toggleGrid() {
+		view = view === 'tree' ? 'thumbnails' : 'tree';
 		writePanelPersistedState(props.panelApi, { view });
 	}
 
@@ -294,18 +293,13 @@
 					trail = trail.slice(0, -1);
 				}} />
 		{/if}
-		<div class="view-switch" role="group" aria-label="Explorer view">
-			<IconButton
-				icon={treeIcon}
-				label="Tree View"
-				aria-pressed={view === 'tree'}
-				onclick={() => chooseView('tree')} />
-			<IconButton
-				icon={tilesIcon}
-				label="Thumbnail View"
-				aria-pressed={view === 'thumbnails'}
-				onclick={() => chooseView('thumbnails')} />
-		</div>
+		<IconButton
+			icon={gridIcon}
+			class="explorer-grid-toggle"
+			label="Grid view"
+			title={view === 'thumbnails' ? 'Switch to list view' : 'Switch to grid view'}
+			aria-pressed={view === 'thumbnails'}
+			onclick={toggleGrid} />
 	</div>
 	{#if view === 'thumbnails'}{@render props.thumbnailControls?.()}{/if}
 	{#if visibleDirectory}
@@ -389,16 +383,12 @@
 		padding: 0.3rem 0.45rem;
 		border-block-end: 1px solid var(--gc-color-outliner-border);
 	}
-	.view-switch {
-		display: flex;
-		gap: 0.1rem;
+	.toolbar :global(.explorer-grid-toggle) {
 		margin-inline-start: auto;
-		padding: 0.12rem;
-		border-radius: 0.38rem;
-		background: var(--gc-color-background);
 	}
-	.view-switch :global(button[aria-pressed='true']) {
-		background: color-mix(in srgb, var(--gc-color-selection) 27%, transparent);
+	.toolbar :global(.explorer-grid-toggle[aria-pressed='true']) {
+		background: var(--gc-control-hover-background, #ffffff18);
+		box-shadow: inset 0 -2px var(--gc-color-selection);
 	}
 	.toolbar :global(.up img) {
 		rotate: -90deg;

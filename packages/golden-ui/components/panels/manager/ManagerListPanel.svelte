@@ -265,7 +265,7 @@
 <svelte:window ondragend={drag.end} />
 
 <div class="manager-list-panel">
-	<div class="manager-list-header">
+	<div class="gc-panel-toolbar manager-list-header">
 		<input
 			type="search"
 			placeholder={searchPlaceholder}
@@ -373,20 +373,6 @@
 		min-block-size: 0;
 		min-inline-size: 0;
 		height: 100%;
-	}
-
-	.manager-list-header {
-		display: flex;
-		align-items: center;
-		gap: 0.35rem;
-		box-sizing: border-box;
-	}
-
-	.manager-list-search {
-		flex: 1 1 auto;
-		min-inline-size: 0;
-		padding: 0.25rem;
-		box-sizing: border-box;
 	}
 
 	.manager-list-add-button {

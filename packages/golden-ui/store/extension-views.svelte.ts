@@ -1,5 +1,6 @@
 import type { ExtensionViewDescriptor } from '../generated/extension_contracts/ExtensionViewDescriptor';
 import type { UiNodeDto } from '../types';
+import { appState } from './workbench.svelte';
 import type { WorkbenchSession } from './workbench.svelte';
 import { getPanelByType, showPanel } from './ui-panels';
 
@@ -24,6 +25,11 @@ export function openExtensionView(session: WorkbenchSession, view: ExtensionView
 		!session.isNodeEnabledInHierarchy(target.node_id) ||
 		!extensionViews(session).some((entry) => entry.id === view.id && entry.generation === view.generation)
 	) return;
+	const panel = appState.panels?.resolveExtensionPanel?.(view, current);
+	if (panel) {
+		showPanel(panel);
+		return;
+	}
 	const anchor = getPanelByType(EXTENSION_VIEW_PANEL) ?? getPanelByType('outliner');
 	showPanel({
 		panelType: EXTENSION_VIEW_PANEL,

@@ -8,6 +8,7 @@ pub(crate) struct PreparedView {
     pub(crate) declaration: Arc<ExtensionViewDeclaration>,
     pub(crate) source: Arc<str>,
     pub(crate) source_map: Option<Arc<[u8]>>,
+    icon: Option<Arc<str>>,
 }
 
 pub(crate) fn prepare_views(plan: &ResolutionPlan, artifacts: &[PackageArtifact]) -> ContractResult<PublishedViews> {
@@ -23,6 +24,11 @@ pub(crate) fn prepare_views(plan: &ResolutionPlan, artifacts: &[PackageArtifact]
             continue;
         }
         let mut source_maps = BTreeMap::new();
+        let icon = if manifest.views.is_empty() {
+            None
+        } else {
+            artifact.presentation_icon_url().map(Arc::from)
+        };
         for declaration in &manifest.views {
             if views.len() >= MAX_REGISTRATIONS {
                 let mut diagnostic = Diagnostic::new(
@@ -49,6 +55,7 @@ pub(crate) fn prepare_views(plan: &ResolutionPlan, artifacts: &[PackageArtifact]
                     declaration: Arc::new(declaration.clone()),
                     source: Arc::from(source),
                     source_map,
+                    icon: icon.clone(),
                 },
             );
         }
@@ -65,6 +72,8 @@ impl RegistrySnapshot {
                 id: id.clone(),
                 label: view.declaration.label.clone(),
                 category: view.declaration.category.clone(),
+                host_panel: view.declaration.host_panel.clone(),
+                icon: view.icon.as_deref().map(str::to_owned),
                 target: view.declaration.target.clone(),
                 generation: lease.identity().generation,
                 fields: view.declaration.fields.clone(),

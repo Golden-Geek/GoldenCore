@@ -46,6 +46,7 @@
 					.map((view) => ({
 						id: `extension-view:${view.id}`,
 						label: `Open ${view.label}`,
+						icon: view.icon,
 						disabled: !session.isNodeEnabledInHierarchy(node.node_id),
 						action: () => openExtensionView(session, view, node)
 					}));

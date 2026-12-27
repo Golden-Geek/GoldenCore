@@ -127,11 +127,12 @@ fn hardware_shader_history_clears_raw_float_targets_and_preserves_data_with_zero
         alpha_mode: AlphaMode::Premultiplied,
     };
     let effect = FragmentEffect::compile(FragmentFormat::ShaderToy, r#"{"renderpass":[
-        {"type":"buffer","name":"Buffer A","outputs":[{"id":257}],
+        {"type":"common","code":"vec4 readBuffer(sampler2D source) { return texelFetch(source, ivec2(0), 0); }"},
+        {"type":"buffer","name":"Stored state","outputs":[{"id":257}],
             "inputs":[{"ctype":"buffer","channel":0,"id":257}],
-            "code":"void mainImage(out vec4 c,in vec2 p) { c = vec4(2.0, texelFetch(iChannel0, ivec2(0), 0).g + 0.25, 0.0, 0.0); }"},
+            "code":"void mainImage(out vec4 c,in vec2 p) { c = vec4(2.0, readBuffer(iChannel0).g + 0.25, 0.0, 0.0); }"},
         {"type":"image","inputs":[{"ctype":"buffer","channel":0,"id":257}],
-            "code":"void mainImage(out vec4 c,in vec2 p) { vec4 v=texture(iChannel0,vec2(0.5)); c=vec4(float(v.r==2.0 && v.a==0.0),v.g,0.0,1.0); }"}
+            "code":"vec4 filtered(sampler2D source) { return texture(source, vec2(0.5)); } void mainImage(out vec4 c,in vec2 p) { vec4 v=filtered(iChannel0); c=vec4(float(v.r==2.0 && v.a==0.0),v.g,0.0,1.0); }"}
     ]}"#).unwrap();
     let passes = effect.stage_layout(descriptor).unwrap();
     let allocate = |descriptor| Rc::new(Texture::new(&gpu.device, descriptor).unwrap());

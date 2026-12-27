@@ -75,7 +75,11 @@ export type ExtensionViewDeclaration = { id: LocalId, label: string,
 /**
  * Optional submenu in the workbench panel picker. Defaults to Extensions.
  */
-category?: string, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, edits?: Array<ExtensionViewportEdit>, actions?: Array<ExtensionViewportAction>, };
+category?: string,
+/**
+ * Optional application-owned panel capability used to open this view.
+ */
+hostPanel?: QualifiedId, target: QualifiedId, module: PackagePath, surface?: ExtensionViewSurface, fields?: Array<LocalId>, edits?: Array<ExtensionViewportEdit>, actions?: Array<ExtensionViewportAction>, };
 export type ExtensionViewSurface = "text" | "viewport";
 export type ExtensionViewportAction = { "kind": "stroke", id: LocalId, maxSamples: number, append?: ExtensionViewportAppend, } | { "kind": "command", id: LocalId, label: string, clear?: Array<LocalId>, } | { "kind": "pointer", id: LocalId, };
 export type ExtensionViewportAppend = {

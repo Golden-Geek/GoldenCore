@@ -75,6 +75,42 @@ pub fn inspect_uniforms(format: FragmentFormat, source: &str) -> Result<Vec<Frag
     adapter::inspect_uniforms(format, source)
 }
 
+/// Read the JSON metadata comment from an ISF, including sources with a commented preamble.
+pub fn isf_metadata(source: &str) -> Result<&str, CompileError> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err(CompileError::Size);
+    }
+    adapter::metadata(source).map(|(json, _)| json)
+}
+
+/// Keep an ISF fragment and its optional custom vertex source together as editable shader text.
+pub fn embed_isf_vertex(fragment: &str, vertex: &str) -> Result<String, CompileError> {
+    adapter::embed_vertex(fragment, vertex)
+}
+
+/// Inspect editable 2D Media input slots for GLSL, ShaderToy or FragCoord.
+pub fn inspect_texture_inputs(
+    format: FragmentFormat,
+    source: &str,
+) -> Result<[Option<String>; TEXTURE_INPUTS], CompileError> {
+    if source.trim().is_empty() || source.len() > MAX_SOURCE_BYTES {
+        return Err(CompileError::Size);
+    }
+    adapter::inspect_texture_inputs(format, source)
+}
+
+/// Convert ShaderToy JSON into editable GLSL with comments preserving pass wiring.
+pub fn shader_toy_glsl(source: &str) -> Result<String, CompileError> {
+    if source.trim().is_empty() || source.len() > MAX_SOURCE_BYTES {
+        return Err(CompileError::Size);
+    }
+    let glsl = adapter::shadertoy::to_glsl(source.trim_start_matches('\u{feff}'))?;
+    if glsl.len() > MAX_SOURCE_BYTES {
+        return Err(CompileError::Size);
+    }
+    Ok(glsl)
+}
+
 #[cfg(all(windows, feature = "d3d11"))]
 mod compiler;
 #[cfg(all(windows, feature = "d3d11"))]

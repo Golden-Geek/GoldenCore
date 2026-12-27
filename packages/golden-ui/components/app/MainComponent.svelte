@@ -18,7 +18,10 @@
 
 	import 'dockview-core/dist/styles/dockview.css';
 	import { goldenDockviewTheme } from '../../dockview/goldenDockviewTheme';
-	import { createGoldenTabRenderer } from '../../dockview/createGoldenTabRenderer';
+	import {
+		createGoldenTabRenderer,
+		type ObserveTabIcon
+	} from '../../dockview/createGoldenTabRenderer';
 	import { PanelContentBindings } from '../../dockview/panel-content-binding';
 	import { observeDockSashDrag } from '../../dockview/sash-drag';
 	import {
@@ -27,6 +30,7 @@
 	} from '../../dockview/panel-visibility.svelte';
 
 	import type {
+		ExtensionPanelResolver,
 		PanelApi,
 		PanelController,
 		PanelDefinition,
@@ -73,9 +77,10 @@
 	import warningsIcon from '../../style/icons/warning.svg';
 	import textEditorIcon from '../../style/icons/node/script.svg';
 
-	let { userPanels, panelMenu, initialPanels, nodeIcons } = $props<{
+	let { userPanels, panelMenu, resolveExtensionPanel, initialPanels, nodeIcons } = $props<{
 		userPanels?: UserPanelDefinitionMap;
 		panelMenu?: PanelMenuOverrides;
+		resolveExtensionPanel?: ExtensionPanelResolver;
 		initialPanels?: PanelSpawnRequest[];
 		nodeIcons?: NodeIconSet;
 	}>();
@@ -222,7 +227,10 @@
 	});
 	const availablePanelDefinitions = $derived(
 		Object.values(panelDefinitions)
-			.filter((definition) => definition.panelType !== EXTENSION_VIEW_PANEL)
+			.filter(
+				(definition) =>
+					definition.panelType !== EXTENSION_VIEW_PANEL && !panelMenu?.[definition.panelType]?.hidden
+			)
 			.filter(
 				(definition) =>
 					(definition.panelType !== PRESET_MANAGER_PANEL &&
@@ -240,6 +248,24 @@
 			})
 			.sort((first, second) => first.title.localeCompare(second.title))
 	);
+	const observeTabIcon: ObserveTabIcon = ({ api, params }, update) => {
+		let editor = $state(params?.editor);
+		const subscription = api.onDidParametersChange((params) => {
+			if ('editor' in params) editor = params.editor;
+		});
+		const stop = $effect.root(() => {
+			$effect(() => {
+				const icon = typeof editor === 'string'
+					? extensionViews(appState.session).find((view) => view.id === editor)?.icon
+					: undefined;
+				update(icon ?? panelDefinitions[api.component]?.icon);
+			});
+		});
+		return () => {
+			stop();
+			subscription.dispose();
+		};
+	};
 
 	let containerElement: HTMLDivElement | undefined;
 	let dockview: DockviewComponent | undefined;
@@ -510,7 +536,10 @@
 		return panel ? asPanelHandle(panel) : null;
 	};
 
-	const showPanel = (request: PanelSpawnRequest): PanelHandle | null => {
+	const showPanel = (
+		request: PanelSpawnRequest,
+		position?: AddPanelOptions['position']
+	): PanelHandle | null => {
 		const existingPanel = resolvePanelFromQuery({
 			panelId: request.panelId,
 			panelType: request.panelType
@@ -529,7 +558,7 @@
 		}
 
 		const mergedRequest = withPanelDefaults(request);
-		const createdPanelId = addPanel(mergedRequest);
+		const createdPanelId = addPanel(mergedRequest, position);
 		if (!createdPanelId) {
 			return null;
 		}
@@ -548,7 +577,8 @@
 		accessPanel,
 		getPanelById,
 		getPanelByType,
-		showPanel
+		showPanel,
+		resolveExtensionPanel: (view, target) => resolveExtensionPanel?.(view, target)
 	};
 
 	const createGroupAddRenderer = (group: DockviewGroupPanel): IHeaderActionsRenderer => {
@@ -575,9 +605,15 @@
 					);
 				},
 				onAddExtensionView: (view): void => {
+					const request = resolveExtensionPanel?.(view);
+					const position = { referenceGroup: group, direction: 'within' } as const;
+					if (request) {
+						showPanel(request, position);
+						return;
+					}
 					addPanel(
 						{ panelType: EXTENSION_VIEW_PANEL, title: view.label, params: { editor: view.id } },
-						{ referenceGroup: group, direction: 'within' }
+						position
 					);
 				}
 			}
@@ -764,7 +800,7 @@
 			defaultTabComponent: 'golden-tab',
 			createTabComponent: (options) =>
 				options.name === 'golden-tab'
-					? createGoldenTabRenderer((type) => panelDefinitions[type]?.icon, contentBindings)
+					? createGoldenTabRenderer(observeTabIcon, contentBindings)
 					: undefined,
 			createLeftHeaderActionComponent: (group) => createGroupAddRenderer(group),
 			theme: goldenDockviewTheme
