@@ -5,7 +5,9 @@
 	import { openNodePickerModal } from '../../../store/node-picker-modal.svelte';
 	import { appState } from '../../../store/workbench.svelte';
 	import { sendCreateUserItemIntent, sendMoveNodeIntent } from '../../../store/ui-intents';
+	import presetIcon from '../../../style/icons/node/preset.svg';
 	import addFolderIcon from '../../../style/icons/preset/add-folder.svg';
+	import inheritIcon from '../../../style/icons/preset/inherit.svg';
 	import plusIcon from '../../../style/icons/preset/plus.svg';
 	import viewIcon from '../../../style/icons/preset/preview.svg';
 	import type { UiNodeDto } from '../../../types';
@@ -27,9 +29,16 @@
 		presetMemberRows,
 		presetMemberContainer,
 		visiblePresetMemberRows,
-		PRESET_MANAGER_TYPE
+		PRESET_MANAGER_TYPE,
+		PRESET_TYPE
 	} from './preset-model';
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
+
+	const memberViews = [
+		{ icon: presetIcon, label: 'This preset', next: 'Show inherited members' },
+		{ icon: inheritIcon, label: 'Preset and inherited', next: 'Show all group members' },
+		{ icon: viewIcon, label: 'All group members', next: 'Show only this preset' }
+	];
 
 	let {
 		root,
@@ -48,26 +57,29 @@
 	let collapsedFolders = $state.raw(new Set<string>());
 	const localMembers = $derived.by(() => {
 		const members = new Map<string, boolean>();
-		for (const row of presetChildren(graph, container)) {
-			const children = presetChildren(graph, row);
-			const reference = children.find((child) => child.decl_id === 'member');
-			const value = reference?.data.kind === 'parameter' ? reference.data.param.value : null;
-			if (value?.kind === 'reference') {
-				members.set(
-					value.uuid,
-					children.some(({ decl_id }) =>
-						['recall_mode', 'recall_percentage', 'options'].includes(decl_id)
-					)
-				);
-			}
+		for (const { uuid, children } of memberOverrides(overrides)) {
+			members.set(
+				uuid,
+				children.some(({ decl_id }) =>
+					['recall_mode', 'recall_percentage', 'options'].includes(decl_id)
+				)
+			);
 		}
 		return members;
 	});
 	const matchingRows = $derived.by(() => {
-		if (!preset || showInherited) return allRows;
+		if (!preset || memberView === 2) return allRows;
+		const members = new Set(localMembers.keys());
+		if (memberView === 1) {
+			for (let parent = parentPreset(preset); parent; parent = parentPreset(parent)) {
+				for (const { uuid } of memberOverrides(presetMemberContainer(graph, parent))) {
+					members.add(uuid);
+				}
+			}
+		}
 		const visible = new Set<number>();
 		for (const { node } of allRows) {
-			if (!localMembers.has(node.uuid)) continue;
+			if (!members.has(node.uuid)) continue;
 			visible.add(node.node_id);
 			let parent = graph?.parentById.get(node.node_id);
 			while (parent !== undefined && parent !== root.node_id && !visible.has(parent)) {
@@ -91,9 +103,9 @@
 	);
 	let response = $state.raw<{ scope: string; cells: Map<string, UiPresetMatrixCell> }>();
 	const cells = $derived(response?.scope === scope ? response?.cells : undefined);
-	const container = $derived(preset ? presetMemberContainer(graph, preset) : root);
+	const overrides = $derived(presetMemberContainer(graph, preset));
 	const ready = $derived(session?.status === 'connected' && !session.loading.visible);
-	let showInherited = $state(false);
+	let memberView = $state(0);
 	let error = $state('');
 	let addButton = $state<HTMLButtonElement>();
 	let busy = $state(false);
@@ -114,6 +126,7 @@
 	$effect(() => {
 		void root.uuid;
 		void preset?.uuid;
+		void memberView;
 		page = 1;
 	});
 	$effect(() => {
@@ -196,7 +209,23 @@
 
 	function showsState(uuid: string) {
 		const cell = cells?.get(uuid);
-		return localMembers.get(uuid) || (!!cell?.state && (showInherited || cell.local));
+		return localMembers.get(uuid) || (!!cell?.state && (cell.local || memberView === 1));
+	}
+
+	function* memberOverrides(container: UiNodeDto | undefined) {
+		for (const row of presetChildren(graph, container)) {
+			const children = presetChildren(graph, row);
+			const reference = children.find((child) => child.decl_id === 'member');
+			const value = reference?.data.kind === 'parameter' ? reference.data.param.value : null;
+			if (value?.kind === 'reference') yield { uuid: value.uuid, children };
+		}
+	}
+
+	function parentPreset(node: UiNodeDto) {
+		const parent = graph?.parentById.get(node.node_id);
+		return parent === undefined
+			? null
+			: presetAncestor(graph, graph?.nodesById.get(parent), PRESET_TYPE);
 	}
 
 	async function addFolder() {
@@ -279,29 +308,28 @@
 	ondrop={(event) => {
 		if (!event.defaultPrevented) void drop(event, root);
 	}}>
-	{#if container}
-		<NodeInspector
-			nodes={[container]}
-			level={1}
-			includeChildren={false}
-			{headerActions}
-			content={memberRows} />
-	{/if}
+	<NodeInspector
+		nodes={[overrides ?? root]}
+		level={1}
+		includeChildren={false}
+		{headerActions}
+		content={memberRows} />
 </section>
 
 {#snippet headerActions()}
 	<div class="member-actions" role="group" aria-label="Member list actions">
 		{#if preset}
+			{@const view = memberViews[memberView]}
 			<button
 				class="icon"
 				type="button"
-				aria-label="Show inherited members"
-				title="Show inherited members"
-				aria-pressed={showInherited}
+				aria-label={view.next}
+				title={`${view.label} · ${view.next}`}
+				class:active={memberView !== 0}
 				onclick={() => {
-					showInherited = !showInherited;
+					memberView = (memberView + 1) % memberViews.length;
 				}}>
-				<img src={viewIcon} alt="" />
+				<img src={view.icon} alt="" />
 			</button>
 		{/if}
 		{#if folderItem}
@@ -359,8 +387,13 @@
 						icon={getIconURLForNode(node)}
 						oncontextmenu={mode === 'group' ? (event) => folderMenu(event, node) : undefined} />
 				</div>
-			{:else if !preset || showsState(node.uuid)}
-				<PresetMember member={node} {mode} {preset} cell={cells?.get(node.uuid)} />
+			{:else if !preset || memberView === 2 || showsState(node.uuid)}
+				<PresetMember
+					member={node}
+					{mode}
+					{preset}
+					cell={cells?.get(node.uuid)}
+					hasLocalOptions={localMembers.get(node.uuid)} />
 			{/if}
 		</div>
 	{/each}
@@ -397,7 +430,7 @@
 		background: transparent;
 		filter: saturate(0.25);
 	}
-	.member-actions .icon[aria-pressed='true'] {
+	.member-actions .icon.active {
 		background: var(--gc-color-control-bg, #343c4a);
 	}
 	img {

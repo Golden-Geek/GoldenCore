@@ -27,12 +27,14 @@
 		member,
 		preset = null,
 		mode,
-		cell
+		cell,
+		hasLocalOptions = false
 	}: {
 		member: UiNodeDto;
 		preset?: UiNodeDto | null;
 		mode: 'group' | 'preset' | 'preview';
 		cell?: UiPresetMatrixCell;
+		hasLocalOptions?: boolean;
 	} = $props();
 	const session = $derived(appState.session);
 	const graph = $derived(session?.graph.state ?? null);
@@ -50,6 +52,8 @@
 		cell?.origin?.preset ? graph?.nodesById.getByUuid(cell.origin.preset) : null
 	);
 	const inherited = $derived(!!origin && !cell?.local);
+	const local = $derived(!!cell?.local || (hasLocalOptions && !inherited));
+	const groupOnly = $derived(!!preset && !!cell && !cell.state && !hasLocalOptions);
 	const localState = $derived(presetMemberState(graph, preset, member.uuid));
 	const timing = $derived(presetMemberSetting(graph, preset, member, 'recall_mode'));
 	const percentage = $derived(presetMemberSetting(graph, preset, member, 'recall_percentage'));
@@ -201,12 +205,17 @@
 <div
 	class="row"
 	class:inherited
-	class:local={cell?.local}
-	title={inherited
+	class:local
+	class:group-only={groupOnly}
+	title={groupOnly
+		? 'Group member with no saved preset value'
+		: inherited
 		? 'Inherited from ' + origin?.meta.label
 		: cell?.missing
 			? 'Missing target'
-			: undefined}>
+			: local
+				? 'Saved in this preset'
+				: undefined}>
 	{#if valueNode && mode !== 'group' && cell?.state !== 'excluded'}
 		<ParameterInspector
 			node={valueNode}
@@ -424,6 +433,9 @@
 	}
 	.row.inherited {
 		border-inline-start-color: var(--gc-preset-preview-inherited, #bd9cf2);
+	}
+	.row.group-only {
+		border-inline-start-color: color-mix(in srgb, currentColor 28%, transparent);
 	}
 	.name {
 		flex: 1;

@@ -193,6 +193,9 @@ individual overrides and clear them to inherit. Interpolatable parameters
 default to **Interpolate**. Discrete parameters default to **Set at Start**
 and support **Set at End**, **Set at %**, and **Disabled** as alternatives.
 Aggregate providers continue to control their own scheduled actions.
+The preset Member List button cycles through this preset, preset and inherited
+members, and all group members. Rows distinguish saved values, inherited values
+and group members that have no saved value in the selected branch.
 The runtime keeps authored member order across all the views, including the
 Preset Matrix.
 
