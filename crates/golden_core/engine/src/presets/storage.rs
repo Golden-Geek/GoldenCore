@@ -10,6 +10,7 @@ use crate::node::NodeUuid;
 use super::PresetValue;
 
 const PAGE_CAPACITY: usize = 256;
+const NODE_ENABLED: &str = "node-enabled";
 
 /// Persistent address of a parameter or a named aspect of a provider node.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -19,6 +20,21 @@ pub struct PresetTarget {
     /// Stable provider-defined aspect. A bare address identifies the parameter itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aspect: Option<Arc<str>>,
+}
+
+impl PresetTarget {
+    /// Persistent address for the built-in enabled state of an ordinary node.
+    pub fn node_enablement(node: NodeUuid) -> Self {
+        Self {
+            node,
+            aspect: Some(NODE_ENABLED.into()),
+        }
+    }
+
+    /// Whether this address represents the built-in enabled state of an ordinary node.
+    pub fn is_node_enablement(&self) -> bool {
+        self.aspect.as_deref() == Some(NODE_ENABLED)
+    }
 }
 
 /// One local target within a preset, scoped to the membership that supplied it.

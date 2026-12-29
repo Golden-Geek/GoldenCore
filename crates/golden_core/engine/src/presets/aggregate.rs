@@ -11,8 +11,6 @@ use super::{
     PresetPreview, PresetProvider, PresetTarget, PresetTargetDeclaration, PresetValue, parameter::for_parameter,
 };
 
-const ENABLED: &str = "node-enabled";
-
 struct AuthoredSettings;
 static PROVIDER: AuthoredSettings = AuthoredSettings;
 
@@ -47,9 +45,10 @@ impl<'a> Slot<'a> {
     }
 
     fn target(self) -> PresetTarget {
-        PresetTarget {
-            node: self.node().node_data().meta.uuid,
-            aspect: matches!(self, Self::Enabled(_)).then(|| ENABLED.into()),
+        let node = self.node().node_data().meta.uuid;
+        match self {
+            Self::Parameter(_) => PresetTarget { node, aspect: None },
+            Self::Enabled(_) => PresetTarget::node_enablement(node),
         }
     }
 
@@ -104,7 +103,7 @@ fn stored_slot(context: PresetContext<'_>, target: &PresetTarget) -> bool {
     match context.resolve(target.node).and_then(|id| context.node(id)) {
         Some(node) => target_slot(context, node, target).is_some(),
         // Keep deleted targets available for Golden's missing-target reporting and Undo.
-        None => matches!(target.aspect.as_deref(), None | Some(ENABLED)),
+        None => target.aspect.is_none() || target.is_node_enablement(),
     }
 }
 
