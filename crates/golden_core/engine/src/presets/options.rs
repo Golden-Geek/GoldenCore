@@ -10,13 +10,14 @@ use crate::{
 };
 
 use super::{
-    PRESET_MEMBER_TYPE,
+    PRESET_MEMBER_TYPE, PresetOption,
     model::parameter,
     tree::{PresetBranch, PresetRead, child_by_decl, children, member_group, member_provider, source_uuid},
 };
 
 pub(super) const OVERRIDES: &str = "member_overrides";
 const OPTIONS: &str = "options";
+const CAPTURE_FILTERS: &str = "capture_filters";
 pub(super) const MEMBER: &str = "member";
 const EXCLUDE_MEMBER: &str = "exclude_member";
 pub(super) const RECALL_MODE: &str = "recall_mode";
@@ -176,6 +177,7 @@ pub(super) fn read_provider_values<T: Node>(
     std::iter::once(member.id())
         .chain(rows.iter().map(|(_, node)| *node))
         .flat_map(|owner| read_provider_leaves(read, owner))
+        .chain(option_leaves(read, member.id(), CAPTURE_FILTERS))
         .map(|parameter| (parameter.node_data().meta.decl_id.0.clone(), parameter.value.clone()))
         .collect()
 }
@@ -185,7 +187,15 @@ fn provider_leaves<T: Node>(engine: &Engine<T>, owner: NodeId) -> impl Iterator<
 }
 
 fn read_provider_leaves<T: Node>(read: PresetRead<'_, T>, owner: NodeId) -> impl Iterator<Item = &Parameter> {
-    read.folder_by_decl(owner, OPTIONS)
+    option_leaves(read, owner, OPTIONS)
+}
+
+fn option_leaves<'a, T: Node>(
+    read: PresetRead<'a, T>,
+    owner: NodeId,
+    declaration: &str,
+) -> impl Iterator<Item = &'a Parameter> + use<'a, T> {
+    read.folder_by_decl(owner, declaration)
         .into_iter()
         .flat_map(move |parent| read.children(parent))
         .filter_map(move |node| read.node(node.id()))
@@ -250,12 +260,26 @@ impl<T: Node> Engine<T> {
                 );
             }
         }
+        for parameter in option_leaves(PresetRead::untracked(self), member.id(), CAPTURE_FILTERS) {
+            provider.insert(
+                parameter.node_data().meta.decl_id.0.clone(),
+                ResolvedPresetOption {
+                    value: parameter.value.clone(),
+                    origin: Some(member_uuid),
+                },
+            );
+        }
         let supplied = provider
             .iter()
             .map(|(name, option)| (name.clone(), option.value.clone()))
             .collect();
         if let Ok((native, context)) = member_provider(self, member, &supplied) {
-            for option in native.declare(context)?.options {
+            for option in native
+                .declare(context)?
+                .options
+                .into_iter()
+                .chain(native.group_options(context))
+            {
                 provider.entry(option.name.into()).or_insert(ResolvedPresetOption {
                     value: option.default,
                     origin: None,
@@ -290,14 +314,22 @@ impl<T: Node> Engine<T> {
             PresetMemberOption::Provider(name) => name,
         };
         let owner = if preset.is_some() { row } else { Some(member) };
-        let target_folder = if is_provider {
+        let definition = value
+            .as_ref()
+            .map(|_| self.option_parameter(member_node, branch.as_ref(), option))
+            .transpose()?;
+        let group_folder = folder(self, member, CAPTURE_FILTERS);
+        let group_only = definition.as_ref().is_some_and(|(_, group_only)| *group_only)
+            || (preset.is_none() && is_provider && group_folder.and_then(|id| leaf(self, id, name)).is_some());
+        let target_folder = if group_only {
+            group_folder
+        } else if is_provider {
             owner.and_then(|node| folder(self, node, OPTIONS))
         } else {
             owner
         };
         let existing = target_folder.and_then(|node| leaf(self, node, name));
-        let edit = if let Some(value) = value {
-            let mut parameter = self.option_parameter(member_node, branch.as_ref(), option)?;
+        let edit = if let Some((value, (mut parameter, _))) = value.zip(definition) {
             let value = if option == PresetMemberOption::RecallMode {
                 let value = parameter.engine_prepare_param_value(value)?;
                 if let ParamValue::Enum(mode) = &value {
@@ -316,12 +348,16 @@ impl<T: Node> Engine<T> {
                     self,
                     preset.map(|id| (id, member_uuid)),
                     owner,
-                    is_provider,
+                    if group_only {
+                        Some(CAPTURE_FILTERS)
+                    } else {
+                        is_provider.then_some(OPTIONS)
+                    },
                     parameter,
                 ))
             }
         } else if let Some(existing) = existing {
-            if preset.is_none() && !is_provider {
+            if group_only || (preset.is_none() && !is_provider) {
                 let default = if option == PresetMemberOption::RecallMode {
                     ParamValue::Enum(member_load_default(self, member_node).into())
                 } else {
@@ -392,7 +428,7 @@ impl<T: Node> Engine<T> {
                 self.edits.push(set_param(node, ParamValue::Bool(true)));
             } else {
                 let marker = parameter("Exclude Member", EXCLUDE_MEMBER, ParamValue::Bool(true));
-                let edit = insert_option(self, Some((preset, uuid)), row, false, marker);
+                let edit = insert_option(self, Some((preset, uuid)), row, None, marker);
                 self.edits.push(edit);
             }
         }
@@ -431,12 +467,12 @@ impl<T: Node> Engine<T> {
         Ok((member, branch))
     }
 
-    pub(super) fn option_parameter(
+    fn option_parameter(
         &self,
         member: &T,
         branch: Option<&PresetBranch<'_>>,
         option: PresetMemberOption<'_>,
-    ) -> Result<Parameter, String> {
+    ) -> Result<(Parameter, bool), String> {
         let definition = match option {
             PresetMemberOption::RecallMode => {
                 let inherit = branch.is_some();
@@ -453,7 +489,7 @@ impl<T: Node> Engine<T> {
                     ),
                 );
                 mode.constraints.enum_options = load_mode_options(inherit);
-                return Ok(mode);
+                return Ok((mode, false));
             }
             PresetMemberOption::RecallPercentage => leaf(self, member.id(), RECALL_PERCENTAGE),
             PresetMemberOption::Provider(name) => {
@@ -463,38 +499,83 @@ impl<T: Node> Engine<T> {
                 let values = provider_values(self, member, &overrides);
                 let (provider, context) =
                     member_provider(self, member, &values).map_err(|_| "preset member provider is unavailable")?;
+                if let Some(option) = provider
+                    .group_options(context)
+                    .into_iter()
+                    .find(|option| option.name == name)
+                {
+                    if branch.is_some() {
+                        return Err(format!("preset option '{name}' belongs to the group"));
+                    }
+                    return Ok((provider_parameter(option), true));
+                }
                 let option = provider
                     .declare(context)?
                     .options
                     .into_iter()
                     .find(|option| option.name == name)
                     .ok_or_else(|| format!("the provider does not declare option '{name}'"))?;
-                let mut parameter = parameter(option.label, option.name, option.default);
-                parameter.constraints = option.constraints;
-                return Ok(parameter);
+                return Ok((provider_parameter(option), false));
             }
         }
         .ok_or("standard preset member setting is missing")?;
         let meta = &definition.node_data().meta;
         let mut parameter = parameter(&meta.label, &meta.decl_id.0, definition.default_value.clone());
         parameter.constraints = definition.constraints.clone();
-        Ok(parameter)
+        Ok((parameter, false))
     }
+}
+
+fn provider_parameter(option: PresetOption) -> Parameter {
+    let mut parameter = parameter(option.label, option.name, option.default);
+    parameter.constraints = option.constraints;
+    parameter
+}
+
+pub(super) fn missing_group_option_edits<T: Node>(engine: &Engine<T>, member: &T) -> Vec<Edit> {
+    let supplied = provider_values(engine, member, &BranchOverrides::default());
+    let Ok((provider, context)) = member_provider(engine, member, &supplied) else {
+        return Vec::new();
+    };
+    let options = provider.group_options(context);
+    let owner = member.id();
+    if let Some(parent) = folder(engine, owner, CAPTURE_FILTERS) {
+        return options
+            .into_iter()
+            .filter(|option| leaf(engine, parent, option.name).is_none())
+            .map(|option| add_tree(engine, parent, NodeTree::new(provider_parameter(option))))
+            .collect();
+    }
+    if options.is_empty() {
+        return Vec::new();
+    }
+    let mut tree = settings_folder("Capture Filters", CAPTURE_FILTERS);
+    tree.children.extend(
+        options
+            .into_iter()
+            .map(|option| NodeTree::new(provider_parameter(option))),
+    );
+    vec![add_tree(engine, owner, tree)]
 }
 
 fn insert_option<T: Node>(
     engine: &Engine<T>,
     preset: Option<(NodeId, NodeUuid)>,
     owner: Option<NodeId>,
-    is_provider: bool,
+    option_folder: Option<&str>,
     option_parameter: Parameter,
 ) -> Edit {
     let mut tree = NodeTree::new(option_parameter);
-    if is_provider {
-        if let Some(destination) = owner.and_then(|owner| folder(engine, owner, OPTIONS)) {
+    if let Some(declaration) = option_folder {
+        if let Some(destination) = owner.and_then(|owner| folder(engine, owner, declaration)) {
             return add_tree(engine, destination, tree);
         }
-        tree = settings_folder("Options", OPTIONS).with_child(tree);
+        let label = if declaration == CAPTURE_FILTERS {
+            "Capture Filters"
+        } else {
+            "Options"
+        };
+        tree = settings_folder(label, declaration).with_child(tree);
     }
     if let Some(destination) = owner {
         return add_tree(engine, destination, tree);

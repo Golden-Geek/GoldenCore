@@ -238,6 +238,11 @@ pub struct PresetRecallTransition<'a> {
 /// options and authored graph reads through the context. Golden tracks those reads for reuse
 /// across unrelated edits.
 pub trait PresetProvider: Send + Sync {
+    /// Typed member options shared by the entire group and unavailable as preset overrides.
+    fn group_options(&self, _context: PresetContext<'_>) -> Vec<PresetOption> {
+        Vec::new()
+    }
+
     /// Lists available state and typed options for the current member.
     fn declare(&self, context: PresetContext<'_>) -> Result<PresetDeclaration, String>;
 

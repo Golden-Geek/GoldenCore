@@ -769,18 +769,27 @@ impl<T: Node> Engine<T> {
         self.build_process_tree_snapshot()
     }
 
+    /// Change token for authored state in this engine, without capturing the tree.
+    pub fn authored_revision(&self) -> (uuid::Uuid, u64) {
+        self.tree_revisions.version()
+    }
+
+    /// Current local enablement without applying ancestor enablement.
+    pub fn node_enabled(&self, node: &dyn Node) -> bool {
+        node.as_any()
+            .downcast_ref::<crate::parameter::Parameter>()
+            .and_then(|parameter| parameter.preset_output.as_ref()?.enabled)
+            .or_else(|| self.preset_runtime.sampled_enablement.get(&node.id()).copied())
+            .unwrap_or(node.node_data().meta.enabled)
+    }
+
     pub(crate) fn is_effectively_enabled(&self, node: NodeId) -> bool {
         let mut current = Some(node);
         while let Some(node_id) = current {
             let Some(entry) = self.nodes.get(node_id) else {
                 return false;
             };
-            let enabled = entry
-                .as_any()
-                .downcast_ref::<crate::parameter::Parameter>()
-                .and_then(|parameter| parameter.preset_output.as_ref()?.enabled)
-                .unwrap_or(entry.node_data().meta.enabled);
-            if !enabled {
+            if !self.node_enabled(entry) {
                 return false;
             }
             current = entry.node_data().parent;

@@ -4,7 +4,7 @@ import type { UiPresetPreviewResponse } from '../../generated/rust_protocol/UiPr
 import type { UiPresetPreviewRow } from '../../generated/rust_protocol/UiPresetPreviewRow';
 
 type VisibleKind = 'target' | 'preset';
-type Hover = { token: symbol; uuid: string; kind: VisibleKind };
+type Hover = { token: symbol; uuid: string; kind: VisibleKind; aspect?: string };
 
 export interface PresetPreviewScope {
 	projectGeneration: number | null;
@@ -100,7 +100,7 @@ export function createPresetPreviewStore(options: PresetPreviewOptions) {
 				const query: UiPresetPreviewQuery =
 					kind === 'target'
 						? { kind: 'targets', preset: hover.uuid, nodes: batch }
-						: { kind: 'presets', source: hover.uuid, presets: batch };
+						: { kind: 'presets', source: hover.uuid, presets: batch, ...(hover.aspect ? { aspect: hover.aspect } : {}) };
 				const response = await options.read(
 					{ projectGeneration: scope.projectGeneration, query },
 					request.signal
@@ -170,10 +170,10 @@ export function createPresetPreviewStore(options: PresetPreviewOptions) {
 		};
 	}
 
-	function setHover(token: symbol, kind: VisibleKind, uuid: string) {
+	function setHover(token: symbol, kind: VisibleKind, uuid: string, aspect?: string) {
 		const previous = activeHover();
-		if (previous?.token === token && previous.uuid === uuid && previous.kind === kind) return;
-		hovers = [...hovers.filter((hover) => hover.token !== token), { token, kind, uuid }];
+		if (previous?.token === token && previous.uuid === uuid && previous.kind === kind && previous.aspect === aspect) return;
+		hovers = [...hovers.filter((hover) => hover.token !== token), { token, kind, uuid, aspect }];
 		refresh();
 	}
 
@@ -236,6 +236,7 @@ export function observePresetPreview(
 		preview: WorkbenchPresetPreview | undefined;
 		kind: VisibleKind;
 		uuid: string;
+		aspect?: string;
 		hover?: boolean;
 		receive?: boolean;
 	}
@@ -246,7 +247,7 @@ export function observePresetPreview(
 	let over = false;
 	function enter() {
 		over = true;
-		if (current.hover) current.preview?.setHover(token, current.kind, current.uuid);
+		if (current.hover) current.preview?.setHover(token, current.kind, current.uuid, current.aspect);
 	}
 	function leave() {
 		over = false;
@@ -260,6 +261,7 @@ export function observePresetPreview(
 				next.preview === current.preview &&
 				next.kind === current.kind &&
 				next.uuid === current.uuid &&
+				next.aspect === current.aspect &&
 				next.hover === current.hover &&
 				next.receive === current.receive
 			)
@@ -268,7 +270,7 @@ export function observePresetPreview(
 			release?.();
 			current = next;
 			release = next.receive === false ? undefined : next.preview?.observe(element, next.kind, next.uuid);
-			if (over && next.hover) next.preview?.setHover(token, next.kind, next.uuid);
+			if (over && next.hover) next.preview?.setHover(token, next.kind, next.uuid, next.aspect);
 		},
 		destroy() {
 			leave();

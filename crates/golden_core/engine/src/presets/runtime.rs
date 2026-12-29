@@ -36,6 +36,8 @@ pub(crate) struct PresetRuntime {
     pub(crate) applying_actions: bool,
     pub(crate) has_actions: bool,
     pub(crate) interruptions: HashMap<NodeUuid, u64>,
+    pub(crate) sampled_parameters: HashSet<NodeId>,
+    pub(crate) sampled_enablement: HashMap<NodeId, bool>,
 }
 
 struct Track {

@@ -1,5 +1,6 @@
 import type { UiPresetEdit } from '../../../generated/rust_protocol/UiPresetEdit';
 import type { UiPresetQueryResult } from '../../../generated/rust_protocol/UiPresetQueryResult';
+import type { UiPresetTarget } from '../../../generated/rust_protocol/UiPresetTarget';
 import type { GraphState } from '../../../store/graph.svelte';
 import { requestRemoveNodesById } from '../../../store/node-removal';
 import type { WorkbenchSession } from '../../../store/workbench.svelte';
@@ -28,7 +29,8 @@ export async function presetParticipation(
 	session: WorkbenchSession,
 	graph: GraphState,
 	source: Extract<UiPresetQueryResult, { kind: 'forSource' }>,
-	isCurrent: () => boolean
+	isCurrent: () => boolean,
+	target?: UiPresetTarget
 ): Promise<Set<string>> {
 	const participating = new Set<string>();
 	for (const { group, member } of source.memberships) {
@@ -46,7 +48,8 @@ export async function presetParticipation(
 			const result = await inspectPreset(session, {
 				kind: 'participation',
 				member,
-				presets: batch
+				presets: batch,
+				target
 			});
 			for (const preset of result.presets) participating.add(preset);
 		}
@@ -55,7 +58,7 @@ export async function presetParticipation(
 }
 
 export const presetContextMenu: NodeContextMenuContributorEntry = {
-	items({ node, graphState: graph, session, closeMenu, presetSource, participatingPresets }) {
+	items({ node, graphState: graph, session, closeMenu, presetSource, participatingPresets, presetAspect }) {
 		if (!graph || !session) return [];
 		const generation = session.projectGeneration;
 		const current = () =>
@@ -145,7 +148,8 @@ export const presetContextMenu: NodeContextMenuContributorEntry = {
 				kind: 'saveSource',
 				preset: preset.uuid,
 				source: node.uuid,
-				add_to_group: addToGroup
+				add_to_group: addToGroup,
+				aspect: presetAspect
 			});
 			return {
 				icon: participatingPresets?.has(preset.uuid) ? presentIcon : emptyIcon,
@@ -156,7 +160,13 @@ export const presetContextMenu: NodeContextMenuContributorEntry = {
 			const member = memberByGroup.get(group.uuid);
 			if (!member || !participatingPresets?.has(preset.uuid)) return null;
 			return {
-				action: apply({ kind: 'excludeMember', preset: preset.uuid, member, excluded: true })
+				action: apply(presetAspect
+					? {
+						kind: 'setCell', preset: preset.uuid,
+						slot: { member, target: { node: node.uuid, aspect: presetAspect } },
+						change: { kind: 'exclude' }
+					}
+					: { kind: 'excludeMember', preset: preset.uuid, member, excluded: true })
 			};
 		};
 		const withLast = (
@@ -227,7 +237,7 @@ export const presetContextMenu: NodeContextMenuContributorEntry = {
 						}
 					]
 				: []),
-			...(groupList.length
+			...(!presetAspect && groupList.length
 				? [
 						{
 							id: 'remove-from-group',
@@ -249,7 +259,7 @@ export const presetContextMenu: NodeContextMenuContributorEntry = {
 	}
 };
 
-function presetItems(
+export function presetItems(
 	graph: GraphState,
 	parent: UiNodeDto | undefined,
 	choose: (preset: UiNodeDto) => ContextMenuItem | null

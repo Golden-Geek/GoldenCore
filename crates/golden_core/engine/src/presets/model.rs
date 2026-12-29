@@ -188,7 +188,7 @@ impl PresetNode {
         let mut tree = NodeTree::new(Self::new(kind));
         match kind {
             Kind::Group => {
-                tree.push_child(transition(false));
+                tree.push_child(transition(1.0, false));
                 tree.push_child(collection("Members", "members", PresetCollection::Members));
                 tree.push_child(collection("Presets", "presets", PresetCollection::Presets));
             }
@@ -196,7 +196,7 @@ impl PresetNode {
                 tree.children.extend(load_triggers());
                 tree.push_child(super::options::settings_folder("Members", super::options::OVERRIDES));
 
-                tree.push_child(transition(true));
+                tree.push_child(transition(0.0, true));
             }
             Kind::Member => {
                 tree.push_child(NodeTree::new(parameter(
@@ -239,13 +239,13 @@ pub(super) fn load_triggers() -> [NodeTree; 2] {
     LOAD_TRIGGERS.map(trigger_tree)
 }
 
-fn transition(overrides: bool) -> NodeTree {
+fn transition(default_duration_seconds: f64, overrides: bool) -> NodeTree {
     use crate::node::curve::CurveRangeConstraint;
 
     let mut folder = Folder::new_schema_owned("Transition");
     folder.node_data_mut().meta.decl_id = DeclId("transition".into());
     let mut tree = NodeTree::new(folder);
-    let mut duration = parameter("Duration", "duration", ParamValue::Float(0.0));
+    let mut duration = parameter("Duration", "duration", ParamValue::Float(default_duration_seconds));
     duration.constraints.range = Some(RangeConstraint::Uniform {
         min: Some(0.0),
         max: None,

@@ -204,7 +204,7 @@ impl<T: Node> Engine<T> {
             let Some(node) = self.nodes.get(node_id) else {
                 continue;
             };
-            let new_effective = parent_enabled && node.node_data().meta.enabled;
+            let new_effective = parent_enabled && self.node_enabled(node);
             if new_effective != node.node_data().effective_enabled {
                 changes.push((node_id, new_effective));
             }

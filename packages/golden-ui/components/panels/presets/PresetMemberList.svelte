@@ -14,6 +14,8 @@
 	import PresetMember from './PresetMember.svelte';
 	import PresetNodeLabel from './PresetNodeLabel.svelte';
 	import Arrow from '../../common/Arrow.svelte';
+	import ContextMenu from '../../common/ContextMenu.svelte';
+	import type { ContextMenuItem } from '../../common/context-menu';
 	import NodeInspector from '../inspector/NodeInspector.svelte';
 	import {
 		canDragOutlinerNode,
@@ -24,14 +26,17 @@
 	import { getContainerColorForNode, getIconURLForNode } from '../../../store/node-types';
 	import {
 		isPresetMember,
+		isPresetNode,
 		presetAncestor,
 		presetChildren,
 		presetMemberRows,
 		presetMemberContainer,
 		visiblePresetMemberRows,
+		PRESET_GROUP_TYPE,
 		PRESET_MANAGER_TYPE,
 		PRESET_TYPE
 	} from './preset-model';
+	import { presetItems } from './preset-context-menu';
 	import { currentPresetProject, editPreset, inspectPreset } from './preset-operations';
 
 	const memberViews = [
@@ -105,13 +110,27 @@
 	const cells = $derived(response?.scope === scope ? response?.cells : undefined);
 	const overrides = $derived(presetMemberContainer(graph, preset));
 	const ready = $derived(session?.status === 'connected' && !session.loading.visible);
+	let busy = $state(false);
+	const captureDisabled = $derived(!ready || busy || !!session?.hasActiveEditSession);
+	const presetsRoot = $derived(
+		presetChildren(graph, group).find((node) => node.decl_id === 'presets')
+	);
+	const hasCaptureDestination = $derived(
+		!!preset || presetChildren(graph, presetsRoot).some(isPresetNode)
+	);
+	const captureMembers = $derived(
+		matchingRows.flatMap(({ node }) => (isPresetMember(node) ? [node.uuid] : []))
+	);
+	const canAddAll = $derived(hasCaptureDestination && captureMembers.length > 0);
+	let captureMenu = $state.raw<{ anchor: HTMLElement; items: readonly ContextMenuItem[] }>();
 	let memberView = $state(0);
 	let error = $state('');
 	let addButton = $state<HTMLButtonElement>();
-	let busy = $state(false);
 	let addingFolder = $state(false);
 	const folderItem = $derived(
-		mode === 'group' ? root.creatable_user_items.find((item) => item.node_type === 'folder') : undefined
+		mode === 'group'
+			? root.creatable_user_items.find((item) => item.node_type === 'folder')
+			: undefined
 	);
 	let dragging = $state.raw<{ node: number; generation: number } | null>(null);
 	let dropTarget = $state.raw<OutlinerDropTarget | null>(null);
@@ -128,6 +147,7 @@
 		void preset?.uuid;
 		void memberView;
 		page = 1;
+		captureMenu = undefined;
 	});
 	$effect(() => {
 		const owner = session;
@@ -207,6 +227,68 @@
 		}
 	}
 
+	function captureItem(member?: string): ContextMenuItem {
+		const owner = session;
+		const generation = owner?.projectGeneration ?? null;
+		const groupId = group.uuid;
+		const members = member ? [member] : captureMembers;
+		const all = !member && (!preset || memberView === 2);
+		const action = (destination: string): ContextMenuItem => ({
+			action: async () => {
+				if (
+					!owner ||
+					busy ||
+					owner.hasActiveEditSession ||
+					!currentPresetProject(owner, generation)
+				)
+					return;
+				const activeGraph = owner.graph.state;
+				const target = activeGraph.nodesById.getByUuid(destination);
+				if (presetAncestor(activeGraph, target, PRESET_GROUP_TYPE)?.uuid !== groupId) return;
+				busy = true;
+				error = '';
+				try {
+					const result = await editPreset(owner, {
+						kind: 'capture',
+						preset: destination,
+						mode: all ? { kind: 'includeAll' } : { kind: 'manualSelection', members, slots: [] }
+					});
+					if (result.kind === 'captured' && currentPresetProject(owner, generation))
+						for (const warning of result.warnings)
+							owner.appendUiLogRecord('warning', 'preset', warning);
+				} catch (issue) {
+					if (currentPresetProject(owner, generation)) error = String(issue);
+				} finally {
+					busy = false;
+				}
+			}
+		});
+		return {
+			id: member ? 'preset-add-member' : 'preset-add-all',
+			label: member ? 'Add to Preset' : 'Add All',
+			icon: plusIcon,
+			disabled: captureDisabled,
+			...(preset
+				? action(preset.uuid)
+				: { submenu: graph ? presetItems(graph, presetsRoot, (node) => action(node.uuid)) : [] })
+		};
+	}
+
+	function addToPreset(event: MouseEvent & { currentTarget: HTMLElement }, member?: string) {
+		const item = captureItem(member);
+		if (item.submenu) captureMenu = { anchor: event.currentTarget, items: item.submenu };
+		else void item.action?.(event, item);
+	}
+
+	function captureContextMenu(event: MouseEvent, node: UiNodeDto, item: ContextMenuItem) {
+		event.preventDefault();
+		event.stopPropagation();
+		const bounds = event.target instanceof Element ? event.target.getBoundingClientRect() : null;
+		const x = event.clientX || event.clientY ? event.clientX : (bounds?.left ?? 0);
+		const y = event.clientX || event.clientY ? event.clientY : (bounds?.bottom ?? 0);
+		openNodeContextMenu(node.node_id, x, y, { additionalItems: [item] });
+	}
+
 	function showsState(uuid: string) {
 		const cell = cells?.get(uuid);
 		return localMembers.get(uuid) || (!!cell?.state && (cell.local || memberView === 1));
@@ -245,7 +327,8 @@
 	}
 
 	function startDrag(event: DragEvent, node: UiNodeDto) {
-		if (mode !== 'group' || !session || !event.dataTransfer || !canDragOutlinerNode(graph, node)) return;
+		if (mode !== 'group' || !session || !event.dataTransfer || !canDragOutlinerNode(graph, node))
+			return;
 		dragging = { node: node.node_id, generation: session.snapshotGeneration };
 		event.dataTransfer.effectAllowed = 'move';
 		event.dataTransfer.setData('text/plain', node.meta.label);
@@ -255,7 +338,8 @@
 		dropTarget = null;
 	}
 	function resolveDrop(event: DragEvent, node: UiNodeDto) {
-		if (!dragging || mode !== 'group' || dragging.generation !== session?.snapshotGeneration) return null;
+		if (!dragging || mode !== 'group' || dragging.generation !== session?.snapshotGeneration)
+			return null;
 		let zone = node.node_id === root.node_id ? 'inside' : outlinerRowDropZone(event);
 		if (zone === 'inside' && node.node_type !== 'folder') {
 			const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -301,7 +385,10 @@
 		if (!event.defaultPrevented) dragOver(event, root);
 	}}
 	ondragleave={(event) => {
-		if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+		if (
+			!(event.relatedTarget instanceof Node) ||
+			!event.currentTarget.contains(event.relatedTarget)
+		) {
 			dropTarget = null;
 		}
 	}}
@@ -316,8 +403,24 @@
 		content={memberRows} />
 </section>
 
+<ContextMenu
+	open={!!captureMenu}
+	items={captureMenu?.items}
+	anchor={captureMenu ? { kind: 'element', element: captureMenu.anchor } : null}
+	onClose={() => {
+		captureMenu = undefined;
+	}} />
+
 {#snippet headerActions()}
-	<div class="member-actions" role="group" aria-label="Member list actions">
+	{@const showCapture = mode !== 'preview' && canAddAll}
+	<div
+		class="member-actions"
+		role="group"
+		aria-label="Member list actions"
+		data-local-context-menu={showCapture ? '' : undefined}
+		oncontextmenu={showCapture
+			? (event) => captureContextMenu(event, preset ?? group, captureItem())
+			: undefined}>
 		{#if preset}
 			{@const view = memberViews[memberView]}
 			<button
@@ -341,6 +444,14 @@
 				disabled={!ready || addingFolder}
 				onclick={() => void addFolder()}><img src={addFolderIcon} alt="" /></button>
 		{/if}
+		{#if showCapture}
+			<button
+				type="button"
+				aria-haspopup={preset ? undefined : 'menu'}
+				title="Add all members in this view at their current values"
+				disabled={captureDisabled}
+				onclick={(event) => addToPreset(event)}>Add All</button>
+		{/if}
 		<button
 			class="icon"
 			bind:this={addButton}
@@ -355,6 +466,12 @@
 {#snippet memberRows()}
 	{#each visibleRows as { node, depth } (node.uuid)}
 		{@const dropZone = dropTarget?.hoverNodeId === node.node_id ? dropTarget.zone : undefined}
+		{@const cell = cells?.get(node.uuid)}
+		{@const canCapture =
+			hasCaptureDestination &&
+			isPresetMember(node) &&
+			(mode === 'group' ||
+				(mode === 'preset' && memberView === 2 && cell && !cell.state && !cell.missing))}
 		<div
 			role="group"
 			data-member-node={node.node_id}
@@ -370,7 +487,9 @@
 			{#if node.node_type === 'folder'}
 				<div
 					class="folder"
-					style:--folder-color={node.meta.presentation?.color ? getContainerColorForNode(node) : undefined}>
+					style:--folder-color={node.meta.presentation?.color
+						? getContainerColorForNode(node)
+						: undefined}>
 					{#if graph?.childrenById.get(node.node_id)?.length}
 						{@const open = !collapsedFolders.has(node.uuid)}
 						<button
@@ -392,7 +511,12 @@
 					member={node}
 					{mode}
 					{preset}
-					cell={cells?.get(node.uuid)}
+					{cell}
+					addToPreset={canCapture ? (event) => addToPreset(event, node.uuid) : undefined}
+					addDisabled={captureDisabled}
+					oncontextmenu={canCapture
+						? (event) => captureContextMenu(event, node, captureItem(node.uuid))
+						: undefined}
 					hasLocalOptions={localMembers.get(node.uuid)} />
 			{/if}
 		</div>

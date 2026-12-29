@@ -12,8 +12,8 @@ use super::{
     PRESET_GROUP_TYPE, PRESET_MEMBER_TYPE, PRESET_TYPE,
     model::load_triggers,
     options::{
-        OVERRIDES, RECALL_MODE, add_tree, leaf, load_mode_options, member_load_default, override_rows, set_param,
-        settings_folder,
+        OVERRIDES, RECALL_MODE, add_tree, leaf, load_mode_options, member_load_default, missing_group_option_edits,
+        override_rows, set_param, settings_folder,
     },
     stored_parameters,
     tree::child_by_decl,
@@ -26,6 +26,7 @@ pub(crate) fn upgrade_loaded_presets<T: Node>(engine: &mut Engine<T>) -> Result<
             if let Some(mode) = leaf(engine, id, RECALL_MODE) {
                 upgrade_load_mode(&mut edits, mode, false, member_load_default(engine, node));
             }
+            edits.extend(missing_group_option_edits(engine, node));
             continue;
         }
         let preset = node.get_type() == PRESET_TYPE;

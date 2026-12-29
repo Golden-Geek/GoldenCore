@@ -41,6 +41,30 @@ function row(preset: string): UiPresetPreviewRow {
 }
 
 describe('read-only preset hover', () => {
+	it('previews the Enabled aspect in both directions', async () => {
+		const { preview, pending } = fixture();
+		const target = { node: 'level', aspect: 'node-enabled' };
+		const enabled = { ...row('scene'), target, value: { Bool: false } };
+		preview.register('target', target.node);
+		preview.register('preset', 'scene');
+		const hover = Symbol();
+		preview.setHover(hover, 'target', target.node, target.aspect);
+		await Promise.resolve();
+		expect(pending[0].request.query).toEqual({
+			kind: 'presets', source: target.node, presets: ['scene'], aspect: target.aspect
+		});
+		pending[0].resolve({ rows: [enabled] });
+		await Promise.resolve();
+		expect(preview.preset('scene')).toEqual(enabled);
+
+		preview.setHover(hover, 'preset', 'scene');
+		await Promise.resolve();
+		pending[1].resolve({ rows: [row('scene'), enabled] });
+		await Promise.resolve();
+		expect(preview.target(target.node, target.aspect)?.value).toEqual({ Bool: false });
+		expect(preview.target(target.node)?.value).toEqual({ Float: 0.75 });
+	});
+
 	it('shows only the current preset and clears on gesture, removal and pointer exit', async () => {
 		const { preview, pending, live, scope } = fixture();
 		preview.register('target', 'level');

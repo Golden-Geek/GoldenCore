@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { beginInspectorDrag, beginNodeDrag, NODE_DRAG_MIME, readNodeDragPayload, resolveDragNode } from '../node-drag';
+import { beginEnablementDrag, beginInspectorDrag, beginNodeDrag, NODE_DRAG_MIME, readNodeDragPayload, resolveDragNode } from '../node-drag';
 import type { UiNodeDto } from '../../../types';
 import type { GraphState } from '../../../store/graph.svelte';
 
@@ -27,6 +27,17 @@ const node = {
 const scope = { snapshotGeneration: 1 };
 
 describe('document node drag identity', () => {
+	test('an Enabled dot offers a copy to preset targets only', () => {
+		const drag = transfer();
+		beginEnablementDrag(drag.event, node, scope);
+		const payload = readNodeDragPayload(drag.event);
+		const graph = { nodesById: new Map([[node.node_id, node]]) } as GraphState;
+		expect(payload).toMatchObject({ kind: 'enablement', uuid: node.uuid });
+		expect(drag.value.effectAllowed).toBe('copy');
+		expect(resolveDragNode(graph, payload, scope)).toBeNull();
+		expect(resolveDragNode(graph, payload, scope, true)).toBe(node);
+	});
+
 	test('an Inspector node title preserves its origin through a native drop', () => {
 		const drag = transfer();
 		beginInspectorDrag(drag.event, node, scope);

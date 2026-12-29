@@ -18,12 +18,12 @@ use crate::{
 };
 
 use super::{
-    PRESET_GROUP_TYPE, PRESET_MEMBER_TYPE, PresetCaptureMode, PresetEntry, PresetMemberOption, PresetOrigin,
-    PresetRecallMode, PresetRecallReport, PresetRecallScope, PresetRecallWarningKind, PresetStateKey, PresetTarget,
-    PresetUnresolvedReason,
+    NodeEnablementPreset, PRESET_GROUP_TYPE, PRESET_MEMBER_TYPE, PresetCaptureMode, PresetEntry, PresetMemberOption,
+    PresetOrigin, PresetRecallMode, PresetRecallReport, PresetRecallScope, PresetRecallWarningKind, PresetStateKey,
+    PresetTarget, PresetUnresolvedReason,
     model::project_manager,
     navigation::adjacent_preset,
-    options::{BranchOverrides, RECALL_MODE, default_load_mode, provider_values},
+    options::{BranchOverrides, RECALL_MODE, default_load_mode, missing_group_option_edits, provider_values},
     tree::{PresetBranch, PresetRead, children, collection_folder, member_provider, members, source_uuid},
 };
 
@@ -44,6 +44,7 @@ pub(crate) fn apply<T: Node>(engine: &mut Engine<T>, operation: &str, payload: V
             preset,
             source,
             add_to_group,
+            aspect,
         } => {
             let preset_id = node(engine, preset)?;
             let group = PresetBranch::read(engine, preset_id)?.group;
@@ -63,14 +64,22 @@ pub(crate) fn apply<T: Node>(engine: &mut Engine<T>, operation: &str, payload: V
                 source,
                 UiPresetMembershipDestination::ExistingGroup { group: group_uuid },
             )?;
-            let report = engine.capture_preset(
-                preset_id,
-                PresetCaptureMode::ManualSelection {
-                    members: vec![membership.member],
-                    slots: vec![],
-                },
-            )?;
-            if !report.skipped_members.is_empty() {
+            let (members, slots) = if let Some(aspect) = aspect {
+                (
+                    Vec::new(),
+                    vec![PresetStateKey {
+                        member: membership.member,
+                        target: PresetTarget {
+                            node: source,
+                            aspect: Some(aspect.into()),
+                        },
+                    }],
+                )
+            } else {
+                (vec![membership.member], Vec::new())
+            };
+            let report = engine.capture_preset(preset_id, PresetCaptureMode::ManualSelection { members, slots })?;
+            if !report.skipped_members.is_empty() || !report.missing_slots.is_empty() {
                 return Err("the source could not be saved to the preset".into());
             }
             capture_result(engine, report)
@@ -149,151 +158,182 @@ pub(crate) fn apply<T: Node>(engine: &mut Engine<T>, operation: &str, payload: V
 
 pub(crate) fn query<T: Node>(engine: &Engine<T>, payload: &Value) -> Result<Value, String> {
     let request = UiPresetQuery::deserialize(payload).map_err(|error| error.to_string())?;
-    let result = match request {
-        UiPresetQuery::Preset { preset, after, limit } => inspect_preset(engine, preset, after, page_limit(limit))?,
-        UiPresetQuery::Slots {
-            preset,
-            member,
-            offset,
-            limit,
-        } => {
-            let (member, branch) = engine.option_branch(node(engine, member)?, Some(node(engine, preset)?))?;
-            let overrides = branch
-                .map(|branch| BranchOverrides::read(engine, &branch))
-                .unwrap_or_default();
-            let values = provider_values(engine, member, &overrides);
-            let (provider, context) =
-                member_provider(engine, member, &values).map_err(|reason| unresolved_reason(engine, reason))?;
-            let mut rows = provider.declare(context)?.targets.into_iter().skip(offset as usize);
-            let rows_page = rows
-                .by_ref()
-                .take(page_limit(limit))
-                .map(|choice| UiPresetSlotChoice {
-                    target: ui_target(&choice.target),
-                    label: choice.label,
-                })
-                .collect::<Vec<_>>();
-            let next = rows.next().map(|_| offset.saturating_add(count(rows_page.len())));
-            UiPresetQueryResult::Slots { rows: rows_page, next }
-        }
-        UiPresetQuery::MemberOptions { preset, member } => {
-            let member = node(engine, member)?;
-            let preset = preset.map(|id| node(engine, id)).transpose()?;
-            let effective = engine.preset_member_options(member, preset)?;
-            let (member, branch) = engine.option_branch(member, preset)?;
-            let mut options = vec![
-                UiPresetOptionValue {
-                    option: UiPresetMemberOption::RecallMode,
-                    label: "Load Mode".into(),
-                    value: effective.recall_mode.value,
-                    origin: effective.recall_mode.origin,
-                },
-                UiPresetOptionValue {
-                    option: UiPresetMemberOption::RecallPercentage,
-                    label: "Set at %".into(),
-                    value: effective.recall_percentage.value,
-                    origin: effective.recall_percentage.origin,
-                },
-            ];
-            let overrides = branch
-                .map(|branch| BranchOverrides::read(engine, &branch))
-                .unwrap_or_default();
-            let values = provider_values(engine, member, &overrides);
-            let labels = if let Ok((provider, context)) = member_provider(engine, member, &values) {
-                provider
-                    .declare(context)?
-                    .options
-                    .into_iter()
-                    .map(|option| (option.name, option.label))
-                    .collect()
-            } else {
-                HashMap::new()
-            };
-            options.extend(effective.provider.into_iter().map(|(name, option)| {
-                UiPresetOptionValue {
-                    label: labels
-                        .get(name.as_str())
-                        .map_or_else(|| name.clone(), |label| (*label).into()),
-                    option: UiPresetMemberOption::Provider { name },
-                    value: option.value,
-                    origin: option.origin,
+    let result =
+        match request {
+            UiPresetQuery::Preset { preset, after, limit } => inspect_preset(engine, preset, after, page_limit(limit))?,
+            UiPresetQuery::Slots {
+                preset,
+                member,
+                offset,
+                limit,
+            } => {
+                let (member, branch) = engine.option_branch(node(engine, member)?, Some(node(engine, preset)?))?;
+                let overrides = branch
+                    .map(|branch| BranchOverrides::read(engine, &branch))
+                    .unwrap_or_default();
+                let values = provider_values(engine, member, &overrides);
+                let (provider, context) =
+                    member_provider(engine, member, &values).map_err(|reason| unresolved_reason(engine, reason))?;
+                let mut declaration = provider.declare(context)?;
+                if declaration.explicit_parameter {
+                    declaration
+                        .targets
+                        .extend(NodeEnablementPreset::declare(context.source(), "Enabled"));
                 }
-            }));
-            UiPresetQueryResult::MemberOptions { options }
-        }
-        UiPresetQuery::ForSource { source } => {
-            let eligible = engine
-                .node_id_by_uuid(source)
-                .is_some_and(|id| engine.preset_provider(id, &HashMap::new()).is_some());
-            let memberships = project_manager(engine)
-                .into_iter()
-                .flat_map(|manager| children(engine, manager))
-                .filter_map(|group| {
-                    collection_folder(engine, group.id(), "members").map(|folder| (group.node_data().meta.uuid, folder))
-                })
-                .flat_map(|(group, folder)| {
-                    members(engine, folder).filter_map(move |member| {
-                        (source_uuid(engine, member) == Some(source)).then(|| UiPresetMembership {
-                            group,
-                            member: member.node_data().meta.uuid,
+                let mut rows = declaration.targets.into_iter().skip(offset as usize);
+                let rows_page = rows
+                    .by_ref()
+                    .take(page_limit(limit))
+                    .map(|choice| UiPresetSlotChoice {
+                        target: ui_target(&choice.target),
+                        label: choice.label,
+                    })
+                    .collect::<Vec<_>>();
+                let next = rows.next().map(|_| offset.saturating_add(count(rows_page.len())));
+                UiPresetQueryResult::Slots { rows: rows_page, next }
+            }
+            UiPresetQuery::MemberOptions { preset, member } => {
+                let member = node(engine, member)?;
+                let preset = preset.map(|id| node(engine, id)).transpose()?;
+                let effective = engine.preset_member_options(member, preset)?;
+                let (member, branch) = engine.option_branch(member, preset)?;
+                let mut options = vec![
+                    UiPresetOptionValue {
+                        option: UiPresetMemberOption::RecallMode,
+                        label: "Load Mode".into(),
+                        value: effective.recall_mode.value,
+                        origin: effective.recall_mode.origin,
+                    },
+                    UiPresetOptionValue {
+                        option: UiPresetMemberOption::RecallPercentage,
+                        label: "Set at %".into(),
+                        value: effective.recall_percentage.value,
+                        origin: effective.recall_percentage.origin,
+                    },
+                ];
+                let overrides = branch
+                    .map(|branch| BranchOverrides::read(engine, &branch))
+                    .unwrap_or_default();
+                let values = provider_values(engine, member, &overrides);
+                let labels = if let Ok((provider, context)) = member_provider(engine, member, &values) {
+                    provider
+                        .declare(context)?
+                        .options
+                        .into_iter()
+                        .chain(provider.group_options(context))
+                        .map(|option| (option.name, option.label))
+                        .collect()
+                } else {
+                    HashMap::new()
+                };
+                options.extend(effective.provider.into_iter().map(|(name, option)| {
+                    UiPresetOptionValue {
+                        label: labels
+                            .get(name.as_str())
+                            .map_or_else(|| name.clone(), |label| (*label).into()),
+                        option: UiPresetMemberOption::Provider { name },
+                        value: option.value,
+                        origin: option.origin,
+                    }
+                }));
+                UiPresetQueryResult::MemberOptions { options }
+            }
+            UiPresetQuery::ForSource { source } => {
+                let eligible = engine
+                    .node_id_by_uuid(source)
+                    .is_some_and(|id| engine.preset_provider(id, &HashMap::new()).is_some());
+                let memberships = project_manager(engine)
+                    .into_iter()
+                    .flat_map(|manager| children(engine, manager))
+                    .filter_map(|group| {
+                        collection_folder(engine, group.id(), "members")
+                            .map(|folder| (group.node_data().meta.uuid, folder))
+                    })
+                    .flat_map(|(group, folder)| {
+                        members(engine, folder).filter_map(move |member| {
+                            (source_uuid(engine, member) == Some(source)).then(|| UiPresetMembership {
+                                group,
+                                member: member.node_data().meta.uuid,
+                            })
                         })
                     })
-                })
-                .collect();
-            UiPresetQueryResult::ForSource {
-                eligible,
-                memberships,
-                last_loaded: engine.last_loaded_preset(),
-            }
-        }
-        UiPresetQuery::Participation { member, presets } => {
-            if presets.len() > 128 {
-                return Err("a participation request accepts at most 128 presets".into());
-            }
-            let member_id = node(engine, member)?;
-            let mut matching = Vec::new();
-            for preset in presets {
-                let (_, branch) = engine.option_branch(member_id, Some(node(engine, preset)?))?;
-                let branch = branch.expect("requested a preset branch");
-                let overrides = BranchOverrides::read(engine, &branch);
-                let exclusion = overrides.exclusion(PresetRead::untracked(engine), member);
-                let start = branch
-                    .levels
-                    .iter()
-                    .position(|level| Some(level.preset) == exclusion)
-                    .unwrap_or(0);
-                let mut slots = std::collections::HashSet::new();
-                if branch.levels[start..].iter().rev().any(|level| {
-                    level
-                        .states
-                        .member_entries(member)
-                        .any(|(slot, entry)| slots.insert(&slot.target) && entry.value().is_some())
-                }) {
-                    matching.push(preset);
+                    .collect();
+                UiPresetQueryResult::ForSource {
+                    eligible,
+                    memberships,
+                    last_loaded: engine.last_loaded_preset(),
                 }
             }
-            UiPresetQueryResult::Participation { presets: matching }
-        }
-        UiPresetQuery::Progress { preset } => UiPresetQueryResult::Progress {
-            elapsed_fraction: engine.preset_recall_progress(preset),
-        },
-        UiPresetQuery::ActiveLoads => UiPresetQueryResult::ActiveLoads {
-            loads: engine.active_preset_loads(),
-        },
-        UiPresetQuery::MatrixCells { group, presets, rows } => super::matrix::cells(engine, group, presets, rows)?,
-        UiPresetQuery::MatrixSlots {
-            preset,
-            member,
-            offset,
-            limit,
-        } => super::matrix::slots(
-            engine,
-            node(engine, preset)?,
-            node(engine, member)?,
-            offset as usize,
-            page_limit(limit),
-        )?,
-    };
+            UiPresetQuery::Participation {
+                member,
+                presets,
+                target,
+            } => {
+                if presets.len() > 128 {
+                    return Err("a participation request accepts at most 128 presets".into());
+                }
+                let member_id = node(engine, member)?;
+                let target = target.map(native_target);
+                let mut matching = Vec::new();
+                for preset in presets {
+                    let (_, branch) = engine.option_branch(member_id, Some(node(engine, preset)?))?;
+                    let branch = branch.expect("requested a preset branch");
+                    let overrides = BranchOverrides::read(engine, &branch);
+                    let exclusion = overrides.exclusion(PresetRead::untracked(engine), member);
+                    let start = branch
+                        .levels
+                        .iter()
+                        .position(|level| Some(level.preset) == exclusion)
+                        .unwrap_or(0);
+                    let participates = target.as_ref().map_or_else(
+                    || {
+                        let mut slots = std::collections::HashSet::new();
+                        branch.levels[start..].iter().rev().any(|level| {
+                            level.states.member_entries(member)
+                                .any(|(slot, entry)| slots.insert(&slot.target) && entry.value().is_some())
+                        })
+                    },
+                    |target| {
+                        let nearest = |target| {
+                            let key = PresetStateKey { member, target };
+                            branch.levels[start..].iter().rev().find_map(|level| level.states.get(&key))
+                        };
+                        if let Some(entry) = nearest(target.clone()) {
+                            return entry.value().is_some();
+                        }
+                        target.is_node_enablement()
+                            && matches!(
+                                nearest(PresetTarget { node: target.node, aspect: None }).and_then(PresetEntry::value),
+                                Some(super::PresetValue::Parameter(state)) if state.enabled.is_some()
+                            )
+                    },
+                );
+                    if participates {
+                        matching.push(preset);
+                    }
+                }
+                UiPresetQueryResult::Participation { presets: matching }
+            }
+            UiPresetQuery::Progress { preset } => UiPresetQueryResult::Progress {
+                elapsed_fraction: engine.preset_recall_progress(preset),
+            },
+            UiPresetQuery::ActiveLoads => UiPresetQueryResult::ActiveLoads {
+                loads: engine.active_preset_loads(),
+            },
+            UiPresetQuery::MatrixCells { group, presets, rows } => super::matrix::cells(engine, group, presets, rows)?,
+            UiPresetQuery::MatrixSlots {
+                preset,
+                member,
+                offset,
+                limit,
+            } => super::matrix::slots(
+                engine,
+                node(engine, preset)?,
+                node(engine, member)?,
+                offset as usize,
+                page_limit(limit),
+            )?,
+        };
     serde_json::to_value(result).map_err(|error| error.to_string())
 }
 
@@ -366,11 +406,15 @@ fn add_member<T: Node>(
         .meta
         .uuid;
     let folder = collection_folder(engine, group, "members").ok_or("invalid preset group")?;
-    if let Some(member) = members(engine, folder).find(|member| source_uuid(engine, member) == Some(source)) {
-        return Ok(UiPresetMembership {
+    let existing = members(engine, folder).find(|member| source_uuid(engine, member) == Some(source));
+    if let Some(member) = existing {
+        let membership = UiPresetMembership {
             group: group_uuid,
             member: member.node_data().meta.uuid,
-        });
+        };
+        let member = member.id();
+        ensure_group_options(engine, member)?;
+        return Ok(membership);
     }
     let member = engine
         .ui_apply_create_user_item(
@@ -397,6 +441,7 @@ fn add_member<T: Node>(
             Some(option.default),
         )?;
     }
+    ensure_group_options(engine, member)?;
     let member = engine
         .nodes
         .get(member)
@@ -408,6 +453,21 @@ fn add_member<T: Node>(
         group: group_uuid,
         member,
     })
+}
+
+fn ensure_group_options<T: Node>(engine: &mut Engine<T>, id: NodeId) -> Result<(), String> {
+    let edits = engine
+        .nodes
+        .get(id)
+        .map(|member| missing_group_option_edits(engine, member))
+        .unwrap_or_default();
+    if !edits.is_empty() {
+        for edit in edits {
+            engine.edits.push(edit);
+        }
+        engine.apply_edits().map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 fn capture_mode(mode: UiPresetCaptureMode) -> PresetCaptureMode {
@@ -438,6 +498,9 @@ pub(super) fn label<T: Node>(engine: &Engine<T>, uuid: NodeUuid) -> String {
 
 pub(super) fn target_label<T: Node>(engine: &Engine<T>, target: &PresetTarget) -> String {
     let node = label(engine, target.node);
+    if target.is_node_enablement() {
+        return format!("{node} · Enabled");
+    }
     match &target.aspect {
         Some(aspect) => format!("{node} · {aspect}"),
         None => node,

@@ -195,7 +195,7 @@ impl PresetResolution {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Precedence {
     depth: usize,
-    explicit_parameter: bool,
+    explicit_target: bool,
     // Earlier siblings have higher precedence.
     member_order: std::cmp::Reverse<usize>,
 }
@@ -385,6 +385,7 @@ fn supply_member<T: Node>(
 
     let provider_error = |error| format!("preset member '{}': {error}", member.node_data().meta.label);
     let explicit_parameter = provider.declare(context).map_err(&provider_error)?.explicit_parameter;
+    let source = context.source().node_data().meta.uuid;
     let mut values = Vec::new();
     let mut exclusions = Vec::new();
     let mut emitted = BTreeMap::new();
@@ -428,12 +429,12 @@ fn supply_member<T: Node>(
         values.clear();
         exclusions.clear();
 
-        let rank = Precedence {
-            depth,
-            explicit_parameter,
-            member_order: std::cmp::Reverse(order),
-        };
         for (target, (slot, entry)) in std::mem::take(&mut emitted) {
+            let rank = Precedence {
+                depth,
+                explicit_target: explicit_parameter || (target.is_node_enablement() && target.node == source),
+                member_order: std::cmp::Reverse(order),
+            };
             let candidate = Candidate {
                 rank,
                 origin: PresetOrigin {

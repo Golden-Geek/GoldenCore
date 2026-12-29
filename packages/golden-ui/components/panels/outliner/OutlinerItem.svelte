@@ -127,8 +127,12 @@
 		node?.node_type === PRESET_TYPE && session?.lastLoadedPreset === node.uuid
 	);
 	let copyDropTarget = $state(false);
-	function dragOver(event: DragEvent, target: UiNodeDto) {
+	function presetSource(event: DragEvent, target: UiNodeDto) {
 		const source = presetTarget ? resolvePresetDragSource(event, session) : null;
+		return source?.aspect && target.node_type !== PRESET_TYPE ? null : source;
+	}
+	function dragOver(event: DragEvent, target: UiNodeDto) {
+		const source = presetSource(event, target);
 		if (!source?.fromInspector && previewNodeDrop(event, target, session)) {
 			copyDropTarget = true;
 			return;
@@ -141,7 +145,7 @@
 	}
 	async function drop(event: DragEvent, target: UiNodeDto) {
 		copyDropTarget = false;
-		const source = presetTarget ? resolvePresetDragSource(event, session) : null;
+		const source = presetSource(event, target);
 		if (!source?.fromInspector && completeNodeDrop(event, target, session)) return;
 		const owner = session;
 		if (!source || !owner) {
@@ -160,7 +164,7 @@
 							source: source.node.uuid,
 							destination: { kind: 'existingGroup', group: target.uuid }
 						}
-					: { kind: 'saveSource', preset: target.uuid, source: source.node.uuid, add_to_group: true }
+					: { kind: 'saveSource', preset: target.uuid, source: source.node.uuid, add_to_group: true, aspect: source.aspect }
 			);
 			if (currentPresetProject(owner, generation) && result.kind === 'captured')
 				for (const warning of result.warnings)

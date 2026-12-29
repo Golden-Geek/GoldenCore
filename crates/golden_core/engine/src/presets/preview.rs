@@ -7,10 +7,11 @@ use golden_protocol::{UiPresetPreviewQuery, UiPresetPreviewResponse, UiPresetPre
 use crate::{
     engine::Engine,
     node::{Node, NodeUuid},
+    parameter::ParamValue,
 };
 
 use super::{
-    PRESET_TYPE, PresetCapture, PresetEntry, ResolvedPresetTarget,
+    PRESET_TYPE, PresetCapture, PresetEntry, PresetResolution, PresetTarget, PresetValue, ResolvedPresetTarget,
     authoring::{label, ui_entry_state, ui_origin, ui_target},
     options::{BranchOverrides, provider_values},
     tree::{PresetBranch, member_provider, source_uuid},
@@ -33,13 +34,17 @@ pub(crate) fn project<T: Node>(
             }
             preview_targets(engine, preset, nodes)?
         }
-        UiPresetPreviewQuery::Presets { source, presets } => {
+        UiPresetPreviewQuery::Presets {
+            source,
+            presets,
+            aspect,
+        } => {
             if presets.len() > MAX_PRESET_ROWS {
                 return Err(format!(
                     "Preset preview accepts up to {MAX_PRESET_ROWS} preset rows per request"
                 ));
             }
-            preview_presets(engine, source, presets)?
+            preview_presets(engine, source, presets, aspect.as_deref())?
         }
     };
     Ok(UiPresetPreviewResponse { rows })
@@ -61,11 +66,21 @@ fn preview_targets<T: Node>(
         .into_iter()
         .filter(|target| seen.insert(*target))
         .flat_map(|target| {
-            resolution
+            let mut rows = resolution
                 .targets_for_node(target)
                 .filter(|row| !row.missing_target && row.entry.value().is_some())
                 .take(MAX_ASPECTS_PER_NODE)
                 .filter_map(|row| describe(engine, preset, &overrides, row))
+                .collect::<Vec<_>>();
+            if !rows
+                .iter()
+                .any(|row| row.target.aspect.as_deref() == Some("node-enabled"))
+                && let Some(enabled) = describe_enablement(engine, preset, &overrides, &resolution, target)
+            {
+                rows.truncate(MAX_ASPECTS_PER_NODE - 1);
+                rows.push(enabled);
+            }
+            rows
         })
         .collect())
 }
@@ -74,6 +89,7 @@ fn preview_presets<T: Node>(
     engine: &Engine<T>,
     source: NodeUuid,
     presets: Vec<NodeUuid>,
+    aspect: Option<&str>,
 ) -> Result<Vec<UiPresetPreviewRow>, String> {
     if engine.node_id_by_uuid(source).is_none() {
         return Ok(Vec::new());
@@ -86,6 +102,21 @@ fn preview_presets<T: Node>(
         };
         let resolution = engine.resolve_preset(node.id())?;
         let branch = PresetBranch::read(engine, node.id())?;
+        if let Some(aspect) = aspect {
+            let overrides = BranchOverrides::read(engine, &branch);
+            let target = PresetTarget {
+                node: source,
+                aspect: Some(aspect.into()),
+            };
+            rows.extend(if target.is_node_enablement() {
+                describe_enablement(engine, preset, &overrides, &resolution, source)
+            } else {
+                resolution
+                    .get(&target)
+                    .and_then(|row| describe(engine, preset, &overrides, row))
+            });
+            continue;
+        }
         // Prefer an address directly affected by recall. A provider's own source can
         // also represent a membership whose stored slot expands to other addresses.
         let direct = resolution.targets_for_node(source).next();
@@ -100,6 +131,31 @@ fn preview_presets<T: Node>(
         }
     }
     Ok(rows)
+}
+
+fn describe_enablement<T: Node>(
+    engine: &Engine<T>,
+    preset: NodeUuid,
+    overrides: &BranchOverrides,
+    resolution: &PresetResolution,
+    source: NodeUuid,
+) -> Option<UiPresetPreviewRow> {
+    let target = PresetTarget::node_enablement(source);
+    if let Some(row) = resolution.get(&target) {
+        return describe(engine, preset, overrides, row);
+    }
+    let row = resolution.get(&PresetTarget {
+        node: source,
+        aspect: None,
+    })?;
+    let PresetValue::Parameter(state) = row.entry.value()? else {
+        return None;
+    };
+    let mut preview = describe(engine, preset, overrides, row)?;
+    preview.target = ui_target(&target);
+    preview.value = Some(ParamValue::Bool(state.enabled?));
+    preview.summary = None;
+    Some(preview)
 }
 
 fn preset_node<T: Node>(engine: &Engine<T>, preset: NodeUuid) -> Option<&T> {

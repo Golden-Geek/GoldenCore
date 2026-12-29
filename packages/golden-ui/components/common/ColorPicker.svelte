@@ -15,6 +15,8 @@
 
 	let {
 		color = $bindable(),
+		presetPreview = undefined as
+			{ color: [number, number, number, number]; inherited: boolean; label: string } | undefined,
 		onchange = undefined,
 		onStartEdit = undefined,
 		onEndEdit = undefined,
@@ -398,11 +400,16 @@
 	}
 </script>
 
-{#snippet swatch()}
-	{@const checkerColor = `rgba(220,220,220, ${1 - a})`}
+{#snippet swatch(preview = false)}
+	{@const destination = preview ? presetPreview : undefined}
+	{@const shown = destination ? ColorUtil.fromAny(destination.color) : current}
+	{@const checkerColor = `rgba(220,220,220, ${1 - shown.a})`}
 	<span
 		class="cp-swatch"
-		style:--color={ColorUtil.toCSSRGBA(current)}
+		class:preset-preview={!!destination}
+		class:inherited-preview={destination?.inherited}
+		title={destination?.label}
+		style:--color={ColorUtil.toCSSRGBA(shown)}
 		style:--checker-color={checkerColor}></span>
 {/snippet}
 
@@ -435,7 +442,7 @@
 						disabled={screenPick !== null}
 						onclick={pickScreenColor} />
 				{/if}
-				{@render swatch()}
+				{@render swatch(inWidget)}
 				{#if !forceExpanded}
 					<button type="button" class="cp-toggle-btn" onclick={() => dismissPicker(true)}
 						>Done</button>
@@ -614,7 +621,7 @@
 				if (pickerOpen) dismissPicker(true);
 				else pickerOpen = true;
 			}}>
-			{@render swatch()}
+			{@render swatch(!pickerOpen)}
 		</button>
 	</div>
 	{#if pickerOpen}
@@ -778,6 +785,13 @@
 			0 0.25rem,
 			0.25rem -0.25rem,
 			-0.25rem 0;
+	}
+	.cp-swatch.preset-preview {
+		border-color: var(--gc-preset-preview-local, #65d6e1);
+	}
+	.cp-swatch.inherited-preview {
+		border-color: var(--gc-preset-preview-inherited, #bd9cf2);
+		border-style: dashed;
 	}
 
 	/* 2D Area */

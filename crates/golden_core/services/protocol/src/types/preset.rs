@@ -142,6 +142,9 @@ pub enum UiPresetEdit {
         source: NodeUuid,
         /// Explicitly allow membership creation.
         add_to_group: bool,
+        /// Save only this aspect of the source when supplied.
+        #[ts(optional)]
+        aspect: Option<String>,
     },
     /// Remove a member's local values and block inheritance, or restore inheritance.
     ExcludeMember {
@@ -254,6 +257,9 @@ pub enum UiPresetQuery {
         member: NodeUuid,
         /// Presets in this member's group.
         presets: Vec<NodeUuid>,
+        /// Restrict participation to this captured slot when supplied.
+        #[ts(optional)]
+        target: Option<UiPresetTarget>,
     },
     /// Read progress from the engine clock.
     Progress {
@@ -364,6 +370,9 @@ pub enum UiPresetPreviewQuery {
         source: NodeUuid,
         /// Visible preset rows to inspect.
         presets: Vec<NodeUuid>,
+        /// Specific aspect of the source under the pointer.
+        #[ts(optional)]
+        aspect: Option<String>,
     },
 }
 

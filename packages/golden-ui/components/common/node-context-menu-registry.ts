@@ -11,6 +11,7 @@ export interface NodeContextMenuContributorContext {
 	graphState: GraphState | null;
 	session: WorkbenchSession | null;
 	presetSource?: Extract<UiPresetQueryResult, { kind: 'forSource' }> | null;
+	presetAspect?: string;
 	participatingPresets?: ReadonlySet<string>;
 	closeMenu: () => void;
 	patchMeta: (node: number, patch: Partial<UiNodeMetaDto>) => Promise<boolean>;
@@ -62,6 +63,7 @@ export const clearCustomNodeContextMenuContributors = (): void => {
 export const resolveNodeContextMenuItems = (
 	context: NodeContextMenuContributorContext
 ): ContextMenuItem[] => {
+	if (context.presetAspect) return normalizeContextMenuItems(presetContextMenu.items(context));
 	const items: ContextMenuItem[] = [];
 	for (const entry of [
 		...builtinNodeContextMenuContributors,

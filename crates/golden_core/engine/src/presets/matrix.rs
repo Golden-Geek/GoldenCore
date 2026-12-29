@@ -10,12 +10,12 @@ use golden_protocol::{
 use crate::{
     engine::Engine,
     node::{Node, NodeId, NodeUuid},
-    parameter::Parameter,
+    parameter::{ParamValue, Parameter},
 };
 
 use super::{
-    PRESET_MEMBER_TYPE, ParameterPresetProvider, PresetDeclaration, PresetEntry, PresetOrigin, PresetProvider,
-    PresetResolution, PresetStateKey, PresetTarget,
+    NodeEnablementPreset, PRESET_MEMBER_TYPE, ParameterPresetProvider, PresetDeclaration, PresetEntry, PresetOrigin,
+    PresetProvider, PresetResolution, PresetStateKey, PresetTarget, PresetValue,
     authoring::{count, native_target, node, target_label, ui_entry_state, ui_origin, ui_target},
     edit_states,
     options::{BranchOverrides, provider_values},
@@ -102,7 +102,18 @@ fn cell<T: Node>(
                 || engine.node_id_by_uuid(*source).is_none()
         })
         .map(|node| PresetTarget { node, aspect: None });
-    let target = target.or(direct.as_ref());
+    let target = target.or_else(|| {
+        direct.as_ref().filter(|target| {
+            let key = |target| PresetStateKey {
+                member: member_id,
+                target,
+            };
+            let enabled = key(PresetTarget::node_enablement(target.node));
+            let value = key((*target).clone());
+            branch.levels.iter().any(|level| level.states.get(&value).is_some())
+                || !branch.levels.iter().any(|level| level.states.get(&enabled).is_some())
+        })
+    });
     let value_editor_targets = declaration.and_then(|declaration| declaration.value_editor_targets.as_ref());
     if let Some(target) = target
         && value_editor_targets.is_some_and(|targets| !targets.contains(target))
@@ -155,10 +166,13 @@ fn cell<T: Node>(
         .and_then(|target| resolution.get(target))
         .and_then(|row| row.entry.value())
         .map(|value| value.value().clone());
-    let editable_value = target
-        .filter(|_| declared && !missing)
-        .and_then(|target| editable_parameter(engine, target))
-        .map(|parameter| parameter.value.clone());
+    let editable_value = target.filter(|_| declared && !missing).and_then(|target| {
+        if target.is_node_enablement() {
+            editable_enablement(engine, target)
+        } else {
+            editable_parameter(engine, target).map(|parameter| parameter.value.clone())
+        }
+    });
     UiPresetMatrixCell {
         target: target.map(ui_target),
         state: entry
@@ -272,14 +286,21 @@ pub(super) fn set_cell<T: Node>(
         }
         UiPresetCellChange::Value { value } => {
             require_declared(engine, member, &overrides, &slot.target)?;
-            let parameter =
-                editable_parameter(engine, &slot.target).ok_or("this provider slot has no typed parameter editor")?;
-            let mut state = current
-                .and_then(PresetEntry::value)
-                .map_or_else(|| parameter.value.clone().into(), Clone::clone)
-                .parameter_state();
-            state.value = value;
-            let state = prepare_parameter_destination(parameter, state)?;
+            let state = if slot.target.is_node_enablement() {
+                if !matches!(value, ParamValue::Bool(_)) || editable_enablement(engine, &slot.target).is_none() {
+                    return Err("this Enabled slot requires a Boolean and a disableable node".into());
+                }
+                PresetValue::from(value)
+            } else {
+                let parameter = editable_parameter(engine, &slot.target)
+                    .ok_or("this provider slot has no typed parameter editor")?;
+                let mut state = current
+                    .and_then(PresetEntry::value)
+                    .map_or_else(|| parameter.value.clone().into(), Clone::clone)
+                    .parameter_state();
+                state.value = value;
+                PresetValue::from(prepare_parameter_destination(parameter, state)?)
+            };
             Some(if matches!(local, Some(PresetEntry::Pinned(_))) {
                 PresetEntry::pinned(state)
             } else {
@@ -315,7 +336,15 @@ fn declare<T: Node>(
     let values = provider_values(engine, member, overrides);
     member_provider(engine, member, &values)
         .ok()
-        .map(|(provider, context)| provider.declare(context))
+        .map(|(provider, context)| {
+            let mut declaration = provider.declare(context)?;
+            if declaration.explicit_parameter {
+                declaration
+                    .targets
+                    .extend(NodeEnablementPreset::declare(context.source(), "Enabled"));
+            }
+            Ok(declaration)
+        })
         .transpose()
 }
 
@@ -342,4 +371,12 @@ pub(super) fn editable_parameter<'a, T: Node>(engine: &'a Engine<T>, target: &Pr
     let (_, context) = engine.preset_provider(id, &options)?;
     ParameterPresetProvider.declare(context).ok()?;
     Some(parameter)
+}
+
+pub(super) fn editable_enablement<T: Node>(engine: &Engine<T>, target: &PresetTarget) -> Option<ParamValue> {
+    if !target.is_node_enablement() {
+        return None;
+    }
+    let id = engine.node_id_by_uuid(target.node)?;
+    NodeEnablementPreset::value(engine.nodes.get(id)?, target)
 }

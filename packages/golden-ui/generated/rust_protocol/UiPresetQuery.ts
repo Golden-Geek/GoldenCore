@@ -54,7 +54,11 @@ member: NodeUuid,
 /**
  * Presets in this member's group.
  */
-presets: Array<NodeUuid>, } | { "kind": "progress",
+presets: Array<NodeUuid>,
+/**
+ * Restrict participation to this captured slot when supplied.
+ */
+target?: UiPresetTarget, } | { "kind": "progress",
 /**
  * Preset whose active recalls should be inspected.
  */

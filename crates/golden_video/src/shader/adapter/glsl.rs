@@ -48,9 +48,20 @@ vec4 goldenFragmentCoordinates() {
 #define gl_FragCoord goldenFragmentCoordinates()
 "#;
 
+// Let authored parameters and locals shadow frame inputs through ordinary GLSL name lookup.
+// The identity macros preserve existing preprocessor checks for these names.
+const FRAME_INPUTS: &str = r#"
+vec3 iResolution;
+float iTime;
+#define iResolution iResolution
+#define iTime iTime
+void goldenLoadFrameInputs() {
+    iResolution = goldenFrame.sizeAndTime.xyz;
+    iTime = goldenFrame.sizeAndTime.w;
+}
+"#;
+
 const GLSL: &str = r#"
-#define iResolution (goldenFrame.sizeAndTime.xyz)
-#define iTime (goldenFrame.sizeAndTime.w)
 #define fragColor goldenOutput
 #define gl_FragColor goldenOutput
 #define main goldenUserMain
@@ -58,14 +69,16 @@ const GLSL: &str = r#"
 
 const SHADERTOY: &str = r#"
 #define GL_ES 1
-#define iResolution (goldenFrame.sizeAndTime.xyz)
-#define iTime (goldenFrame.sizeAndTime.w)
-#define iGlobalTime iTime
+#define iGlobalTime (goldenFrame.sizeAndTime.w)
 #define iTimeDelta (goldenFrame.timing.x)
 #define iFrameRate (goldenFrame.timing.y)
-#define iFrame (goldenFrame.indices.x)
 #define iDate (goldenFrame.date)
 #define iSampleRate 44100.0
+int iFrame;
+#define iFrame iFrame
+void goldenLoadFrameIndex() {
+    iFrame = goldenFrame.indices.x;
+}
 "#;
 
 const FRAGCOORD: &str = r#"
@@ -324,6 +337,9 @@ pub(in crate::shader) fn fragment_source_with_buffers(
                     if declared.matrix_inverse {
                         channel_declarations.push_str(shadertoy_compat::MATRIX_INVERSE);
                     }
+                    if declared.matrix_comp_mult {
+                        shadertoy_compat::matrix_comp_mult(&mut channel_declarations);
+                    }
                     for slot in 0..TEXTURE_INPUTS {
                         writeln!(channel_declarations, "#define iTexture{slot} iChannel{slot}").unwrap();
                     }
@@ -350,6 +366,14 @@ pub(in crate::shader) fn fragment_source_with_buffers(
         FragmentFormat::Isf => ISF_FRAME,
         _ => "",
     };
+    let (frame_inputs, frame_setup) = match format {
+        FragmentFormat::Isf => ("", ""),
+        FragmentFormat::Glsl => (FRAME_INPUTS, "    goldenLoadFrameInputs();\n"),
+        FragmentFormat::ShaderToy | FragmentFormat::FragCoord => (
+            FRAME_INPUTS,
+            "    goldenLoadFrameInputs();\n    goldenLoadFrameIndex();\n",
+        ),
+    };
     let vertex = if let Some(vertex) = isf_vertex {
         let link = isf_vertex::link(&source, vertex)?;
         channel_declarations = link.fragment_interface;
@@ -366,8 +390,8 @@ pub(in crate::shader) fn fragment_source_with_buffers(
         None
     };
     let glsl = format!(
-        "#version 450 core\n{FRAME}\nlayout(location = 0) out vec4 goldenOutput;\n{coordinates}\n{compatibility}\n{prelude}\n{textures}\n{declarations}\n{mouse}\n{channel_declarations}\n{source}\n\
-         #undef main\nvoid main() {{\n    goldenOutput = vec4(0.0);\n{uniform_setup}{channel_setup}    {call}\n{color_output}}}\n"
+        "#version 450 core\n{FRAME}\nlayout(location = 0) out vec4 goldenOutput;\n{coordinates}\n{compatibility}\n{prelude}\n{frame_inputs}{textures}\n{declarations}\n{mouse}\n{channel_declarations}\n{source}\n\
+         #undef main\nvoid main() {{\n    goldenOutput = vec4(0.0);\n{frame_setup}{uniform_setup}{channel_setup}    {call}\n{color_output}}}\n"
     );
     Ok(Adapted {
         glsl,

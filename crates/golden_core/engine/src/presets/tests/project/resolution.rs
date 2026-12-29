@@ -71,7 +71,7 @@ fn independently_enabled_duration_and_curve_override_inherited_transitions() {
     let child_transition = child(&engine, child_preset, "Transition");
     let group_curve = child(&engine, group_transition, "Interpolation Curve");
     let initial = engine.resolve_preset_transition(grandchild).unwrap();
-    assert_eq!(initial.duration, Duration::ZERO);
+    assert_eq!(initial.duration, Duration::from_secs(1));
     assert_eq!(initial.duration_origin, uuid(&engine, group));
     assert_eq!(initial.curve, None);
 

@@ -253,6 +253,7 @@ fn preset_hover_reads_inherited_and_aggregate_destinations_without_recall() {
     assert_eq!(rows[0].summary.as_deref(), Some("Aggregate destination"));
     for source in [source, target] {
         let related = preview(UiPresetPreviewQuery::Presets {
+            aspect: None,
             source,
             presets: vec![scene, variation],
         });
@@ -483,10 +484,7 @@ fn preset_authoring_is_available_through_the_project_intent_path() {
     assert_eq!(inspected["localCount"], 1);
     assert!(inspected["next"].is_null());
 
-    let transition = by_label(&engine, group_id, "Transition");
-    let duration = by_label(&engine, transition, "Duration");
     let level_id = engine.node_id_by_uuid(level).unwrap();
-    set(&mut engine, duration, ParamValue::Float(1.0));
     set(&mut engine, level_id, ParamValue::Float(0.0));
     let recalled = edit(
         &mut engine,
@@ -1046,6 +1044,166 @@ fn standard_preset_parameters_and_triggers_share_history_and_saved_state() {
         query(&mut engine, json!({"kind":"forSource","source":source}))["lastLoaded"],
         json!(preset.uuid)
     );
+}
+
+#[test]
+fn node_enablement_is_an_editable_saved_slot() {
+    let mut engine = create_new_project_engine::<AuthoringNode>().unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    let mut source = Folder::new("Lights");
+    let meta = &mut source.node_data_mut().meta;
+    meta.can_be_disabled = true;
+    meta.enabled = false;
+    let source_uuid = meta.uuid;
+    engine.add_node(source.into(), Some(engine.root));
+    engine.apply_edits().unwrap();
+    let added = edit(
+        &mut engine,
+        json!({"kind":"addMember","source":source_uuid,"destination":{"kind":"newGroup","label":"Show"}}),
+    );
+    let group: NodeUuid = serde_json::from_value(added["membership"]["group"].clone()).unwrap();
+    let group_id = engine.node_id_by_uuid(group).unwrap();
+    let presets = by_label(&engine, group_id, "Presets");
+    let created = apply_project_intent(
+        &mut engine,
+        UiEditIntent::CreateUserItem {
+            parent: presets,
+            node_type: PRESET_TYPE.into(),
+            label: Some("Scene".into()),
+            initial_params: vec![],
+        },
+    );
+    assert!(created.success, "{created:?}");
+    let preset = created.created_node.unwrap();
+    let slot = json!({
+        "member":added["membership"]["member"],
+        "target":{"node":source_uuid,"aspect":"node-enabled"}
+    });
+    let source_id = engine.node_id_by_uuid(source_uuid).unwrap();
+    engine.add_node(
+        Parameter::new("Intensity", ParamValue::Float(0.75), ParameterChangeCheck::ValueChange).into(),
+        Some(source_id),
+    );
+    engine.apply_edits().unwrap();
+    let capture = edit(
+        &mut engine,
+        json!({"kind":"saveSource","preset":preset.uuid,"source":source_uuid,"add_to_group":false,"aspect":"node-enabled"}),
+    );
+    assert_eq!(capture["localCount"], 1);
+    let read = |engine: &mut Engine<AuthoringNode>| {
+        query(
+            engine,
+            json!({"kind":"matrixCells","group":group,"presets":[preset.uuid],"rows":[slot]}),
+        )["columns"][0][0]
+            .clone()
+    };
+    let enabled = |engine: &Engine<AuthoringNode>| {
+        let id = engine.node_id_by_uuid(source_uuid).unwrap();
+        engine.nodes.get(id).unwrap().node_data().meta.enabled
+    };
+    assert_eq!(read(&mut engine)["value"], json!({"Bool":false}));
+    assert_eq!(read(&mut engine)["editableValue"], json!({"Bool":false}));
+    assert!(
+        !operation(
+            &mut engine,
+            "edit",
+            json!({"kind":"setCell","preset":preset.uuid,"slot":slot,"change":{"kind":"value","value":{"Int":1}}}),
+        )
+        .success
+    );
+    let members = by_label(&engine, preset.node_id, "Members");
+    let editor = by_label(&engine, by_label(&engine, members, "Lights"), "Enabled");
+    set(&mut engine, editor, ParamValue::Bool(true));
+    assert_eq!(read(&mut engine)["value"], json!({"Bool":true}));
+    assert!(!enabled(&engine));
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert_eq!(read(&mut engine)["value"], json!({"Bool":false}));
+    edit(
+        &mut engine,
+        json!({"kind":"setCell","preset":preset.uuid,"slot":slot,"change":{"kind":"value","value":{"Bool":true}}}),
+    );
+
+    let saved = to_sparse_project_json_pretty(&engine).unwrap();
+    let mut engine = from_sparse_project_json::<AuthoringNode>(&saved).unwrap();
+    configure_loaded_engine(&mut engine).unwrap();
+    prepare_engine_for_runtime(&mut engine).unwrap();
+    assert!(!enabled(&engine));
+    assert_eq!(read(&mut engine)["value"], json!({"Bool":true}));
+    edit(
+        &mut engine,
+        json!({"kind":"recall","preset":preset.uuid,"mode":"immediate","scope":{"kind":"slot","slot":slot}}),
+    );
+    assert!(enabled(&engine));
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Undo).success);
+    assert!(!enabled(&engine));
+    assert!(apply_project_intent(&mut engine, UiEditIntent::Redo).success);
+    assert!(enabled(&engine));
+
+    let mut parameter = Parameter::new("Opacity", ParamValue::Float(0.5), ParameterChangeCheck::ValueChange);
+    parameter.node_data_mut().meta.can_be_disabled = true;
+    let uuid = parameter.node_data().meta.uuid;
+    engine.add_node(parameter.into(), Some(engine.root));
+    engine.apply_edits().unwrap();
+    let id = engine.node_id_by_uuid(uuid).unwrap();
+    edit(
+        &mut engine,
+        json!({"kind":"saveSource","preset":preset.uuid,"source":uuid,"add_to_group":true}),
+    );
+    let saved = edit(
+        &mut engine,
+        json!({"kind":"saveSource","preset":preset.uuid,"source":uuid,"add_to_group":false,"aspect":"node-enabled"}),
+    );
+    assert_eq!(saved["localCount"], 3);
+    let memberships = query(&mut engine, json!({"kind":"forSource","source":uuid}));
+    let parameter_slot = json!({
+        "member":memberships["memberships"][0]["member"],"target":{"node":uuid,"aspect":"node-enabled"}
+    });
+    edit(
+        &mut engine,
+        json!({
+            "kind":"setCell","preset":preset.uuid,"slot":parameter_slot,"change":{"kind":"value","value":{"Bool":false}}
+        }),
+    );
+    set(&mut engine, id, ParamValue::Float(0.25));
+    edit(
+        &mut engine,
+        json!({"kind":"recall","preset":preset.uuid,"mode":"immediate","scope":{"kind":"all"}}),
+    );
+    assert_eq!(value(&engine, uuid), ParamValue::Float(0.5));
+    assert!(!engine.nodes.get(id).unwrap().node_data().meta.enabled);
+
+    let mut child = Folder::new("Spot");
+    child.node_data_mut().meta.can_be_disabled = true;
+    let child_uuid = child.node_data().meta.uuid;
+    let parent = engine.node_id_by_uuid(source_uuid).unwrap();
+    engine.add_node(child.into(), Some(parent));
+    engine.apply_edits().unwrap();
+    let child = engine.node_id_by_uuid(child_uuid).unwrap();
+    let set_enabled = |engine: &mut Engine<AuthoringNode>, enabled: bool| {
+        engine.edits.push(Edit::PatchMeta {
+            node: child,
+            patch: golden_engine::node::NodeMetaPatch {
+                enabled: Some(enabled),
+                ..Default::default()
+            },
+        });
+        engine.apply_edits().unwrap();
+    };
+    edit(
+        &mut engine,
+        json!({"kind":"saveSource","preset":preset.uuid,"source":source_uuid,"add_to_group":false}),
+    );
+    set_enabled(&mut engine, false);
+    edit(
+        &mut engine,
+        json!({"kind":"saveSource","preset":preset.uuid,"source":child_uuid,"add_to_group":true,"aspect":"node-enabled"}),
+    );
+    set_enabled(&mut engine, true);
+    edit(
+        &mut engine,
+        json!({"kind":"recall","preset":preset.uuid,"mode":"immediate","scope":{"kind":"all"}}),
+    );
+    assert!(!engine.nodes.get(child).unwrap().node_data().meta.enabled);
 }
 
 #[test]

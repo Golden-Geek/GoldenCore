@@ -20,4 +20,8 @@ source: NodeUuid,
 /**
  * Visible preset rows to inspect.
  */
-presets: Array<NodeUuid>, };
+presets: Array<NodeUuid>,
+/**
+ * Specific aspect of the source under the pointer.
+ */
+aspect?: string, };

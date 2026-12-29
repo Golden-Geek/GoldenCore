@@ -10,6 +10,7 @@
 		force_expanded?: boolean;
 		show_hex?: boolean;
 		show_rgba_fields?: boolean;
+		show_preset_preview?: boolean;
 	}
 
 	let {
@@ -44,6 +45,23 @@
 	let isEditing = $state(false);
 	let draftColor = $state<[number, number, number, number]>([0, 0, 0, 1]);
 	let ownsDraft = $state(false);
+	const presetPreview = $derived.by(() => {
+		if (
+			presentation.show_preset_preview === false ||
+			isEditing ||
+			ownsDraft ||
+			session?.hasActiveEditSession
+		)
+			return undefined;
+		const row = session?.presetPreview.target(nodeUuid);
+		if (!row?.value || !('Color' in row.value)) return undefined;
+		const inherited = row.origin.preset !== row.preset;
+		return {
+			color: row.value.Color,
+			inherited,
+			label: `Preset preview · ${inherited ? 'Inherited from' : 'From'} ${row.originLabel} · ${row.providerLabel}`
+		};
+	});
 	let ended = $state(false);
 	let boundary = $state<EventTime | undefined>(undefined);
 	let pendingWrite: Promise<boolean> = Promise.resolve(true);
@@ -161,6 +179,7 @@
 		screenPickTarget={enabled && !readOnly ? editOwner : null}
 		{layoutMode}
 		color={draftColor}
+		{presetPreview}
 		onchange={(nextColor: unknown) => {
 			updateValue(nextColor);
 		}}

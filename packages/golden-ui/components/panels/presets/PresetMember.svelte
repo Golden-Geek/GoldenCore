@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Arrow from '../../common/Arrow.svelte';
 	import NodeWarningBadge from '../../common/NodeWarningBadge.svelte';
 	import plusIcon from '../../../style/icons/preset/plus.svg';
 	import { openNodeContextMenu } from '../../../store/node-context-menu.svelte';
@@ -28,12 +29,18 @@
 		preset = null,
 		mode,
 		cell,
+		addToPreset,
+		addDisabled = false,
+		oncontextmenu,
 		hasLocalOptions = false
 	}: {
 		member: UiNodeDto;
 		preset?: UiNodeDto | null;
 		mode: 'group' | 'preset' | 'preview';
 		cell?: UiPresetMatrixCell;
+		addToPreset?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
+		addDisabled?: boolean;
+		oncontextmenu?: (event: MouseEvent) => void;
 		hasLocalOptions?: boolean;
 	} = $props();
 	const session = $derived(appState.session);
@@ -74,8 +81,16 @@
 			return setting ? [setting] : [];
 		})
 	);
+	const captureFilters = $derived(
+		mode === 'group'
+			? presetChildren(
+					graph,
+					presetChildren(graph, member).find((child) => child.decl_id === 'capture_filters')
+				)
+			: []
+	);
 	const valueNode = $derived(
-		cell?.target && origin ? presetValueControl(graph, origin, member.uuid, cell.target.node) : null
+		cell?.target && origin ? presetValueControl(graph, origin, member.uuid, cell.target) : null
 	);
 	const value = $derived(mode === 'preview' ? (cell?.resolvedValue ?? cell?.value) : cell?.value);
 	const visibleValue = $derived(value ? formatParamValue(fromRustParamValue(value)) : '');
@@ -83,6 +98,7 @@
 	let issue = $state('');
 	let expanded = $state(false);
 	let showOptions = $state(false);
+	let showCaptureFilters = $state(false);
 	let slots = $state.raw<UiPresetSlotChoice[]>([]);
 	let slotCells = $state.raw<UiPresetMatrixCell[]>([]);
 	let offset = $state(0);
@@ -204,18 +220,21 @@
 
 <div
 	class="row"
+	role="group"
+	data-local-context-menu={oncontextmenu ? '' : undefined}
+	{oncontextmenu}
 	class:inherited
 	class:local
 	class:group-only={groupOnly}
 	title={groupOnly
 		? 'Group member with no saved preset value'
 		: inherited
-		? 'Inherited from ' + origin?.meta.label
-		: cell?.missing
-			? 'Missing target'
-			: local
-				? 'Saved in this preset'
-				: undefined}>
+			? 'Inherited from ' + origin?.meta.label
+			: cell?.missing
+				? 'Missing target'
+				: local
+					? 'Saved in this preset'
+					: undefined}>
 	{#if valueNode && mode !== 'group' && cell?.state !== 'excluded'}
 		<ParameterInspector
 			node={valueNode}
@@ -241,7 +260,7 @@
 			class="name"
 			type="button"
 			data-local-context-menu
-			oncontextmenu={rowMenu}
+			oncontextmenu={oncontextmenu ? undefined : rowMenu}
 			onclick={() => session?.selectNode((localState ?? member).node_id, 'REPLACE')}
 			>{member.meta.label}</button>
 		{#if mode !== 'group'}
@@ -277,6 +296,27 @@
 
 {#snippet actions()}
 	<NodeWarningBadge {warnings} />
+	{#if mode !== 'group' && preset && cell?.target && sourceParam?.meta.can_be_disabled}
+		<button
+			class="icon"
+			type="button"
+			aria-label="Enabled preset slot"
+			aria-expanded={expanded}
+			title="Enabled preset slot"
+			onclick={() => (expanded = !expanded)}>
+			<Arrow direction={expanded ? 'down' : 'right'} color="currentColor" />
+		</button>
+	{/if}
+	{#if addToPreset}
+		<button
+			class="icon"
+			type="button"
+			aria-label={'Add ' + member.meta.label + ' to preset'}
+			title="Add to preset at current value"
+			aria-haspopup={preset ? undefined : 'menu'}
+			disabled={addDisabled}
+			onclick={addToPreset}><img src={plusIcon} alt="" /></button>
+	{/if}
 	{#if inherited && mode !== 'preview' && cell?.state !== 'excluded'}
 		<button
 			class="icon"
@@ -295,6 +335,14 @@
 			inherit={!!preset}
 			interpolates={presetMemberInterpolates(graph, member)}
 			select={selectLoadMode} />
+	{/if}
+	{#if captureFilters.length}
+		<button
+			type="button"
+			aria-expanded={showCaptureFilters}
+			onclick={() => {
+				showCaptureFilters = !showCaptureFilters;
+			}}>Capture Filters</button>
 	{/if}
 	{#if mode !== 'preview' && options.length}
 		<button
@@ -320,6 +368,14 @@
 		{/if}
 	</div>
 {/if}
+{#if showCaptureFilters}
+	{#each captureFilters as filter (filter.node_id)}
+		<div class="detail" role="group" aria-label={filter.meta.label}>
+			<span>{filter.meta.label}</span>
+			<PresetValueControl node={filter} />
+		</div>
+	{/each}
+{/if}
 {#if showOptions}
 	{#each options as option (option.node.decl_id)}
 		<div class="detail">
@@ -340,11 +396,9 @@
 	{#each slots as slot, index (JSON.stringify(slot.target))}
 		{@const state = slotCells[index]}
 		{@const owner = state?.origin?.preset ? graph?.nodesById.getByUuid(state.origin.preset) : null}
-		{@const editor =
-			owner && !slot.target.aspect
-				? presetValueControl(graph, owner, member.uuid, slot.target.node)
-				: null}
-		{@const canSave = mode === 'preset' && cell?.valueSlots != null && state?.declared && !state.state}
+		{@const editor = owner ? presetValueControl(graph, owner, member.uuid, slot.target) : null}
+		{@const canSave =
+			mode === 'preset' && cell?.valueSlots != null && state?.declared && !state.state}
 		{#if state?.state || canSave}
 			<div class="detail">
 				<span>{slot.label}</span>

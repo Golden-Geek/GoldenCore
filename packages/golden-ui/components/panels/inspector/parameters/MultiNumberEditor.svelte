@@ -9,6 +9,7 @@
 	interface VectorEditorPresentation {
 		layout?: 'inline' | 'column';
 		show_value_fields?: boolean;
+		show_preset_preview?: boolean;
 		max_decimals?: number;
 	}
 
@@ -87,6 +88,39 @@
 		return inferred ?? 2;
 	});
 	let widgetLayoutKind = $derived(presentation.layout === 'column' ? 'column' : 'inline');
+	const previews = $derived.by(() => {
+		if (
+			presentation.show_preset_preview === false ||
+			isEditing ||
+			ownsDraft ||
+			session?.hasActiveEditSession
+		)
+			return null;
+		const row = session?.presetPreview.target(liveNode.uuid);
+		const captured = row?.value;
+		if (!row || !captured) return null;
+		const components =
+			param?.value.kind === 'vec2' && 'Vec2' in captured
+				? captured.Vec2
+				: param?.value.kind === 'vec3' && 'Vec3' in captured
+					? captured.Vec3
+					: null;
+		if (!components) return null;
+		const inherited = row.origin.preset !== row.preset;
+		const barLabel =
+			session?.graph.state.nodesById.getByUuid(row.preset)?.meta.label ?? row.originLabel;
+		const origin = inherited ? ` · Inherited from ${row.originLabel}` : '';
+		return components.map((value) => {
+			const text = value.toFixed(fractionDigits);
+			return {
+				value,
+				text,
+				barLabel,
+				inherited,
+				label: `${text} · ${barLabel}${origin} · ${row.providerLabel}`
+			};
+		});
+	});
 
 	$effect(() => {
 		const projected = session?.graph.state.lastEventTime;
@@ -275,10 +309,13 @@
 
 <div
 	class="multi-number-editor"
+	class:previewing={!!previews}
+	class:inherited-preview={previews?.[0]?.inherited}
 	class:widget-layout={layoutMode === 'widget'}
 	class:column-layout={layoutMode === 'widget' && widgetLayoutKind === 'column'}>
 	{#if draftValue.length > 0}
 		{#each draftValue as item, index}
+			{@const preview = previews?.[index]}
 			<div
 				class="single-number-editor"
 				class:bounded={showValueFields &&
@@ -293,6 +330,7 @@
 						stepBase={param?.constraints.step_base}
 						{readOnly}
 						disabled={!enabled}
+						preview={preview ?? null}
 						onValueChange={(nextValue: number) => commitValue(nextValue, index)}
 						onStartEdit={startEdit}
 						onEndEdit={endEdit} />
@@ -302,31 +340,32 @@
 						type="text"
 						class="number-field"
 						disabled={!enabled}
+						readonly={readOnly}
 						class:readonly={readOnly}
-						value={item.toFixed(fractionDigits)}
-						onfocus={() => startEdit(false)}
+						value={preview?.text ?? item.toFixed(fractionDigits)}
+						title={preview?.label}
+						onfocus={(event) => {
+							if (readOnly) return;
+							if (preview) event.currentTarget.value = item.toFixed(fractionDigits);
+							startEdit(false);
+						}}
 						onblur={() => endEdit(false)}
 						onchange={(event) => {
-							const nextValue = Number((event.target as HTMLInputElement).value);
+							if (event.currentTarget.value === item.toFixed(fractionDigits)) return;
+							const nextValue = Number(event.currentTarget.value);
 							if (Number.isFinite(nextValue)) {
 								commitValue(nextValue, index);
 							}
 						}}
 						onkeydown={(event) => {
 							if (event.key === 'Enter') {
-								const nextValue = Number((event.target as HTMLInputElement).value);
-								if (Number.isFinite(nextValue)) {
-									commitValue(nextValue, index);
-								}
-								(event.target as HTMLInputElement).blur();
+								event.currentTarget.blur();
 							} else if (event.key === 'Escape') {
 								const reverted = [...draftValue];
 								reverted[index] = value[index] ?? 0;
 								draftValue = reverted;
-								(event.target as HTMLInputElement).value = (reverted[index] ?? 0).toFixed(
-									fractionDigits
-								);
-								(event.target as HTMLInputElement).blur();
+								event.currentTarget.value = (reverted[index] ?? 0).toFixed(fractionDigits);
+								event.currentTarget.blur();
 							}
 						}} />
 				{/if}
@@ -338,6 +377,16 @@
 </div>
 
 <style>
+	.previewing {
+		--number-preview-color: var(--gc-preset-preview-local, #65d6e1);
+	}
+	.previewing.inherited-preview {
+		--number-preview-color: var(--gc-preset-preview-inherited, #bd9cf2);
+	}
+	.previewing .number-field {
+		color: var(--number-preview-color);
+		box-shadow: inset 0 0 0 1px var(--number-preview-color);
+	}
 	.multi-number-editor {
 		--gc-number-field-inline-size: 5rem;
 		display: flex;

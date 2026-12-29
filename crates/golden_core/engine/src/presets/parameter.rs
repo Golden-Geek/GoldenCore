@@ -7,8 +7,9 @@ use crate::{
 };
 
 use super::{
-    PresetAnimationNode, PresetCapture, PresetContext, PresetDeclaration, PresetParameterControl, PresetParameterState,
-    PresetPreparation, PresetPreview, PresetProvider, PresetTarget, PresetTargetDeclaration, PresetValue,
+    NodeEnablementPreset, PresetAnimationNode, PresetCapture, PresetContext, PresetDeclaration, PresetParameterControl,
+    PresetParameterState, PresetPreparation, PresetPreview, PresetProvider, PresetTarget, PresetTargetDeclaration,
+    PresetValue,
 };
 
 /// Golden's built-in parameter provider. Aggregate providers can reuse it for parameter targets.
@@ -85,6 +86,9 @@ impl PresetProvider for ParameterPresetProvider {
         let Some(node) = context.resolve(resolved.target.node).and_then(|id| context.node(id)) else {
             return Ok(None);
         };
+        if resolved.target.is_node_enablement() {
+            return NodeEnablementPreset::prepare(context.source(), resolved);
+        }
         let parameter = checked_parameter(node)?;
         if parameter_target(parameter) != resolved.target {
             return Err("a parameter destination must identify the parameter itself".into());

@@ -191,9 +191,15 @@ impl<T: Node> Engine<T> {
             targets: HashSet::new(),
         };
         let mut by_member = BTreeMap::<_, Vec<_>>::new();
+        let mut explicit_enablement = HashSet::new();
         for row in resolution.page(None, usize::MAX) {
-            if row.entry.value().is_some() && includes(&row.target, &row.origin) {
+            if !includes(&row.target, &row.origin) {
+                continue;
+            }
+            if row.entry.value().is_some() {
                 by_member.entry(row.origin.member).or_default().push(row);
+            } else if row.target.is_node_enablement() {
+                explicit_enablement.insert(row.target.node);
             }
         }
 
@@ -277,7 +283,16 @@ impl<T: Node> Engine<T> {
             .iter()
             .map(|(node, value)| (*node, value))
             .collect();
+        explicit_enablement.extend(
+            plan.targets
+                .iter()
+                .filter(|target| target.is_node_enablement())
+                .map(|target| target.node),
+        );
         for parameter in &mut plan.parameters {
+            if explicit_enablement.contains(&parameter.target.node) {
+                parameter.destination.enabled = None;
+            }
             parameter.destination.value = normalized
                 .remove(&parameter.node)
                 .expect("proposal contains each target")

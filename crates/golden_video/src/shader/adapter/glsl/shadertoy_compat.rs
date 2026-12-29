@@ -67,3 +67,21 @@ mat4 goldenInverse(mat4 m) {
 }
 #define inverse goldenInverse
 "#;
+
+// Naga's GLSL frontend does not expose component-wise matrix multiplication.
+pub(super) fn matrix_comp_mult(source: &mut String) {
+    for columns in 2..=4 {
+        for rows in 2..=4 {
+            let ty = format!("mat{columns}x{rows}");
+            write!(source, "{ty} goldenMatrixCompMult({ty} a, {ty} b) {{ return {ty}(").unwrap();
+            for column in 0..columns {
+                if column != 0 {
+                    source.push_str(", ");
+                }
+                write!(source, "a[{column}] * b[{column}]").unwrap();
+            }
+            source.push_str("); }\n");
+        }
+    }
+    source.push_str("#define matrixCompMult goldenMatrixCompMult\n");
+}

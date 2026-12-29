@@ -2,6 +2,7 @@
 	import type { UiPresetPreviewRow } from '../../../generated/rust_protocol/UiPresetPreviewRow';
 	import { fromRustParamValue } from '../../../transport/codecs/values';
 	import { formatParamValue } from '../dashboard/dashboard-model';
+	import { NODE_ENABLED_ASPECT } from './preset-model';
 
 	let {
 		row,
@@ -18,7 +19,9 @@
 	} = $props();
 	const inherited = $derived(row.origin.preset !== row.preset);
 	const value = $derived(
-		row.value ? formatParamValue(fromRustParamValue(row.value), maximumFractionDigits) : ''
+		row.target.aspect === NODE_ENABLED_ASPECT && row.value && 'Bool' in row.value
+			? row.value.Bool ? 'Enabled' : 'Disabled'
+			: row.value ? formatParamValue(fromRustParamValue(row.value), maximumFractionDigits) : ''
 	);
 	const text = $derived([value, row.summary].filter(Boolean).join(' · '));
 	const tooltip = $derived(

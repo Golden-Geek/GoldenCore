@@ -33,7 +33,11 @@ source: NodeUuid,
 /**
  * Explicitly allow membership creation.
  */
-add_to_group: boolean, } | { "kind": "excludeMember",
+add_to_group: boolean,
+/**
+ * Save only this aspect of the source when supplied.
+ */
+aspect?: string, } | { "kind": "excludeMember",
 /**
  * Preset receiving the edit.
  */

@@ -220,7 +220,7 @@
 			No editor is registered for this parameter type.
 		</div>
 	{/if}
-	{#if destination && !session?.hasActiveEditSession}<PresetPreviewValue
+	{#if destination && paramKind !== 'vec2' && paramKind !== 'vec3' && paramKind !== 'color' && !session?.hasActiveEditSession}<PresetPreviewValue
 			row={destination}
 			fill />{/if}
 </div>

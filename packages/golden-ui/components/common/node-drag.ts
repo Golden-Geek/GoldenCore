@@ -4,9 +4,11 @@ import type { GraphState } from '../../store/graph.svelte';
 export const resolveDragNode = (
 	graph: GraphState | null,
 	payload: NodeDragPayload | null,
-	scope: NodeDragScope | null
+	scope: NodeDragScope | null,
+	allowEnablement = false
 ): UiNodeDto | null => {
 	if (!scope || payload?.scope !== scopeKey(scope)) return null;
+	if (payload.kind === 'enablement' && !allowEnablement) return null;
 	const node = payload ? graph?.nodesById.get(payload.nodeId) : null;
 	return node?.uuid === payload?.uuid ? (node ?? null) : null;
 };
@@ -43,7 +45,8 @@ export type NodeDragPayload = {
 	nodeType: string;
 	label: string;
 	source: 'outliner' | 'inspector';
-} & ({ kind: 'node' } | { kind: 'parameter' });
+	kind: 'node' | 'parameter' | 'enablement';
+};
 
 let activeNodeDragPayload: NodeDragPayload | null = null;
 
@@ -65,7 +68,7 @@ const writePayload = (event: DragEvent, payload: NodeDragPayload): void => {
 		});
 	}
 
-	transfer.effectAllowed = 'copyMove';
+	transfer.effectAllowed = payload.kind === 'enablement' ? 'copy' : 'copyMove';
 	transfer.setData(NODE_DRAG_MIME, JSON.stringify(payload));
 	transfer.setData('text/plain', payload.label);
 	transfer.setData('text/golden-node-id', String(payload.nodeId));
@@ -115,6 +118,18 @@ export function beginInspectorDrag(event: DragEvent, node: UiNodeDto, scope: Nod
 	else beginNodeDrag(event, node, scope, 'inspector');
 }
 
+export function beginEnablementDrag(event: DragEvent, node: UiNodeDto, scope: NodeDragScope) {
+	writePayload(event, {
+		kind: 'enablement',
+		nodeId: node.node_id,
+		uuid: node.uuid,
+		scope: scopeKey(scope),
+		nodeType: node.node_type,
+		label: `${node.meta.label} · Enabled`,
+		source: 'inspector'
+	});
+}
+
 export const readNodeDragPayload = (event: DragEvent): NodeDragPayload | null => {
 	const raw = event.dataTransfer?.getData(NODE_DRAG_MIME) ?? '';
 	if (raw.length === 0) {
@@ -125,7 +140,7 @@ export const readNodeDragPayload = (event: DragEvent): NodeDragPayload | null =>
 	try {
 		const parsed = JSON.parse(raw) as Partial<NodeDragPayload>;
 		if (
-			(parsed.kind !== 'node' && parsed.kind !== 'parameter') ||
+			(parsed.kind !== 'node' && parsed.kind !== 'parameter' && parsed.kind !== 'enablement') ||
 			typeof parsed.nodeId !== 'number' ||
 			!Number.isSafeInteger(parsed.nodeId) ||
 			typeof parsed.uuid !== 'string' ||

@@ -36,6 +36,9 @@ members eligible for conflict precedence, and labels nested slots by their paths
 Provider registrations and specialized node providers take precedence. Hidden
 descendants and runtime-only fields are omitted. Moving a live parameter out of
 the subtree leaves the stored entry in place and stops applying it from that member.
+Specialized providers can include a node's own Enabled slot through the shared
+`NodeEnablementPreset` helper. It captures the authored flag and prepares a
+metadata edit in the recall transaction.
 
 The parameter provider reads authored values, enablement and the active controller's
 configuration. Ordinary manual values remain inline. Configured controllers use a shared
@@ -59,7 +62,8 @@ bounded ranges of preset data as needed.
 Resolution reads the selected branch and uses the group's authored member order. Providers
 expand each level's local inputs and exclusions, identifying the captured slot that
 produced each destination. The closest preset wins for each affected target. At that
-depth an explicit parameter wins, then the earliest member in the group. A winning
+depth an explicit parameter or a node's own Enabled slot wins, then the earliest
+member in the group. A winning
 exclusion leaves the target alone. Conflicts report only the other contenders at the
 winning depth. If a member or source is unavailable, its most recent stored entry is
 available for recovery on the unresolved query.
@@ -98,6 +102,12 @@ selected branch independently by setting. Capture and expansion both use these
 options. Clearing an override removes its Parameter and any empty row, restoring
 the inherited value. Project duplication remaps the membership reference using the
 same reference rules as other authored nodes.
+
+Providers can declare group-scoped capture filters. They are typed Parameters in
+the membership's Capture Filters folder and are available in the group editor.
+Golden creates missing filters when opening an earlier project or adding its
+source to a group. The provider can use them to select slots for capture and
+resolution throughout the group.
 
 Removing a membership through Golden's standard node edits removes its local stored
 cells and override rows from the surviving presets in its group. The cleanup joins
@@ -169,7 +179,7 @@ Rust and generated TypeScript contracts in `golden_protocol` and `golden_ui`.
 
 | Operation | Payload kinds |
 | --- | --- |
-| `edit` | `addMember`, `capture`, `recall`, `setMemberOption` |
+| `edit` | `addMember`, `saveSource`, `capture`, `recall`, `setMemberOption` |
 | `inspect` | `preset`, `slots`, `memberOptions`, `forSource`, `progress` |
 
 Operate on groups, members, presets and targets by UUID. The standard node intents
@@ -180,6 +190,8 @@ options that are initially materialized on the member.
 
 `capture` supports include all, changed only, manual selection of memberships or
 individual slots, and update of all local entries or one membership's local entries.
+`saveSource` accepts an optional aspect such as `node-enabled` to capture a
+single slot while adding the source membership in the same history entry.
 `recall` accepts immediate or timed mode and can apply
 all destinations, one membership's winning destinations, or explicit target addresses.
 The enclosing application transaction owns history. A rejected operation rolls back
@@ -224,8 +236,11 @@ Each preset has a Members Folder in the project tree. Editable stored slots
 are standard typed Parameter children of a member's Folder. Golden's usual
 parameter widgets use the same nodes in the Inspector, Manager and Matrix.
 Writing a saved value updates the compact preset state in the same history
-entry. The pages also retain captured controllers and provider actions. The
-group's authored order drives the compact member list.
+entry. The Enabled slot uses a Boolean control that edits the saved flag.
+Load or Set applies that flag to the source node. The pages also retain captured
+controllers and provider actions. The group's authored order drives the compact member list.
+Drag a node's Enabled dot onto a preset row or Matrix column to save just the flag.
+The dot's context menu also saves or excludes the flag for an individual preset.
 
 **Load** and **Direct Load** are ordinary Trigger parameters. They queue the
 shared preset operation after the trigger is admitted. A whole-preset load
@@ -253,6 +268,8 @@ three decimal places. Numeric controls draw the preset's name on the slider
 and show the captured number in its value field. Other previews fill the parameter's value area
 while the pointer is over the preset. Local and inherited destinations use
 distinct colors, with the originating preset and provider available on each preview.
+Hover a preset to preview the saved flag on each visible Enabled dot. Hover a dot
+to see that flag on visible preset rows and Matrix columns.
 
 The runtime serves these batches with the observation capability. It checks
 the project generation on the engine actor and asks the winning provider for

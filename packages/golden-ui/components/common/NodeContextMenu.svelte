@@ -264,32 +264,40 @@
 		value: Extract<UiPresetQueryResult, { kind: 'forSource' }>;
 		participating?: Set<string>;
 	} | null>(null);
+	let presetLookupPending = $state(false);
 	$effect(() => {
 		const owner = session;
 		const generation = owner?.projectGeneration ?? null;
 		const source = presetCandidate;
+		const aspect = nodeContextMenuState.presetAspect;
 		void owner?.currentHistoryStateId;
 		let cancelled = false;
 		activePresetSource = null;
+		presetLookupPending = false;
 		if (owner && source && owner.status === 'connected' && !owner.loading.visible) {
+			presetLookupPending = true;
 			void inspectPreset<'forSource'>(owner, { kind: 'forSource', source }).then(
 				async (result) => {
 					const current = () => !cancelled && currentPresetProject(owner, generation);
 					if (!current()) return;
+					presetLookupPending = false;
 					activePresetSource = { source, value: result };
 					try {
 						const participating = await presetParticipation(
 							owner,
 							owner.graph.state,
 							result,
-							current
+							current,
+							aspect ? { node: source, aspect } : undefined
 						);
 						if (current()) activePresetSource = { source, value: result, participating };
 					} catch {
 						/* Save remains available if participation lookup fails. */
 					}
 				},
-				() => {}
+				() => {
+					if (!cancelled) presetLookupPending = false;
+				}
 			);
 		}
 		return () => {
@@ -308,6 +316,7 @@
 			presetSource:
 				activePresetSource?.source === activeNode.uuid ? activePresetSource.value : null,
 			participatingPresets: activePresetSource?.participating,
+			presetAspect: nodeContextMenuState.presetAspect,
 			closeMenu,
 			patchMeta: sendPatchMetaIntent
 		});
@@ -467,6 +476,12 @@
 		if (!activeNode) {
 			return [];
 		}
+		if (nodeContextMenuState.presetAspect) {
+			return customNodeContextMenuItems.length ? customNodeContextMenuItems : [{
+				label: presetLookupPending ? 'Finding presets…' : 'No preset destinations',
+				disabled: true
+			}];
+		}
 		const showChildCreation = nodeContextMenuState.showChildCreation;
 		const canPaste =
 			showChildCreation &&
@@ -478,6 +493,7 @@
 			if (items.length) items.push({ separator: true });
 			items.push(...entries);
 		};
+		section(nodeContextMenuState.additionalItems);
 		if (showChildCreation && creatableItems.length === 1) {
 			const item = creatableItems[0];
 			section([

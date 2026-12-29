@@ -33,6 +33,8 @@ pub(super) struct Declarations {
     pub channel_time: bool,
     #[cfg_attr(not(all(windows, feature = "d3d11")), allow(dead_code))]
     pub matrix_inverse: bool,
+    #[cfg_attr(not(all(windows, feature = "d3d11")), allow(dead_code))]
+    pub matrix_comp_mult: bool,
 }
 
 #[cfg(all(windows, feature = "d3d11"))]
@@ -76,6 +78,7 @@ pub(super) fn parse(format: FragmentFormat, source: &str) -> Result<Declarations
         channel_resolution: false,
         channel_time: false,
         matrix_inverse: false,
+        matrix_comp_mult: false,
     };
     let mut seen = HashMap::new();
     let mut samplers = Vec::new();
@@ -99,6 +102,7 @@ pub(super) fn parse(format: FragmentFormat, source: &str) -> Result<Declarations
             ("GL_ES", "1"),
             ("iMouse", "iMouse"),
             ("iDate", "iDate"),
+            ("iFrame", "iFrame"),
             ("iChannelResolution", "iChannelResolution"),
             ("iChannelTime", "iChannelTime"),
         ] {
@@ -134,6 +138,7 @@ pub(super) fn parse(format: FragmentFormat, source: &str) -> Result<Declarations
             declarations.channel_resolution |= name == "iChannelResolution";
             declarations.channel_time |= name == "iChannelTime";
             declarations.matrix_inverse |= name == "inverse";
+            declarations.matrix_comp_mult |= name == "matrixCompMult";
         }
         // Retain the three tokens following a channel array reference for constant-index inspection.
         let name = ident(&token);

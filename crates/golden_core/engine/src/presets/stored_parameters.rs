@@ -10,23 +10,33 @@ use crate::{
 };
 
 use super::{
-    PRESET_TYPE, PresetEntry, PresetStateKey, PresetStates, PresetTarget, edit_states,
-    matrix::editable_parameter,
+    PRESET_TYPE, PresetEntry, PresetStateKey, PresetStates, PresetTarget, PresetValue, edit_states,
+    matrix::{editable_enablement, editable_parameter},
     model::parameter,
     options::{MEMBER, OVERRIDES, add_tree, folder, leaf, override_rows, set_param, settings_folder},
     tree::children,
 };
 
 const STATE_PREFIX: &str = "state_";
+const ENABLED_PREFIX: &str = "state_enabled_";
 
-fn declaration(node: NodeUuid) -> String {
-    format!("{STATE_PREFIX}{}", node.0.simple())
+fn declaration(target: &PresetTarget) -> String {
+    let prefix = if target.is_node_enablement() {
+        ENABLED_PREFIX
+    } else {
+        STATE_PREFIX
+    };
+    format!("{prefix}{}", target.node.0.simple())
 }
 
-fn target(declaration: &str) -> Option<NodeUuid> {
-    uuid::Uuid::parse_str(declaration.strip_prefix(STATE_PREFIX)?)
-        .ok()
-        .map(NodeUuid)
+fn target(declaration: &str) -> Option<PresetTarget> {
+    if let Some(uuid) = declaration.strip_prefix(ENABLED_PREFIX) {
+        return Some(PresetTarget::node_enablement(NodeUuid(
+            uuid::Uuid::parse_str(uuid).ok()?,
+        )));
+    }
+    let node = NodeUuid(uuid::Uuid::parse_str(declaration.strip_prefix(STATE_PREFIX)?).ok()?);
+    Some(PresetTarget { node, aspect: None })
 }
 
 pub(super) fn edits<T: Node>(engine: &Engine<T>, preset: NodeId, states: &PresetStates) -> Vec<Edit> {
@@ -49,26 +59,27 @@ pub(super) fn edits<T: Node>(engine: &Engine<T>, preset: NodeId, states: &Preset
             detached.entry(slot.member).or_default();
         }
         let Some(value) = entry.value() else { continue };
-        if slot.target.aspect.is_some() {
+        if slot.target.aspect.is_some() && !slot.target.is_node_enablement() {
             continue;
         }
         let value = value.value();
-        if let Some(parameter) = existing.remove(&(slot.member, slot.target.node)) {
+        if let Some(parameter) = existing.remove(&(slot.member, slot.target.clone())) {
             if parameter.value != *value {
                 edits.push(set_param(parameter.id(), value.clone()));
             }
             continue;
         }
-        let Some(source) = editable_parameter(engine, &slot.target) else {
+        let declaration = declaration(&slot.target);
+        let parameter = if let Some(source) = editable_parameter(engine, &slot.target) {
+            let mut parameter = parameter(&source.node_data().meta.label, &declaration, value.clone());
+            parameter.constraints = source.constraints.clone();
+            parameter.ui_hints = source.ui_hints.clone();
+            parameter
+        } else if matches!(value, ParamValue::Bool(_)) && editable_enablement(engine, &slot.target).is_some() {
+            parameter("Enabled", &declaration, value.clone())
+        } else {
             continue;
         };
-        let mut parameter = parameter(
-            &source.node_data().meta.label,
-            &declaration(slot.target.node),
-            value.clone(),
-        );
-        parameter.constraints = source.constraints.clone();
-        parameter.ui_hints = source.ui_hints.clone();
         let tree = NodeTree::new(parameter);
         if let Some(&row) = rows.get(&slot.member) {
             edits.push(add_tree(engine, row, tree));
@@ -132,10 +143,7 @@ impl<T: Node> Engine<T> {
         };
         let slot = PresetStateKey {
             member: member.uuid(),
-            target: PresetTarget {
-                node: target,
-                aspect: None,
-            },
+            target,
         };
         let Some(entry) = super::states(parent).and_then(|states| states.get(&slot)) else {
             return;
@@ -144,8 +152,13 @@ impl<T: Node> Engine<T> {
         if value == prior.value() {
             return;
         }
-        let mut next = prior.clone().parameter_state();
-        next.value = value.clone();
+        let next = if slot.target.is_node_enablement() {
+            PresetValue::from(value.clone())
+        } else {
+            let mut state = prior.clone().parameter_state();
+            state.value = value.clone();
+            PresetValue::from(state)
+        };
         let next = if matches!(entry, PresetEntry::Pinned(_)) {
             PresetEntry::pinned(next)
         } else {

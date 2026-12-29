@@ -123,6 +123,34 @@ fn shadertoy_json_discovers_common_and_per_pass_uniforms_once() {
 }
 
 #[test]
+fn shadertoy_common_can_shadow_frame_inputs_and_multiply_matrix_components() {
+    let source = r#"
+// @format ShaderToy
+// @shadertoy-pass {"name":"Common","type":"common"}
+        uniform float iTime;
+        #if defined(iResolution) && defined(iFrame)
+        uniform vec3 iResolution;
+        uniform int iFrame;
+        #endif
+        float shade(float iTime, vec3 iResolution, int iFrame) {
+            mat3 coefficients = matrixCompMult(mat3(iTime), mat3(iResolution.x));
+            return coefficients[0][0] / (float(iFrame) + 1.0);
+        }
+// @shadertoy-pass {"name":"Buffer A","type":"buffer","outputs":[{"id":"A"}]}
+        void mainImage(out vec4 c, in vec2 p) {
+            c = vec4(shade(iTime, iResolution, iFrame));
+        }
+// @shadertoy-pass {"name":"Image","type":"image","inputs":[{"ctype":"buffer","channel":0,"id":"A"}]}
+        #define SAMPLE(offset) textureLod(iChannel0, (p + (offset+0.0)) / iResolution.xy, 0.0)
+        void mainImage(out vec4 c, in vec2 p) {
+            c = SAMPLE();
+        }
+    "#;
+    let effect = FragmentEffect::compile(FragmentFormat::ShaderToy, source).unwrap();
+    assert!(effect.uniform_layout().is_empty());
+}
+
+#[test]
 fn shadertoy_frame_uniforms_and_lod_compile_with_editable_inputs() {
     let source = r#"
         #ifdef GL_ES

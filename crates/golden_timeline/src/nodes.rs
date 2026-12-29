@@ -115,6 +115,8 @@ pub struct SequenceNode {
     score: Option<Arc<Sequence>>,
     #[state(default = None)]
     last_seek: Option<golden_core::engine::EngineTime>,
+    #[state(default = None)]
+    last_transport_input: Option<golden_core::engine::EngineTime>,
     #[state(default = Layers::default())]
     layers: Layers,
     #[state(default = None)]
@@ -189,6 +191,11 @@ impl SequenceNode {
 
     pub fn position_ns(&self) -> u64 {
         self.frame_position_ns(self.transport.position())
+    }
+
+    /// The latest external transport command, including an in-flight scrub.
+    pub fn last_transport_input(&self) -> Option<golden_core::engine::EngineTime> {
+        self.last_transport_input
     }
 
     pub fn frame_position_ns(&self, position: u64) -> u64 {
@@ -486,6 +493,7 @@ impl Node for SequenceNode {
             return;
         }
         if self.is_command(id) {
+            self.last_transport_input = ctx.current_event().map(|event| event.time);
             self.observe(ctx, Some((id, new_value.clone())));
         } else if id == self.fps.id()
             || id == self.duration_ms.id()
@@ -498,6 +506,7 @@ impl Node for SequenceNode {
     fn destroy(&mut self, _: &mut ProcessCtx) {
         self.score = None;
         self.last_seek = None;
+        self.last_transport_input = None;
         self.layers = Layers::default();
         self.pending = TriggerQueue::default();
         self.position_preview = None;

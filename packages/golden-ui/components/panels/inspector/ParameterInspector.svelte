@@ -95,6 +95,9 @@
 	let meta: UiNodeMetaDto = $derived(liveNode.meta);
 	let displayLabel = $derived(labelOverride ?? liveNode.meta.label);
 	let type: string = $derived(param?.value.kind ?? '');
+	const showsInlinePresetPreview = $derived(
+		['int', 'float', 'vec2', 'vec3', 'color'].includes(type)
+	);
 	let canDisable = $derived(meta.can_be_disabled ?? false);
 	let showsEnableButton = $derived(canDisable && !(layoutMode === 'dashboard' && level === 0));
 	let enabled = $derived(meta.enabled ?? true);
@@ -806,7 +809,7 @@
 									<strong>{contextPreview.text}</strong>
 								</div>
 							{/if}
-							{#if presetPreviewRow && type !== 'int' && type !== 'float' && !session?.hasActiveEditSession}<PresetPreviewValue
+							{#if presetPreviewRow && !showsInlinePresetPreview && !session?.hasActiveEditSession}<PresetPreviewValue
 									row={presetPreviewRow}
 									showLabel
 									fill />{/if}

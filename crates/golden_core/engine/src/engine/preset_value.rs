@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::{
     events::EventKind,
     node::{Node, NodeId},
@@ -7,7 +9,142 @@ use crate::{
 
 use super::{Engine, EngineEditError, history::SetParamEffect};
 
+// Ordinary recall generations start at one. A transport sample occupies the same
+// runtime value slot and can be superseded by a recall or a regular parameter write.
+const SAMPLED_PRESET: u64 = 0;
+
 impl<T: Node> Engine<T> {
+    /// Returns the live controller value beneath a playhead-driven preset sample.
+    pub fn preset_sample_baseline<'a>(&self, parameter: &'a Parameter) -> &'a ParamValue {
+        if parameter
+            .preset_output
+            .as_ref()
+            .is_some_and(|output| output.generation == SAMPLED_PRESET)
+        {
+            parameter.controller_value()
+        } else {
+            parameter.get()
+        }
+    }
+
+    /// Replaces the project's playhead-driven preset sample. Empty maps release it.
+    /// The caller sets playback/selection policy and supplies one complete sample.
+    /// Values are checked as one proposal and published through the normal live
+    /// Parameter channel. Samples are never authored or added to user history.
+    /// Returns false inside an authored transaction, where the caller should retry.
+    pub fn apply_preset_sample(
+        &mut self,
+        source: Option<NodeId>,
+        values: HashMap<NodeId, ParamValue>,
+        mut enablement: HashMap<NodeId, bool>,
+    ) -> Result<bool, EngineEditError> {
+        if self.has_atomic_journal() {
+            return Ok(false);
+        }
+        let accepts = |id, value: &ParamValue| {
+            !matches!(
+                value,
+                ParamValue::Trigger() | ParamValue::Reference(_) | ParamValue::File(_) | ParamValue::Bytes(_)
+            ) && self
+                .nodes
+                .get(id)
+                .and_then(|node| node.as_any().downcast_ref::<Parameter>())
+                .is_some_and(|parameter| !parameter.read_only && !parameter.transient_value)
+                && self
+                    .preset_output(id)
+                    .is_none_or(|output| output.generation == SAMPLED_PRESET)
+        };
+        let mut values: Vec<_> = values.into_iter().filter(|(id, value)| accepts(*id, value)).collect();
+        values.sort_unstable_by_key(|(id, _)| id.0);
+        let mut values = self.prepare_atomic_parameter_values(0, values)?;
+        values.retain(|(id, value)| accepts(*id, value));
+        enablement.retain(|id, _| {
+            self.nodes
+                .get(*id)
+                .is_some_and(|node| node.node_data().meta.can_be_disabled)
+        });
+
+        let next: HashSet<_> = values.iter().map(|(id, _)| *id).collect();
+        let previous = std::mem::replace(&mut self.preset_runtime.sampled_parameters, next);
+        for id in previous {
+            if !self.preset_runtime.sampled_parameters.contains(&id)
+                && self
+                    .preset_output(id)
+                    .is_some_and(|output| output.generation == SAMPLED_PRESET)
+            {
+                self.release_preset_output(id)?;
+            }
+        }
+        for (id, value) in values {
+            self.set_sampled_preset_output(id, value, source);
+        }
+        self.apply_sampled_enablement(enablement)?;
+        self.settle_runtime_edit_notifications(64)?;
+        Ok(true)
+    }
+
+    fn set_sampled_preset_output(&mut self, node: NodeId, value: ParamValue, source: Option<NodeId>) {
+        let Some(parameter) = self
+            .nodes
+            .get_mut(node)
+            .and_then(|node| node.as_any_mut().downcast_mut::<Parameter>())
+        else {
+            return;
+        };
+        let old = parameter.get().clone();
+        if let Some(output) = parameter.preset_output.as_mut() {
+            output.value = value.clone();
+        } else {
+            parameter.preset_output = Some(Box::new(PresetOutput {
+                generation: SAMPLED_PRESET,
+                value: value.clone(),
+                enabled: None,
+                blend: None,
+            }));
+        }
+        self.publish_preset_value_change_from(node, old, value, source);
+    }
+
+    fn apply_sampled_enablement(&mut self, values: HashMap<NodeId, bool>) -> Result<(), EngineEditError> {
+        if values == self.preset_runtime.sampled_enablement {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.preset_runtime.sampled_enablement, values);
+        let current = &self.preset_runtime.sampled_enablement;
+        let affected: HashSet<_> = previous
+            .keys()
+            .chain(current.keys())
+            .copied()
+            .filter(|&id| {
+                self.nodes.get(id).is_some_and(|node| {
+                    let baseline = node.node_data().meta.enabled;
+                    previous.get(&id).copied().unwrap_or(baseline) != current.get(&id).copied().unwrap_or(baseline)
+                })
+            })
+            .collect();
+        let mut ordered: Vec<_> = affected.iter().copied().collect();
+        ordered.sort_unstable_by_key(|id| id.0);
+        let mut changes = Vec::new();
+        for id in ordered {
+            let mut parent = self.nodes.get(id).and_then(|node| node.node_data().parent);
+            while let Some(ancestor) = parent {
+                if affected.contains(&ancestor) {
+                    break;
+                }
+                parent = self.nodes.get(ancestor).and_then(|node| node.node_data().parent);
+            }
+            if parent.is_none() {
+                changes.extend(self.subtree_effective_enabled_changes(id));
+            }
+        }
+        if !changes.is_empty() {
+            self.clear_tick_tree_snapshot();
+            self.mark_schedule_dirty();
+            self.queue_effective_enabled_callbacks(&changes)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn preset_output(&self, node: NodeId) -> Option<&PresetOutput> {
         self.nodes
             .get(node)?
@@ -172,6 +309,16 @@ impl<T: Node> Engine<T> {
     }
 
     fn publish_preset_value_change(&mut self, node: NodeId, previous: ParamValue, value: ParamValue) {
+        self.publish_preset_value_change_from(node, previous, value, None);
+    }
+
+    fn publish_preset_value_change_from(
+        &mut self,
+        node: NodeId,
+        previous: ParamValue,
+        value: ParamValue,
+        source: Option<NodeId>,
+    ) {
         if previous != value {
             self.parameter_values_cache.insert(node, value.clone());
             self.clear_tick_tree_snapshot();
@@ -181,7 +328,7 @@ impl<T: Node> Engine<T> {
                 param: node,
                 old_value: previous,
                 new_value: value,
-                source: None,
+                source,
             });
         }
     }

@@ -1,3 +1,4 @@
+import type { UiPresetTarget } from '../../../generated/rust_protocol/UiPresetTarget';
 import type { GraphState } from '../../../store/graph.svelte';
 import type { UiNodeDto } from '../../../types';
 
@@ -7,6 +8,7 @@ export const PRESET_MANAGER_TYPE = 'preset_manager';
 export const PRESET_GROUP_TYPE = 'preset_group';
 export const PRESET_MEMBER_TYPE = 'preset_member';
 export const PRESET_TYPE = 'preset';
+export const NODE_ENABLED_ASPECT = 'node-enabled';
 
 export function presetChildren(
 	graph: GraphState | null,
@@ -125,10 +127,12 @@ export function presetValueControl(
 	graph: GraphState | null,
 	preset: UiNodeDto | null | undefined,
 	member: string,
-	target: string
+	target: UiPresetTarget
 ) {
+	const prefix = target.aspect === NODE_ENABLED_ASPECT ? 'state_enabled_' : 'state_';
+	if (target.aspect && target.aspect !== NODE_ENABLED_ASPECT) return undefined;
 	const row = presetMemberState(graph, preset, member);
-	return childDeclaration(graph, row, 'state_' + target.replaceAll('-', ''));
+	return childDeclaration(graph, row, prefix + target.node.replaceAll('-', ''));
 }
 
 export function presetMemberSetting(

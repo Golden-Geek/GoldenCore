@@ -27,7 +27,8 @@
 	import { completeNodeDrop, previewNodeDrop } from '../../common/node-drop';
 	import { canDragOutlinerNode, type OutlinerDropZone } from '../outliner/drag-drop';
 	import { createOutlinerHierarchyDrag } from '../outliner/hierarchy-drag.svelte';
-	import { presetValueControl } from './preset-model';
+	import { NODE_ENABLED_ASPECT, presetValueControl } from './preset-model';
+	import PresetPreviewValue from './PresetPreviewValue.svelte';
 	import PresetLoadButtons from './PresetLoadButtons.svelte';
 	import PresetLoadProgress from './PresetLoadProgress.svelte';
 	import PresetNodeLabel from './PresetNodeLabel.svelte';
@@ -482,7 +483,7 @@
 
 	function inspectorSource(event: DragEvent) {
 		const source = ready ? resolvePresetDragSource(event, session) : null;
-		return source?.fromInspector ? source.node : null;
+		return source?.fromInspector ? source : null;
 	}
 
 	function acceptInspectorDrop(event: DragEvent) {
@@ -507,7 +508,7 @@
 		const source = inspectorSource(event);
 		if (source) {
 			acceptInspectorDrop(event);
-			void apply({ kind: 'saveSource', preset: preset.uuid, source: source.uuid, add_to_group: true });
+			void apply({ kind: 'saveSource', preset: preset.uuid, source: source.node.uuid, add_to_group: true, aspect: source.aspect });
 			return;
 		}
 		if (ready && completeNodeDrop(event, preset, session)) return;
@@ -515,7 +516,8 @@
 	}
 
 	function overMemberHeading(event: DragEvent) {
-		if (group && inspectorSource(event)) {
+		const source = inspectorSource(event);
+		if (group && source && !source.aspect) {
 			externalPresetDrop = pending ? null : group.node_id;
 			if (!pending) acceptInspectorDrop(event);
 		} else if (rootDrop) {
@@ -526,11 +528,11 @@
 	function dropOnMemberHeading(event: DragEvent) {
 		externalPresetDrop = null;
 		const source = inspectorSource(event);
-		if (group && source) {
+		if (group && source && !source.aspect) {
 			acceptInspectorDrop(event);
 			void apply({
 				kind: 'addMember',
-				source: source.uuid,
+				source: source.node.uuid,
 				destination: { kind: 'existingGroup', group: group.uuid }
 			});
 		} else if (rootDrop) {
@@ -735,7 +737,7 @@
 		source: UiNodeDto | undefined,
 		preset = selectedColumn?.preset.uuid
 	) {
-		return row.slotIndex === null && !!source && source.data.kind !== 'parameter' &&
+		return row.slotIndex === null && !!source && (source.data.kind !== 'parameter' || source.meta.can_be_disabled) &&
 			(expanded.has(row.member.uuid) || !preset || getCell(row, preset)?.valueSlots !== 0);
 	}
 
@@ -1059,6 +1061,7 @@
 							? undefined
 							: columns[column.parentIndex].preset.meta.label}
 						{@const relationship = parentLabel ? `Child of ${parentLabel}` : undefined}
+						{@const hoverPreview = session?.presetPreview.preset(column.preset.uuid)}
 						{@const branchParent = column.end > column.index + 1}
 						{@const color = customNodeColor(column.preset)}
 						<!-- svelte-ignore a11y_interactive_supports_focus -->
@@ -1097,8 +1100,7 @@
 								preview: session?.presetPreview,
 								kind: 'preset',
 								uuid: column.preset.uuid,
-								hover: true,
-								receive: false
+								hover: true
 							}}>
 							{#if relationship}
 								<span id={`${domId}-branch-${column.index}`} hidden>{relationship}</span>
@@ -1112,6 +1114,9 @@
 							</div>
 							<PresetLoadButtons preset={column.preset} />
 							<PresetLoadProgress preset={column.preset.uuid} />
+							{#if hoverPreview?.target.aspect === NODE_ENABLED_ASPECT}
+								<PresetPreviewValue row={hoverPreview} overlay />
+							{/if}
 						</div>
 					{/each}
 				</div>
@@ -1251,8 +1256,8 @@
 								? graph?.nodesById.getByUuid(value.origin.preset)
 								: null}
 							{@const editor =
-								origin && value?.target && !value.target.aspect
-									? presetValueControl(graph, origin, row.member.uuid, value.target.node)
+								origin && value?.target
+									? presetValueControl(graph, origin, row.member.uuid, value.target)
 									: null}
 							<div
 								class="matrix-cell-shell"

@@ -3,11 +3,12 @@ use std::collections::{BTreeMap, HashSet};
 use crate::{
     engine::{Engine, EngineEditError},
     node::{Node, NodeId, NodeUuid},
+    parameter::Parameter,
 };
 
 use super::{
-    PresetCapture, PresetContext, PresetEntry, PresetProvider, PresetResolution, PresetStateKey, PresetStates,
-    PresetTarget, PresetUnresolvedReason, edit_states,
+    NodeEnablementPreset, PresetCapture, PresetContext, PresetEntry, PresetProvider, PresetResolution, PresetStateKey,
+    PresetStates, PresetTarget, PresetUnresolvedReason, edit_states,
     options::{BranchOverrides, provider_values},
     resolution::emit_slot,
     storage::validate_record,
@@ -133,6 +134,24 @@ impl<T: Node> Engine<T> {
             };
             let provider_error = |error| format!("preset member '{}': {error}", member.node_data().meta.label);
             let mut captures = provider.capture(context).map_err(&provider_error)?;
+            if let Some(enabled) = NodeEnablementPreset::capture(context.source()) {
+                let key = PresetStateKey {
+                    member: member_id,
+                    target: enabled.target.clone(),
+                };
+                if (selection.is_explicit(&key) || current.get(&key).is_some())
+                    && !captures.iter().any(|capture| capture.target == key.target)
+                    && (context.source().as_any().is::<Parameter>()
+                        || provider
+                            .declare(context)
+                            .map_err(&provider_error)?
+                            .targets
+                            .iter()
+                            .any(|slot| slot.target == key.target))
+                {
+                    captures.push(enabled);
+                }
+            }
             captures.retain(|capture| {
                 let key = PresetStateKey {
                     member: member_id,
