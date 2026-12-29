@@ -24,7 +24,7 @@
 		custom
 	}: {
 		area: HTMLElement | undefined;
-		resolve: (element: Element, event: DragEvent) => FileDropDestination | null;
+		resolve?: (element: Element, event: DragEvent) => FileDropDestination | null;
 		custom?: {
 			matches: (event: DragEvent) => boolean;
 			resolve: (element: Element, event: DragEvent) => CustomDropDestination | null;
@@ -48,13 +48,13 @@
 		const owner = new AbortController();
 		let clearError: ReturnType<typeof setTimeout> | undefined;
 		const move = (event: DragEvent) => {
-			const isFile = isWorkbenchFileDrag(event);
+			const isFile = !!resolve && isWorkbenchFileDrag(event);
 			if (!isFile && !custom?.matches(event)) return;
 			event.preventDefault();
 			const destination =
 				event.target instanceof Element
 					? isFile
-						? resolve(event.target, event)
+						? (resolve?.(event.target, event) ?? null)
 						: (custom?.resolve(event.target, event) ?? null)
 					: null;
 			if (event.dataTransfer) event.dataTransfer.dropEffect = destination ? 'copy' : 'none';
@@ -77,7 +77,7 @@
 			}
 		};
 		const drop = async (event: DragEvent) => {
-			const isFile = isWorkbenchFileDrag(event);
+			const isFile = !!resolve && isWorkbenchFileDrag(event);
 			if (!isFile && !custom?.matches(event)) return;
 			event.preventDefault();
 			event.stopPropagation();
@@ -87,7 +87,7 @@
 			error = '';
 			try {
 				if (isFile) {
-					const destination = resolve(event.target, event);
+					const destination = resolve?.(event.target, event);
 					if (!destination) return;
 					const paths = await readWorkbenchFileDrop(event, owner.signal);
 					owner.signal.throwIfAborted();
@@ -104,6 +104,7 @@
 		root.addEventListener('dragover', move, { capture: true, signal: owner.signal });
 		root.addEventListener('dragleave', leave, { capture: true, signal: owner.signal });
 		root.addEventListener('drop', drop, { capture: true, signal: owner.signal });
+		window.addEventListener('dragend', () => (active = false), { signal: owner.signal });
 		return () => {
 			owner.abort();
 			clearTimeout(clearError);

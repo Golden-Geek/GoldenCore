@@ -31,6 +31,7 @@
 		thumbnailSize?: number;
 		thumbnailControls?: Snippet;
 		thumbnailOverlay?: Snippet<[FileExplorerEntry, string]>;
+		entryActions?: Snippet<[FileExplorerEntry]>;
 	} = $props();
 	const title = $derived(props.title ?? 'File Explorer');
 	const persistedView = (params: PanelProps['params']): ExplorerView =>
@@ -240,30 +241,37 @@
 	<ul class="tree">
 		{#each page?.entries ?? [] as entry (entry.path)}
 			<li>
-				<button
-					type="button"
-					class="row"
-					class:draggable={!entry.directory}
-					class:current-row={focused === entry.path}
-					aria-expanded={entry.directory ? expanded.has(entry.path) : undefined}
-					title={entry.path}
-					tabindex={active === entry.path ? 0 : -1}
-					draggable={!entry.directory}
-					data-explorer-row={entry.path}
-					data-explorer-file={entry.directory ? undefined : entry.path}
-					onfocus={() => (focused = entry.path)}
-					onclick={entry.directory ? () => expand(entry.path) : undefined}
-					onkeydown={(event) => navigate(event, entry.path)}
-					ondragstart={entry.directory ? undefined : (event) => startDrag(event, entry)}
-					ondragend={endExplorerFileDrag}>
-					<span class="disclosure" aria-hidden="true">
-						{#if entry.directory}
-							<img src={arrowIcon} alt="" draggable="false" class:open={expanded.has(entry.path)} />
-						{/if}
-					</span>
-					<FileExplorerEntryIcon {entry} />
-					<span class="name">{entry.name}</span>
-				</button>
+				<div class="tree-entry">
+					<button
+						type="button"
+						class="row"
+						class:draggable={!entry.directory}
+						class:current-row={focused === entry.path}
+						aria-expanded={entry.directory ? expanded.has(entry.path) : undefined}
+						title={entry.path}
+						tabindex={active === entry.path ? 0 : -1}
+						draggable={!entry.directory}
+						data-explorer-row={entry.path}
+						data-explorer-file={entry.directory ? undefined : entry.path}
+						onfocus={() => (focused = entry.path)}
+						onclick={entry.directory ? () => expand(entry.path) : undefined}
+						onkeydown={(event) => navigate(event, entry.path)}
+						ondragstart={entry.directory ? undefined : (event) => startDrag(event, entry)}
+						ondragend={endExplorerFileDrag}>
+						<span class="disclosure" aria-hidden="true">
+							{#if entry.directory}
+								<img
+									src={arrowIcon}
+									alt=""
+									draggable="false"
+									class:open={expanded.has(entry.path)} />
+							{/if}
+						</span>
+						<FileExplorerEntryIcon {entry} />
+						<span class="name">{entry.name}</span>
+					</button>
+					{@render props.entryActions?.(entry)}
+				</div>
 				{#if entry.directory && expanded.has(entry.path)}{@render tree(entry.path)}{/if}
 			</li>
 		{/each}
@@ -360,6 +368,9 @@
 							<FileExplorerThumbnail {entry} {root} overlay={props.thumbnailOverlay} />
 							<span class="name">{entry.name}</span>
 						</button>
+						{#if props.entryActions}
+							<div class="tile-actions">{@render props.entryActions(entry)}</div>
+						{/if}
 					</li>
 				{/each}
 			</ul>
@@ -449,6 +460,10 @@
 		padding-inline-start: 0.44rem;
 		border-inline-start: 1px solid var(--gc-color-outliner-border);
 	}
+	.tree-entry {
+		display: flex;
+		align-items: center;
+	}
 	.row,
 	.tile,
 	.more {
@@ -459,6 +474,7 @@
 		font: inherit;
 	}
 	.row {
+		min-inline-size: 0;
 		inline-size: 100%;
 		display: flex;
 		align-items: center;
@@ -510,6 +526,17 @@
 	}
 	.tiles.fixed-thumbnail-size {
 		grid-template-columns: repeat(auto-fill, min(100%, var(--thumbnail-size)));
+	}
+	.tiles > li {
+		position: relative;
+	}
+	.tile-actions:not(:empty) {
+		position: absolute;
+		inset-block-start: 0.4rem;
+		inset-inline-end: 0.4rem;
+		display: flex;
+		border-radius: 0.25rem;
+		background: var(--gc-color-bg-panel, #24262c);
 	}
 	.tile {
 		inline-size: 100%;
