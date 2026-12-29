@@ -584,12 +584,15 @@
 			}
 		};
 	});
+	let curveMenu: HTMLDivElement | null = null;
 	$effect(() => {
 		const canvas = state.canvas_element;
 		if (!canvas) return;
 		return curveInputEvents(canvas, {
-			cancel(pointer) {
-				const menu = pointer === undefined && state.curve_context_menu_open;
+			cancel(pointer, focusTarget) {
+				// The portaled menu shares focus with its canvas for the duration of a command.
+				const focusInMenu = focusTarget instanceof Node && curveMenu?.contains(focusTarget);
+				const menu = pointer === undefined && state.curve_context_menu_open && !focusInMenu;
 				if (menu) commands.close_curve_context_menu();
 				const retired = input.cancel(pointer);
 				if (retired) state.last_canvas_primary_down = null;
@@ -680,6 +683,7 @@
 			minWidthRem={10}
 			maxWidthCss="min(18rem, calc(100vw - 2rem))"
 			zIndex={60}
+			onMenuTreeMount={(node) => (curveMenu = node)}
 			onClose={commands.close_curve_context_menu} />
 	</div>
 {/if}

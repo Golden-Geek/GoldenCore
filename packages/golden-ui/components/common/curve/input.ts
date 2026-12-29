@@ -138,22 +138,23 @@ export function createCurveInput(context: Context) {
 /** Canvas-local Escape and cancellation, with window loss and disposal as terminal boundaries. */
 export function curveInputEvents(
 	canvas: HTMLCanvasElement,
-	options: { cancel(pointer?: number): boolean; clear(): void }
+	options: { cancel(pointer?: number, focusTarget?: EventTarget | null): boolean; clear(): void }
 ) {
 	const key = (event: KeyboardEvent) => clearViewportSelection(event, options);
 	const pointer = (event: PointerEvent) => options.cancel(event.pointerId);
-	const blur = () => options.cancel();
+	const canvasBlur = (event: FocusEvent) => options.cancel(undefined, event.relatedTarget);
+	const windowBlur = () => options.cancel();
 	canvas.addEventListener('keydown', key);
 	canvas.addEventListener('pointercancel', pointer);
 	canvas.addEventListener('lostpointercapture', pointer);
-	canvas.addEventListener('blur', blur);
-	window.addEventListener('blur', blur);
+	canvas.addEventListener('blur', canvasBlur);
+	window.addEventListener('blur', windowBlur);
 	return () => {
 		canvas.removeEventListener('keydown', key);
 		canvas.removeEventListener('pointercancel', pointer);
 		canvas.removeEventListener('lostpointercapture', pointer);
-		canvas.removeEventListener('blur', blur);
-		window.removeEventListener('blur', blur);
+		canvas.removeEventListener('blur', canvasBlur);
+		window.removeEventListener('blur', windowBlur);
 		options.cancel();
 	};
 }
