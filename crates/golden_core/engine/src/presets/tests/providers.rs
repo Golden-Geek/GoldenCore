@@ -76,6 +76,61 @@ fn capture(engine: &Engine<TestNode>, node: NodeId) -> PresetCapture {
 }
 
 #[test]
+fn ordinary_node_provider_tracks_its_authored_subtree_without_capturing_runtime_fields() {
+    let mut engine = Engine::<TestNode>::new(Folder::new("Root").into());
+    let owner = Folder::new("Owner");
+    let owner_uuid = owner.node_data().meta.uuid;
+    engine.add_node(owner.into(), None);
+    engine.apply_edits().unwrap();
+    let owner = engine.node_id_by_uuid(owner_uuid).unwrap();
+    let group = Folder::new("Settings");
+    let group_uuid = group.node_data().meta.uuid;
+    engine.add_node(group.into(), Some(owner));
+    engine.apply_edits().unwrap();
+    let group = engine.node_id_by_uuid(group_uuid).unwrap();
+
+    let writable = Parameter::new("Level", ParamValue::Float(0.25), ParameterChangeCheck::ValueChange);
+    let target = PresetTarget {
+        node: writable.node_data().meta.uuid,
+        aspect: None,
+    };
+    let mut transient = parameter(ParamValue::Int(17));
+    transient.transient_value = true;
+    let mut read_only = parameter(ParamValue::Bool(true));
+    read_only.read_only = true;
+    let mut hidden = parameter(ParamValue::Float(0.75));
+    hidden.node_data_mut().meta.presentation.show_in_inspector_content = false;
+    for parameter in [writable, transient, read_only, hidden, parameter(ParamValue::Trigger())] {
+        engine.add_node(parameter.into(), Some(group));
+    }
+    engine.apply_edits().unwrap();
+
+    let options = HashMap::new();
+    assert!(engine.preset_provider(engine.root, &options).is_none());
+    let (provider, context) = engine.preset_provider(owner, &options).unwrap();
+    let declaration = provider.declare(context).unwrap();
+    assert!(!declaration.explicit_parameter);
+    assert_eq!(declaration.targets.len(), 1);
+    assert_eq!(declaration.targets[0].target, target);
+    assert_eq!(declaration.targets[0].label, "Settings / Level");
+    let capture = provider.capture(context).unwrap();
+    assert_eq!(capture.len(), 1);
+    assert_eq!(capture[0].value.value(), &ParamValue::Float(0.25));
+
+    let other = add(&mut engine, parameter(ParamValue::Int(6)));
+    let other = engine.nodes.get(other).unwrap().node_data().meta.uuid;
+    let (provider, context) = engine.preset_provider(owner, &options).unwrap();
+    let mut outside = capture[0].clone();
+    outside.target.node = other;
+    provider
+        .resolve(context, &[outside.clone()], &mut |_, _| {
+            panic!("unowned settings must never resolve")
+        })
+        .unwrap();
+    assert!(provider.prepare(context, &outside).unwrap().is_none());
+}
+
+#[test]
 fn ordinary_parameter_capture_excludes_feedback_and_keeps_authored_enablement() {
     let mut engine = Engine::<TestNode>::new(Folder::new("Root").into());
     let mut main = parameter(ParamValue::Float(1.0));

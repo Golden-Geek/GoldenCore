@@ -1,6 +1,7 @@
 //! Shared preset model backed by Golden's typed parameter values.
 
 mod actions;
+mod aggregate;
 pub(crate) mod authoring;
 mod cache;
 mod capture;

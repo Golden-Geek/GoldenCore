@@ -29,6 +29,14 @@ state, resolve target addresses, and prepare native work before recall. Preview 
 same resolved state through the provider's read-only graph context. Prepared actions
 carry stable keys, dependencies and scheduling points for the transition scheduler.
 
+Ordinary nodes can participate through their authored settings. The shared provider
+captures editable, persistent parameters and the enabled state of disableable nodes
+in the selected subtree. It follows owned children, keeps standalone parameter
+members eligible for conflict precedence, and labels nested slots by their paths.
+Provider registrations and specialized node providers take precedence. Hidden
+descendants and runtime-only fields are omitted. Moving a live parameter out of
+the subtree leaves the stored entry in place and stops applying it from that member.
+
 The parameter provider reads authored values, enablement and the active controller's
 configuration. Ordinary manual values remain inline. Configured controllers use a shared
 typed payload with expressions, references, or the ordered animation settings and

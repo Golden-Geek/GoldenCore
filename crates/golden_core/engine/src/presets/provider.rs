@@ -359,12 +359,15 @@ impl<T: Node> Engine<T> {
             return None;
         }
         let node = context.node(source)?;
-        let provider = node.preset_provider().or_else(|| {
-            if let Some(dependencies) = dependencies {
-                dependencies.record(PresetDependency::Provider(node.get_type().to_owned()));
-            }
-            self.preset_providers.get(node.get_type()).map(Arc::as_ref)
-        })?;
+        let provider = node
+            .preset_provider()
+            .or_else(|| {
+                if let Some(dependencies) = dependencies {
+                    dependencies.record(PresetDependency::Provider(node.get_type().to_owned()));
+                }
+                self.preset_providers.get(node.get_type()).map(Arc::as_ref)
+            })
+            .or_else(|| super::aggregate::provider(context))?;
         Some((provider, context))
     }
 }
