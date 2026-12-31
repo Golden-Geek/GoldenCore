@@ -133,7 +133,7 @@
 		motion.cancel();
 		pressed ??= event.pointerId;
 		element.focus({ preventScroll: true });
-		if (drag || !(event.button === 1 || (event.button === 0 && space))) return;
+		if (drag || !(event.button === 1 || (event.button === 0 && (space || event.altKey)))) return;
 		event.preventDefault();
 		event.stopPropagation();
 		suppressClick = true;
@@ -262,14 +262,23 @@
 	onwheel={(event) => {
 		if (isControl(event.target)) return;
 		event.preventDefault();
-		if (pressed !== null) return;
+		if (pressed !== null || isEditorCaptureActive?.()) return;
 		element.focus({ preventScroll: true });
-		const rect = element.getBoundingClientRect();
-		zoom(
-			cameraZoomFactor(event.deltaY, event.deltaMode, height),
-			event.clientX - rect.left - rect.width / 2,
-			event.clientY - rect.top - rect.height / 2
-		);
+		const mode = event.deltaMode;
+		if (event.ctrlKey || event.shiftKey) {
+			const rect = element.getBoundingClientRect();
+			// Chromium reports trackpad pinch as Ctrl+wheel and can shift wheel onto the X axis.
+			zoom(
+				cameraZoomFactor(event.deltaY || (event.shiftKey ? event.deltaX : 0), mode, height),
+				event.clientX - rect.left - rect.width / 2,
+				event.clientY - rect.top - rect.height / 2
+			);
+		} else {
+			const x = event.deltaX * (mode === 1 ? 16 : mode === 2 ? width : 1);
+			const y = event.deltaY * (mode === 1 ? 16 : mode === 2 ? height : 1);
+			if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+			motion.move({ zoom: camera.zoom, pan: { x: camera.pan.x - x, y: camera.pan.y - y } }, true);
+		}
 	}}>
 	<div class="stage" bind:clientWidth={width} bind:clientHeight={height}>
 		<div

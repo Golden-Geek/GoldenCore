@@ -12,8 +12,10 @@ viewport, so zoom/pan and non-square document axes retain the same screen-space 
 Neither helper owns document state, mutation semantics or history. Send the adjusted pointer
 sample through the caller's ordinary authoritative geometry intent.
 
-`Viewport2D` owns presentation-only camera state, pointer-anchored zoom, Space/middle-drag
-panning, selection framing and Home. Callers supply the document aspect ratio and normalized
+`Viewport2D` owns presentation-only camera state, pointer-anchored zoom, panning, selection
+framing and Home. Pinch or Shift-scroll zooms at the pointer. Horizontal and vertical scroll
+pan along their respective axes. Alt-drag, Space-drag and middle-button drag also pan.
+Callers supply the document aspect ratio and normalized
 selection bounds; domain edits remain with the app's authoring operations. `ViewportHandle`
 keeps handles round and constant in screen space independently of document aspect and zoom.
 
