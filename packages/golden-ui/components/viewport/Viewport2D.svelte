@@ -6,6 +6,7 @@
 	import { fitSize, frameBounds, type ViewBounds, type ViewCamera } from './geometry';
 	import { createCameraMotion } from './camera-motion';
 	import { clearViewportSelection } from './selection';
+	import { wheelZoomDelta } from './wheel-navigation';
 	import { registerCommandHandler } from '../../store/commands.svelte';
 	let {
 		aspect,
@@ -265,11 +266,16 @@
 		if (pressed !== null || isEditorCaptureActive?.()) return;
 		element.focus({ preventScroll: true });
 		const mode = event.deltaMode;
-		if (event.ctrlKey || event.shiftKey) {
+		const delta = wheelZoomDelta(event, window.devicePixelRatio);
+		if (delta !== null) {
 			const rect = element.getBoundingClientRect();
-			// Chromium reports trackpad pinch as Ctrl+wheel and can shift wheel onto the X axis.
+			// Chromium encodes the logarithm of the pinch scale in Ctrl-wheel pixels.
+			const factor =
+				event.ctrlKey && mode === 0
+					? Math.exp(-Math.max(-100, Math.min(100, delta)) / 100)
+					: cameraZoomFactor(delta, mode, height);
 			zoom(
-				cameraZoomFactor(event.deltaY || (event.shiftKey ? event.deltaX : 0), mode, height),
+				factor,
 				event.clientX - rect.left - rect.width / 2,
 				event.clientY - rect.top - rect.height / 2
 			);

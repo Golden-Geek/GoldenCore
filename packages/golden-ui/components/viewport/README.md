@@ -13,8 +13,10 @@ Neither helper owns document state, mutation semantics or history. Send the adju
 sample through the caller's ordinary authoritative geometry intent.
 
 `Viewport2D` owns presentation-only camera state, pointer-anchored zoom, panning, selection
-framing and Home. Pinch or Shift-scroll zooms at the pointer. Horizontal and vertical scroll
-pan along their respective axes. Alt-drag, Space-drag and middle-button drag also pan.
+framing and Home. Mouse-wheel, touchpad pinch and Shift-scroll zoom at the pointer.
+Two-finger scroll pans along both axes. Alt-drag, Space-drag and middle-button drag also pan.
+Chromium reports touchpad pinch as Ctrl-wheel. The wheel handler uses scroll units and detents
+to distinguish mouse-wheel zoom from precision scrolling.
 Callers supply the document aspect ratio and normalized
 selection bounds; domain edits remain with the app's authoring operations. `ViewportHandle`
 keeps handles round and constant in screen space independently of document aspect and zoom.
